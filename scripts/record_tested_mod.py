@@ -59,7 +59,7 @@ def collect(ledger_path):
     ledger_path = ledger_path.resolve(strict=True)
     ledger = json.loads(read(ledger_path))
     require(ledger["schema"] == LEDGER_SCHEMA and ledger["passed"] is True and
-            ledger.get("scope", "full") == "full" and ledger.get("libraryGate") is False,
+            ledger.get("scope", "full") in {"full", "strict"} and ledger.get("libraryGate") is False,
             "A full mod acceptance is required")
     steps = ledger["steps"]
     acceptance_step = steps["acceptance"]

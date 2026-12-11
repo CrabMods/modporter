@@ -324,3 +324,4 @@ an integration dependency, pass its mod ID to `Invoke-RouteCandidate.ps1
 -IntegrationRuntimeMods` and supply its verified artifact in the dependency or
 port catalog. Test the feature the dependency enables as well as the base run.
 Loading the dependency alone establishes the runtime setup for the feature test.
+Use `-SkipWebsiteCatalog` for local batch runs.

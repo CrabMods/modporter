@@ -26,7 +26,7 @@ class RecordedAcceptanceTests(unittest.TestCase):
         path.write_bytes(raw)
         return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}
 
-    def case(self, *, prepared=False, headless=False):
+    def case(self, *, prepared=False, scope="strict"):
         root = self.root
         original = root / "original"
         original.mkdir(exist_ok=True)
@@ -40,7 +40,7 @@ class RecordedAcceptanceTests(unittest.TestCase):
             "inputPort": {"kind": "generated"} if prepared else None,
             "migration": {"from": "neoforge@1.21.1", "to": "neoforge@26.1.2", "sourceSdkInventorySha256": "e" * 64},
         }), encoding="utf-8")
-        lanes = ["server", "gametest"] if headless else ["server", "gametest", "client"]
+        lanes = ["server", "gametest"] if scope == "headless" else ["server", "gametest", "client"]
         acceptance = self.evidence("acceptance.json", {
             "schema": "modporter.neo2612-candidate-strict-checkpoint.v1", "passed": True,
             "modId": "example", "target": "neoforge@26.1.2", "producer": {"sha256": "a" * 64},
@@ -52,7 +52,7 @@ class RecordedAcceptanceTests(unittest.TestCase):
         }})
         return Path(self.evidence("route-candidate.json", {
             "schema": "modporter.neo2612-route-candidate.v1", "modId": "example", "passed": True,
-            "libraryGate": False, "scope": "headless" if headless else "full",
+            "libraryGate": False, "scope": scope,
             "finishedAtUtc": "2026-12-10T01:00:00Z", "producer": {"sha256": "a" * 64},
             "inputRoot": str(input_root), "originalSourceRoot": str(original), "moduleRoot": str(project),
             "steps": {"acceptance": {"passed": True, "result": {"receipt": acceptance}},
@@ -75,11 +75,14 @@ class RecordedAcceptanceTests(unittest.TestCase):
 
     def test_headless_and_modified_receipts_do_not_generate_a_record(self):
         with self.assertRaisesRegex(ValueError, "full mod acceptance"):
-            collect(self.case(headless=True))
+            collect(self.case(scope="headless"))
         ledger = self.case()
         (ledger.parent / "acceptance.json").write_text('{"passed": true}', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Evidence changed"):
             collect(ledger)
+
+    def test_historical_full_scope_is_still_readable(self):
+        self.assertEqual(collect(self.case(scope="full"))["status"], "strict")
 
     def test_new_site_row_requires_a_readable_public_revision(self):
         record = collect(self.case())

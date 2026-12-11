@@ -106,6 +106,7 @@ param(
     # for public benchmark jobs that can register new mods or publish to main.
     [switch]$AddPublicWebsiteEntry,
     [switch]$PublishWebsiteCatalog,
+    [switch]$SkipWebsiteCatalog,
 
     # Resolve Gradle dependencies from the populated cache for every candidate gate.
     [switch]$Offline
@@ -117,6 +118,9 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -and -not $IsLinux) { throw 'Route validation requires Windows or Linux' }
 if ($IsLinux -and $Scope -eq 'Strict') { throw 'Use -Scope Headless on Linux; the client lane requires the Windows renderer runner' }
 if ($LibraryGate -and $Scope -ne 'Strict') { throw 'The library gate requires -Scope Strict' }
+if ($SkipWebsiteCatalog -and ($AddPublicWebsiteEntry -or $PublishWebsiteCatalog)) {
+    throw '-SkipWebsiteCatalog cannot be combined with website catalog updates'
+}
 if ($Scope -eq 'Strict' -and [string]::IsNullOrWhiteSpace($PristineWorldPath)) {
     throw '-PristineWorldPath is required for strict client validation'
 }
@@ -1044,7 +1048,7 @@ Invoke-Step 'acceptance' {
 
 $ledger.passed = $true
 Save-Ledger
-if (-not $LibraryGate) {
+if (-not $LibraryGate -and -not $SkipWebsiteCatalog) {
     $catalogRecorder = Join-Path $PSScriptRoot '../../../../scripts/record_tested_mod.py'
     $catalogArguments = @(if ($AddPublicWebsiteEntry) { '--add-public-entry' }) +
         @(if ($PublishWebsiteCatalog) { '--publish' })
