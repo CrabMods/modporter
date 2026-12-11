@@ -9,6 +9,7 @@ import java.nio.file.StandardOpenOption.READ
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.jar.JarFile
 
 /**
  * A read-only pair of independently pinned named Forge SDKs. The pins were taken from the
@@ -61,12 +62,54 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
                 "296b69b63f3d2a2092bf94fa12add4deb89e7d1f977157f7ee1b6b6d0fd52a58")
             private val targetTextAncestor = ProducerPin("brigadier-1.0.18.jar", 77116,
                 "edc4926aa4b49010f6e7ac46efd623fb38f9517344d26f6251d79a26a9738c0b")
-            private val sourceSerializerAncestor = ProducerPin("gson-2.8.0.jar", 231952,
-                "c6221763bd79c4f1c3dc7f750b5f29a0bb38b367b81314c4f71896e340c40825")
-            private val targetSerializerAncestor = ProducerPin("gson-2.8.9.jar", 258075,
-                "d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e")
             fun open(old: Path, new: Path, oldGson: Path, newGson: Path) =
                 TextAncestors(old, new, oldGson, newGson).also { it.revalidate() }
+        }
+    }
+
+    /** Exact Mojang Gson used by both the native serializer and JSON helper rules. */
+    internal class GsonAncestors private constructor(val oldJar: Path, val targetJar: Path) {
+        fun revalidate() {
+            verify(oldJar, sourceSerializerAncestor)
+            verify(targetJar, targetSerializerAncestor)
+        }
+        companion object {
+            fun open(old: Path, target: Path) = GsonAncestors(old,target).also { it.revalidate() }
+        }
+    }
+
+    /**
+     * Scope-limited authority for the independently replayed official ForgeGradle outputs.
+     * This is not a substitute for either historical full SDK pin. The JSON contracts
+     * additionally attribute every supported source and target method against these classes.
+     */
+    internal class JsonNamedProducer private constructor(private val old: Path, private val next: Path) {
+        fun revalidate() {
+            verifyRole(old, replayedOld, "net/minecraft/util/JSONUtils.class",
+                "d7ffd85624ce446d14d0a083c841918d769c78a1e2ddd115f18a936136be341b")
+            verifyRole(next, replayedTarget, "net/minecraft/util/GsonHelper.class",
+                "c541093bb426e8414d01827f091e33e00344d9b44463ea968f4bbdccfa2d00df")
+        }
+        companion object {
+            // Official ForgeGradle 4.1.7 / JDK8, Forge 36.2.34 snapshot 20210309.
+            private val replayedOld = ProducerPin("forge-1.16.5-36.2.34_mapped_snapshot_20210309-1.16.5.jar", 15017899,
+                "148f6c10939834d5668c5a1f4272446227704b89b7b34027521908f0502f7cb0")
+            // Official ForgeGradle 6.0.54 / JDK17, Forge 40.3.0 Mojang official 1.18.2.
+            private val replayedTarget = ProducerPin("forge-1.18.2-40.3.0_mapped_official_1.18.2.jar", 16834737,
+                "3ec96a2c0484fe8b9829c95c2c239cc9ea2a73e4629ee9739dff0bdf2f36d1b5")
+            private fun verifyRole(path: Path, pin: ProducerPin, name: String, expectedSHA: String) {
+                verify(path, pin)
+                JarFile(path.toFile(), false).use { jar ->
+                    val entry = requireNotNull(jar.getJarEntry(name)) { "Missing pinned native JSON class: " + name }
+                    require(!entry.isDirectory && entry.size in 1L..65536L) { "Invalid pinned native JSON class: " + name }
+                    val declared = jar.getInputStream(entry).use { it.readNBytes(entry.size.toInt() + 1) }
+                    require(declared.size.toLong() == entry.size &&
+                        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(declared)) == expectedSHA) {
+                        "Wrong pinned native JSON class bytes: " + name
+                    }
+                }
+            }
+            fun open(old: Path, next: Path) = JsonNamedProducer(old,next).also { it.revalidate() }
         }
     }
 
@@ -127,6 +170,11 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
     private data class ProducerPin(val file: String, val size: Long?, val sha256: String)
 
     companion object {
+        private val sourceSerializerAncestor = ProducerPin("gson-2.8.0.jar", 231952,
+            "c6221763bd79c4f1c3dc7f750b5f29a0bb38b367b81314c4f71896e340c40825")
+        private val targetSerializerAncestor = ProducerPin("gson-2.8.9.jar", 258075,
+            "d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e")
+
         // ForgeGradle 4.1.7 / Gradle 6.8.1 / Java 8 exact official 0605 task output, EXIT 0.
         private val source = ProducerPin(
             "forge-1.16.5-36.2.34_mapped_snapshot_20210309-1.16.5.jar", 15017899,
