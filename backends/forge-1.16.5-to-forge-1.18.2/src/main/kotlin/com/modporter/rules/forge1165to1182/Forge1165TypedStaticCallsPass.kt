@@ -34,6 +34,7 @@ internal class Forge1165TypedStaticCallsPass(
     private val exactFloatClampProfileSelected: Boolean = false,
     private val exactDoubleClampProfileSelected: Boolean = false,
     private val exactIntClampProfileSelected: Boolean = false,
+    private val exactRecoveredFloatingClampProfileSelected: Boolean = false,
 ) : Pass {
     override val name = "Forge 1.16.5 to 1.18.2 typed static API"
     override val order = 2
@@ -128,6 +129,10 @@ internal class Forge1165TypedStaticCallsPass(
                     val active = when {
                         exactClampProfileSelected -> rules.filterNot {
                             it.source == Forge1165NativeStaticMathContracts.sourceOwner && it.method == "clamp"
+                        }
+                        exactRecoveredFloatingClampProfileSelected -> rules.filterNot {
+                            it.source == Forge1165NativeStaticMathContracts.sourceOwner &&
+                                it.method == "clamp" && it.descriptor in setOf("(FFF)F", "(DDD)D")
                         }
                         exactIntClampProfileSelected -> rules.filterNot {
                             it.source == Forge1165NativeStaticMathContracts.sourceOwner &&

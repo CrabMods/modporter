@@ -26,13 +26,36 @@ import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
-/** Rebind native plain float lerp for bounded operands without changing other overloads. */
-internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val exactIntClamp:Boolean=false):Pass {
-    private val rule = if (exactIntClamp) intClampProfile else profile
-    private val method = if (exactIntClamp) "clamp" else "lerp"
-    private val kind = if (exactIntClamp) TypeKind.INT else TypeKind.FLOAT
-    private val signature = if (exactIntClamp) "clamp(III)I" else "lerp(FFF)F"
-    override val name=if (exactIntClamp) "Forge typed native exact int clamp" else "Forge typed plain float lerp"
+/** Rebind pinned native static math contracts without changing argument order or overload. */
+internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val exactIntClamp:Boolean=false,
+    private val exactFloatingClamp:Boolean=false):Pass {
+    init { require(!(exactIntClamp && exactFloatingClamp)) }
+    private val clampMode = exactIntClamp || exactFloatingClamp
+    private val rule = when {
+        exactIntClamp -> intClampProfile
+        exactFloatingClamp -> floatingClampProfile
+        else -> profile
+    }
+    private val method = if (clampMode) "clamp" else "lerp"
+    override val name=when {
+        exactIntClamp -> "Forge typed native exact int clamp"
+        exactFloatingClamp -> "Forge typed native exact floating clamp"
+        else -> "Forge typed plain float lerp"
+    }
+    private fun acceptedKind(kind: TypeKind?) = when {
+        exactIntClamp -> kind == TypeKind.INT
+        exactFloatingClamp -> kind == TypeKind.FLOAT || kind == TypeKind.DOUBLE
+        else -> kind == TypeKind.FLOAT
+    }
+    private fun signature(kind: TypeKind): String {
+        val c = when (kind) {
+            TypeKind.INT -> 'I'
+            TypeKind.FLOAT -> 'F'
+            TypeKind.DOUBLE -> 'D'
+            else -> error("Unexpected math primitive")
+        }
+        return "$method($c$c$c)$c"
+    }
     override val order=99
     override val registeredRuleIds=setOf(rule)
     override fun analyze(projectDir:Path)=run(projectDir,false)
@@ -132,18 +155,25 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
                             val e=tr.getElement(sp) as? ExecutableElement
                             if(e?.enclosingElement==native || tr.getElement(q)==native) {
                                 val r=span(s.expression)
+                                val kind=e?.returnType?.kind
                                 if(e?.enclosingElement==native && r!=null && tr.getElement(q)==native &&
                                     f.text.substring(r) in setOf(owner,owner.substringAfterLast('.')) &&
                                     s.identifier.contentEquals(method) && e.simpleName.contentEquals(method) &&
                                     e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC)) &&
-                                    e.parameters.map { it.asType().kind }==List(3) { kind } &&
-                                    e.returnType.kind==kind && t.typeArguments.isEmpty() &&
+                                    kind != null && acceptedKind(kind) && e.parameters.map { it.asType().kind }==List(3) { kind } && t.typeArguments.isEmpty() &&
                                     t.arguments.size==3 && t.arguments.all { arg ->
                                         val path=TreePath(p,arg)
-                                        if (exactIntClamp) tr.getTypeMirror(path)?.kind in smallIntegral else bounded(path)
+                                        val argKind=tr.getTypeMirror(path)?.kind
+                                        when {
+                                            exactIntClamp -> argKind in smallIntegral
+                                            exactFloatingClamp -> argKind in smallIntegral ||
+                                                argKind==TypeKind.LONG || argKind==TypeKind.FLOAT ||
+                                                (argKind==TypeKind.DOUBLE && kind==TypeKind.DOUBLE)
+                                            else -> bounded(path)
+                                        }
                                     }) {
                                     allowed.add(s.expression)
-                                    hits.add(Hit(mark(t),signature,if(old)listOf(Edit(r.first,r.last+1,targetType))else emptyList()))
+                                    hits.add(Hit(mark(t),signature(kind),if(old)listOf(Edit(r.first,r.last+1,targetType))else emptyList()))
                                 } else hits.add(Hit(mark(t),null,emptyList()))
                             }
                         }
@@ -205,7 +235,7 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==rule) { "Expected plain-float-lerp profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==rule) { "Expected $rule and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -220,7 +250,11 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held(if (exactIntClamp) "Exact int clamp requires primitive operands and complete native (III)I binding; other overloads and native-owner references remain untouched" else "Plain float lerp requires bounded operands and the exact native (FFF)F overload; open float state, clamped lerp, rotation lerp and double overloads are not moved")
+                return held(when {
+                    exactIntClamp -> "Exact int clamp requires primitive operands and complete native (III)I binding; other overloads and native-owner references remain untouched"
+                    exactFloatingClamp -> "Exact floating clamp requires primitive operands and complete native (FFF)F or (DDD)D binding; other overloads and native-owner references remain untouched"
+                    else -> "Plain float lerp requires bounded operands and the exact native (FFF)F overload; open float state, clamped lerp, rotation lerp and double overloads are not moved"
+                })
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -232,7 +266,11 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held(if (exactIntClamp) "Emitted int clamp did not rebind to native (III)I" else "Emitted plain float lerp did not rebind to the same bounded (FFF)F overload")
+                return held(when {
+                    exactIntClamp -> "Emitted int clamp did not rebind to native (III)I"
+                    exactFloatingClamp -> "Emitted floating clamp did not rebind to the same native (FFF)F or (DDD)D overload"
+                    else -> "Emitted plain float lerp did not rebind to the same bounded (FFF)F overload"
+                })
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
             fun verify() {
@@ -246,7 +284,7 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind exact native $signature without changing argument evaluation",it.before,it.after,Confidence.HIGH,rule)
+                Change(it.path,1,"Rebind exact native ${a.getValue(it.path).hits.mapNotNull { h -> h.constant }.distinct().joinToString()} without changing argument evaluation",it.before,it.after,Confidence.HIGH,rule)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed plain-float-lerp proof failed"))
@@ -254,6 +292,7 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
     }
 
     companion object {
+        const val floatingClampProfile="forge-native-java-exact-floating-clamp-v1"
         const val intClampProfile="forge-native-java-exact-int-clamp-v1"
         const val profile="forge-native-java-plain-float-lerp-v1"
         private const val oldType="net.minecraft.util.math.MathHelper"
