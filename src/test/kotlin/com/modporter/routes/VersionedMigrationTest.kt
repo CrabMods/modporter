@@ -145,6 +145,12 @@ class VersionedMigrationTest {
         metadata.writeText("modLoader=\"javafml\"\n")
         val fabric = mod("multiloader/minecraft/fabric")
         fabric.resolve("build.gradle.kts").writeText("plugins { id(\"fabric-loom\") }")
+        root.resolve("build.gradle.kts").writeText("""
+            plugins {
+                id("net.neoforged.moddev") version "2.0.49-beta" apply(false)
+                id 'fabric-loom' version '1.8-SNAPSHOT' apply false
+            }
+        """.trimIndent())
         root.resolve("settings.gradle.kts").writeText("""
             include(
                 ":minecraft:neoforge",
@@ -153,7 +159,9 @@ class VersionedMigrationTest {
         """.trimIndent())
         root.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
 
-        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(root).resolve(neo) }
+        val inspection = ProjectInspector.inspect(root)
+        assertTrue(inspection.modules.single { it.directory == root }.loaders.isEmpty())
+        assertFailsWith<IllegalArgumentException> { inspection.resolve(neo) }
         val request = resolveMigrationRequest(module, neo.toString(), next.toString(), null, allowExperimental = true)
         assertEquals(root, request.sourceRoot)
         assertEquals(module, GradleModLayout.modModule(request.sourceRoot))

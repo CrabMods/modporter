@@ -2,6 +2,24 @@ package com.modporter.platforms
 
 /** Lexical masking for static detection; build scripts are never evaluated. */
 object SourceMask {
+    private val unappliedPlugin = Regex(
+        """\bid\s*\(?\s*(['"])[^'"\r\n]+\1\s*\)?(?:\s*version\s*\(?\s*(['"])[^'"\r\n]+\2\s*\)?)?\s*apply\s*\(?\s*false\b\s*\)?"""
+    )
+
+    /** Retain loader dependencies and applied plugins when a root declares shared plugin versions. */
+    fun appliedBuildCode(source: String): String {
+        val code = mask(source, literals = false)
+        val identifiers = mask(source)
+        val active = StringBuilder(code)
+        for (declaration in unappliedPlugin.findAll(code)) {
+            if (!identifiers.startsWith("id", declaration.range.first)) continue
+            for (index in declaration.range) {
+                if (active[index] != '\n' && active[index] != '\r') active.setCharAt(index, ' ')
+            }
+        }
+        return active.toString()
+    }
+
     fun mask(source: String, literals: Boolean = true): String {
         val out = StringBuilder(source.length)
         var i = 0

@@ -16,7 +16,9 @@ data class ProjectInspection(val root: Path, val modules: List<ModuleFacts>) {
         val active = (sourceModules.ifEmpty { modules }).filter { it.loaders.isNotEmpty() }
         require(active.size <= 1) { "Multiple loader modules detected; select one module with --src before migrating" }
         active.singleOrNull()?.let { module ->
-            require(GradleModLayout.modModule(root) == module.directory) {
+            val hasBuildRoot = module.directory == root ||
+                listOf("settings.gradle", "settings.gradle.kts").any { root.resolve(it).isRegularFile() }
+            require(hasBuildRoot && GradleModLayout.modModule(root) == module.directory) {
                 "Build root and detected loader module disagree; select ${module.directory} with --src"
             }
         }
@@ -103,7 +105,7 @@ object ProjectInspector {
             }
         }
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
-            val active = SourceMask.mask(file.readText(), literals = false)
+            val active = SourceMask.appliedBuildCode(file.readText())
             if (Regex("""(?m)^\s*["']FMLModType["']\s*:\s*["']LIBRARY["']\s*,?\s*$""").containsMatchIn(active)) {
                 libraryManifest = file
             }

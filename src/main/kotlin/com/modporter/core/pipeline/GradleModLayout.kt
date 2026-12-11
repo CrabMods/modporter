@@ -1,5 +1,6 @@
 package com.modporter.core.pipeline
 
+import com.modporter.platforms.SourceMask
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -38,8 +39,7 @@ object GradleModLayout {
     fun isMultiProject(projectDir: Path): Boolean = modModule(projectDir) != projectDir
 
     private fun isLoaderBuild(dir: Path): Boolean = buildFiles.map { dir.resolve(it) }.filter { it.exists() }.any { file ->
-        val active = file.readText().lineSequence().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
-        loaderBuild.containsMatchIn(active)
+        loaderBuild.containsMatchIn(SourceMask.appliedBuildCode(file.readText()))
     }
 
     /** Directories up to two levels below the root that carry their own build script. */

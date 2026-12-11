@@ -61,13 +61,19 @@
       "route": [
         "neoforge@1.21.1 -> neoforge@26.1.2"
       ],
-      "sourceRepository": "https://github.com/CraftTweaker/CraftTweaker",
       "baselineArtifact": {
         "coordinate": "com.blamejared.crafttweaker:CraftTweaker-neoforge-1.21.1:21.0.38",
         "release": "https://modrinth.com/mod/crafttweaker/version/BVOSHJwc",
-        "sha256": "4c4a95ca706e1aec41145b2db32737f2aebf1fdedefda0b35b651cad3fa4abaf"
+        "sha256": "4c4a95ca706e1aec41145b2db32737f2aebf1fdedefda0b35b651cad3fa4abaf",
+        "sourcesSha256": "cb871e0f3b4b3bafa88a7f49ec091512c5b74ae710b9669ecf91979548468563"
       },
-      "source": null,
+      "source": {
+        "repository": "https://github.com/CraftTweaker/CraftTweaker",
+        "commit": "407cb65fc6d62a0b738d95616d582e263bf114da",
+        "tree": "9468df00c4b6d3fc3867baff5359fab729baced6",
+        "module": "neoforge",
+        "version": "1.21.1"
+      },
       "requiredEvidence": [
         "Aether-specific recipes can be added and removed through CraftTweaker scripts"
       ]
