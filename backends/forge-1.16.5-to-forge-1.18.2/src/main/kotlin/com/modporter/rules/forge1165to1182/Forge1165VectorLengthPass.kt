@@ -27,10 +27,13 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind squared length of a fresh bounded native vector without allowing identity to escape. */
-internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
-    override val name="Forge typed vector squared length"
+internal class Forge1165VectorLengthPass(private val marker:Path, private val dot:Boolean=false):Pass {
+    private val selector=if(dot)dotProfile else profile
+    private val previous=if(dot)"dotProduct" else "lengthSquared"
+    private val current=if(dot)"dot" else "lengthSqr"
+    override val name=if(dot)"Forge typed vector dot product" else "Forge typed vector squared length"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(selector)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -78,7 +81,7 @@ internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(selector,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun method(p:TreePath):MethodTree? {
                     var q:TreePath?=p
                     while(q!=null) {
@@ -181,17 +184,27 @@ internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
                                 val spelling=s.identifier.toString()
                                 val end=span(s)?.last?.plus(1)
                                 val start=end?.minus(spelling.length)
+                                var second=t.arguments.singleOrNull()?.takeIf { dot }?.let { TreePath(p,it) }
+                                while(second?.leaf is ParenthesizedTree)second=TreePath(second,(second.leaf as ParenthesizedTree).expression)
+                                val rightDirect=second?.let(::constructor)
+                                val rightVariable=second?.let { tr.getElement(it) as? VariableElement }
+                                val rightLocal=locals[rightVariable]?.takeIf { second?.leaf is IdentifierTree && method(p)===it.method }
+                                val signature=if(dot) e?.parameters?.singleOrNull()?.asType()?.let { task.types.isSameType(it,native.asType()) }==true &&
+                                    second!=null && (rightDirect!=null || rightLocal!=null)
+                                    else e?.parameters?.isEmpty()==true && t.arguments.isEmpty()
                                 if(e?.enclosingElement==native && e.modifiers.contains(Modifier.PUBLIC) && Modifier.STATIC !in e.modifiers &&
-                                    e.returnType.kind==TypeKind.DOUBLE && e.parameters.isEmpty() &&
-                                    t.arguments.isEmpty() && t.typeArguments.isEmpty() &&
-                                    (spelling=="lengthSqr" || old && spelling=="lengthSquared") &&
+                                    e.returnType.kind==TypeKind.DOUBLE && signature && t.typeArguments.isEmpty() &&
+                                    (spelling==current || old && spelling==previous) &&
                                     start!=null && start>=0 && f.text.substring(start,end)==spelling &&
                                     (direct!=null || local!=null && rp.leaf is IdentifierTree && method(p)===local.method)) {
                                     direct?.let { allowed.add(it.first) }
                                     if(local!=null && recv!=null) { allowed.add(rp.leaf);observed.add(recv) }
-                                    val rename=if(spelling=="lengthSquared")Edit(start,end,"lengthSqr")else null
-                                    hits.add(Hit(mark(t),"length:${local?.ordinal ?: "fresh"}",
-                                        if(old)listOfNotNull(direct?.second,rename)else emptyList()))
+                                    rightDirect?.let { allowed.add(it.first) }
+                                    if(rightLocal!=null && rightVariable!=null && second!=null) { allowed.add(second.leaf);observed.add(rightVariable) }
+                                    val rename=if(spelling==previous)Edit(start,end,current)else null
+                                    val operation=if(dot)"dot:${local?.ordinal ?: "fresh"}:${rightLocal?.ordinal ?: "fresh"}"
+                                        else "length:${local?.ordinal ?: "fresh"}"
+                                    hits.add(Hit(mark(t),operation,if(old)listOfNotNull(direct?.second,rightDirect?.second,rename)else emptyList()))
                                 } else hits.add(Hit(mark(t),null,emptyList()))
                             }
                         }
@@ -254,7 +267,7 @@ internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected vector-length profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==selector) { "Expected vector-length profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -269,7 +282,8 @@ internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Squared vector length requires a bounded fresh stock receiver and no vector escape; open, nullable, overridden, or chained vectors are not moved")
+                return held(if(dot) "Vector dot product requires two bounded fresh stock vectors with no nullable, open, overridden, or escaped owner"
+                    else "Squared vector length requires a bounded fresh stock receiver and no vector escape; open, nullable, overridden, or chained vectors are not moved")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -281,7 +295,8 @@ internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held("Emitted vector length did not rebind to the same fresh stock vector and primitive squared length")
+                return held(if(dot) "Emitted vector dot product did not preserve its two exact stock operands"
+                    else "Emitted vector length did not rebind to the same fresh stock vector and primitive squared length")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
             fun verify() {
@@ -295,7 +310,8 @@ internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind squared length of the same fresh stock vector without changing operand evaluation",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(dot) "Rebind native dot product preserving left and right vector evaluation and native multiply-add order"
+                    else "Rebind squared length of the same fresh stock vector without changing operand evaluation",it.before,it.after,Confidence.HIGH,selector)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed vector-length proof failed"))
@@ -304,6 +320,7 @@ internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
 
     companion object {
         const val profile="forge-native-java-vector-length-v1"
+        const val dotProfile="forge-native-java-vector-dot-v1"
         private const val oldType="net.minecraft.util.math.vector.Vector3d"
         private const val targetType="net.minecraft.world.phys.Vec3"
         private val integral=setOf(TypeKind.BYTE,TypeKind.SHORT,TypeKind.CHAR,TypeKind.INT,TypeKind.LONG)
