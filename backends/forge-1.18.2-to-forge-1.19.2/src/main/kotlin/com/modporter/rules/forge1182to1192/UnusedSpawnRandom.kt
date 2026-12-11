@@ -95,6 +95,7 @@ internal class UnusedSpawnRandom : Pass {
             val end = offset(unit, range.end.line, range.end.column) + 1
             return Edit(start, end, range.begin.line, unit.text.substring(start, end), replacement, delegation)
         }
+        val skipped = linkedSetOf<String>()
         fun nativeMobDelegation(source: UnitFile, declaration: ClassOrInterfaceDeclaration,
                                 method: MethodDeclaration): Edit? {
             val nativeMob = "net.minecraft.world.entity.Mob"
@@ -121,13 +122,17 @@ internal class UnusedSpawnRandom : Pass {
                 if (source.unit.findAll(VariableDeclarator::class.java).any { it.nameAsString == scope.substringBefore('.') } ||
                     source.unit.findAll(Parameter::class.java).any { it.nameAsString == scope.substringBefore('.') })
                     return null
+                if (hasUnprovedInheritedQualifier(call)) {
+                    skipped += "${project.relativize(source.file)}:${call.begin.orElseThrow().line}: " +
+                        "Mob spawn forwarder expression may resolve to an inherited value"
+                    return null
+                }
             }
             val argument = call.arguments[4]
             return edit(source, argument, "(net.minecraft.util.RandomSource) null", delegation = true)
                 .takeIf { it.before == method.parameters[4].nameAsString }
         }
         val planned = mutableMapOf<UnitFile, MutableList<Edit>>()
-        val skipped = mutableListOf<String>()
         for (unit in valid) {
             val ast = unit.unit
             if (owner !in unit.text || "::" !in unit.text || ast.imports.any { it.isStatic && it.isAsterisk }) continue
@@ -203,6 +208,6 @@ internal class UnusedSpawnRandom : Pass {
                 it.before, it.after, Confidence.MEDIUM,
                 if (it.delegation) "forge-native-unused-mob-random" else "forge-native-unused-spawn-random") }
         }
-        return PassResult(name, changes, skipped = skipped)
+        return PassResult(name, changes, skipped = skipped.toList())
     }
 }
