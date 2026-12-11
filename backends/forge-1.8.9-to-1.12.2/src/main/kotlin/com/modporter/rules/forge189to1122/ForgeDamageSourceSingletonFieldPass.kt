@@ -16,20 +16,20 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.ClassOrInterfaceType
-import com.modporter.core.pipeline.Change
-import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** SRG-identical static-final field transit for an explicitly bound Minecraft DamageSource owner. */
+/** The two old public writable slots cannot be mapped to their target final fields by default. */
 internal class ForgeDamageSourceSingletonFieldPass : Pass {
     override val name = "Forge vanilla damage source singleton arguments"
     override val order = 2
-    override fun analyze(projectDir: Path): PassResult = process(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = process(projectDir, true)
+    override val registeredRuleIds = setOf(ruleId)
+    override fun analyze(projectDir: Path): PassResult = process(projectDir)
+    override fun apply(projectDir: Path): PassResult = process(projectDir)
 
     private data class Source(val path: Path, val text: String, val unit: CompilationUnit) {
         val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -42,14 +42,11 @@ internal class ForgeDamageSourceSingletonFieldPass : Pass {
         }
     }
     private data class TypeScope(val source: Source, val type: ClassOrInterfaceDeclaration)
-    private data class Field(val target: String, val srg: String, val descriptor: String)
-    private data class Edit(val offset: Int, val change: Change)
 
-    private fun process(project: Path, write: Boolean): PassResult {
+    private fun process(project: Path): PassResult {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setTabSize(1))
         val sources = mutableListOf<Source>()
         val skipped = mutableListOf<String>()
-        val errors = mutableListOf<String>()
         try {
             Files.walk(project).use { stream ->
                 stream.filter { path ->
@@ -76,7 +73,7 @@ internal class ForgeDamageSourceSingletonFieldPass : Pass {
         }
         if (projectOwner) return PassResult(name, emptyList(),
             skipped = listOf("Project declares a competing Minecraft DamageSource owner"))
-        val changes = mutableListOf<Change>()
+        val outcomes = RuleExecution()
         for (source in sources) {
             val unit = source.unit
             val imports = unit.imports.filter { !it.isAsterisk && !it.isStatic && it.name.identifier == ownerSimple }
@@ -93,7 +90,6 @@ internal class ForgeDamageSourceSingletonFieldPass : Pass {
                 skipped += "Ambiguous DamageSource qualifier in ${source.path}; kept unchanged"
                 continue
             }
-            val edits = mutableListOf<Edit>()
             for (access in accesses) {
                 val decl = access.findAncestor(TypeDeclaration::class.java).orElse(null) as? ClassOrInterfaceDeclaration
                 if (decl == null || decl.parentNode.orElse(null) !== unit ||
@@ -103,29 +99,15 @@ internal class ForgeDamageSourceSingletonFieldPass : Pass {
                     skipped += "Unresolved or shadowed DamageSource qualifier in ${source.path}:${access.begin.map { it.line }.orElse(0)}"
                     continue
                 }
-                val old = access.nameAsString
-                val field = fields.getValue(old)
+                val name = access.nameAsString
                 val range = access.name.range.orElse(null) ?: continue
-                val offset = source.offset(range, old) ?: continue
-                edits += Edit(offset, Change(source.path, range.begin.line,
-                    "Rename $owner static field with unchanged ${field.srg}:${field.descriptor}",
-                    old, field.target, Confidence.HIGH, "forge189-damage-source-singleton-field"))
+                if (source.offset(range, name) == null) continue
+                outcomes.match(ruleId, source.path, range.begin.line).refuse(
+                    "Old DamageSource.$name is publicly writable but its target field is final; " +
+                        "another mod can replace the old global and alter this read. No closed runtime ownership is proven.")
             }
-            if (write && edits.isNotEmpty()) {
-                try {
-                    var result = source.text
-                    for ((offset, change) in edits.sortedByDescending { it.offset }) {
-                        result = result.replaceRange(offset, offset + change.before.length, change.after)
-                    }
-                    Files.writeString(source.path, result)
-                } catch (failure: Exception) {
-                    errors += "Could not update ${source.path}: ${failure.message}"
-                    continue
-                }
-            }
-            changes += edits.map { it.change }
         }
-        return PassResult(name, changes, errors, skipped)
+        return outcomes.recordIn(PassResult(name, emptyList(), skipped = skipped))
     }
 
     // This proves the referenced native singleton only, not attack behavior or handler dispatch.
@@ -199,10 +181,7 @@ internal class ForgeDamageSourceSingletonFieldPass : Pass {
             UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT)
         val knownPlatformRoots = setOf("java.lang.Object", "net.minecraft.entity.passive.EntityTameable",
             "net.minecraft.entity.passive.EntityHorse")
-        private const val damageDescriptor = "Lnet/minecraft/util/DamageSource;"
-        val fields = mapOf(
-            "generic" to Field("GENERIC", "field_76377_j", damageDescriptor),
-            "onFire" to Field("ON_FIRE", "field_76370_b", damageDescriptor)
-        )
+        const val ruleId = "forge189-damage-source-singleton-field"
+        val fields = setOf("generic", "onFire")
     }
 }

@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 
 class ForgeDamageSourceSingletonFieldPassTest {
     @TempDir lateinit var dir: Path
-    @Test fun exactNativeArgumentReadsOnlyAndIdempotent() {
+    @Test fun exactNativeArgumentReadsAreHeldWithoutWriting() {
         val src = Files.writeString(dir.resolve("Sample.java"),
             "package unrelated;\r\nimport net.minecraft.util.DamageSource;\r\n" +
             "class Sample { void attack() {\r\n" +
@@ -17,15 +17,16 @@ class ForgeDamageSourceSingletonFieldPassTest {
             "target.attackEntityFrom(DamageSource.magic, 1.0f);\r\n" +
             "register(DamageSource.generic);\r\n} }\r\n")
         val pass = ForgeDamageSourceSingletonFieldPass()
-        assertEquals(2, pass.analyze(dir).changes.size)
-        assertTrue(Files.readString(src).contains("DamageSource.onFire"))
-        assertEquals(2, pass.apply(dir).changes.size)
-        val after = Files.readString(src)
-        assertTrue(after.contains("target.attackEntityFrom(DamageSource./*x*/GENERIC, amount());\r\n"))
-        assertTrue(after.contains("target.attackEntityFrom(DamageSource.ON_FIRE, 2.0f);\r\n"))
-        assertTrue(after.contains("target.attackEntityFrom(DamageSource.magic, 1.0f);\r\n"))
-        assertTrue(after.contains("register(DamageSource.generic);"))
-        assertEquals(0, pass.apply(dir).changes.size)
+        val before=Files.readString(src)
+        val dry=pass.analyze(dir)
+        assertEquals(0,dry.changeCount)
+        assertEquals(2,dry.refusals.size)
+        assertTrue(dry.refusals.all { it.toString().contains("publicly writable") })
+        assertEquals(before,Files.readString(src))
+        val applied=pass.apply(dir)
+        assertEquals(0,applied.changeCount)
+        assertEquals(dry.refusals,applied.refusals)
+        assertEquals(before,Files.readString(src))
     }
     @Test fun foreignAndWildcardOwnersHeld() {
         val src = dir.resolve("Sample.java")
