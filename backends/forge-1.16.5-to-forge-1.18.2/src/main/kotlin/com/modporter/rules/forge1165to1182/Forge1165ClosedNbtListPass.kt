@@ -27,10 +27,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind fresh homogeneous lists of native compounds without broad List or tag escape. */
-internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
-    override val name="Forge typed closed native compound NBT list"
+internal class Forge1165ClosedNbtListPass(private val marker:Path, private val doubleList:Boolean=false):Pass {
+    private val rule=if(doubleList) doubleProfile else profile
+    override val name=if(doubleList) "Forge typed closed native double NBT list" else "Forge typed closed native compound NBT list"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(rule)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -62,11 +63,16 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
             val list=requireNotNull(task.elements.getTypeElement(listName))
             val compound=requireNotNull(task.elements.getTypeElement(compName))
             val tag=requireNotNull(task.elements.getTypeElement(tagName))
+            val doubleName=if(old)"net.minecraft.nbt.DoubleNBT" else targetDouble
+            val doubleTag=if(doubleList)requireNotNull(task.elements.getTypeElement(doubleName))else null
             val abstractList=requireNotNull(task.elements.getTypeElement("java.util.AbstractList"))
-            val nominal=setOf(list,compound,tag)
+            val nominal=setOfNotNull(list,compound,tag,doubleTag)
             require(nominal.all { tr.getPath(it)==null } && tr.getPath(abstractList)==null &&
                 task.types.isSubtype(compound.asType(),tag.asType()) &&
-                task.types.isAssignable(task.types.erasure(list.asType()),task.types.erasure(abstractList.asType())))
+                (doubleTag==null || task.types.isSubtype(doubleTag.asType(),tag.asType()) &&
+                    doubleTag.enclosedElements.filterIsInstance<ExecutableElement>().filter { it.kind==ElementKind.CONSTRUCTOR }
+                        .let { it.isNotEmpty() && it.all { c -> Modifier.PRIVATE in c.modifiers } }) &&
+                task.types.isAssignable(task.types.erasure(list.asType()),task.types.erasure(abstractList.asType()))) { "Stock NBT list or exact private constructors do not match the pinned catalogue" }
             val result=linkedMapOf<Path,Result>()
             for(u in units) {
                 val f=index.getValue(u.sourceFile.toUri())
@@ -83,7 +89,7 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(rule,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun method(start:TreePath):MethodTree? {
                     var at:TreePath?=start
                     while(at!=null) {
@@ -128,7 +134,23 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                         else -> null
                     }
                 }
+                fun doubleFactory(p:TreePath):Pair<Tree,Edit>? {
+                    val owner=doubleTag ?:return null
+                    val t=p.leaf as? MethodInvocationTree ?:return null
+                    val select=t.methodSelect as? MemberSelectTree ?:return null
+                    val sp=TreePath(p,select)
+                    val e=tr.getElement(sp) as? ExecutableElement ?:return null
+                    if(e.enclosingElement!=owner || e.kind!=ElementKind.METHOD ||
+                        !e.simpleName.contentEquals("valueOf") ||
+                        !e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC)) ||
+                        !isType(e.returnType,owner) || e.parameters.singleOrNull()?.asType()?.kind!=TypeKind.DOUBLE ||
+                        t.arguments.size!=1 || t.typeArguments.isNotEmpty() ||
+                        tr.getTypeMirror(TreePath(p,t.arguments.single()))?.kind!=TypeKind.DOUBLE)return null
+                    val eType=editType(TreePath(sp,select.expression),owner,targetDouble) ?:return null
+                    return select.expression to eType
+                }
                 fun readAttached(p:TreePath):Local? {
+                    if(doubleList)return null
                     val t=p.leaf as? MethodInvocationTree ?:return null
                     val s=t.methodSelect as? MemberSelectTree ?:return null
                     if(!s.identifier.contentEquals("getCompound") || s.expression !is IdentifierTree || t.typeArguments.isNotEmpty() ||
@@ -160,7 +182,7 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                             val m=method(p)
                             val decl=t.type?.let { editType(TreePath(p,it),type,dest) }
                             val fresh=t.initializer?.let { freshCtor(TreePath(p,it),type,dest) }
-                            if(e.kind==ElementKind.LOCAL_VARIABLE && m!=null && decl!=null && fresh!=null) {
+                            if(e.kind==ElementKind.LOCAL_VARIABLE && (!doubleList || isList) && m!=null && decl!=null && fresh!=null) {
                                 val local=Local(e,m,locals.size,isList)
                                 locals[e]=local
                                 allowed.add(t.type);allowed.add(fresh.first)
@@ -172,7 +194,7 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                     override fun visitImport(t:ImportTree,x:Unit) {
                         val n=t.qualifiedIdentifier.toString()
                         if(!t.isStatic && n.substringAfterLast('.')=="net")blocked=true
-                        if(!t.isStatic && old && n in setOf(listName,compName)) {
+                        if(!t.isStatic && old && n in setOfNotNull(listName,compName,doubleTag?.qualifiedName?.toString())) {
                             val r=span(t)
                             if(r==null || !f.text.substring(r).matches(Regex("import[ \t]+"+Regex.escape(n)+"[ \t]*;")))blocked=true
                             else imports.add(Edit(r.first,r.last+1,""))
@@ -191,8 +213,9 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                             val recv=locals[tr.getElement(rp)]
                             val fromLookup=readAttached(rp)
                             val typedLookup=readAttached(p)
-                            if(recv!=null || fromLookup!=null || e?.enclosingElement in nominal ||
-                                isType(tr.getTypeMirror(rp),list)||isType(tr.getTypeMirror(rp),compound)) {
+                            val acceptedDoubleChild = doubleList && doubleFactory(p)?.first in allowed
+                            if(!acceptedDoubleChild && (recv!=null || fromLookup!=null || e?.enclosingElement in nominal ||
+                                isType(tr.getTypeMirror(rp),list)||isType(tr.getTypeMirror(rp),compound))) {
                                 var success=false
                                 if(typedLookup!=null) {
                                     val up=p.parentPath
@@ -211,9 +234,13 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                                 } else if(recv!=null && s.expression is IdentifierTree && method(p)===recv.method && t.typeArguments.isEmpty()) {
                                     var shape:String?=null
                                     var changes=emptyList<Edit>()
+                                    if(doubleList && recv.isList && nativeInstance(e,list) && e!=null &&
+                                        s.identifier.contentEquals("getDouble") && e.returnType.kind==TypeKind.DOUBLE &&
+                                        e.parameters.singleOrNull()?.asType()?.kind==TypeKind.INT && t.arguments.size==1 &&
+                                        intOperand(p,t.arguments.single())) shape="get-double"
                                     if(recv.isList && nativeInstance(e,list) && e!=null && e.parameters.isEmpty() && t.arguments.isEmpty()) {
                                         if(s.identifier.contentEquals("size") && e.returnType.kind==TypeKind.INT)shape="size"
-                                        if(s.identifier.toString() in elementTypes && e.returnType.kind==TypeKind.BYTE) {
+                                        if(!doubleList && s.identifier.toString() in elementTypes && e.returnType.kind==TypeKind.BYTE) {
                                             val r=span(s)
                                             val before=s.identifier.toString()
                                             if(r!=null && f.text.substring(r).endsWith("."+before) && (old || before=="getElementType")) {
@@ -232,17 +259,22 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                                             val ap=TreePath(p,arg)
                                             val local=locals[tr.getElement(ap)]
                                             val fresh=freshCtor(ap,compound,targetCompound)
-                                            if(local!=null && !local.isList && arg is IdentifierTree && local.method===recv.method) {
+                                            val d=if(doubleList)doubleFactory(ap)else null
+                                            if(d!=null) {
+                                                allowed.add(d.first)
+                                                if(old)changes=listOf(d.second)
+                                                shape="append:double"
+                                            } else if(!doubleList && local!=null && !local.isList && arg is IdentifierTree && local.method===recv.method) {
                                                 allowed.add(arg);used.add(local.variable)
                                                 shape="append:${local.ordinal}"
-                                            } else if(fresh!=null) {
+                                            } else if(!doubleList && fresh!=null) {
                                                 allowed.add(fresh.first)
                                                 if(old)changes=listOf(fresh.second)
                                                 shape="append:fresh"
                                             }
                                         }
                                     }
-                                    if(!recv.isList)shape=scalar(p,e,t)
+                                    if(!doubleList && !recv.isList)shape=scalar(p,e,t)
                                     if(shape!=null) {
                                         allowed.add(s.expression);used.add(recv.variable)
                                         hits.add(Hit(mark(t),"use:${recv.ordinal}:$shape",changes));success=true
@@ -270,7 +302,7 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                 if(old && hits.isEmpty() && diagnostics.diagnostics.any {
                     it.kind==Diagnostic.Kind.ERROR && it.source?.toUri()==u.sourceFile.toUri()
                 }) {
-                    val hint=u.imports.firstOrNull { !it.isStatic && it.qualifiedIdentifier.toString() in setOf(listName,compName,tagName) }
+                    val hint=u.imports.firstOrNull { !it.isStatic && it.qualifiedIdentifier.toString() in setOfNotNull(listName,compName,tagName,doubleTag?.qualifiedName?.toString()) }
                     if(hint!=null) { blocked=true;hits.add(Hit(mark(hint),null,emptyList())) }
                 }
                 result[f.file]=Result(hits,imports,blocked)
@@ -309,7 +341,7 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected closed-nbt-compound-list profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==rule) { "Expected closed-nbt-compound-list profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -324,7 +356,8 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Compound lists require fresh closed native list and compound values, ordered compound-only append, and immediate indexed scalar reads or writes")
+                return held(if(doubleList) "Double lists require fresh local native ownership, exact ordered double-only append and native scalar reads"
+                    else "Compound lists require fresh closed native list and compound values, ordered compound-only append, and immediate indexed scalar reads or writes")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -336,7 +369,7 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held("Emitted compound-list operation did not bind to the same native typed traversal")
+                return held("Emitted owned list operation did not bind to the same native typed traversal")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
             fun verify() {
@@ -350,7 +383,8 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind closed homogeneous compound NBT lists without changing ordering or references",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(doubleList) "Rebind owned homogeneous double NBT list and preserve ordered unboxed observations"
+                    else "Rebind closed homogeneous compound NBT lists without changing ordering or references",it.before,it.after,Confidence.HIGH,rule)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed closed-nbt-compound-list proof failed"))
@@ -359,6 +393,8 @@ internal class Forge1165ClosedNbtListPass(private val marker:Path):Pass {
 
     companion object {
         const val profile="forge-native-java-closed-nbt-compound-list-v1"
+        const val doubleProfile="forge-native-java-closed-nbt-double-list-v1"
+        private const val targetDouble="net.minecraft.nbt.DoubleTag"
         private const val targetList="net.minecraft.nbt.ListTag"
         private const val targetCompound="net.minecraft.nbt.CompoundTag"
         private val elementTypes=setOf("getTagType","getElementType")
