@@ -1,12 +1,18 @@
 package com.modporter.rules.forge1182to1192
 
+import com.github.javaparser.ast.Node
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -62,6 +68,13 @@ internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = n
                     if (receiver.nameAsString != "ForgeRegistries") continue
                     val previous = field.nameAsString
                     val next = renames[previous] ?: continue
+                    // A member type/value inherited from a superclass/interface wins over a
+                    // single-type import. The no-SDK fallback cannot prove that lookup.
+                    if (hasUnprovedInheritedQualifier(field)) {
+                        skipped += "${project.relativize(file)}:${field.begin.orElseThrow().line}: " +
+                            "ForgeRegistries may resolve to an inherited member; attributed registry evidence is required"
+                        continue
+                    }
                     val start = field.name.begin.orElseThrow()
                     var lineStart = 0
                     repeat(start.line - 1) { lineStart = text.indexOf('\n', lineStart) + 1 }
@@ -78,4 +91,21 @@ internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = n
         }
         return PassResult(name, edits, skipped = skipped)
     }
+
+    private fun hasUnprovedInheritedQualifier(field: FieldAccessExpr): Boolean {
+        var enclosing: Node? = field.parentNode.orElse(null)
+        while (enclosing != null) {
+            when (enclosing) {
+                is ClassOrInterfaceDeclaration ->
+                    if (enclosing.extendedTypes.isNotEmpty() || enclosing.implementedTypes.isNotEmpty()) return true
+                is EnumDeclaration -> if (enclosing.implementedTypes.isNotEmpty()) return true
+                is RecordDeclaration -> if (enclosing.implementedTypes.isNotEmpty()) return true
+                is ObjectCreationExpr -> if (enclosing.anonymousClassBody.isPresent) return true
+                is EnumConstantDeclaration -> if (enclosing.classBody.isNotEmpty()) return true
+            }
+            enclosing = enclosing.parentNode.orElse(null)
+        }
+        return false
+    }
 }
+
