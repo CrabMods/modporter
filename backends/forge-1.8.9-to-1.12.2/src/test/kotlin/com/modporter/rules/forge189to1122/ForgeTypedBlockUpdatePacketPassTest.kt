@@ -38,7 +38,8 @@ class ForgeTypedBlockUpdatePacketPassTest {
             "BlockPos pos = new BlockPos((double)x,64,-x); $send",
             "BlockPos pos = new BlockPos(x,64,-x); Object packet = new S23PacketBlockChange(world,pos);",
             "BlockPos pos = new BlockPos(x,64,-x); java.util.function.Consumer<S23PacketBlockChange> custom = q -> {}; custom.accept(new S23PacketBlockChange(world,pos));",
-            "BlockPos pos = new BlockPos(x,64,-x); Runnable captured = () -> { $send };"
+            "BlockPos pos = new BlockPos(x,64,-x); Runnable captured = () -> { $send };",
+            "BlockPos pos = new BlockPos(x,64,-x); Object capture = new Object() { { $send } };"
         )
         for ((i,body) in cases.withIndex()) {
             val root = temp.resolve("unsupported-$i")

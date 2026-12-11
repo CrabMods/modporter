@@ -1,6 +1,7 @@
 package com.modporter.rules.forge189to1122
 
 import com.sun.source.tree.CompilationUnitTree
+import com.sun.source.tree.ClassTree
 import com.sun.source.tree.IdentifierTree
 import com.sun.source.tree.ImportTree
 import com.sun.source.tree.MemberSelectTree
@@ -138,7 +139,7 @@ internal data class TypedConstructionContract(
 
         fun lexicalMethod(path: TreePath): Tree? {
             for (p in generateSequence(path) { it.parentPath }) {
-                if (p.leaf is LambdaExpressionTree) return null
+                if (p.leaf is LambdaExpressionTree || p.leaf is ClassTree) return null
                 if (p.leaf is MethodTree) return p.leaf
             }
             return null
