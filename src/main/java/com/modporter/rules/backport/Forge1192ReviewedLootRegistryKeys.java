@@ -33,13 +33,20 @@ public final class Forge1192ReviewedLootRegistryKeys {
         FEATURE_RESOURCE(
             Map.of("CONFIGURED_FEATURE","net.minecraft.world.level.levelgen.feature.ConfiguredFeature",
                 "PLACED_FEATURE","net.minecraft.world.level.levelgen.placement.PlacedFeature"),
-            Map.of("CONFIGURED_FEATURE","CONFIGURED_FEATURE_REGISTRY","PLACED_FEATURE","PLACED_FEATURE_REGISTRY"));
+            Map.of("CONFIGURED_FEATURE","CONFIGURED_FEATURE_REGISTRY","PLACED_FEATURE","PLACED_FEATURE_REGISTRY")),
+        NOISE_RESOURCE(
+            Map.of("NOISE","net.minecraft.world.level.levelgen.synth.NormalNoise$NoiseParameters",
+                "NOISE_SETTINGS","net.minecraft.world.level.levelgen.NoiseGeneratorSettings",
+                "DENSITY_FUNCTION","net.minecraft.world.level.levelgen.DensityFunction"),
+            Map.of("NOISE","NOISE_REGISTRY","NOISE_SETTINGS","NOISE_GENERATOR_SETTINGS_REGISTRY",
+                "DENSITY_FUNCTION","DENSITY_FUNCTION_REGISTRY"));
 
         private final Map<String,String> roles;
         private final Map<String,String> legacy;
-        private String factoryOwner(){return this==FEATURE_RESOURCE?RK:DR;}
-        private String factorySimple(){return this==FEATURE_RESOURCE?"ResourceKey":"DeferredRegister";}
-        private List<String> parameters(){return List.of(RK,this==FEATURE_RESOURCE?"net.minecraft.resources.ResourceLocation":"java.lang.String");}
+        private boolean usesResourceFactory(){return this==FEATURE_RESOURCE||this==NOISE_RESOURCE;}
+        private String factoryOwner(){return usesResourceFactory()?RK:DR;}
+        private String factorySimple(){return usesResourceFactory()?"ResourceKey":"DeferredRegister";}
+        private List<String> parameters(){return List.of(RK,usesResourceFactory()?"net.minecraft.resources.ResourceLocation":"java.lang.String");}
         Kind(Map<String,String> roles,Map<String,String> legacy) {
             this.roles=roles;this.legacy=legacy;
         }
@@ -131,8 +138,10 @@ public final class Forge1192ReviewedLootRegistryKeys {
     public static List<Owner> owners(String sdk,String binaryRoles,boolean modern,Kind kind) {
         var from=new ArrayList<Owner>();
         for(var n:List.of(REG,RK))from.add(new Owner(n,sdk));
-        from.add(new Owner(kind==Kind.FEATURE_RESOURCE?"net.minecraft.resources.ResourceLocation":DR,sdk));
+        from.add(new Owner(kind.usesResourceFactory()?"net.minecraft.resources.ResourceLocation":DR,sdk));
         if(modern)from.add(new Owner(RS,sdk));
+        if(kind==Kind.NOISE_RESOURCE)
+            from.add(new Owner("net.minecraft.world.level.levelgen.synth.NormalNoise",binaryRoles));
         for(var n:kind.roles.values()){
             boolean existingStructure = kind==Kind.STRUCTURE && n.equals(kind.roles.get("STRUCTURE_TYPE"));
             from.add(new Owner(n,(existingStructure||kind==Kind.FEATURE_RESOURCE)?sdk:binaryRoles));
@@ -147,7 +156,7 @@ public final class Forge1192ReviewedLootRegistryKeys {
         for(int i=0;i<probes.size();i++){
             final Probe q=probes.get(i);
             var role=d.sites.get(i/2).role;
-            var element=d.kind.roles.get(role);
+            var element=d.kind.roles.get(role).replace('$','.');
             if(d.kind==Kind.STRUCTURE&&!role.equals("STRUCTURE_PIECE"))element+="<?>";
             if(d.kind==Kind.FEATURE_RESOURCE&&role.equals("CONFIGURED_FEATURE"))element+="<?,?>";
             final String nominal=RK+"<"+REG+"<"+element+">>";

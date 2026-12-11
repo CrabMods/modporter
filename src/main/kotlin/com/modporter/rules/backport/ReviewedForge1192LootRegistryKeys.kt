@@ -44,7 +44,7 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         return match.recordIn(PassResult(name,listOf(Change(p.resolve(file),line,
             "Resolve the same native ${profile.label}",
             before,projected,Confidence.HIGH,profile.ruleId)),notes=listOf(
-            ReportNote("Native ${profile.label}", if (profile == Profile.FEATURE_RESOURCE) "Preserves the native ResourceKey.create overload and original identifier expression. No feature bootstrap or placement conversion."
+            ReportNote("Native ${profile.label}", if (profile.usesResourceFactory) "Preserves the native ResourceKey.create overload and original identifier expression. No bootstrap, placement, codec or noise conversion."
                 else "Preserves DeferredRegister overload, namespace expression and suppliers. No lifecycle or codec conversion.")
         )))
     }
@@ -99,7 +99,12 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         FEATURE_RESOURCE("profile\tPUBLISHER_1201_TO_FORGE_435_FEATURE_RESOURCE_KEYS",
             "forge1192-reviewed-feature-resource-keys", "configured or placed feature resource key",
             "265e1c36a3dc75a7cac9afba568c07ae5417ce95607e0d7503476425c9434646",
-            Forge1192ReviewedLootRegistryKeys.Kind.FEATURE_RESOURCE);
+            Forge1192ReviewedLootRegistryKeys.Kind.FEATURE_RESOURCE),
+        NOISE_RESOURCE("profile\tPUBLISHER_1201_TO_FORGE_435_NOISE_RESOURCE_KEYS",
+            "forge1192-reviewed-noise-resource-keys", "worldgen noise or density resource key",
+            "97f3f19ef48d6cc4739fae27cb58ec7897629391f4c433cb7e08cf3ab5861ab1",
+            Forge1192ReviewedLootRegistryKeys.Kind.NOISE_RESOURCE);
+        val usesResourceFactory get() = this == FEATURE_RESOURCE || this == NOISE_RESOURCE
         companion object {
             fun identify(header: String?) = entries.singleOrNull { it.header==header }
         }
@@ -170,7 +175,7 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
             val before=selection.value.toString(UTF_8)
             val plan=Forge1192ReviewedLootRegistryKeys.analyze(file,before,profile.kind).orElseThrow {
                 IllegalArgumentException("Expected an exact direct native ${profile.label} " +
-                    if (profile == Profile.FEATURE_RESOURCE) "ResourceKey.create site" else "DeferredRegister site")
+                    if (profile.usesResourceFactory) "ResourceKey.create site" else "DeferredRegister site")
             }
             require(targetFiles.getValue(file).contentEquals(plan.forTargetCompilerOnly().toByteArray(UTF_8))) {
                 "Staged native ${profile.label} scope bytes differ from the closed plan"
