@@ -26,7 +26,7 @@ import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
-/** Rebind a known native plain float lerp, never the independent filter flag. */
+/** Rebind native plain float lerp for bounded operands without changing other overloads. */
 internal class Forge1165PlainFloatLerpPass(private val marker:Path):Pass {
     override val name="Forge typed plain float lerp"
     override val order=99

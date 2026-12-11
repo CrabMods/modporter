@@ -26,7 +26,7 @@ import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
-/** Rebind a known native vector squared length, never the independent filter flag. */
+/** Rebind squared length of a fresh bounded native vector without allowing identity to escape. */
 internal class Forge1165VectorLengthPass(private val marker:Path):Pass {
     override val name="Forge typed vector squared length"
     override val order=99
