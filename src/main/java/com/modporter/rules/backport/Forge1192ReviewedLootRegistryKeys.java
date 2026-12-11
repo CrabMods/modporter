@@ -43,11 +43,17 @@ public final class Forge1192ReviewedLootRegistryKeys {
         STRUCTURE_RESOURCE(
             Map.of("STRUCTURE","net.minecraft.world.level.levelgen.structure.Structure",
                 "STRUCTURE_SET","net.minecraft.world.level.levelgen.structure.StructureSet"),
-            Map.of("STRUCTURE","STRUCTURE_REGISTRY","STRUCTURE_SET","STRUCTURE_SET_REGISTRY"));
+            Map.of("STRUCTURE","STRUCTURE_REGISTRY","STRUCTURE_SET","STRUCTURE_SET_REGISTRY")),
+        DIMENSION_RESOURCE(
+            Map.of("DIMENSION_TYPE","net.minecraft.world.level.dimension.DimensionType",
+                "DIMENSION","net.minecraft.world.level.Level",
+                "LEVEL_STEM","net.minecraft.world.level.dimension.LevelStem"),
+            Map.of("DIMENSION_TYPE","DIMENSION_TYPE_REGISTRY","DIMENSION","DIMENSION_REGISTRY",
+                "LEVEL_STEM","LEVEL_STEM_REGISTRY"));
 
         private final Map<String,String> roles;
         private final Map<String,String> legacy;
-        private boolean usesResourceFactory(){return this==FEATURE_RESOURCE||this==NOISE_RESOURCE||this==STRUCTURE_RESOURCE;}
+        private boolean usesResourceFactory(){return this==FEATURE_RESOURCE||this==NOISE_RESOURCE||this==STRUCTURE_RESOURCE||this==DIMENSION_RESOURCE;}
         private String factoryOwner(){return usesResourceFactory()?RK:DR;}
         private String factorySimple(){return usesResourceFactory()?"ResourceKey":"DeferredRegister";}
         private List<String> parameters(){return List.of(RK,usesResourceFactory()?"net.minecraft.resources.ResourceLocation":"java.lang.String");}
@@ -112,6 +118,12 @@ public final class Forge1192ReviewedLootRegistryKeys {
                 @Override public Void visitMethodInvocation(MethodInvocationTree n,Void v){
                     if(n.getMethodSelect() instanceof MemberSelectTree call&&call.getIdentifier().contentEquals("create")&&
                        n.getTypeArguments().isEmpty()&&n.getArguments().size()==2&&n.getArguments().get(0) instanceof MemberSelectTree f){
+                        if(kind==Kind.DIMENSION_RESOURCE) {
+                            var parent=getCurrentPath().getParentPath().getLeaf();
+                            if(!(parent instanceof VariableTree decl && decl.getInitializer()==n) &&
+                               !(parent instanceof ReturnTree ret && ret.getExpression()==n))
+                                return super.visitMethodInvocation(n,v);
+                        }
                         Span m=span(call), a=span(f);String r=f.getIdentifier().toString();
                         if(kind.roles.containsKey(r)&&(text(m).equals(kind.factoryOwner()+".create")||text(m).equals(kind.factorySimple()+".create"))&&
                             (text(a).equals(RS+"."+r)||!edits.isEmpty()&&text(a).equals("Registries."+r)))sites.add(new Site(r,m,a));
@@ -148,7 +160,7 @@ public final class Forge1192ReviewedLootRegistryKeys {
             from.add(new Owner("net.minecraft.world.level.levelgen.synth.NormalNoise",binaryRoles));
         for(var n:kind.roles.values()){
             boolean existingStructure = kind==Kind.STRUCTURE && n.equals(kind.roles.get("STRUCTURE_TYPE"));
-            from.add(new Owner(n,(existingStructure||kind==Kind.FEATURE_RESOURCE||kind==Kind.STRUCTURE_RESOURCE&&n.equals(kind.roles.get("STRUCTURE")))?sdk:binaryRoles));
+            from.add(new Owner(n,(existingStructure||kind==Kind.FEATURE_RESOURCE||kind==Kind.STRUCTURE_RESOURCE&&n.equals(kind.roles.get("STRUCTURE"))||kind==Kind.DIMENSION_RESOURCE&&n.equals(kind.roles.get("DIMENSION")))?sdk:binaryRoles));
         }
         return List.copyOf(from);
     }

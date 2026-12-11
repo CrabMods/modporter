@@ -115,8 +115,12 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         STRUCTURE_RESOURCE("profile\tPUBLISHER_1201_TO_FORGE_435_STRUCTURE_RESOURCE_KEYS",
             "forge1192-reviewed-structure-resource-keys", "structure or structure set resource key",
             "320cadb6b981179b9d216abd8ab49608e29ae3df50f05a8a5b7408ef6f6d142e",
-            Forge1192ReviewedLootRegistryKeys.Kind.STRUCTURE_RESOURCE);
-        val usesResourceFactory get() = this == FEATURE_RESOURCE || this == NOISE_RESOURCE || this == STRUCTURE_RESOURCE
+            Forge1192ReviewedLootRegistryKeys.Kind.STRUCTURE_RESOURCE),
+        DIMENSION_RESOURCE("profile\tPUBLISHER_1201_TO_FORGE_435_DIMENSION_RESOURCE_COHORT",
+            "forge1192-reviewed-dimension-resource-cohort", "dimension type, level or level-stem resource key",
+            "c9267aa716d9855207a00344b9a6c510b57c44e53d9e5ec588e5cc392bf4eb98",
+            Forge1192ReviewedLootRegistryKeys.Kind.DIMENSION_RESOURCE);
+        val usesResourceFactory get() = this == FEATURE_RESOURCE || this == NOISE_RESOURCE || this == STRUCTURE_RESOURCE || this == DIMENSION_RESOURCE
         companion object {
             fun identify(header: String?) = entries.singleOrNull { it.header==header }
         }
