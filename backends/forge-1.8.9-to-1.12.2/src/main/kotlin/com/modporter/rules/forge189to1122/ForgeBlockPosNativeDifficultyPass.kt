@@ -26,13 +26,15 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption.CREATE_NEW
 
 /** Restores the old native difficulty contract only when the shared runtime is a proven dependency. */
-internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: PinnedPortCandidate?, private val nbtInputs: Path? = null) : Pass {
+internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: PinnedPortCandidate?, private val typedRuntimeInputs: Path? = null) : Pass {
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
-    override val name = if (nbtInputs != null) "Forge shared legacy virtual NBT comparison"
+    private val optRule = if(profile?.hurt==true) ForgeTypedLegacyHurtRuntime.profile else ForgeTypedLegacyNbtRuntime.profile
+    override val name = if (typedRuntimeInputs != null && profile?.hurt==true) "Forge shared legacy hurt amount slot"
+        else if (typedRuntimeInputs != null) "Forge shared legacy virtual NBT comparison"
         else if (profile?.ranged == true) "Forge shared native legacy runtime compatibility"
         else "Forge shared native world difficulty compatibility"
     override val order = 2
-    override val registeredRuleIds = if (nbtInputs == null) emptySet() else setOf(ForgeTypedLegacyNbtRuntime.profile)
+    override val registeredRuleIds = if (typedRuntimeInputs == null) emptySet() else setOf(optRule)
     override fun analyze(projectDir: Path): PassResult = process(projectDir, false)
     override fun apply(projectDir: Path): PassResult = process(projectDir, true)
 
@@ -56,13 +58,13 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         val skipped = mutableListOf<String>()
         val errors = mutableListOf<String>()
         try {
-            if (nbtInputs != null) ForgeTypedLegacyNbtRuntime.requirePhysicalTopology(project)
+            if (typedRuntimeInputs != null) ForgeTypedLegacyNbtRuntime.requirePhysicalTopology(project)
             Files.walk(project).use { stream ->
                 stream.filter { path ->
                     Files.isRegularFile(path, NOFOLLOW_LINKS) && path.fileName.toString().endsWith(".java") &&
                         project.relativize(path).none { it.toString() in ignored }
                 }.sorted().forEach { path ->
-                    val preimage = if (profile?.blockRead == true || nbtInputs != null) Forge189SourcePreimage.capture(path) else null
+                    val preimage = if (profile?.blockRead == true || typedRuntimeInputs != null) Forge189SourcePreimage.capture(path) else null
                     val text = preimage?.text ?: Files.readString(path)
                     val parsed = parser.parse(text)
                     val unit = parsed.result.orElse(null)
@@ -76,11 +78,13 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         if (skipped.isNotEmpty()) return PassResult(name, emptyList(), skipped = skipped)
 
         val cohort = linkedMapOf<Source, MutableList<Edit>>()
-        val nbtPlan = if(nbtInputs == null) null else try {
-            ForgeTypedLegacyNbtRuntime.plan(sources.associate { it.path to it.text },nbtInputs,requireNotNull(sharedRuntime))
+        val nbtPlan = if(typedRuntimeInputs == null) null else try {
+            val snapshot=sources.associate { it.path to it.text }
+            if(profile?.hurt==true) ForgeTypedLegacyHurtRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
+            else ForgeTypedLegacyNbtRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
         } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
             val decisions=RuleExecution()
-            decisions.match(ForgeTypedLegacyNbtRuntime.profile,held.file,held.line).refuse(requireNotNull(held.message))
+            decisions.match(optRule,held.file,held.line).refuse(requireNotNull(held.message))
             return decisions.recordIn(PassResult(name,emptyList()))
         } catch (failure: Exception) {
             return PassResult(name,emptyList(),errors=listOf(failure.message ?: "Legacy NBT proof not established"))
@@ -209,7 +213,7 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         } }
         val bootstrapSource = modFiles.singleOrNull()
             ?: return PassResult(name, emptyList(), skipped = listOf("Exactly one authenticated native @Mod bootstrap required"))
-        val scaffoldRule = if (nbtPlan == null) rule else ForgeTypedLegacyNbtRuntime.profile
+        val scaffoldRule = if (nbtPlan == null) rule else optRule
         val bootstrapEdits = Forge189LegacyRuntimeBootstrap.plan(bootstrapSource.unit, bootstrapSource.text, selected)
             ?: return PassResult(name, emptyList(), skipped = listOf("No exact native preInit entrypoint/runtime dependency edit"))
         cohort.getOrPut(bootstrapSource) { mutableListOf() }.addAll(bootstrapEdits.map {
@@ -255,7 +259,7 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             if(nbtPlan==null) return result
             val decisions=RuleExecution()
             nbtPlan.edits.forEach { (file,edits) ->
-                edits.forEach { decisions.match(ForgeTypedLegacyNbtRuntime.profile,file,it.change.line).accept() }
+                edits.filter { it.counts }.forEach { decisions.match(optRule,file,it.change.line).accept() }
             }
             return decisions.recordIn(result)
         }

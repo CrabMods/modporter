@@ -25,8 +25,26 @@ internal object ForgeTypedLegacyNbtRuntime {
     private const val stock="net.minecraft.nbt.NBTUtil"
     private const val runtime="com.modporter.runtime.forge1122.legacy.LegacyNbtPredicate"
     private const val base="net.minecraft.nbt.NBTBase"
-    internal data class Edit(val offset: Int,val change: Change)
-    internal data class Planned(val edits: Map<Path,List<Edit>>,val inputs: Inputs,val artifact: PinnedPortCandidate)
+    internal enum class Capability(
+        val selector: String,val token: String,val version: String,
+        val namespace: String,val slot: String,val bootstrap: String
+    ) {
+        NBT(profile,abi,"1.5.0",runtime,stock,"requirePredicate"),
+        HURT(ForgeTypedLegacyHurtRuntime.profile,ForgeTypedLegacyHurtRuntime.abi,"1.6.0",
+            ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount");
+
+        fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
+            NBT -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
+            HURT -> when(method) {
+                "read" -> listOf("java.lang.String",slot) to "float"
+                "assign" -> listOf("java.lang.String",slot,"float") to "float"
+                else -> null
+            }
+        }
+    }
+    internal data class Edit(val offset: Int,val change: Change,val counts: Boolean=true)
+    internal data class Planned(val edits: Map<Path,List<Edit>>,val inputs: Inputs,val artifact: PinnedPortCandidate,
+        val capability: Capability=Capability.NBT)
 
     fun requirePhysicalTopology(project: Path): List<Path> {
         val root=project.toAbsolutePath().normalize()
@@ -47,7 +65,7 @@ internal object ForgeTypedLegacyNbtRuntime {
         return author.sorted()
     }
 
-    class Inputs(private val manifest: Path) {
+    class Inputs(private val manifest: Path,private val capability: Capability=Capability.NBT) {
         private val rows=readSelector()
         val old=Path.of(rows[1])
         val target=Path.of(rows[2])
@@ -56,7 +74,7 @@ internal object ForgeTypedLegacyNbtRuntime {
             val bytes=Files.newInputStream(manifest,READ,NOFOLLOW_LINKS).use { it.readNBytes(16385) }
             require(bytes.size<=16384) { "Too large legacy NBT route manifest" }
             val rows=bytes.toString(Charsets.UTF_8).removeSuffix("\n").split('\n')
-            require(rows.size==3 && rows[0]==profile) { "Expected legacy NBT selector and two exact absolute compiler paths" }
+            require(rows.size==3 && rows[0]==capability.selector) { "Expected legacy NBT selector and two exact absolute compiler paths" }
             return rows
         }
         fun verify() {
@@ -71,7 +89,7 @@ internal object ForgeTypedLegacyNbtRuntime {
                 require(HexFormat.of().formatHex(d.digest())==hash) { "Legacy NBT compiler SDK pin mismatch" }
                 JarFile(path.toFile(),false).use { require(it.manifest?.mainAttributes?.getValue("Class-Path")==null &&
                     it.manifest?.mainAttributes?.getValue("Multi-Release")==null &&
-                    it.getJarEntry("net/minecraft/nbt/NBTUtil.class")!=null) { "Unqualified legacy NBT compiler authority" } }
+                    it.getJarEntry(capability.slot.replace('.','/')+".class")!=null) { "Unqualified legacy NBT compiler authority" } }
             }
         }
         private fun physical(path: Path) {
@@ -162,7 +180,8 @@ internal object ForgeTypedLegacyNbtRuntime {
     fun verifyStaged(plan: Planned, staged: Map<Path,String>) {
         plan.inputs.verify()
         plan.artifact.verify()
-        val expected=plan.edits.values.sumOf(List<Edit>::size)
+        val cap=plan.capability
+        val expected=plan.edits.values.sumOf { edits -> edits.count(Edit::counts) }
         var calls=0
         var bootstrap=0
         planner.analyze(staged,listOf(plan.inputs.target,plan.artifact.artifact),"target") { graph ->
@@ -171,19 +190,21 @@ internal object ForgeTypedLegacyNbtRuntime {
                     override fun visitMethodInvocation(t: MethodInvocationTree,u: Unit?) {
                         val e=scope.trees.getElement(currentPath) as? ExecutableElement
                         val type=e?.enclosingElement as? TypeElement
-                        if(type?.qualifiedName?.contentEquals(runtime)==true && e.simpleName.contentEquals("matches")) {
+                        val method=e?.simpleName?.toString()
+                        val expectedSignature=method?.let(cap::descriptor)
+                        if(type?.qualifiedName?.contentEquals(cap.namespace)==true && expectedSignature!=null) {
                             require(scope.trees.getPath(type)==null && e.modifiers==setOf(Modifier.PUBLIC,Modifier.STATIC) &&
-                                e.parameters.map { it.asType().toString() }==listOf("java.lang.String",base,base,"boolean") &&
-                                e.returnType.toString()=="boolean" &&
-                                (t.arguments.firstOrNull() as? LiteralTree)?.value==abi) {
+                                e.parameters.map { it.asType().toString() }==expectedSignature.first &&
+                                e.returnType.toString()==expectedSignature.second &&
+                                (t.arguments.firstOrNull() as? LiteralTree)?.value==cap.token) {
                                 "Staged NBT runtime call is not the audited version capability and descriptor"
                             }
                             calls++
-                        } else if(type?.qualifiedName?.contentEquals(runtime)==true && e.simpleName.contentEquals("requirePredicate")) {
+                        } else if(type?.qualifiedName?.contentEquals(cap.namespace)==true && e.simpleName.contentEquals(cap.bootstrap)) {
                             require(scope.trees.getPath(type)==null && e.modifiers==setOf(Modifier.PUBLIC,Modifier.STATIC) &&
                                 e.parameters.map { it.asType().toString() }==listOf("java.lang.String") &&
                                 e.returnType.toString()=="java.lang.Object" &&
-                                (t.arguments.singleOrNull() as? LiteralTree)?.value==abi) {
+                                (t.arguments.singleOrNull() as? LiteralTree)?.value==cap.token) {
                                 "Staged NBT bootstrap does not assert the exact audited capability"
                             }
                             val ancestors=generateSequence(currentPath.parentPath) { it.parentPath }
@@ -211,7 +232,7 @@ internal object ForgeTypedLegacyNbtRuntime {
                                 eventType.qualifiedName.contentEquals("net.minecraftforge.fml.common.event.FMLPreInitializationEvent") &&
                                 scope.trees.getPath(eventType)==null && first!=null &&
                                 generateSequence(currentPath.parentPath) { it.parentPath }.any { it.leaf===first } &&
-                                matchedDependency?.split(';')?.count { it=="required-after:modporter_legacy_runtime_1122@[1.5.0]" }==1
+                                matchedDependency?.split(';')?.count { it=="required-after:modporter_legacy_runtime_1122@[${cap.version}]" }==1
                             ) { "Legacy NBT bootstrap did not bind the exact native preInit event and pinned dependency" }
                             bootstrap++
                         }

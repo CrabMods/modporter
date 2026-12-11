@@ -85,7 +85,15 @@ internal object Forge189LegacyRuntimeBootstrap {
             "com.modporter.runtime.forge1122.legacy.LegacyNbtPredicate.requirePredicate(\"${ForgeTypedLegacyNbtRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterNbtLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy NBT predicate capability failed\", modporterNbtLinkage); }"
-        val checks = if (profile.nbt) nbtCheck else "$worldCheck$rangedCheck$meleeCheck$blockCheck$rayCheck"
+        val hurtCheck = "$newline$braceIndent\ttry { " +
+            "${ForgeTypedLegacyHurtRuntime.runtime}.requireHurtAmount(\"${ForgeTypedLegacyHurtRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterHurtLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy hurt amount capability failed\", modporterHurtLinkage); }"
+        val checks = when {
+            profile.nbt -> nbtCheck
+            profile.hurt -> hurtCheck
+            else -> "$worldCheck$rangedCheck$meleeCheck$blockCheck$rayCheck"
+        }
         val check = Edit(bodyStart + 1, "", "$newline$braceIndent\t$checks$newline$braceIndent")
         return listOf(loader, check)
     }
