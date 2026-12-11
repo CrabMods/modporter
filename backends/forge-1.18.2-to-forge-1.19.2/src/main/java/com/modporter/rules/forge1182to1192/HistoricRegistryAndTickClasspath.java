@@ -143,12 +143,64 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
+    /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
+    static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
+        var file=physical(manifest);
+        require(expected.matches("[0-9a-f]{64}")&&Files.size(file)<=65_536,"Invalid crafted-result manifest");
+        byte[] raw;
+        try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){raw=in.readNBytes(65_537);}
+        var utf8=java.nio.charset.StandardCharsets.UTF_8;
+        var body=new String(raw,utf8);
+        require(raw.length<=65_536&&Arrays.equals(raw,body.getBytes(utf8))&&
+            expected.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw))),
+            "Crafted-result compiler manifest digest or encoding mismatch");
+        var patch=historical?"4993f609d3a36a79be1d097cddd26b70b408110072852c669feaa47e0d4033ab":
+            "6b9bd8f6e6b7e5871d7e35d1d0516a15a76347c2399523826d63551a5d809db2";
+        var base=historical?"21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be":
+            "18c6084b06a112d1480dfd6c37d5ed92c9f8feaba3d8159719e0197813fef97a";
+        var forge=historical?"df22490651a6fe07a0996c3cf59a89df0b1e74579418be98aba0ccdc7b16ab7d":
+            "a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75";
+        var bus=historical?"81f34dea30f014aa45ec172370ae712476a6aa7b887428d9a85f9e2bd8eda2f9":
+            "4bc0d5eaa086a4aecc613771fd02ad04373a06e83359185ee87f5caae4f29897";
+        var patchNames=classes("net/minecraft/world/entity/Entity","net/minecraft/world/entity/LivingEntity",
+            "net/minecraft/world/entity/player/Player","net/minecraft/world/item/ItemStack");
+        var baseNames=new HashSet<>(patchNames);baseNames.add("net/minecraft/world/Container.class");
+        var forgeNames=classes("net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/entity/EntityEvent",
+            "net/minecraftforge/event/entity/living/LivingEvent","net/minecraftforge/event/entity/player/PlayerEvent",
+            "net/minecraftforge/event/entity/player/PlayerEvent$ItemCraftedEvent");
+        var busNames=classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event",
+            "net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus");
+        var roles=Map.of(patch,patchNames,base,baseNames,forge,forgeNames,bus,busNames);
+        var order=List.of(patch,base,forge,bus);
+        var watched=new HashSet<String>();roles.values().forEach(watched::addAll);
+        var seen=new HashSet<String>();var out=new ArrayList<Path>();long total=0;
+        for(String line:body.lines().toList()){
+            var fields=line.split("\\t",-1);
+            require(out.size()<100&&fields.length==2&&fields[0].matches("[0-9a-f]{64}"),
+                "Malformed crafted-result manifest entry");
+            var binary=physical(Path.of(fields[1]));
+            require((total+=Files.size(binary))<450_000_000&&fields[0].equals(sha(binary)),
+                "Unverified crafted-result compiler operand");
+            for(var prior:out)require(!Files.isSameFile(prior,binary),"Duplicate crafted-result compiler operand");
+            if(out.size()<order.size())require(fields[0].equals(order.get(out.size())),"Crafted-result native precedence changed");
+            var exp=roles.getOrDefault(fields[0],Set.of());
+            require(jarRoles(binary,watched,false).equals(exp),"Foreign or incomplete crafted-result native role");
+            if(!exp.isEmpty())require(seen.add(fields[0]),"Duplicate crafted-result native role");
+            out.add(binary);
+        }
+        require(seen.containsAll(roles.keySet()),"Missing crafted-result native role");
+        return List.copyOf(out);
+    }
+
     private static Set<String> classes(String... names) {
         var out=new HashSet<String>();
         for(var n:names)out.add(n+".class");
         return Set.copyOf(out);
     }
     private static Set<String> jarRoles(Path artifact,Set<String> watched)throws Exception {
+        return jarRoles(artifact,watched,true);
+    }
+    private static Set<String> jarRoles(Path artifact,Set<String> watched,boolean includeTick)throws Exception {
         var found=new HashSet<String>();
         try(var jar=new JarFile(artifact.toFile(),false)) {
             var manifest=jar.getManifest();
@@ -157,11 +209,11 @@ final class HistoricRegistryAndTickClasspath {
             var entries=jar.entries();
             while(entries.hasMoreElements()) {
                 var key=entries.nextElement().getName();
-                if(watched.contains(key)||tickFamily(key))require(found.add(key),"Duplicate private level tick class entry");
+                if(watched.contains(key)||includeTick&&tickFamily(key))require(found.add(key),"Duplicate private level tick class entry");
                 var mr="META-INF/versions/";
                 if(key.startsWith(mr)){
                     int end=key.indexOf('/',mr.length());
-                    require(end<0||!watched.contains(key.substring(end+1))&&!tickFamily(key.substring(end+1)),"Versioned private level tick class shadow");
+                    require(end<0||!watched.contains(key.substring(end+1))&&(!includeTick||!tickFamily(key.substring(end+1))),"Versioned private level tick class shadow");
                 }
             }
         }
