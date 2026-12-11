@@ -1090,9 +1090,23 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             require(creation.anonymousClassBody.map { body -> body.none { it is MethodDeclaration && it.nameAsString == "getDescriptionId" } }.orElse(true)) {
                 "Anonymous BlockItem needs explicit description transport: $creation"
             }
-            require(idempotent(creation.getArgument(0))) { "BlockItem description would evaluate its block operand twice: $creation" }
-            actions += {
-                creation.setArgument(1, described(creation.getArgument(1), MethodCallExpr(creation.getArgument(0).clone(), "getDescriptionId")))
+            if (!idempotent(creation.getArgument(0))) {
+                require(creation.anonymousClassBody.isEmpty) {
+                    "Anonymous BlockItem description would evaluate its block operand twice: $creation"
+                }
+                helpers += "LegacyBlockItemDescriptions"
+                late.getOrPut(unit) { mutableListOf() } += {
+                    // The constructor identity must be installed on the original properties operand first.
+                    val factory = MethodCallExpr(
+                        StaticJavaParser.parseExpression("$helperPackage.LegacyBlockItemDescriptions"), "create"
+                    )
+                    creation.arguments.forEach { factory.addArgument(it.clone()) }
+                    check(creation.replace(factory)) { "BlockItem construction left its source site: $creation" }
+                }
+            } else {
+                actions += {
+                    creation.setArgument(1, described(creation.getArgument(1), MethodCallExpr(creation.getArgument(0).clone(), "getDescriptionId")))
+                }
             }
         }
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { !it.isInterface }) {
