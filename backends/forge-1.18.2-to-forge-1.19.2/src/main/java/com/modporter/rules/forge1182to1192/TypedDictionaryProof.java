@@ -118,6 +118,9 @@ public final class TypedDictionaryProof {
         for(Edit e:prove(Path.of(args[0]),Path.of(args[1])))System.out.printf("CERTIFIED_TYPED_EDIT\t%s\t%d\t%d\t%s%n",e.file,e.begin,e.end,e.replacement);
     }
     public static List<Edit> prove(Path src,Path manifest)throws Exception {
+        return prove(src,manifest,null);
+    }
+    static List<Edit> prove(Path src,Path manifest,String immutableOriginalGraph)throws Exception {
         demand(Files.isDirectory(src,LinkOption.NOFOLLOW_LINKS),"bad original source root");
         Path root=src.toRealPath();
         demand(root.equals(src.toAbsolutePath().normalize()),"ambiguous original root");
@@ -139,6 +142,12 @@ public final class TypedDictionaryProof {
             var contents = Files.readString(file,StandardCharsets.UTF_8);
             demand(contents.getBytes(StandardCharsets.UTF_8).length==size, "source changed while being snapped");
             snapshots.put(file,new Snapshot(file,contents));
+        }
+        if(immutableOriginalGraph!=null) {
+            var graph=new LinkedHashMap<Path,String>();
+            snapshots.forEach((file,contents)->graph.put(file,textSha(contents.body)));
+            demand(immutableOriginalGraph.equals(OriginalRegistrySourceFingerprint.fromExactSnapshots(root,graph)),
+                "dictionary source graph changed before full compiler attribution");
         }
         List<Path> jars=new ArrayList<>();
         int oldOwnerCount=0; long total=0;

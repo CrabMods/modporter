@@ -23,8 +23,11 @@ import java.util.jar.JarFile
 
 /** One separately pinned owner; never embeds a runtime or translates event dispatch. */
 internal class ForgeDirectBiomeDictionary(
+    private val immutableOriginalGraph: String? = null,
     private val verifiedProvider: () -> Boolean = { SharedLegacyBiomeOwner.check() },
 ) : Pass {
+    constructor(verifiedProvider: () -> Boolean) : this(null, verifiedProvider)
+
     override val name = "Forge shared legacy biome dictionary"
     override val order = 0 // Attribute the untouched old ABI before any source-redirection passes.
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -60,9 +63,15 @@ internal class ForgeDirectBiomeDictionary(
         val edits = mutableListOf<Change>()
         val bound by lazy {
             val input = System.getProperty("modporter.forge1182.originalDictionaryClasspath") ?: return@lazy emptyMap<Path, TypedDictionaryProof.Edit>()
-            if (!verifiedProvider()) return@lazy emptyMap<Path, TypedDictionaryProof.Edit>()
-            runCatching { TypedDictionaryProof.prove(root, Path.of(input)).associateBy { root.resolve(it.file()).normalize() } }
-                .getOrElse { emptyMap<Path, TypedDictionaryProof.Edit>() }
+            if (!verifiedProvider()) {
+                check(immutableOriginalGraph == null) { "The explicitly shared dictionary owner changed after preflight" }
+                return@lazy emptyMap<Path, TypedDictionaryProof.Edit>()
+            }
+            runCatching { TypedDictionaryProof.prove(root, Path.of(input), immutableOriginalGraph).associateBy { root.resolve(it.file()).normalize() } }
+                .getOrElse {
+                    if (immutableOriginalGraph != null) throw it
+                    emptyMap<Path, TypedDictionaryProof.Edit>()
+                }
         }
         for (file in files.filter { it.fileName.toString().endsWith(".java") && Files.isRegularFile(it, NOFOLLOW_LINKS) }) {
             val before = Files.readString(file)

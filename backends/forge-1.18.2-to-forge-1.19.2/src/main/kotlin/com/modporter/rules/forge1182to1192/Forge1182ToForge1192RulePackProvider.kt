@@ -85,17 +85,33 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
     }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
-        selectedLegacyDictionaryPass(context) + listOf(PlainLanguagePackMetadata(
+        selectedOriginalRegistryPass(context) + listOf(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
         ), LegacyChatFactories(), BlockTickRandomSource(), NativeMissingMappings(), ForgeRegistryFieldRenames(), ForgeEventAccessors(), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(), ForgeNativeCropRandom())
 
-    private fun selectedLegacyDictionaryPass(context: MigrationContext): List<Pass> {
+    private fun selectedOriginalRegistryPass(context: MigrationContext): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
-        if (System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() ||
-            !SharedLegacyBiomeOwner.check()) return emptyList()
-        // The rule itself rechecks the owner and attributes only untouched original source.
-        return listOf(ForgeDirectBiomeDictionary())
+        val dictionaryEnabled = !System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() &&
+            SharedLegacyBiomeOwner.check()
+        val dictionary: (String) -> Pass? = { graph ->
+            if (dictionaryEnabled) ForgeDirectBiomeDictionary(immutableOriginalGraph = graph) else null
+        }
+        val registrate = System.getProperty("modporter.forge1182.registrateClassKeyEvidence")
+            ?: return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
+        // Explicit caller evidence only: old-manifest SHA, old manifest, target named SDK, target Registrate.
+        // Apply requires a secure descriptor-relative filesystem provider; dry-run does not write.
+        // No project files or automatic defaults can enable this typed pass.
+        val fields = registrate.split('\t')
+        if (fields.size != 4 || !fields[0].matches(Regex("[0-9a-f]{64}"))) {
+            return listOf(OriginalSourceRegistryComposite(dictionary) { _, _ ->
+                error("Invalid explicit Registrate source evidence")
+            })
+        }
+        return listOf(OriginalSourceRegistryComposite(dictionary) { oldRoot, graph ->
+            TypedRegistrateClassKeyProof.inspect(oldRoot, Path.of(fields[1]), fields[0],
+                Path.of(fields[2]), Path.of(fields[3]), graph)
+        })
     }
 }
 
