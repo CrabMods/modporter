@@ -19,6 +19,7 @@ import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 import javax.lang.model.type.ArrayType
+import javax.lang.model.type.DeclaredType
 import javax.lang.model.type.TypeKind
 import javax.tools.Diagnostic
 import javax.tools.DiagnosticCollector
@@ -28,10 +29,12 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind proven native Ingredient factory overloads without changing its item predicate. */
-internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
-    override val name="Forge typed native recipe ingredient factories"
+internal class Forge1165RecipeIngredientPass(private val marker:Path, private val listOnly:Boolean):Pass {
+    constructor(marker:Path):this(marker,false)
+    private val selectedProfile=if(listOnly)listProfile else profile
+    override val name=if(listOnly)"Forge typed owned recipe ingredient list" else "Forge typed native recipe ingredient factories"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(selectedProfile)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -62,8 +65,12 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
             val (ingredient,stack,items,item,like)=roles
             require(roles.all { tr.getPath(it)==null } && Modifier.FINAL in stack.modifiers &&
                 task.types.isSubtype(item.asType(),like.asType()))
-            val ownedTypes=setOf(ingredient,stack,items)
+            val listName=if(old)oldList else targetList
+            val list=if(listOnly) requireNotNull(task.elements.getTypeElement(listName)).also { require(tr.getPath(it)==null) } else null
+            val ownedTypes=setOf(ingredient,stack,items)+listOfNotNull(list)
+            val migratedNames=names.take(3)+(if(listOnly)listOf(listName)else emptyList())
             val mcp=old && ingredient.enclosedElements.any { it.simpleName.contentEquals("fromItems") }
+            val listFactory=if(mcp)"from" else "of"
             val itemsMethod=if(mcp)"fromItems" else "of"
             val stacksMethod=if(mcp)"fromStacks" else "of"
             val contentsMethod=if(mcp)"getMatchingStacks" else "getItems"
@@ -80,13 +87,16 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                 data class Local(val method:MethodTree,val ordinal:Int)
                 val locals=linkedMapOf<VariableElement,Local>()
                 val observed=hashSetOf<VariableElement>()
+                data class ListLocal(val method:MethodTree,val ordinal:Int,val length:Int)
+                val lists=linkedMapOf<VariableElement,ListLocal>()
+                val usedLists=hashSetOf<VariableElement>()
                 val allowed=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 val factories=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 fun range(t:Tree):IntRange? {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(selectedProfile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun unwrap(t:TreePath):TreePath {
                     var p=t
                     while(p.leaf is ParenthesizedTree)p=TreePath(p,(p.leaf as ParenthesizedTree).expression)
@@ -196,6 +206,61 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                     if(!f.text.substring(r).endsWith(".$n"))return null
                     return Fact(variant,emptyList(),if(n==variant)emptyList()else listOf(Edit(r.last+1-n.length,r.last+1,variant)))
                 }
+                fun listType(t:javax.lang.model.type.TypeMirror?):Boolean {
+                    val dt=t as? DeclaredType ?:return false
+                    return dt.asElement()==list && dt.typeArguments.singleOrNull()?.let {
+                        task.types.isSameType(it,ingredient.asType())
+                    }==true
+                }
+                fun listRoot(p0:TreePath):Pair<Fact,Int>? {
+                    val p=unwrap(p0)
+                    val c=p.leaf as? MethodInvocationTree ?:return null
+                    val s=c.methodSelect as? MemberSelectTree ?:return null
+                    val sel=TreePath(p,s)
+                    val e=tr.getElement(sel) as? ExecutableElement ?:return null
+                    if(list==null || e.enclosingElement!=list || tr.getPath(e)!=null ||
+                        tr.getElement(TreePath(sel,s.expression))!=list || !e.simpleName.contentEquals(listFactory) ||
+                        !e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC)) || !e.isVarArgs ||
+                        e.typeParameters.size!=1 || c.typeArguments.isNotEmpty() || c.arguments.size !in 2..17 ||
+                        !listType(tr.getTypeMirror(p)) || e.parameters.size!=2)return null
+                    val first=e.parameters[0].asType()
+                    val tail=(e.parameters[1].asType() as? ArrayType)?.componentType ?:return null
+                    if(first.kind!=TypeKind.TYPEVAR || !task.types.isSameType(first,tail))return null
+                    val rest=c.arguments.drop(1).map { arg ->
+                        val itemPath=TreePath(p,arg)
+                        field(unwrap(itemPath),ingredient,ingredient,setOf("EMPTY"),targetTypes[INGREDIENT])
+                            ?: factory(itemPath)?.takeIf { it.kind=="items" } ?:return null
+                    }
+                    val sentinel=field(unwrap(TreePath(p,c.arguments[0])),ingredient,ingredient,setOf("EMPTY"),targetTypes[INGREDIENT]) ?:return null
+                    val q=edit(s,namesOf(list).map { "$it.$listFactory" }.toSet(),"$targetList.of") ?:return null
+                    return Fact("list:"+rest.joinToString(","){it.kind},
+                        listOf(s.expression,c)+sentinel.nodes+rest.flatMap{it.nodes},
+                        listOf(q)+sentinel.edits+rest.flatMap{it.edits}) to rest.size
+                }
+                fun listReceiver(p0:TreePath,at:TreePath):Pair<VariableElement,ListLocal>? {
+                    val p=unwrap(p0)
+                    if(p.leaf !is IdentifierTree)return null
+                    val v=tr.getElement(p) as? VariableElement ?:return null
+                    val local=lists[v] ?:return null
+                    return if(method(at)===local.method) v to local else null
+                }
+                fun lookup(raw:TreePath):Pair<ListLocal,Int>? {
+                    val p=unwrap(raw)
+                    val t=p.leaf as? MethodInvocationTree ?:return null
+                    val s=t.methodSelect as? MemberSelectTree ?:return null
+                    val sp=TreePath(p,s)
+                    val q=TreePath(sp,s.expression)
+                    val e=tr.getElement(sp) as? ExecutableElement ?:return null
+                    if(e.enclosingElement!=list || tr.getPath(e)!=null || !e.simpleName.contentEquals("get") ||
+                        Modifier.PUBLIC !in e.modifiers || Modifier.STATIC in e.modifiers || t.typeArguments.isNotEmpty() ||
+                        e.parameters.singleOrNull()?.asType()?.kind!=TypeKind.INT ||
+                        !task.types.isSameType(tr.getTypeMirror(p),ingredient.asType()))return null
+                    val (v,local)=listReceiver(q,p) ?:return null
+                    val slot=(t.arguments.singleOrNull() as? LiteralTree)?.value as? Int ?:return null
+                    if(slot !in 0 until local.length)return null
+                    allowed.add(unwrap(q).leaf);usedLists.add(v)
+                    return local to slot
+                }
                 fun keep(k:Fact) {
                     k.nodes.forEach { if(it is MethodInvocationTree)factories.add(it)else allowed.add(it) }
                 }
@@ -208,11 +273,26 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                         if(t.name.contentEquals("net"))blocked=true
                         val p=currentPath
                         val v=tr.getElement(p) as? VariableElement
+                        if(listOnly && v?.kind==ElementKind.LOCAL_VARIABLE && listType(v.asType())) {
+                            val initializer=t.initializer
+                            val ld=t.type as? ParameterizedTypeTree
+                            val m=method(p)
+                            val fact=if(initializer!=null)listRoot(TreePath(p,initializer))else null
+                            val argument=ld?.typeArguments?.singleOrNull()
+                            val type=ld?.type?.let { edit(it,namesOf(requireNotNull(list)),targetList) }
+                            val arg=argument?.let { edit(it,namesOf(ingredient),targetTypes[INGREDIENT]) }
+                            if(m!=null && fact!=null && ld!=null && argument!=null && type!=null && arg!=null) {
+                                val l=ListLocal(m,lists.size,fact.second)
+                                lists[v]=l;allowed.add(ld.type);allowed.add(argument);keep(fact.first)
+                                hits.add(Hit(mark(t),"list:${l.ordinal}:${l.length}:${fact.first.kind}",
+                                    if(old)listOf(type,arg)+fact.first.edits else emptyList()))
+                            } else hits.add(Hit(mark(t),null,emptyList()))
+                        }
                         if(v?.kind==ElementKind.LOCAL_VARIABLE && task.types.isSameType(v.asType(),ingredient.asType())) {
                             val m=method(p)
                             val fac=t.initializer?.let { factory(TreePath(p,it)) }
                             val type=t.type?.let { edit(it,namesOf(ingredient),targetTypes[INGREDIENT]) }
-                            if(m!=null && fac!=null && type!=null && tr.getElement(TreePath(p,t.type))==ingredient) {
+                            if(!listOnly && m!=null && fac!=null && type!=null && tr.getElement(TreePath(p,t.type))==ingredient) {
                                 val l=Local(m,locals.size)
                                 locals[v]=l;allowed.add(t.type);keep(fac)
                                 hits.add(Hit(mark(t),"local:${l.ordinal}:${fac.kind}",if(old)listOf(type)+fac.edits else emptyList()))
@@ -227,7 +307,7 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                     override fun visitImport(t:ImportTree,x:Unit) {
                         val n=t.qualifiedIdentifier.toString()
                         if(!t.isStatic && n.substringAfterLast('.')=="net")blocked=true
-                        if(!t.isStatic && old && n in names.take(3)) {
+                        if(!t.isStatic && old && n in migratedNames) {
                             val r=range(t)
                             if(r==null || !f.text.substring(r).matches(Regex("import[ \t]+"+Regex.escape(n)+"[ \t]*;")))blocked=true
                             else imports.add(Edit(r.first,r.last+1,""))
@@ -243,6 +323,16 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                             val sp=TreePath(p,s)
                             val q=TreePath(sp,s.expression)
                             val e=tr.getElement(sp) as? ExecutableElement
+                            if(listOnly && e!=null && e.enclosingElement==list && tr.getPath(e)==null &&
+                                Modifier.PUBLIC in e.modifiers && Modifier.STATIC !in e.modifiers && e.parameters.isEmpty() &&
+                                t.arguments.isEmpty() && t.typeArguments.isEmpty()) {
+                                val n=e.simpleName.toString()
+                                val local=listReceiver(q,p)
+                                if(local!=null && (n=="size" && e.returnType.kind==TypeKind.INT || n=="clear" && e.returnType.kind==TypeKind.VOID)) {
+                                    val (v,l)=local; allowed.add(unwrap(q).leaf);usedLists.add(v)
+                                    hits.add(Hit(mark(t),"list:${l.ordinal}:$n",emptyList()))
+                                }
+                            }
                             if(tr.getElement(q)==ingredient || e?.enclosingElement==ingredient) {
                                 if(t !in factories) {
                                     val receiver=unwrap(q)
@@ -250,8 +340,10 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                                     val l=locals[v]?.takeIf { receiver.leaf is IdentifierTree && method(p)===it.method }
                                     val fac=factory(q)
                                     val obs=if(e!=null)observation(p,s,e)else null
-                                    if(obs!=null && (l!=null || fac!=null)) {
-                                        val identity=if(fac!=null){ keep(fac);fac.kind }else {
+                                    val slot=if(listOnly && obs?.kind?.startsWith("test:")==true)lookup(q)else null
+                                    if(obs!=null && if(listOnly) slot!=null else l!=null || fac!=null) {
+                                        val identity=if(slot!=null) "list:${slot.first.ordinal}:slot:${slot.second}"
+                                            else if(fac!=null){ keep(fac);fac.kind }else {
                                             allowed.add(receiver.leaf);observed.add(requireNotNull(v));"local:${l?.ordinal}"
                                         }
                                         keep(obs)
@@ -269,17 +361,17 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                         scanned.add(currentPath);super.visitMemberSelect(t,x)
                     }
                 }.scan(u,Unit)
-                if(locals.keys.any { it !in observed })blocked=true
+                if(locals.keys.any { it !in observed } || lists.keys.any { it !in usedLists })blocked=true
                 for(p in scanned) {
                     val e=tr.getElement(p)
-                    if((e in ownedTypes || e in locals || e is VariableElement && e.enclosingElement in ownedTypes) && p.leaf !in allowed) {
+                    if((e in ownedTypes || e in locals || e in lists || e is VariableElement && e.enclosingElement in ownedTypes) && p.leaf !in allowed) {
                         blocked=true;hits.add(Hit(mark(p.leaf),null,emptyList()))
                     }
                 }
                 if(old && hits.isEmpty() && diagnostics.diagnostics.any {
                     it.kind==Diagnostic.Kind.ERROR && it.source?.toUri()==u.sourceFile.toUri()
                 }) {
-                    val hint=u.imports.firstOrNull { !it.isStatic && it.qualifiedIdentifier.toString() in names.take(3) }
+                    val hint=u.imports.firstOrNull { !it.isStatic && it.qualifiedIdentifier.toString() in migratedNames }
                     if(hint!=null) { blocked=true;hits.add(Hit(mark(hint),null,emptyList())) }
                 }
                 result[f.file]=Result(hits,imports,blocked)
@@ -318,7 +410,7 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected recipe-ingredient profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==selectedProfile) { "Expected $selectedProfile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -333,7 +425,8 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Recipe Ingredient requires a closed stock item or stack varargs factory and scalar test, size or emptiness observation; dynamic tags, zero arguments and escaped ingredients are not moved")
+                return held(if(listOnly) "Recipe ingredient list requires a closed stock sequence with the native EMPTY default and bounded local observations; registry and escaped collections remain untouched"
+                    else "Recipe Ingredient requires a closed stock item or stack varargs factory and scalar test, size or emptiness observation; dynamic tags, zero arguments and escaped ingredients are not moved")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -359,7 +452,8 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind stock Ingredient item or stack factories while retaining native recipe matching",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(listOnly) "Rebind the native ingredient list and matching factories atomically, preserving the EMPTY reset sentinel"
+                    else "Rebind stock Ingredient item or stack factories while retaining native recipe matching",it.before,it.after,Confidence.HIGH,selectedProfile)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed recipe-ingredient proof failed"))
@@ -368,6 +462,9 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path):Pass {
 
     companion object {
         const val profile="forge-native-java-recipe-ingredient-v1"
+        const val listProfile="forge-native-java-owned-recipe-ingredient-list-v1"
+        private const val oldList="net.minecraft.util.NonNullList"
+        private const val targetList="net.minecraft.core.NonNullList"
         private const val INGREDIENT=0
         private const val STACK=1
         private const val ITEMS=2
