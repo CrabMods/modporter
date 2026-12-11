@@ -27,6 +27,8 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     primitiveArrayOwned = primitiveArrayTarget != null, compoundMergeOwned = compoundMergeTarget != null), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
+                if (System.getenv(Forge1122NativeClosedVectorDistancePass.TARGET_ENV) != null)
+                    add(Forge1122NativeClosedVectorDistancePass())
                 add(Forge1122NativeItemStackTagReadPass())
                 add(Forge1122NativeMathHelperRandomPass())
                 add(Forge1122ActionResultConstructorPass())
