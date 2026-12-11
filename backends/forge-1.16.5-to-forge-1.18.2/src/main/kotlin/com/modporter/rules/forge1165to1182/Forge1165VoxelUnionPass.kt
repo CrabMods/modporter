@@ -27,10 +27,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind closed grid-aligned native OR without changing unoptimized shape combination to optimized join. */
-internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
+internal class Forge1165VoxelUnionPass(private val marker:Path, private val compare:Boolean=false):Pass {
+    private val selector=if(compare)compareProfile else profile
     override val name="Forge typed unoptimized voxel union"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(selector)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -79,7 +80,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(selector,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun owner(p:TreePath,i:Int):Edit? {
                     val r=span(p.leaf)?:return null
                     if(tr.getElement(p)!=natives[i] || f.text.substring(r) !in setOf(names[i],names[i].substringAfterLast('.')))return null
@@ -144,9 +145,9 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
                     val e=tr.getElement(p) as? VariableElement ?:return null
                     val q=TreePath(p,s.expression)
                     val o=owner(q,2)?:return null
-                    if(e.enclosingElement!=operation || e.kind!=ElementKind.FIELD || !e.simpleName.contentEquals("OR") ||
+                    if(e.enclosingElement!=operation || e.kind!=ElementKind.FIELD || e.simpleName.toString() !in (if(compare) compareOperations else setOf("OR")) ||
                         type(e.asType())!=operation || !e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)))return null
-                    return Segment(listOf(q.leaf,s),listOf(o),"OR")
+                    return Segment(listOf(q.leaf,s),listOf(o),e.simpleName.toString())
                 }
                 fun next(p:TreePath):Operation? {
                     val s=p.parentPath?:return null
@@ -199,16 +200,24 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
                     override fun visitMethodInvocation(t:MethodInvocationTree,x:Unit) {
                         val p=currentPath
                         val c=resolve(p)
-                        if(c?.method?.enclosingElement==shapes && acceptedName(c,"combine","joinUnoptimized")) {
+                        val previousName=if(compare)"compare" else "combine"
+                        val emittedName=if(compare)"joinIsNotEmpty" else "joinUnoptimized"
+                        if(c?.method?.enclosingElement==shapes && acceptedName(c,previousName,emittedName)) {
                             val m=c.method
                             val o=owner(c.receiver,0)
                             val left=t.arguments.getOrNull(0)?.let { operand(TreePath(p,it)) }
                             val right=t.arguments.getOrNull(1)?.let { operand(TreePath(p,it)) }
                             val truth=t.arguments.getOrNull(2)?.let { op(TreePath(p,it)) }
-                            val end=if(left!=null && right!=null)terminal(p,left.domain!="empty" || right.domain!="empty")else null
-                            val rename=callName(c,"joinUnoptimized")
+                            val end=if(left!=null && right!=null && truth!=null) {
+                                // 1.16.5 compares the reference before testing emptiness; 1.18.2 reverses those checks.
+                                if(compare) {
+                                    if(truth.domain=="AND" && left.domain=="empty" && right.domain=="empty") null
+                                    else Segment(emptyList(),emptyList(),"boolean")
+                                } else terminal(p,left.domain!="empty" || right.domain!="empty")
+                            } else null
+                            val rename=callName(c,emittedName)
                             if(o!=null && left!=null && right!=null && truth!=null && end!=null && rename!=null &&
-                                Modifier.STATIC in m.modifiers && type(m.returnType)==shape &&
+                                Modifier.STATIC in m.modifiers && (if(compare) m.returnType.kind==TypeKind.BOOLEAN else type(m.returnType)==shape) &&
                                 m.parameters.map { type(it.asType()) }==listOf(shape,shape,operation)) {
                                 val segments=listOf(left,right,truth,end)
                                 allowed.add(c.receiver.leaf);segments.forEach { allowed.addAll(it.trees) }
@@ -274,7 +283,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected voxel-union profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==selector) { "Expected voxel-union profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -289,7 +298,9 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Unoptimized voxel union requires two known stock grid or empty shapes, binary OR, and only an emptiness test or a known-nonempty scalar bound; box decomposition is not equivalent")
+                return held(if(compare)
+                    "Voxel nonemptiness needs closed stock grid or empty shapes and native AND or ONLY_SECOND; legacy AND on the same empty singleton differs on the target"
+                    else "Unoptimized voxel union requires two known stock grid or empty shapes, binary OR, and only an emptiness test or a known-nonempty scalar bound; box decomposition is not equivalent")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -301,7 +312,8 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held("Emitted voxel union did not rebind to the same stock geometry and unoptimized scalar observation")
+                return held(if(compare) "Emitted voxel nonemptiness did not rebind to the same stock geometry and argument order"
+                    else "Emitted voxel union did not rebind to the same stock geometry and unoptimized scalar observation")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
             fun verify() {
@@ -315,7 +327,8 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind unoptimized native voxel OR and its scalar observation without simplifying or exposing shapes",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(compare) "Rebind native voxel nonemptiness without constructing a union or reordering operands"
+                    else "Rebind unoptimized native voxel OR and its scalar observation without simplifying or exposing shapes",it.before,it.after,Confidence.HIGH,selector)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed voxel-union proof failed"))
@@ -324,6 +337,8 @@ internal class Forge1165VoxelUnionPass(private val marker:Path):Pass {
 
     companion object {
         const val profile="forge-native-java-voxel-union-v1"
+        const val compareProfile="forge-native-java-voxel-nonempty-v1"
+        private val compareOperations=setOf("AND","ONLY_SECOND")
         private val oldNames=listOf("net.minecraft.util.math.shapes.VoxelShapes","net.minecraft.util.math.shapes.VoxelShape",
             "net.minecraft.util.math.shapes.IBooleanFunction","net.minecraft.util.math.AxisAlignedBB")
         private val newNames=listOf("net.minecraft.world.phys.shapes.Shapes","net.minecraft.world.phys.shapes.VoxelShape",
