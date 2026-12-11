@@ -40,6 +40,8 @@ final class EntityJoinOwnerClasspath {
     }
 
     static List<Path> admit(Path manifest,String expected,boolean historical,TypedEntityJoinCallbackReview.Scope scope)throws Exception{
+        if(scope==TypedEntityJoinCallbackReview.Scope.CHUNK_LIFETIME)
+            return HistoricRegistryAndTickClasspath.admitChunk(manifest,expected,historical);
         if(scope==TypedEntityJoinCallbackReview.Scope.PLAYER_TRACKING)
             return HistoricRegistryAndTickClasspath.admitTracking(manifest,expected,historical);
         if(scope==TypedEntityJoinCallbackReview.Scope.ENTITY_LEAVE)

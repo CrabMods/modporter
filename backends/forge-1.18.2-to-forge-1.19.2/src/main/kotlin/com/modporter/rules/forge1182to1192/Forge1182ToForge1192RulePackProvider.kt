@@ -151,7 +151,12 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             System.getProperty("modporter.forge1182.privateStartTrackingEvidence")?.let {
                 TypedEntityJoinCallbackOptIn(it, TypedEntityJoinCallbackReview.Scope.PLAYER_TRACKING)
             } else null
-        return listOfNotNull(clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking) +
+        val chunkLifetime = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.privateChunkLifetimeEvidence")?.let {
+                TypedEntityJoinCallbackOptIn(it, TypedEntityJoinCallbackReview.Scope.CHUNK_LIFETIME)
+            } else null
+        return listOfNotNull(clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
@@ -181,7 +186,8 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                                              levelTick: TypedEntityJoinCallbackOptIn?,
                                              levelLifetime: TypedEntityJoinCallbackOptIn?,
                                              entityLeave: TypedEntityJoinCallbackOptIn?,
-                                             tracking: TypedEntityJoinCallbackOptIn?): List<Pass> {
+                                             tracking: TypedEntityJoinCallbackOptIn?,
+                                             chunkLifetime: TypedEntityJoinCallbackOptIn?): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
         val dictionaryEnabled = !System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() &&
             SharedLegacyBiomeOwner.check()
@@ -193,7 +199,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
         val menuRegistry = System.getProperty("modporter.forge1182.menuRegistryEvidence")
         val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
-        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null)
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -261,7 +267,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             }
         }
         return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof,
-            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking) { oldRoot, graph ->
+            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.

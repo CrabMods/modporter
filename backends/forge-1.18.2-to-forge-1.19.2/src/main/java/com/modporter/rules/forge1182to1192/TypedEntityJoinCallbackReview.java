@@ -32,6 +32,10 @@ final class TypedEntityJoinCallbackReview {
     private static final String TARGET_LEAVE="net.minecraftforge.event.entity.EntityLeaveLevelEvent";
     private static final String WORLD_EVENT="net.minecraftforge.event.world.WorldEvent";
     private static final String LEVEL_EVENT="net.minecraftforge.event.level.LevelEvent";
+    private static final String OLD_CHUNK="net.minecraftforge.event.world.ChunkEvent";
+    private static final String TARGET_CHUNK="net.minecraftforge.event.level.ChunkEvent";
+    private static final String CHUNK_ACCESS="net.minecraft.world.level.chunk.ChunkAccess";
+    private static final String CHUNK_POS="net.minecraft.world.level.ChunkPos";
     private static final String SERVER_LEVEL="net.minecraft.server.level.ServerLevel";
     private static final String SNAPSHOT="net.minecraftforge.common.util.BlockSnapshot";
 
@@ -43,7 +47,8 @@ final class TypedEntityJoinCallbackReview {
         LEVEL_TICK(TICK+".WorldTickEvent",TICK+".LevelTickEvent","WorldTickEvent","LevelTickEvent",TICK,TICK),
         LEVEL_LIFETIME(WORLD_EVENT,LEVEL_EVENT,"WorldEvent","LevelEvent",WORLD_EVENT,LEVEL_EVENT),
         ENTITY_LEAVE(OLD_LEAVE,TARGET_LEAVE,"EntityLeaveWorldEvent","EntityLeaveLevelEvent",null,null),
-        PLAYER_TRACKING(TRACKING,TRACKING,"StartTracking","StartTracking",PLAYER_EVENT,PLAYER_EVENT);
+        PLAYER_TRACKING(TRACKING,TRACKING,"StartTracking","StartTracking",PLAYER_EVENT,PLAYER_EVENT),
+        CHUNK_LIFETIME(OLD_CHUNK,TARGET_CHUNK,"ChunkEvent","ChunkEvent",OLD_CHUNK,TARGET_CHUNK);
         final String oldOwner,targetOwner,oldSimple,targetSimple,oldUmbrella,targetUmbrella;
         Scope(String oldOwner,String targetOwner,String oldSimple,String targetSimple,String oldUmbrella,String targetUmbrella){
             this.oldOwner=oldOwner;this.targetOwner=targetOwner;this.oldSimple=oldSimple;
@@ -55,7 +60,7 @@ final class TypedEntityJoinCallbackReview {
     private record Method(HistoricJavaAttribution.Unit u,TreePath path,MethodTree syntax,ExecutableElement symbol,VariableElement param){}
     private record Use(HistoricJavaAttribution.Unit u,TreePath path) {}
     private record Edge(Use use,TreePath tokenType) {}
-    private record ExactServerGuard(TreePath exactClass, Tree classGetter) {}
+    private record ExactServerGuard(TreePath exactClass, Tree classGetter, Tree actorGetter) {}
     private static final class Hold extends RuntimeException {Hold(String why){super(why);}}
 
     static List<Callback> review(List<HistoricJavaAttribution.Unit> units,boolean target) {
@@ -67,6 +72,9 @@ final class TypedEntityJoinCallbackReview {
         String umbrella=target?scope.targetUmbrella:scope.oldUmbrella;
         String nextGetter=scope==Scope.PLAYER_TRACKING?"getEntity":"getLevel";
         String getter=target?nextGetter:scope==Scope.PLAYER_TRACKING?"getPlayer":"getWorld";
+        boolean chunk=scope==Scope.CHUNK_LIFETIME;
+        boolean lifetime=scope==Scope.LEVEL_LIFETIME||chunk;
+        String actorOwner=chunk?(target?LEVEL_EVENT:WORLD_EVENT):scope==Scope.PLAYER_TRACKING?PLAYER_EVENT:owner;
         var methods=new ArrayList<Method>();
         var uses=new HashMap<Element,List<Use>>();
         var typeUses=new ArrayList<Use>();
@@ -123,15 +131,17 @@ final class TypedEntityJoinCallbackReview {
                     "externally callable or annotated listener signature; no nominal ABI rewrite");
                 var eventType=((DeclaredType)method.param.asType()).asElement();
                 boolean canceled=eventType.getAnnotationMirrors().stream().anyMatch(a->type(u,a.getAnnotationType(),CANCELABLE));
-                if(scope!=Scope.LEVEL_TICK&&scope!=Scope.LEVEL_LIFETIME&&scope!=Scope.ENTITY_LEAVE&&scope!=Scope.PLAYER_TRACKING)
+                if(scope!=Scope.LEVEL_TICK&&!lifetime&&scope!=Scope.ENTITY_LEAVE&&scope!=Scope.PLAYER_TRACKING)
                     require(canceled,"native event no longer promises cancellation");
                 if(scope==Scope.LEVEL_TICK)require(serverDominated(method,owner,target?"level":"world"),
                     "no side-effect-free initial ServerLevel or !isClientSide guard for the entire callback");
-                String leaf=scope==Scope.LEVEL_LIFETIME?((TypeElement)eventType).getQualifiedName().toString():owner;
+                String leaf=lifetime?((TypeElement)eventType).getQualifiedName().toString():owner;
                 boolean tracking=scope==Scope.PLAYER_TRACKING;
-                boolean exactServer=scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||tracking;
-                ExactServerGuard guarded=exactServer?existingExactServerGuard(method,leaf,tracking?PLAYER_EVENT:owner,
+                boolean exactServer=lifetime||scope==Scope.ENTITY_LEAVE||tracking;
+                ExactServerGuard guarded=exactServer?existingExactServerGuard(method,leaf,actorOwner,
                     getter,tracking?SERVER_PLAYER:SERVER_LEVEL):null;
+                require(!chunk||guarded!=null&&hasUnboundChunkGuard(method),
+                    "existing exact stock class and unbound ServerLevel guard required; no live level escape");
                 require(!exactServer||guarded!=null,tracking?
                     "existing exact stock class check and ensuing ServerPlayer gate are required before any author effects":
                     "existing exact stock class check and ensuing ServerLevel gate are required before any author effects");
@@ -145,10 +155,10 @@ final class TypedEntityJoinCallbackReview {
                 var spans=new ArrayList<Span>();
                 if(guarded!=null)authorizeType(u,guarded.exactClass,umbrella,authorizedUses);
                 if(!target){
-                    if(scope==Scope.LEVEL_LIFETIME){
-                        lifetimeType(u,paramType,leaf,spans);
-                        lifetimeType(edge.use.u,edge.tokenType.getLeaf(),leaf,spans);
-                        lifetimeType(u,guarded.exactClass.getLeaf(),leaf,spans);
+                    if(lifetime){
+                        lifetimeType(u,paramType,leaf,scope,spans);
+                        lifetimeType(edge.use.u,edge.tokenType.getLeaf(),leaf,scope,spans);
+                        lifetimeType(u,guarded.exactClass.getLeaf(),leaf,scope,spans);
                     } else if(!tracking) {
                         replacementType(u,paramType,scope,spans);
                         replacementType(edge.use.u,edge.tokenType.getLeaf(),scope,spans);
@@ -194,6 +204,12 @@ final class TypedEntityJoinCallbackReview {
                         var name=x.getSimpleName().toString();
                         require(s.getIdentifier().contentEquals(name)&&sameAccessor(u,x,owner,umbrella,scope,getter,invoke.getArguments().size()),
                             "event accessor or cancellation operation outside proved native contract");
+                        if(chunk){
+                            if(name.equals(getter))require(invoke==guarded.actorGetter,
+                                "chunk owner is only read by the existing initial ServerLevel guard");
+                            else require(exactChunkPositionRead(u,called,invoke),
+                                "live chunk object must only feed a synchronous attributed ChunkAccess.getPos()");
+                        }
                         if(!target&&name.equals(getter)){
                             int end=Math.toIntExact(u.trees().getSourcePositions().getEndPosition(u.tree(),s));
                             spans.add(span(u,end-getter.length(),end,getter,nextGetter));
@@ -215,8 +231,8 @@ final class TypedEntityJoinCallbackReview {
             if(parent.getLeaf() instanceof ImportTree i && !i.isStatic()&&i.getQualifiedIdentifier()==spot.path.getLeaf()){
                 var symbol=spot.u.trees().getElement(spot.path);
                 if(!target && scope!=Scope.PLAYER_TRACKING && symbol instanceof TypeElement t) {
-                    if(scope==Scope.LEVEL_LIFETIME&&relevantLeaf(spot.u,t.asType(),owner,scope))
-                        lifetimeType(spot.u,spot.path.getLeaf(),t.getQualifiedName().toString(),proof);
+                    if(lifetime&&relevantLeaf(spot.u,t.asType(),owner,scope))
+                        lifetimeType(spot.u,spot.path.getLeaf(),t.getQualifiedName().toString(),scope,proof);
                     else if(type(spot.u,t.asType(),owner))proof.add(span(spot.u,spot.path.getLeaf(),scope.oldOwner,scope.targetOwner));
                     else proof.add(span(spot.u,spot.path.getLeaf(),scope.oldUmbrella,scope.targetUmbrella));
                 }
@@ -268,7 +284,7 @@ final class TypedEntityJoinCallbackReview {
     }
 
     private static boolean relevantLeaf(HistoricJavaAttribution.Unit u,TypeMirror t,String owner,Scope scope) {
-        if(scope==Scope.LEVEL_LIFETIME)
+        if(scope==Scope.LEVEL_LIFETIME||scope==Scope.CHUNK_LIFETIME)
             return type(u,t,owner+".Load")||type(u,t,owner+".Unload");
         return type(u,t,owner);
     }
@@ -294,7 +310,23 @@ final class TypedEntityJoinCallbackReview {
         var st=filter.getType();
         if(st==null&&filter.getPattern() instanceof BindingPatternTree b)st=b.getVariable().getType();
         if(st==null||!type(u,u.trees().getTypeMirror(TreePath.getPath(u.tree(),st)),guardType))return null;
-        return new ExactServerGuard(nominal,clazz);
+        return new ExactServerGuard(nominal,clazz,level);
+    }
+
+    private static boolean hasUnboundChunkGuard(Method m){
+        var guard=(IfTree)m.syntax.getBody().getStatements().get(0);
+        var terms=new ArrayList<ExpressionTree>();
+        flattenAnd(bare(guard.getCondition()),terms);
+        return terms.get(1) instanceof InstanceOfTree filter&&filter.getPattern()==null;
+    }
+
+    private static boolean exactChunkPositionRead(HistoricJavaAttribution.Unit u,TreePath called,MethodInvocationTree invoke){
+        var selector=called.getParentPath();
+        if(selector==null||!(selector.getLeaf() instanceof MemberSelectTree select)||select.getExpression()!=invoke||
+            !(u.trees().getElement(selector) instanceof ExecutableElement x)||!owns(u,x,CHUNK_ACCESS)||
+            !x.getSimpleName().contentEquals("getPos")||!x.getParameters().isEmpty()||!type(u,x.getReturnType(),CHUNK_POS))return false;
+        var parent=selector.getParentPath();
+        return parent!=null&&parent.getLeaf() instanceof MethodInvocationTree access&&access.getMethodSelect()==select&&access.getArguments().isEmpty();
     }
 
     private static boolean directAccessor(Method m,MethodInvocationTree invocation,String owner,String name) {
@@ -312,14 +344,14 @@ final class TypedEntityJoinCallbackReview {
         } else out.add(e);
     }
 
-    private static void lifetimeType(HistoricJavaAttribution.Unit u,Tree type,String oldLeaf,List<Span> spans){
-        require(oldLeaf.equals(WORLD_EVENT+".Load")||oldLeaf.equals(WORLD_EVENT+".Unload"),"not an accepted stock lifetime event token");
+    private static void lifetimeType(HistoricJavaAttribution.Unit u,Tree type,String oldLeaf,Scope scope,List<Span> spans){
+        require(oldLeaf.equals(scope.oldOwner+".Load")||oldLeaf.equals(scope.oldOwner+".Unload"),"not an accepted stock lifetime event token");
         var suffix=oldLeaf.substring(oldLeaf.lastIndexOf('.')+1);
         if(type instanceof IdentifierTree)
             sameOrChange(u,type,suffix,suffix,spans);
         else if(type instanceof MemberSelectTree ms&&ms.getExpression() instanceof IdentifierTree)
-            sameOrChange(u,type,"WorldEvent."+suffix,"LevelEvent."+suffix,spans);
-        else sameOrChange(u,type,oldLeaf,LEVEL_EVENT+"."+suffix,spans);
+            sameOrChange(u,type,scope.oldSimple+"."+suffix,scope.targetSimple+"."+suffix,spans);
+        else sameOrChange(u,type,oldLeaf,scope.targetOwner+"."+suffix,spans);
     }
 
     private static boolean tickLevel(Method method,ExpressionTree expr,String event,String world){
@@ -342,7 +374,7 @@ final class TypedEntityJoinCallbackReview {
         require(inv.getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect() instanceof MemberSelectTree&&
             call.getArguments().size()==4&&call.getArguments().get(3)==ref,"expected explicit Forge callback class token");
         var call=(MethodInvocationTree)inv.getLeaf();
-        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||scope==Scope.PLAYER_TRACKING)
+        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||scope==Scope.PLAYER_TRACKING||scope==Scope.CHUNK_LIFETIME)
             require(call.getArguments().get(1) instanceof LiteralTree b&&Boolean.TRUE.equals(b.getValue()),
                 "target event cancelability differs; only an existing literal receiveCanceled=true keeps delivery");
         var select=(MemberSelectTree)call.getMethodSelect();
@@ -385,6 +417,10 @@ final class TypedEntityJoinCallbackReview {
             return owns(u,x,owner)&&argc==0&&name.equals("haveTime")&&ret.getKind()==TypeKind.BOOLEAN;
         }else if(scope==Scope.LEVEL_LIFETIME) {
             return owns(u,x,owner)&&argc==0&&name.equals(getter)&&type(u,ret,ACCESSOR);
+        }else if(scope==Scope.CHUNK_LIFETIME) {
+            var actorOwner=owner.equals(OLD_CHUNK)?WORLD_EVENT:LEVEL_EVENT;
+            return argc==0&&(owns(u,x,actorOwner)&&name.equals(getter)&&type(u,ret,ACCESSOR)||
+                owns(u,x,owner)&&name.equals("getChunk")&&type(u,ret,CHUNK_ACCESS));
         }else if(scope==Scope.ENTITY_LEAVE) {
             return argc==0&&(owns(u,x,owner)&&name.equals(getter)&&type(u,ret,LEVEL)||
                 owns(u,x,ENTITY_EVENT)&&name.equals("getEntity")&&type(u,ret,ENTITY));
