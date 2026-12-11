@@ -8,7 +8,7 @@ import com.modporter.rules.ProfiledRulePackProvider
 /** Source-only experimental pilot. Never claims a target build or native acceptance. */
 internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge189-forge1122"
-    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedGuiScreenFontPass.profile, ForgeTypedServerConnectionPass.profile, ForgeTypedExperienceSyncPass.profile, ForgeTypedRetainedGuiDrawPass.profile, ForgeTypedEntityVelocityPass.profile)
+    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedGuiScreenFontPass.profile, ForgeTypedServerConnectionPass.profile, ForgeTypedExperienceSyncPass.profile, ForgeTypedRetainedGuiDrawPass.profile, ForgeTypedEntityVelocityPass.profile, ForgeTypedClientConnectionPass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
@@ -73,6 +73,10 @@ internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
         if (options.validatedRouteRuleInputProfile == ForgeTypedRetainedGuiDrawPass.profile) {
             require(runtimePin == null) { "The retained native GUI callback profile cannot be mixed with a shared runtime" }
             return listOf(ForgeTypedRetainedGuiDrawPass(requireNotNull(options.routeRuleInputs)))
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeTypedClientConnectionPass.profile) {
+            require(runtimePin == null) { "The typed client connection profile cannot be mixed with a shared runtime" }
+            return listOf(ForgeTypedClientConnectionPass(requireNotNull(options.routeRuleInputs)))
         }
         if (options.validatedRouteRuleInputProfile == ForgeTypedEntityVelocityPass.profile) {
             require(runtimePin == null) { "The typed entity velocity packet profile cannot be mixed with a shared runtime" }

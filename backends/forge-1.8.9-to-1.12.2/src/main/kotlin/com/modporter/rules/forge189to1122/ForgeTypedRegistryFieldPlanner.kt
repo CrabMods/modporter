@@ -18,7 +18,7 @@ internal data class NativeRegistryField(
     val registryKey: String
 )
 
-internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_PUBLIC_MUTABLE, INSTANCE_PROTECTED_MUTABLE }
+internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_PUBLIC_MUTABLE, INSTANCE_PUBLIC_FINAL, INSTANCE_PROTECTED_MUTABLE }
 
 internal data class HeldNativeOverride(val name: String, val parameters: List<String>, val returns: String)
 
@@ -279,6 +279,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         val modifiers = when (schema.access) {
             NativeFieldAccess.STATIC_FINAL_TYPE -> setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
             NativeFieldAccess.INSTANCE_PUBLIC_MUTABLE -> setOf(Modifier.PUBLIC)
+            NativeFieldAccess.INSTANCE_PUBLIC_FINAL -> setOf(Modifier.PUBLIC, Modifier.FINAL)
             NativeFieldAccess.INSTANCE_PROTECTED_MUTABLE -> setOf(Modifier.PROTECTED)
         }
         return v.kind == ElementKind.FIELD && stockType(v.enclosingElement) && v.modifiers == modifiers &&
