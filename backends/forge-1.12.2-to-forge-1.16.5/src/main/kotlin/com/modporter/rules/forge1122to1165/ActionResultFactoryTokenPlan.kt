@@ -4,6 +4,10 @@ import com.github.javaparser.Range
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 
 /** Requires separately authenticated old/target binary and source attribution. No install in this planner. */
 internal object ActionResultFactoryTokenPlan {
@@ -46,11 +50,40 @@ internal object ActionResultFactoryTokenPlan {
             else -> false
         }
 
+        fun closedLocal(call: MethodCallExpr, read: NameExpr): Boolean {
+            val method=call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+            val body=method.body.orElse(null) ?: return false
+            if (body.findAll(LambdaExpr::class.java).isNotEmpty() ||
+                body.findAll(ObjectCreationExpr::class.java).any {it.anonymousClassBody.isPresent}) return false
+            val local=body.findAll(VariableDeclarator::class.java).singleOrNull {it.nameAsString==read.nameAsString}
+                 ?: return false
+            val declared=local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+            val statement=declared.parentNode.orElse(null) as? ExpressionStmt ?: return false
+            if (statement.parentNode.orElse(null)!==body || declared.variables.size!=1 ||
+                declared.annotations.isNotEmpty()) return false
+            val localType=local.type as? ClassOrInterfaceType ?: return false
+            if (localType.nameAsString!="EnumActionResult" || localType.scope.isPresent ||
+                localType.typeArguments.isPresent || localType.annotations.isNotEmpty()) return false
+            if (!state(local.initializer.orElse(null) ?: return false)) return false
+            for (n in body.findAll(NameExpr::class.java).filter {it.nameAsString==read.nameAsString}) {
+                if (n===read) continue
+                val assignment=n.parentNode.orElse(null) as? AssignExpr ?: return false
+                if (assignment.target!==n || assignment.operator!=AssignExpr.Operator.ASSIGN ||
+                    assignment.parentNode.orElse(null) !is ExpressionStmt || !state(assignment.value)) return false
+            }
+            allowed.add(localType.name)
+            return true
+        }
+
         for (call in calls) {
             val scope = call.scope.orElse(null) as? NameExpr ?: return null
             if (scope.nameAsString != "ActionResult" || call.typeArguments.isPresent ||
                 call.arguments.size != 2 || call.parentNode.orElse(null) !is ReturnStmt ||
-                !nativeFactory(call) || !state(call.getArgument(0))) return null
+                !nativeFactory(call)) return null
+            val stateArgument=call.getArgument(0)
+            if (stateArgument is NameExpr) {
+                if (!closedLocal(call,stateArgument)) return null
+            } else if (!state(stateArgument)) return null
             val start = scope.begin.orElse(null) ?: return null
             val end = call.name.end.orElse(null) ?: return null
             edits.add(Edit(Range(start, end), "ActionResult.newResult", "new ActionResult<>"))
@@ -66,4 +99,5 @@ internal object ActionResultFactoryTokenPlan {
         return Plan(edits, calls.size)
     }
 }
+
 

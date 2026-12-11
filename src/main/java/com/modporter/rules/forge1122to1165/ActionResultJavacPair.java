@@ -105,11 +105,55 @@ final class ActionResultJavacPair {
                   ((DeclaredType)actual).getTypeArguments().size()==1 && types.isSameType(actual,m.getReturnType()));
           var constants=new ArrayList<String>();
           var operands=new ArrayList<String>();
-          stateOf(new TreePath(p,args.get(0)),constants,operands);
+          var statePath=new TreePath(p,args.get(0));
+          if(statePath.getLeaf() instanceof IdentifierTree) closedLocal(statePath,enclosing,constants,operands);
+          else stateOf(statePath,constants,operands);
           fingerprint(new TreePath(p,args.get(1)),operands);
           observed.get(relative).add(new Site(m.getEnclosingElement()+"#"+m,actual.toString(),List.copyOf(constants),List.copyOf(operands)));
           return super.visitReturn(r,v);
         }
+        void closedLocal(TreePath read,TreePath enclosing,List<String> constants,List<String> operands) {
+          var variable=trees.getElement(read);
+          require(variable!=null && variable.getKind()==ElementKind.LOCAL_VARIABLE &&
+                variable.getEnclosingElement().equals(trees.getElement(enclosing)) &&
+                variable.asType() instanceof DeclaredType && ((DeclaredType)variable.asType()).asElement().equals(status));
+          var decl=trees.getPath(variable);
+          require(decl!=null && decl.getLeaf() instanceof VariableTree);
+          require(decl.getParentPath().getLeaf()==((MethodTree)enclosing.getLeaf()).getBody());
+          var declaration=(VariableTree)decl.getLeaf();
+          require(declaration.getInitializer()!=null);
+          constants.add("local:"+variable.getSimpleName());
+          stateOf(new TreePath(decl,declaration.getInitializer()),constants,operands);
+          int[] reads={0};
+          new TreePathScanner<Void,Void>() {
+            @Override public Void visitIdentifier(IdentifierTree n,Void v) {
+              if(!n.getName().contentEquals(variable.getSimpleName()))return super.visitIdentifier(n,v);
+              var site=getCurrentPath();
+              require(variable.equals(trees.getElement(site)));
+              if(n==read.getLeaf()) { reads[0]++; return super.visitIdentifier(n,v); }
+              var assignmentPath=site.getParentPath();
+              require(assignmentPath.getLeaf() instanceof AssignmentTree);
+              var assignment=(AssignmentTree)assignmentPath.getLeaf();
+              require(assignment.getVariable()==n && assignmentPath.getParentPath().getLeaf() instanceof ExpressionStatementTree);
+              for(var branch=assignmentPath.getParentPath();branch.getParentPath()!=null && branch.getParentPath().getLeaf()!=enclosing.getLeaf();branch=branch.getParentPath()) {
+                require(branch.getParentPath()!=null);
+                var parent=branch.getParentPath();
+                if(parent.getLeaf() instanceof IfTree condition) {
+                  require(condition.getThenStatement()==branch.getLeaf() || condition.getElseStatement()==branch.getLeaf());
+                  operands.add(condition.getThenStatement()==branch.getLeaf()?"then":"else");
+                  fingerprint(new TreePath(parent,condition.getCondition()),operands);
+                } else require(parent.getLeaf() instanceof BlockTree);
+              }
+              constants.add("assign");
+              stateOf(new TreePath(assignmentPath,assignment.getExpression()),constants,operands);
+              return super.visitIdentifier(n,v);
+            }
+            @Override public Void visitClass(ClassTree n,Void v){throw new IllegalArgumentException("enum local may escape nested class");}
+            @Override public Void visitLambdaExpression(LambdaExpressionTree n,Void v){throw new IllegalArgumentException("enum local may escape lambda");}
+          }.scan(enclosing,null);
+          require(reads[0]==1);
+        }
+
         void stateOf(TreePath p,List<String> constants,List<String> operands) {
           var x=p.getLeaf();
           if(x instanceof ConditionalExpressionTree c){
@@ -159,4 +203,5 @@ final class ActionResultJavacPair {
   static void require(boolean ok) { if(!ok)throw new IllegalArgumentException("closed ActionResult binding not proved"); }
   private ActionResultJavacPair() {}
 }
+
 
