@@ -108,6 +108,9 @@ param(
     [switch]$PublishWebsiteCatalog,
     [switch]$SkipWebsiteCatalog,
 
+    # Force fresh testing when investigating a flaky run.
+    [switch]$Fresh,
+
     # Resolve Gradle dependencies from the populated cache for every candidate gate.
     [switch]$Offline
 )
@@ -380,6 +383,119 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
         $laneEvidence[$lane] = [string]$result.evidenceDirectory
     }
     return $laneEvidence
+}
+
+function Get-RouteReuse($NativeJar) {
+    $cacheRoot = Join-Path $validationRoot 'build/strict-case-cache'
+    $scopePath = Join-Path $evidenceRoot 'strict-cache-scope.json'
+    $snapshot = Join-Path $evidenceRoot 'strict-cache-fingerprint.json'
+    $inventory = Join-Path $evidenceRoot 'strict-runtime-classpaths.json'
+    $resolver = Join-Path $PSScriptRoot 'port_catalog.py'
+    $inputModule = if ($SourceModule) { Join-Path $InputRoot $SourceModule } else { $InputRoot }
+    $required = @(Get-RequiredRuntimeMods $inputModule $modId)
+    $mods = @(($required + $IntegrationRuntimeMods) | Sort-Object -Unique)
+    $runtime = Resolve-RouteRuntimeDependencies -Python $python -CatalogScript $resolver -RequiredMods $mods `
+        -CandidateJar $NativeJar.path -DependencyCatalog $DependencyCatalog -PortCatalog $PortCatalog `
+        -EvidencePrefix (Join-Path $evidenceRoot 'strict-cache-dependencies')
+    $config = Join-Path $evidenceRoot 'strict-cache.properties'
+    [IO.File]::WriteAllLines($config, [string[]]@(
+        "targetModId=$modId"
+        "targetJarSha256=$($NativeJar.sha256)"
+        "expectedContentManifestPath=$manifestRelative"
+        "expectedContentManifestSha256=$(Get-Sha256 $manifestPath)"
+        "runtimeDependencies=$($runtime.runtimeDependencies -join ';')"
+    ))
+    $gradleRunner = Join-Path $PSScriptRoot 'run_gradle.py'
+    $exit = Invoke-HiddenProcess $python (@('-B', $gradleRunner, 'gradle', '--', 'writeValidationRuntimeInputs',
+        "--project-prop", "validationTargetConfig=$(Get-PortablePath $config)", "--project-prop",
+        "validationRuntimeInputs=$(Get-PortablePath $inventory)") + $cacheArguments) `
+        $validationRoot (Join-Path $evidenceRoot 'strict-cache-gradle.log') (Get-BuildEnvironment)
+    if ($exit -ne 0) { throw "Could not resolve the exact test classpaths ($exit)" }
+
+    $pins = [ordered]@{}
+    foreach ($dependency in $runtime.runtimeDependencies) {
+        if ($dependency -cmatch '^file:(.+)#sha256=([0-9a-f]{64})$') {
+            $pins[$Matches[2]] = $Matches[1]
+        }
+    }
+    $java = Join-Path $JavaHome $(if ($IsWindows) { 'bin/java.exe' } else { 'bin/java' })
+    $files = [ordered]@{
+        candidate = $NativeJar.path
+        java = $java
+        javaModules = Join-Path $JavaHome 'lib/modules'
+        verifier = $Verifier
+        runtimePolicy = Join-Path $validationRoot 'config/known-log-conditions.json'
+        contentManifest = $manifestPath
+        cacheCode = Join-Path $PSScriptRoot '../../../../scripts/strict_case_cache.py'
+    }
+    $optionalFiles = @{
+        dependencyCatalog = $DependencyCatalog; portCatalog = $PortCatalog
+        dataBaseline = $DatagenBaseline; baselineArchive = $BaselineArchiveRecord
+        inputArchive = $InputArchive; expectedContentReceipt = $ExpectedContentReceipt
+        acceptedClientLog = $AcceptedClientLog; acceptedGameTestLog = $AcceptedGameTestLog
+    }
+    foreach ($name in $optionalFiles.Keys) {
+        if ($optionalFiles[$name]) { $files[$name] = $optionalFiles[$name] }
+    }
+    $trees = [ordered]@{
+        input = $InputRoot; originalSource = $OriginalSourceRoot; candidateProject = $ProjectRoot
+        validation = $validationRoot; pristineWorld = $PristineWorldPath
+    }
+    if ($AcceptedGameTestSourceRoot) { $trees.acceptedGameTestSource = $AcceptedGameTestSourceRoot }
+    $archive = Get-Content -Raw -LiteralPath $directBuild.archiveExport.path | ConvertFrom-Json
+    if ($archive.PSObject.Properties.Name -contains 'gameTestResourceRoots') {
+        $index = 0
+        foreach ($root in $archive.gameTestResourceRoots) {
+            $data = Join-Path $root 'data'
+            if (Test-Path -LiteralPath $data -PathType Container) { $trees["gameTestData-$index"] = $data }
+            $index++
+        }
+    }
+    Write-JsonOnce $scopePath ([ordered]@{
+        target = 'neoforge@26.1.2'; case = $modId; mode = 'native'; sourceModule = $SourceModule
+        files = $files; trees = $trees; runtimeDependencies = $pins; runtimeClasspaths = $inventory
+        profile = [ordered]@{
+            os = $ledger.runnerOs; architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+            integrations = @($IntegrationRuntimeMods | Sort-Object -Unique); maxHeap = $MaxHeap
+            offline = [bool]$Offline; javaOptions = [string]$env:JAVA_TOOL_OPTIONS; jdkOptions = [string]$env:JDK_JAVA_OPTIONS
+            vmOptions = [string]$env:_JAVA_OPTIONS; host = [System.Net.Dns]::GetHostName()
+        }
+    })
+    $script = Join-Path $PSScriptRoot '../../../../scripts/strict_route_cache.py'
+    $result = & $python -B $script $scopePath $cacheRoot $snapshot | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache lookup failed ($LASTEXITCODE)" }
+    if ($result -and $result.PSObject.Properties.Name -contains 'unavailable') { throw $result.unavailable }
+    New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
+    $lock = Join-Path $cacheRoot "$(Get-Sha256 $snapshot).lock"
+    $deadline = [DateTime]::UtcNow.AddHours(4)
+    while ($true) {
+        try {
+            $lease = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            break
+        } catch [IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+    try {
+        $hit = & $python -B $script $scopePath $cacheRoot $snapshot --recheck | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache recheck failed ($LASTEXITCODE)" }
+        if ($hit -and $hit.PSObject.Properties.Name -contains 'unavailable') { throw $hit.unavailable }
+        [pscustomobject]@{ scope = $scopePath; cache = $cacheRoot; snapshot = $snapshot; script = $script; hit = $hit; lease = $lease }
+    } catch {
+        $lease.Dispose()
+        throw
+    }
+}
+
+function Write-WebsiteRecord([string]$AcceptedLedgerPath) {
+    if ($LibraryGate -or $SkipWebsiteCatalog) { return }
+    $catalogRecorder = Join-Path $PSScriptRoot '../../../../scripts/record_tested_mod.py'
+    $catalogArguments = @(if ($AddPublicWebsiteEntry) { '--add-public-entry' }) +
+        @(if ($PublishWebsiteCatalog) { '--publish' })
+    $websiteRecord = & $python -B $catalogRecorder --ledger $AcceptedLedgerPath @catalogArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Strict acceptance passed, but its website record could not be generated' }
+    Write-Host $websiteRecord
 }
 
 function Write-RouteCheckpoint($NativeJar, $LaneEvidence, [string]$DatagenEvidencePath = '', [string]$EquivalencePath = '') {
@@ -660,6 +776,28 @@ if ($Scope -eq 'Candidate') {
     $laneEvidence = Invoke-RouteLanes $directBuild.jar '' @('server')
     Write-RouteCheckpoint $directBuild.jar $laneEvidence
     return
+}
+
+$strictReuse = $null
+try {
+if ($Scope -eq 'Strict' -and -not $LibraryGate -and -not $Fresh -and -not $env:MODPORTER_PRIVATE_FRAMEWORK_ROOT) {
+    try { $strictReuse = Get-RouteReuse $directBuild.jar } catch { Write-Warning "Strict receipt reuse unavailable: $($_.Exception.Message)" }
+    if ($strictReuse -and $strictReuse.hit) {
+        $cached = $strictReuse.hit
+        $receipt = Join-Path $evidenceRoot 'acceptance.json'
+        $accepted = Get-Content -Raw -LiteralPath $cached.path | ConvertFrom-Json
+        Copy-Item -LiteralPath $cached.path -Destination $receipt
+        if ((Get-Sha256 $receipt) -cne $cached.sha256) { throw 'Reused acceptance changed while it was copied' }
+        $ledger.reuse = [ordered]@{ receipt = $cached; currentCandidate = $directBuild.jar; acceptedProducer = $accepted.producer }
+        $ledger.steps.acceptance = [ordered]@{ passed = $true; reused = $true; result = [ordered]@{ receipt = Get-Artifact $receipt } }
+        $ledger.passed = $true
+        Save-Ledger
+        Write-WebsiteRecord (Join-Path (Split-Path -Parent $cached.path) 'route-candidate.json')
+        $lanes = [ordered]@{}
+        foreach ($lane in $accepted.lanes.PSObject.Properties) { $lanes[$lane.Name] = Split-Path -Parent $lane.Value.receipt.path }
+        [pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; reused = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $lanes }
+        return
+    }
 }
 
 # --- data generation, through the owned-runtime session ------------------------------------------------
@@ -1048,12 +1186,14 @@ Invoke-Step 'acceptance' {
 
 $ledger.passed = $true
 Save-Ledger
-if (-not $LibraryGate -and -not $SkipWebsiteCatalog) {
-    $catalogRecorder = Join-Path $PSScriptRoot '../../../../scripts/record_tested_mod.py'
-    $catalogArguments = @(if ($AddPublicWebsiteEntry) { '--add-public-entry' }) +
-        @(if ($PublishWebsiteCatalog) { '--publish' })
-    $websiteRecord = & $python -B $catalogRecorder --ledger $ledgerPath @catalogArguments
-    if ($LASTEXITCODE -ne 0) { throw 'Strict acceptance passed, but its website record could not be generated' }
-    Write-Host $websiteRecord
+if ($strictReuse) {
+    $retained = & $python -B $strictReuse.script $strictReuse.scope $strictReuse.cache $strictReuse.snapshot --receipt $receipt | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or ($retained -and $retained.PSObject.Properties.Name -contains 'unavailable')) {
+        Write-Warning "Strict receipt was not cached: $($retained.unavailable)"
+    }
 }
+Write-WebsiteRecord $ledgerPath
 [pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $laneEvidence }
+} finally {
+    if ($strictReuse) { $strictReuse.lease.Dispose() }
+}

@@ -243,6 +243,30 @@ tasks.named("jar") {
     archiveBaseName = "exact-jar-validation"
 }
 
+// Resolve the actual ModDev run classpaths without staging a world or starting Minecraft.
+tasks.register("writeValidationRuntimeInputs") {
+    def output = providers.gradleProperty("validationRuntimeInputs")
+    def runs = ["Client", "GameTest", "Server"].collect { lane -> tasks.named("runValidation" + lane) }
+    dependsOn("classes", "createMinecraftArtifacts", "downloadAssets")
+    doLast {
+        def classpaths = runs.collectEntries { run ->
+            def task = run.get()
+            [(task.name): [java: task.javaLauncher.get().executablePath.asFile.absolutePath,
+                           files: task.classpathProvider.files.collect { it.absolutePath }]]
+        }
+        def assets = new Properties()
+        layout.buildDirectory.file("moddev/minecraft_assets.properties").get().asFile.withInputStream {
+            assets.load(it)
+        }
+        def index = assets.getProperty("asset_index")
+        if (!(index ==~ /[A-Za-z0-9._-]+/) || index in [".", ".."]) {
+            throw new GradleException("Validation asset index is missing or invalid")
+        }
+        file(output.get()).text = groovy.json.JsonOutput.toJson([
+            runs: classpaths, assetRoot: assets.getProperty("assets_root"), assetIndex: index])
+    }
+}
+
 apply from: 'gradle/modporter-testing.gradle'
 
 // Independent compilation lane; the client SDK adapter remains part of the full validation project.

@@ -1,0 +1,179 @@
+import json
+from pathlib import Path
+import sys
+from subprocess import CompletedProcess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from strict_case_cache import ACCEPTANCE, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember, run_case
+
+
+class StrictCaseCacheTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        files = {}
+        for name in ("producer", "candidate", "java", "javaModules", "verifier", "runtimePolicy"):
+            path = self.root / name
+            path.write_text(name, encoding="utf-8")
+            files[name] = str(path)
+        trees = {}
+        for name in ("input", "originalSource", "validation", "pristineWorld", "runtimePlatform"):
+            root = self.root / name
+            root.mkdir()
+            (root / "fixture").write_text(name, encoding="utf-8")
+            trees[name] = str(root)
+        dependency = self.root / "library.jar"
+        dependency.write_bytes(b"runtime dependency")
+        self.scope = {
+            "case": "example", "target": "neoforge@26.1.2", "mode": "full", "sourceModule": ":",
+            "profile": {"lanes": sorted(LANES)}, "files": files, "trees": trees,
+            "runtimeDependencies": {"required-library": str(dependency)},
+        }
+        lanes = {}
+        for name in LANES:
+            receipt = self.root / f"{name}.json"
+            artifacts = {}
+            for role in NATIVE_EVIDENCE | {"stagingReceipt", "pristineWorldPostRunReceipt"}:
+                evidence = self.root / f"{name}-{role}.json"
+                data = {}
+                if role == "stagingReceipt":
+                    data = {"lane": name, "targetJarSha256": artifact(files["candidate"])["sha256"],
+                            "targetModId": self.scope["case"]}
+                evidence.write_text(json.dumps(data), encoding="utf-8")
+                artifacts[role] = artifact(evidence)
+            receipt.write_text(json.dumps({"lane": name, "passed": True, "artifacts": artifacts}), encoding="utf-8")
+            lanes[name] = {
+                "passed": True, "unknownLogFindingCount": 0, "processStartCount": 1, "worldLoadCount": 1,
+                "receipt": artifact(receipt),
+                "pinnedRuntimeDependencies": [{"sha256": artifact(dependency)["sha256"]}],
+            }
+        candidate = artifact(files["candidate"])
+        native = self.root / "native-data-readback.json"
+        native.write_text(json.dumps({"candidateJarSha256": candidate["sha256"], "failures": []}), encoding="utf-8")
+        direct = self.root / "direct-data.json"
+        direct.write_text(json.dumps({"passed": True, "jar": candidate}), encoding="utf-8")
+        verifier_dependency = self.root / "verifier-policy.py"
+        verifier_dependency.write_text("# strict policy", encoding="utf-8")
+        self.accepted = {
+            "schema": ACCEPTANCE, "passed": True, "target": self.scope["target"], "modId": "example",
+            "sourceModule": ":", "lanes": lanes,
+            "verifierDependencies": [artifact(verifier_dependency)],
+            "directData": {"report": artifact(direct), "native": {"receipt": artifact(native)}},
+            **{name: artifact(path) for name, path in files.items() if name in {"candidate", "producer", "verifier"}},
+        }
+        self.receipt = self.root / "acceptance.json"
+        self.receipt.write_text(json.dumps(self.accepted), encoding="utf-8")
+        self.entry = self.root / "cache.json"
+
+    def record(self):
+        remember(self.scope, self.receipt, self.entry, fingerprint(self.scope))
+
+    def test_identical_scope_reuses_but_fixture_and_runtime_changes_invalidate(self):
+        self.record()
+        self.assertEqual(lookup(fingerprint(self.scope), self.entry), artifact(self.receipt))
+        for role in ("pristineWorld", "runtimePlatform", "validation"):
+            file = Path(self.scope["trees"][role]) / "fixture"
+            before = file.read_bytes()
+            file.write_bytes(before + b" changed")
+            self.assertIsNone(lookup(fingerprint(self.scope), self.entry), role)
+            file.write_bytes(before)
+        Path(self.scope["runtimeDependencies"]["required-library"]).write_bytes(b"other library")
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_runtime_reuse_can_survive_an_identical_candidate_from_another_producer(self):
+        self.record()
+        native = self.root / "native-cache.json"
+        self.scope["mode"] = "native"
+        remember(self.scope, self.receipt, native, fingerprint(self.scope))
+        Path(self.scope["files"]["producer"]).write_bytes(b"new producer")
+        self.assertEqual(lookup(fingerprint(self.scope), native), artifact(self.receipt))
+        self.scope["mode"] = "full"
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+        self.scope["mode"] = "native"
+        Path(self.scope["files"]["candidate"]).write_bytes(b"new candidate")
+        self.assertIsNone(lookup(fingerprint(self.scope), native))
+
+    def test_missing_or_changed_receipt_cannot_reuse(self):
+        self.record()
+        Path(self.accepted["lanes"]["gametest"]["receipt"]["path"]).unlink()
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_edited_native_log_invalidates_an_unchanged_summary(self):
+        self.record()
+        (self.root / "client-gameLog.json").write_text("invalid evidence", encoding="utf-8")
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_success_exit_with_wrong_receipt_fails_the_matrix(self):
+        result_path = self.root / "fresh.json"
+        self.accepted["producer"]["sha256"] = "0" * 64
+
+        def launch(*args, **kwargs):
+            result_path.write_text(json.dumps(self.accepted), encoding="utf-8")
+            return CompletedProcess(args[0], 0)
+
+        with patch("strict_case_cache.subprocess.run", side_effect=launch):
+            result = run_case(self.scope, self.entry, result_path, ["native-runner"])
+        self.assertFalse(result["passed"])
+        self.assertIn("different producer", result["cacheError"])
+        self.assertFalse(self.entry.exists())
+
+    def test_optional_exact_candidate_binds_full_case_acceptance(self):
+        wrong_jar = self.root / "other.jar"
+        wrong_jar.write_bytes(b"other artifact")
+        self.scope["files"]["candidate"] = str(wrong_jar)
+        with self.assertRaisesRegex(ValueError, "different candidate"):
+            self.record()
+
+    def test_route_scope_and_gradle_module_path_bind_the_same_module(self):
+        self.scope["sourceModule"] = ""
+        self.record()
+        self.scope["sourceModule"] = "minecraft/forge"
+        self.accepted["sourceModule"] = ":minecraft:forge"
+        self.receipt.write_text(json.dumps(self.accepted), encoding="utf-8")
+        self.record()
+        self.scope["sourceModule"] = "minecraft/fabric"
+        with self.assertRaisesRegex(ValueError, "strict scope"):
+            self.record()
+
+    def test_verifier_dependency_drift_invalidates_native_reuse(self):
+        self.record()
+        (self.root / "verifier-policy.py").write_text("# edited policy", encoding="utf-8")
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_validation_readme_edit_alone_keeps_the_runtime_scope(self):
+        self.record()
+        (Path(self.scope["trees"]["validation"]) / "README.md").write_text("Updated guide", encoding="utf-8")
+        self.assertEqual(lookup(fingerprint(self.scope), self.entry), artifact(self.receipt))
+
+    def test_scope_change_during_test_cannot_replace_the_previous_pass(self):
+        self.record()
+        before = fingerprint(self.scope)
+        saved = self.entry.read_bytes()
+        Path(self.scope["files"]["runtimePolicy"]).write_bytes(b"new policy")
+        with self.assertRaisesRegex(ValueError, "changed during"):
+            remember(self.scope, self.receipt, self.entry, before)
+        self.assertEqual(self.entry.read_bytes(), saved)
+
+    def test_default_cache_lookup_reuses_a_pass_without_launching_a_test_process(self):
+        self.record()
+        with patch("strict_case_cache.subprocess.run") as launch:
+            report = run_case(self.scope, self.entry, command=["must-not-launch"])
+        launch.assert_not_called()
+        self.assertTrue(report["passed"])
+        self.assertTrue(report["reused"])
+        self.assertEqual(report["candidateSha256"], self.accepted["candidate"]["sha256"])
+
+        Path(self.scope["files"]["producer"]).write_bytes(b"new producer")
+        with patch("strict_case_cache.subprocess.run") as launch:
+            report = run_case(self.scope, self.entry, command=["must-not-launch"], reuse_only=True)
+        launch.assert_not_called()
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["exitCode"], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
