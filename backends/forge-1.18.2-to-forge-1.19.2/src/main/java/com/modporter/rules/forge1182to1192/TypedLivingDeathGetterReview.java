@@ -9,12 +9,21 @@ import java.util.*;
 /** Original/target typed read sites only. Native publication, binary custody and writes are separate. */
 final class TypedLivingDeathGetterReview {
     private static final String DEATH="net.minecraftforge.event.entity.living.LivingDeathEvent";
+    private static final String TARGET_CHANGE="net.minecraftforge.event.entity.living.LivingChangeTargetEvent";
     private static final String LIVING_EVENT="net.minecraftforge.event.entity.living.LivingEvent";
     private static final String LIVING_ENTITY="net.minecraft.world.entity.LivingEntity";
     private static final String CANCELABLE="net.minecraftforge.eventbus.api.Cancelable";
     private static final String SUBSCRIBE="net.minecraftforge.eventbus.api.SubscribeEvent";
     private static final String REGISTRATION="net.minecraftforge.fml.common.Mod.EventBusSubscriber";
     private static final String BUS=REGISTRATION+".Bus";
+    enum Scope {
+        DEATH(DEATH_TYPE(), "death", "living-death"),
+        TARGET_CHANGE(TARGET_CHANGE_TYPE(), "change-target", "living-change-target");
+        final String eventType, label, cli;
+        Scope(String eventType,String label,String cli){this.eventType=eventType;this.label=label;this.cli=cli;}
+        private static String DEATH_TYPE(){return TypedLivingDeathGetterReview.DEATH;}
+        private static String TARGET_CHANGE_TYPE(){return TypedLivingDeathGetterReview.TARGET_CHANGE;}
+    }
     record Span(String path,String sha,int start,int end,String before,String after) {}
     record Observation(String path,long line,String method,boolean admitted,String reason,int getterCount,List<Span> edits) {}
     private record Candidate(HistoricJavaAttribution.Unit u,TreePath path,MethodTree syntax,
@@ -23,6 +32,10 @@ final class TypedLivingDeathGetterReview {
     private static final class Hold extends IllegalArgumentException {Hold(String why){super(why);}}
 
     static List<Observation> inspect(List<HistoricJavaAttribution.Unit> units,boolean target){
+        return inspect(units,target,Scope.DEATH);
+    }
+    static List<Observation> inspect(List<HistoricJavaAttribution.Unit> units,boolean target,Scope scope){
+        var nativeType=scope.eventType;
         var names=new ArrayList<Candidate>();
         var calls=new HashSet<ExecutableElement>();
         var nominalReaders=new ArrayList<ExecutableElement>();
@@ -30,8 +43,8 @@ final class TypedLivingDeathGetterReview {
         for(var u:units) new TreePathScanner<Void,Void>(){
             @Override public Void visitClass(ClassTree tree,Void unused) {
                 if(u.trees().getElement(getCurrentPath()) instanceof TypeElement x) {
-                    var death=u.elements().getTypeElement(DEATH);
-                    if(death!=null && type(u,death.asType(),DEATH) &&
+                    var death=u.elements().getTypeElement(nativeType);
+                    if(death!=null && type(u,death.asType(),nativeType) &&
                        !x.equals(death) && u.types().isSubtype(x.asType(),death.asType()))subclasses.add(x);
                 }
                 return super.visitClass(tree,unused);
@@ -40,7 +53,7 @@ final class TypedLivingDeathGetterReview {
                 var p=getCurrentPath();
                 if(u.trees().getElement(p) instanceof ExecutableElement x && x.getParameters().size()==1){
                     var e=x.getParameters().get(0);
-                    if(type(u,e.asType(),DEATH))
+                    if(type(u,e.asType(),nativeType))
                       names.add(new Candidate(u,p,tree,x,e,((TypeElement)x.getEnclosingElement()).getQualifiedName()+"#"+x.getSimpleName()));
                 }
                 return super.visitMethod(tree,unused);
@@ -76,13 +89,13 @@ final class TypedLivingDeathGetterReview {
                         var call=s.getParentPath();
                         if(!(s.getLeaf() instanceof MemberSelectTree select)||select.getExpression()!=tree||
                            !(call.getLeaf() instanceof MethodInvocationTree invocation)||invocation.getMethodSelect()!=select) {
-                            problems.add("death event parameter escapes direct native reads or is reassigned");
-                        } else if(!knownSideUse(u,u.trees().getElement(s),legacyMethod)) {
+                            problems.add(scope.label+" event parameter escapes direct native reads or is reassigned");
+                        } else if(!knownSideUse(u,u.trees().getElement(s),legacyMethod,scope)) {
                             problems.add("pre-existing erased getter or unknown native event access; do not change overload binding");
                         }
                         for(var q=p.getParentPath();q!=null&&q.getLeaf()!=c.syntax;q=q.getParentPath())
                             if(q.getLeaf() instanceof LambdaExpressionTree || q.getLeaf() instanceof ClassTree) {
-                                problems.add("death event escapes the synchronous native callback");
+                                problems.add(scope.label+" event escapes the synchronous native callback");
                                 break;
                             }
                     }
@@ -95,8 +108,8 @@ final class TypedLivingDeathGetterReview {
                         var receiver=new TreePath(sp,select.getExpression());
                         if(c.event.equals(u.trees().getElement(receiver)))
                             sites.add(new Occurrence(u,p,call));
-                        else if(sameDeclaredDeath(u,u.trees().getTypeMirror(receiver)))
-                            problems.add("unproved alias or mutable death-event getter operand");
+                        else if(sameDeclaredEvent(u,u.trees().getTypeMirror(receiver),scope))
+                            problems.add("unproved alias or mutable "+scope.cli+" getter operand");
                     }
                     return super.visitMethodInvocation(call,unused);
                 }
@@ -111,7 +124,7 @@ final class TypedLivingDeathGetterReview {
                 var a=annotation(u,sourceOwner,REGISTRATION);
                 require(a!=null && enumValue(u,value(u,a,"bus"),BUS,"FORGE"),"not an attributed automatic Forge-bus listener");
                 require(!calls.contains(c.symbol),"manual direct or indirect callback invocation");
-                require(subclasses.isEmpty(),"authored LivingDeathEvent subtype changes the dispatch domain");
+                require(subclasses.isEmpty(),"authored "+nativeType.substring(nativeType.lastIndexOf('.')+1)+" subtype changes the dispatch domain");
                 require(nominalReaders.isEmpty(),"project inspects native Java private method metadata");
                 var eventType=((DeclaredType)c.event.asType()).asElement();
                 require(annotation(u,eventType,CANCELABLE)!=null,"unverified native cancellation contract");
@@ -140,19 +153,27 @@ final class TypedLivingDeathGetterReview {
         return List.copyOf(result);
     }
 
-    private static boolean knownSideUse(HistoricJavaAttribution.Unit u,Element e,String getter){
+    private static boolean knownSideUse(HistoricJavaAttribution.Unit u,Element e,String getter,Scope scope){
         if(!(e instanceof ExecutableElement x)||x.getModifiers().contains(Modifier.STATIC))return false;
         String n=x.getSimpleName().toString();
         if(owns(u,x,LIVING_EVENT)&&n.equals(getter))return true;
-        if(owns(u,x,DEATH)&&n.equals("getSource")&&x.getParameters().isEmpty()&&
+        if(scope==Scope.DEATH && owns(u,x,DEATH)&&n.equals("getSource")&&x.getParameters().isEmpty()&&
             type(u,x.getReturnType(),"net.minecraft.world.damagesource.DamageSource"))return true;
+        if(scope==Scope.TARGET_CHANGE && owns(u,x,TARGET_CHANGE)){
+            if((n.equals("getNewTarget")||n.equals("getOriginalTarget"))&&x.getParameters().isEmpty()&&
+                type(u,x.getReturnType(),LIVING_ENTITY))return true;
+            if(n.equals("getTargetType")&&x.getParameters().isEmpty()&&
+                type(u,x.getReturnType(),TARGET_CHANGE+".ILivingTargetType"))return true;
+            if(n.equals("setNewTarget")&&x.getParameters().size()==1&&x.getReturnType().getKind()==TypeKind.VOID&&
+                type(u,x.getParameters().get(0).asType(),LIVING_ENTITY))return true;
+        }
         if(!owns(u,x,"net.minecraftforge.eventbus.api.Event"))return false;
         return n.equals("isCanceled")&&x.getParameters().isEmpty()&&x.getReturnType().getKind()==TypeKind.BOOLEAN||
             n.equals("setCanceled")&&x.getParameters().size()==1&&x.getParameters().get(0).asType().getKind()==TypeKind.BOOLEAN&&
                  x.getReturnType().getKind()==TypeKind.VOID;
     }
-    private static boolean sameDeclaredDeath(HistoricJavaAttribution.Unit u,TypeMirror x){
-        return x!=null&&type(u,x,DEATH);
+    private static boolean sameDeclaredEvent(HistoricJavaAttribution.Unit u,TypeMirror x,Scope scope){
+        return x!=null&&type(u,x,scope.eventType);
     }
     private static AnnotationMirror annotation(HistoricJavaAttribution.Unit u,Element e,String n){
         return e.getAnnotationMirrors().stream().filter(a->type(u,a.getAnnotationType(),n)).findFirst().orElse(null);

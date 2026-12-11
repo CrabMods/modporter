@@ -32,7 +32,34 @@ final class LivingDeathOwnerClasspath {
     static {
         var set=new HashSet<String>();OLD.values().forEach(set::addAll);NEW.values().forEach(set::addAll);WATCHED=Set.copyOf(set);
     }
+    private static final String CHANGE_PATCH="92de04b82205209189d6e501516d0cb1ec72a97e9779a4f11d058940de04c3c1";
+    private static final String CHANGE_BASE="483126784d3736fc9863135f9409b5497b3a5c89f73f590a82875202bc148d29";
+    private static final String CHANGE_FORGE="8a355283d1b35c994a2176ffef03e8b59ec9be3bfeb641ee31fcede17e249f17";
+    private static final String CHANGE_LOADER="3dd6e75363f44cfb41efaf19e8f0973cd7f0b1d711cf7dd65f284f2abef329fd";
+    private static final String CHANGE="net/minecraftforge/event/entity/living/LivingChangeTargetEvent";
+    private static final Set<String> CHANGE_EVENTS=classes(CHANGE,CHANGE+"$LivingTargetType",CHANGE+"$ILivingTargetType",ENTITY_EVENT,LIVING_EVENT);
+    private static final Map<String,Set<String>> CHANGE_OLD=Map.of(
+        CHANGE_PATCH,classes(ENTITY,LIVING),CHANGE_BASE,classes(ENTITY,LIVING),CHANGE_FORGE,CHANGE_EVENTS,
+        OLD_BUS,BUS,CHANGE_LOADER,LOADER);
+    private static final Map<String,Set<String>> DEATH_403_OLD=Map.of(
+        CHANGE_PATCH,classes(ENTITY,LIVING),CHANGE_BASE,classes(ENTITY,LIVING,DAMAGE),
+        CHANGE_FORGE,classes(ENTITY_EVENT,LIVING_EVENT,DEATH),OLD_BUS,BUS,CHANGE_LOADER,LOADER);
+    private static final Map<String,Set<String>> CHANGE_NEW=Map.of(
+        TARGET,classes(ENTITY,LIVING,ENTITY_EVENT,LIVING_EVENT,CHANGE,CHANGE+"$LivingTargetType",CHANGE+"$ILivingTargetType"),
+        TARGET_BUS,BUS,TARGET_LOADER,LOADER);
+    private static final Set<String> CHANGE_WATCHED;
+    static {
+        var set=new HashSet<String>();
+        CHANGE_OLD.values().forEach(set::addAll);CHANGE_NEW.values().forEach(set::addAll);
+        CHANGE_WATCHED=Set.copyOf(set);
+    }
+
     static List<Path> admit(Path manifest,String expected,boolean historical)throws Exception{
+        return admit(manifest,expected,historical,TypedLivingDeathGetterReview.Scope.DEATH);
+    }
+    static List<Path> admit(Path manifest,String expected,boolean historical,TypedLivingDeathGetterReview.Scope scope)throws Exception{
+        boolean change=scope==TypedLivingDeathGetterReview.Scope.TARGET_CHANGE;
+        var watched=change?CHANGE_WATCHED:WATCHED;
         var file=physical(manifest);
         require(expected.matches("[0-9a-f]{64}")&&Files.size(file)<=65_536,"Invalid living-death compile manifest");
         byte[] raw;
@@ -42,8 +69,9 @@ final class LivingDeathOwnerClasspath {
         var utf8=java.nio.charset.StandardCharsets.UTF_8;
         var body=new String(raw,utf8);
         require(Arrays.equals(raw,body.getBytes(utf8)),"Invalid living-death compile manifest encoding");
-        var roles=historical?OLD:NEW;
-        var first=historical?List.of(NAMED,PATCH,BASE):List.of(TARGET);
+        boolean old403=historical&&(change||body.startsWith(CHANGE_PATCH+"\t"));
+        var roles=change?(historical?CHANGE_OLD:CHANGE_NEW):(historical?(old403?DEATH_403_OLD:OLD):NEW);
+        var first=historical?(old403?List.of(CHANGE_PATCH,CHANGE_BASE,CHANGE_FORGE):List.of(NAMED,PATCH,BASE)):List.of(TARGET);
         var out=new ArrayList<Path>();var seen=new HashSet<String>();long bytes=0;
         for(String row:body.lines().toList()){
             var parts=row.split("\\t",-1);
@@ -53,7 +81,7 @@ final class LivingDeathOwnerClasspath {
             for(var prior:out)require(!Files.isSameFile(prior,binary),"Duplicate living-death compile operand");
             if(out.size()<first.size())require(parts[0].equals(first.get(out.size())),"Living-death class role precedence changed");
             var exp=roles.getOrDefault(parts[0],Set.of());
-            require(jarRoles(binary,WATCHED).equals(exp),"Foreign or incomplete living-death compile role");
+            require(jarRoles(binary,watched).equals(exp),"Foreign or incomplete living-death compile role");
             if(!exp.isEmpty())require(seen.add(parts[0]),"Duplicate living-death compile role");
             out.add(binary);
         }
