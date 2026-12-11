@@ -29,6 +29,7 @@ import com.modporter.rules.backport.ReviewedForge1192OwnedLootDisjunction
 import com.modporter.rules.backport.ReviewedForge1192GuardedChunkStatus
 import com.modporter.rules.backport.ReviewedForge1192PrivateStructureReference
 import com.modporter.rules.backport.ReviewedForge1192DetachedPackJsonPath
+import com.modporter.rules.backport.ReviewedForge1192PlayerDimensionCriterion
 import com.modporter.rules.backport.ReviewedForge1192PrimitiveBlockCoordinates
 import com.modporter.rules.backport.ReviewedForge1192GuardedBlockPosition
 import com.modporter.rules.backport.ReviewedForge1192BiomePrecipitationRead
@@ -71,6 +72,10 @@ object MigrationEngine {
         if (ReviewedForge1192DetachedPackJsonPath.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native detached pack JSON path only consumes reviewed compiler inputs" }
             return ReviewedForge1192DetachedPackJsonPath.load(manifest,source)
+        }
+        if (ReviewedForge1192PlayerDimensionCriterion.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native PlayerTrigger dimension criterion only consumes reviewed compiler inputs" }
+            return ReviewedForge1192PlayerDimensionCriterion.load(manifest,source)
         }
         if (ReviewedForge1192PrimitiveBlockCoordinates.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native primitive BlockPos coordinates only consume reviewed compiler inputs" }
