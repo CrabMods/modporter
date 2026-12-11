@@ -22,22 +22,24 @@ internal class ReviewedForge1192DimensionKey private constructor(
     private val profile: Forge1192CertifiedDimensionKey.Profile?,
     private val combinedAnalysis: Boolean,
     private val blockReverseAnalysis: Boolean,
+    private val tagKeyAnalysis: Boolean,
     private val original: Path,
     private val reviewed: Map<String, String>,
     private val modern: List<Artifact>,
     private val legacy: List<Artifact>,
 ) : ReviewedRouteRuleScope {
     private val nominal = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY
-    private val coordinates = profile == null && !combinedAnalysis && !blockReverseAnalysis
-    private val ruleId = if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
-    override val name = if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
+    private val coordinates = profile == null && !combinedAnalysis && !blockReverseAnalysis && !tagKeyAnalysis
+    private val ruleId = if (tagKeyAnalysis) TAG_KEY_ID else if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
+    override val name = if (tagKeyAnalysis) "Reviewed Forge 1.19.2 native BLOCK/BIOME TagKey analysis" else if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(ruleId)
     private var emittedHashes: Map<String, String>? = null
 
     override fun analyze(projectDir: Path): PassResult = if (combinedAnalysis) analyzeCombined(projectDir) else run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = if (blockReverseAnalysis)
+    override fun apply(projectDir: Path): PassResult = if (tagKeyAnalysis)
+        PassResult(name, emptyList(), errors = listOf("The TagKey profile is analysis-only")) else if (blockReverseAnalysis)
         PassResult(name, emptyList(), errors = listOf("The BLOCK reverse lookup profile is analysis-only")) else if (combinedAnalysis)
         PassResult(name, emptyList(), errors = listOf("The combined reviewed profile is analysis-only")) else run(projectDir, true)
     override fun finishProject(projectDir: Path) = Unit
@@ -58,6 +60,16 @@ internal class ReviewedForge1192DimensionKey private constructor(
         val release: (String, VerifiedJavaNativeSpans.Result, VerifiedJavaNativeSpans.Result) -> String?,
     )
     private fun propose(file: String, before: String): ReviewedEdit? {
+        if (tagKeyAnalysis) {
+            val draft = Forge1192ReviewedTagKey.analyze(file, before).orElse(null) ?: return null
+            return ReviewedEdit(draft.originalProbes(), draft.targetProbes(), draft.forTargetCompilerOnly(), 1,
+                { cp, modern -> Forge1192ReviewedTagKey.owners(draft, cp, modern) },
+                { code, originalProof, targetProof ->
+                    draft.forTargetCompilerOnly().takeIf {
+                        Forge1192ReviewedTagKey.certifies(draft, code, originalProof, targetProof)
+                    }
+                })
+        }
         if (blockReverseAnalysis) {
             val draft = Forge1192CertifiedBlockReverseLookup.analyze(file, before).orElse(null) ?: return null
             return ReviewedEdit(draft.originalProbes(), draft.targetProbes(), draft.forTargetCompilerOnly(), 0,
@@ -161,7 +173,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
                 val before = String(bytes, UTF_8)
                 propose(file, before)?.let { Triple(file, before, it) }
             }
-            require(supported.size == 1) { if (blockReverseAnalysis) "Reviewed BLOCK reverse scope must contain supported sites in exactly one Java file" else if (coordinates) "Reviewed coordinate scope must contain supported sites in exactly one Java file" else "Reviewed scope must contain exactly one supported native registry-key site" }
+            require(supported.size == 1) { if (tagKeyAnalysis) "Reviewed TagKey scope must contain supported sites in exactly one Java file" else if (blockReverseAnalysis) "Reviewed BLOCK reverse scope must contain supported sites in exactly one Java file" else if (coordinates) "Reviewed coordinate scope must contain supported sites in exactly one Java file" else "Reviewed scope must contain exactly one supported native registry-key site" }
             val (file, before, edit) = supported.single()
             val line = 1 + before.take(edit.original[edit.highlight].begin()).count { it == '\n' }
             val matched = execution.match(ruleId, target.resolve(file), line)
@@ -201,6 +213,12 @@ internal class ReviewedForge1192DimensionKey private constructor(
                     emittedHashes = expected + TARGET_ENVELOPE.mapValues { sha(it.value.toByteArray(UTF_8)) }
                 }
                 matched.accept()
+                if (tagKeyAnalysis) return execution.recordIn(PassResult(name, emptyList(), notes = listOf(
+                    ReportNote("Reviewed BLOCK/BIOME TagKey analysis",
+                        "${edit.original.size / 2} exact type-qualified native TagKey.create sites. " +
+                            "Target draft ${expected.getValue(file)}. Analysis only: no output was written. " +
+                            "This project was not run; see the stock Forge 47.3.0 and 43.5.0 scope in the verification guide. " +
+                            "ITEM, tag loading and holder behavior are outside this scope."))))
                 if (blockReverseAnalysis) return execution.recordIn(PassResult(name, emptyList(), notes = listOf(
                     ReportNote("Reviewed BLOCK reverse lookup",
                         "One reviewed Java file; ${edit.original.size / 2} exact type-qualified calls certified. " +
@@ -238,6 +256,8 @@ internal class ReviewedForge1192DimensionKey private constructor(
 
     companion object {
         const val ID = "forge1192-reviewed-dimension-key"
+        private const val TAG_KEY_ID = "forge1192-reviewed-tag-key-analysis"
+        private const val TAG_KEY_PROFILE = "PUBLISHER_1201_TO_FORGE_435_TAG_KEY_BLOCK_BIOME_ANALYSIS"
         private const val BLOCK_REVERSE_ID = "forge1192-reviewed-block-reverse-analysis"
         private const val BLOCK_REVERSE_PROFILE = "PUBLISHER_1201_TO_FORGE_435_BLOCK_REVERSE_LOOKUP_ANALYSIS"
         private const val COMBINED_ID = "forge1192-reviewed-coordinate-nominal-analysis"
@@ -316,8 +336,10 @@ internal class ReviewedForge1192DimensionKey private constructor(
             val profile = Forge1192CertifiedDimensionKey.Profile.values().singleOrNull { it.name == header[1] }
             val combined = header[1] == COMBINED_PROFILE
             val blockReverse = header[1] == BLOCK_REVERSE_PROFILE
+            val tagKey = header[1] == TAG_KEY_PROFILE
+            require(!tagKey || allowAnalysisOnly) { "TagKey profile is analysis-only; use analyze or port --dry-run" }
             require(!blockReverse || allowAnalysisOnly) { "BLOCK reverse lookup profile is analysis-only; use analyze or port --dry-run" }
-            require(profile != null || header[1] == COORDINATE_PROFILE || combined || blockReverse) { "Unknown or missing reviewed rule profile" }
+            require(profile != null || header[1] == COORDINATE_PROFILE || combined || blockReverse || tagKey) { "Unknown or missing reviewed rule profile" }
             require(!combined || allowAnalysisOnly) { "Combined reviewed profile is analysis-only; use analyze or port --dry-run" }
             val sources = sortedMapOf<String, String>()
             val modern = mutableListOf<Artifact>()
@@ -342,12 +364,12 @@ internal class ReviewedForge1192DimensionKey private constructor(
             require(SOURCE_ENVELOPE.all { (rel, text) -> discovered[rel]?.contentEquals(text.toByteArray(UTF_8)) == true }) {
                 "Reviewed rule admits only the exact static ForgeGradle build envelope, without sourceSets or custom build inputs"
             }
-            val targetCount = if (combined || blockReverse) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
-            val modernCount = if (combined) 6 else if (blockReverse) 3 else if (profile == null) 2 else 5
+            val targetCount = if (combined || blockReverse || tagKey) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
+            val modernCount = if (combined) 6 else if (blockReverse || tagKey) 3 else if (profile == null) 2 else 5
             require(modern.size == modernCount && legacy.size == targetCount && discovered.mapValues { sha(it.value) } == sources) {
                 "Reviewed Java hashes or exact compiler inputs are incomplete"
             }
-            return ReviewedForge1192DimensionKey(profile, combined, blockReverse, project, sources.toMap(), modern.toList(), legacy.toList())
+            return ReviewedForge1192DimensionKey(profile, combined, blockReverse, tagKey, project, sources.toMap(), modern.toList(), legacy.toList())
         }
     }
 }
