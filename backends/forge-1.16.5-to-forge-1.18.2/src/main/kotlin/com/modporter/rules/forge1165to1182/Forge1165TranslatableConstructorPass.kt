@@ -369,6 +369,22 @@ internal class Forge1165TranslatableConstructorPass(
             return verify
         }
 
+        internal fun openNativeComponentInputs(source: Path, target: Path,
+            sourceBrigadier: Path, targetBrigadier: Path): () -> Unit {
+            val sdk = openNativeValuePair(source, target)
+            val dependencies = listOf(sourceBrigadier, targetBrigadier).associateWith(::identity)
+            val verify = {
+                sdk()
+                require(dependencies.all { (p, stamp) -> identity(p) == stamp }) {
+                    "Component Brigadier dependency drifted"
+                }
+                nativeJar(sourceBrigadier, oldBrigadierSha)
+                nativeJar(targetBrigadier, targetBrigadierSha)
+            }
+            verify()
+            return verify
+        }
+
         const val profile = "forge-native-java-translatable-constructor-v1"
         const val resourceProfile = "forge-native-java-resource-id-observation-v1"
         private const val oldResourceType = "net.minecraft.util.ResourceLocation"
