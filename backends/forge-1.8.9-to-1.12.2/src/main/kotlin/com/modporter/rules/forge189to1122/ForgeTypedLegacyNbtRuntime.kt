@@ -40,6 +40,8 @@ internal object ForgeTypedLegacyNbtRuntime {
             ForgeTypedLegacyPlayerCloneRuntime.runtime,ForgeTypedLegacyPlayerCloneRuntime.stock,"requirePlayerCloneSlot"),
         LIVING_ATTACK_ON_V112(ForgeTypedLegacyLivingAttackRuntime.onV112Profile,ForgeTypedLegacyLivingAttackRuntime.abi,"1.12.0",
             ForgeTypedLegacyLivingAttackRuntime.runtime,ForgeTypedLegacyLivingAttackRuntime.stock,"requireLivingAttackSlots"),
+        ENCHANTMENT_LEVEL(ForgeTypedLegacyEnchantmentRuntime.profile,ForgeTypedLegacyEnchantmentRuntime.abi,"1.13.0",
+            ForgeTypedLegacyEnchantmentRuntime.runtime,ForgeTypedLegacyEnchantmentRuntime.stack,"requireEnchantmentLevel"),
         LIVING_DROPS(ForgeTypedLegacyLivingDropsRuntime.profile,ForgeTypedLegacyLivingDropsRuntime.abi,"1.12.0",
             ForgeTypedLegacyLivingDropsRuntime.runtime,ForgeTypedLegacyLivingDropsRuntime.stock,"requireLivingDropsSlot"),
         LIVING_ATTACK(ForgeTypedLegacyLivingAttackRuntime.profile,ForgeTypedLegacyLivingAttackRuntime.abi,"1.11.0",
@@ -67,6 +69,7 @@ internal object ForgeTypedLegacyNbtRuntime {
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
             NBT, NBT_ON_HURT, NBT_ON_V18 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
+            ENCHANTMENT_LEVEL -> if(method=="read") listOf("java.lang.String","int",slot) to "int" else null
             LIVING_DROPS -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyLivingDropsRuntime.listType else null
             LIVING_ATTACK, LIVING_ATTACK_ON_V112 -> when(method) {
                 "source" -> listOf("java.lang.String",slot) to ForgeTypedLegacyLivingAttackRuntime.damageSource

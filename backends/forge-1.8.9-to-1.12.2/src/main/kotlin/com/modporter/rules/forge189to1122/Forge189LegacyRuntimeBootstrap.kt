@@ -113,7 +113,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyLivingDropsRuntime.runtime}.requireLivingDropsSlot(\"${ForgeTypedLegacyLivingDropsRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterLivingDropsLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy living drops slot capability failed\", modporterLivingDropsLinkage); }"
+        val enchantmentLevelCheck = "$newline$braceIndent	try { " +
+            "${ForgeTypedLegacyEnchantmentRuntime.runtime}.requireEnchantmentLevel(\"${ForgeTypedLegacyEnchantmentRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterEnchantmentLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy enchantment level capability failed\", modporterEnchantmentLinkage); }"
         val checks = when {
+            profile.enchantmentLevel -> enchantmentLevelCheck
             profile.livingDrops -> livingDropsCheck
             profile.livingAttack -> livingAttackCheck
             profile.playerClone -> playerCloneCheck
