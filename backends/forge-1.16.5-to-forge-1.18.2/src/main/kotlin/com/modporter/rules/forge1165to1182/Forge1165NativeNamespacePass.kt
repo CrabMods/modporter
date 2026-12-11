@@ -251,15 +251,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                             val authorMethod=m?.simpleName?.toString()
                             val originalOwner=m?.enclosingElement as? TypeElement
                             val isOldOwner=originalOwner?.qualifiedName?.toString()==mathOld
-                            val removedDoubleSqrt=scalarMode && authorMethod=="sqrt" && isOldOwner && m!=null &&
-                                trees.getPath(m)==null && originalOwner!=null && trees.getPath(originalOwner)==null &&
-                                Modifier.STATIC in m.modifiers && Modifier.PUBLIC in m.modifiers &&
-                                m.parameters.singleOrNull()?.asType()?.kind==TypeKind.DOUBLE && m.returnType.kind==TypeKind.FLOAT
-                            if(removedDoubleSqrt) {
+                            val originalSignature=m?.let { binaryMathSignature(it,mathOld,trees) }
+                            val hold=if(scalarMode && originalSignature!=null) Forge1165NativeStaticMathContracts.scalarHolds[originalSignature] else null
+                            if(hold!=null) {
                                 unsupportedMath=true
                                 val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
-                                execution.match(scalarProfile,f.path,line).refuse(
-                                    "Native sqrt(double):float has no same-signature target; float narrowing changes results")
+                                execution.match(scalarProfile,f.path,line).refuse(hold)
                                 t.arguments.forEach { scan(it,withinImport) }
                                 return
                             }
@@ -273,7 +270,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                             }
                             val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
                             mathMatches.add(execution.match(requireNotNull(evidenceProfile),f.path,line))
-                            val shape=m?.let { verifiedMathSignature(it,mathOld,trees) }
+                            val shape=originalSignature?.takeIf { it in mathSignatures }
                             val at=select?.let(::span)
                             val callBound=shape!=null && mathOperandsProven(t.arguments,shape.arguments.size,currentPath,trees)
                             val raw=at?.let { f.raw.substring(it.first,it.second) }
@@ -510,13 +507,14 @@ internal class Forge1165NativeNamespacePass private constructor(
             binding.getPath(ctor)==null && binding.getPath(owner)==null && Modifier.PUBLIC in ctor.modifiers &&
             ctor.parameters.map { it.asType().kind }==listOf(TypeKind.INT,TypeKind.INT,TypeKind.INT)
     }
-    private fun verifiedMathSignature(m:ExecutableElement,owner:String,trees:Trees):Forge1165NativeStaticMathContracts.Signature? {
+    private fun verifiedMathSignature(m:ExecutableElement,owner:String,trees:Trees):Forge1165NativeStaticMathContracts.Signature? =
+        binaryMathSignature(m,owner,trees)?.takeIf { it in mathSignatures }
+    private fun binaryMathSignature(m:ExecutableElement,owner:String,trees:Trees):Forge1165NativeStaticMathContracts.Signature? {
         val declaring=m.enclosingElement as? TypeElement ?: return null
         if(declaring.qualifiedName.toString()!=owner || trees.getPath(m)!=null ||
             trees.getPath(declaring)!=null || Modifier.PUBLIC !in m.modifiers ||
             Modifier.STATIC !in m.modifiers || Modifier.PUBLIC !in declaring.modifiers) return null
         return Forge1165NativeStaticMathContracts.Signature(m.simpleName.toString(),m.parameters.map { it.asType().kind },m.returnType.kind)
-            .takeIf { it in mathSignatures }
     }
     private fun mathOperandsProven(
         operands:List<com.sun.source.tree.ExpressionTree>, arity:Int, path:TreePath, trees:Trees,

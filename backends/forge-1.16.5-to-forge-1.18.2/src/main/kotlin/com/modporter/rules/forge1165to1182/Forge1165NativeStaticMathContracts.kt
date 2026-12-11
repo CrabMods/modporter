@@ -23,7 +23,18 @@ internal object Forge1165NativeStaticMathContracts {
     val clamp = (listOf(TypeKind.INT,TypeKind.LONG)+floating).map { Signature("clamp",List(3) { _->it },it) }.toSet()
     // Existing default routes remain restricted to their former pack capability.
     val legacyDefault = clamp.filter { it.result!=TypeKind.LONG }
-    val scalars = angles + clamp + floating.flatMap {
+    val trigonometry = setOf(
+        Signature("sin",listOf(TypeKind.FLOAT),TypeKind.FLOAT),
+        Signature("cos",listOf(TypeKind.FLOAT),TypeKind.FLOAT),
+        Signature("abs",listOf(TypeKind.INT),TypeKind.INT),
+    )
+    val scalarHolds = mapOf(
+        Signature("sqrt",listOf(TypeKind.DOUBLE),TypeKind.FLOAT) to
+            "Native sqrt(double):float has no same-signature target; float narrowing changes results",
+        Signature("abs",listOf(TypeKind.FLOAT),TypeKind.FLOAT) to
+            "Native abs(float) raw-bit equivalence is not established across the pinned JVMs",
+    )
+    val scalars = angles + clamp + trigonometry + floating.flatMap {
         listOf(
             Signature("floor",listOf(it),TypeKind.INT),
             Signature("ceil",listOf(it),TypeKind.INT),
