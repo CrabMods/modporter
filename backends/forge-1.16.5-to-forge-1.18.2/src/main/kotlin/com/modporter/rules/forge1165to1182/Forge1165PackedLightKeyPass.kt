@@ -28,9 +28,9 @@ import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
-/** Static packed-coordinate arithmetic only; no outside-world receiver or engine behavior is inferred. */
-internal class Forge1165PackedLightKeyPass private constructor(private val marker: Path) : Pass {
-    override val name = "Forge native packed light-cache keys opt-in"
+/** Static packed-coordinate keys and closed private final-enum axes; no world dispatch is inferred. */
+internal class Forge1165PackedLightKeyPass private constructor(private val marker: Path, private val direction: Boolean) : Pass {
+    override val name = if (direction) "Forge native final Direction step axes opt-in" else "Forge native packed light-cache keys opt-in"
     // Attribute the untouched original before other Java passes introduce target-only types.
     override val order = 0
     override fun analyze(projectDir: Path) = process(projectDir, false)
@@ -44,28 +44,42 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
 
     private fun process(projectDir: Path, apply: Boolean): PassResult = try {
         val manifest = read(marker, 16384)
+        val selectedProfile = if (direction) directionProfile else profile
         val lines = manifest.removeSuffix("\n").split('\n')
-        require(lines.size in 3..4 && lines[0] == profile) { "Packed-key profile requires physical old/new named SDK paths" }
+        require(lines.size in 3..4 && lines[0] == selectedProfile) { "Packed-key profile requires physical old/new named SDK paths" }
         val old = Path.of(lines[1])
         val pair = Forge1165To1182PinnedSdkPair.open(old, Path.of(lines[2]))
         val support = lines.getOrNull(3)?.let { Forge1165To1182PinnedSdkPair.PackedKeySupport.open(Path.of(it)) }
-        val target = pair.targetSolver().solveType(targetOwner)
-        require(target.declaredMethods.count {
-            it.name == "asLong" && it.isStatic && it.accessSpecifier() == AccessSpecifier.PUBLIC &&
-                it.toAst().isEmpty && it.toDescriptor() == "(III)J"
-        } == 1) { "Missing the exact target static packed key ABI" }
+        val target = pair.targetSolver().solveType(if (direction) targetDirection else targetOwner)
+        if (direction) {
+            require(target.isEnum && target.asEnum().enumConstants.map { it.name }.toSet() == nativeDirections &&
+                directionAxes.values.all { axis -> target.declaredMethods.count {
+                    it.name == axis && !it.isStatic && !it.isAbstract && it.accessSpecifier() == AccessSpecifier.PUBLIC &&
+                        it.toAst().isEmpty && it.toDescriptor() == "()I"
+                } == 1 }) { "Missing exact target native Direction axes" }
+        } else {
+            require(target.declaredMethods.count {
+                it.name == "asLong" && it.isStatic && it.accessSpecifier() == AccessSpecifier.PUBLIC &&
+                    it.toAst().isEmpty && it.toDescriptor() == "(III)J"
+            } == 1) { "Missing the exact target static packed key ABI" }
+        }
         val src = projectDir.toAbsolutePath().normalize().resolve("src/main/java")
         val all = snapshot(src)
-        val plan = if (all.values.none { Regex("\\bpack\\s*[(]").containsMatchIn(it) && it.contains(oldOwner) }) null else
+        val plan = if (direction) {
+            if (all.values.any { it.contains(oldDirection) && Regex("\\b(?:getXOffset|getYOffset|getZOffset)\\s*[(]").containsMatchIn(it) })
+                inspect(all, listOfNotNull(old, support?.file)) else null
+        } else if (all.values.none { Regex("\\bpack\\s*[(]").containsMatchIn(it) && it.contains(oldOwner) }) null else
             inspect(all, listOfNotNull(old, support?.file))
+        if (direction && plan != null) verifyDirectionTarget(plan, listOfNotNull(Path.of(lines[2]), support?.file))
         pair.revalidate()
         support?.revalidate()
         require(manifest == read(marker, 16384) && all == snapshot(src)) { "Packed-key attribution preimage drift" }
         if (plan == null) PassResult(name, emptyList()) else {
             if (apply) replace(plan.source, plan.before, plan.after)
             PassResult(name, listOf(Change(plan.source, 1,
-                "Migrate ${plan.count} exact type-qualified static packed-coordinate calls",
-                plan.before, plan.after, Confidence.HIGH, "forge-packed-light-key-v1")))
+                if (direction) "Migrate ${plan.count} exact final Direction axis reads" else
+                    "Migrate ${plan.count} exact type-qualified static packed-coordinate calls",
+                plan.before, plan.after, Confidence.HIGH, if (direction) "forge-native-direction-axes-v1" else "forge-packed-light-key-v1")))
         }
     } catch (e: IOException) {
         hold("Packed-key evidence unreadable: ${e.javaClass.simpleName}")
@@ -107,6 +121,7 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
                 "Cannot prove complete original javac attribution; packed-key writes withheld"
             }
             val trees = Trees.instance(task)
+            if (direction) return inspectDirection(files, units, task, trees)
             val pos = trees.sourcePositions
             val sourceOwner = requireNotNull(task.elements.getTypeElement(oldOwner))
             val out = mutableListOf<Output>()
@@ -168,6 +183,174 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
         }
     }
 
+    private fun inspectDirection(
+        files: Map<Path, String>, units: List<com.sun.source.tree.CompilationUnitTree>, task: JavacTask, trees: Trees,
+    ): Output? {
+        val old = requireNotNull(task.elements.getTypeElement(oldDirection))
+        require(old.kind == javax.lang.model.element.ElementKind.ENUM && Modifier.FINAL in old.modifiers) {
+            "Expected the exact final old Direction enum"
+        }
+        val pos = trees.sourcePositions
+        val protected = listOf("net.minecraft", "net.minecraftforge")
+        require(units.none { u ->
+            val pkg = u.packageName?.toString().orEmpty()
+            protected.any { pkg == it || pkg.startsWith("$it.") }
+        }) { "Authored source shadows a protected stock Java package" }
+
+        val candidate = units.filter { u ->
+            u.imports.any { !it.isStatic && it.qualifiedIdentifier.toString() == oldDirection } &&
+                Regex("\\b(?:getXOffset|getYOffset|getZOffset)\\s*[(]").containsMatchIn(files.getValue(Path.of(u.sourceFile.toUri())))
+        }
+        require(candidate.size <= 1) { "Direction edits in multiple units require a transactional source writer" }
+        val unit = candidate.singleOrNull() ?: return null
+        val f = Path.of(unit.sourceFile.toUri())
+        val raw = files.getValue(f)
+        val imp = unit.imports.single { !it.isStatic && it.qualifiedIdentifier.toString() == oldDirection }.qualifiedIdentifier
+        require(unit.imports.none { it.isStatic && it.qualifiedIdentifier.toString().startsWith("$oldDirection.") }) {
+            "Unported static Direction import would change binding"
+        }
+        val params = mutableSetOf<javax.lang.model.element.VariableElement>()
+        val movedMethods = mutableSetOf<ExecutableElement>()
+        val approvedTypes = mutableSetOf<Long>()
+        var movedOwner: TypeElement? = null
+
+        // The initial source slice moves only direct Direction-typed parameters in an
+        // original, non-inheriting authored class. No authored override ABI is assumed.
+        object : TreePathScanner<Unit, Unit>() {
+            override fun visitMethod(node: com.sun.source.tree.MethodTree, unused: Unit?) {
+                val method = trees.getElement(currentPath) as? ExecutableElement
+                if (method != null) for ((i, par) in node.parameters.withIndex()) {
+                    val v = method.parameters[i]
+                    if (!task.types.isSameType(v.asType(), old.asType())) continue
+                    val owner = method.enclosingElement as? TypeElement ?: error("Non-class Direction declaration")
+                    require(owner.superclass.toString() == "java.lang.Object" && owner.interfaces.isEmpty() &&
+                        method.kind == javax.lang.model.element.ElementKind.METHOD && method.typeParameters.isEmpty() &&
+                        method.annotationMirrors.isEmpty() && !method.isVarArgs && node.body != null &&
+                        par.type is IdentifierTree && (par.type as IdentifierTree).name.contentEquals("Direction") &&
+                        (movedOwner == null || movedOwner == owner)) { "Direction parameter has an unsupported authored ABI" }
+                    movedOwner = owner
+                    params += v
+                    movedMethods += method
+                    approvedTypes += pos.getStartPosition(unit, par.type)
+                }
+                super.visitMethod(node, unused)
+            }
+        }.scan(unit, Unit)
+        require(params.isNotEmpty()) { "No closed native Direction parameter declarations" }
+
+        val edits = mutableListOf<Edit>()
+        val approvedUses = mutableSetOf<Long>()
+        val seenUses = mutableSetOf<Long>()
+        val seenTypes = mutableSetOf<Long>()
+        for (u in units) object : TreePathScanner<Unit, Unit>() {
+            override fun visitIdentifier(node: IdentifierTree, unused: Unit?) {
+                if (u == unit) {
+                    val el = trees.getElement(currentPath)
+                    if (el == old) seenTypes += pos.getStartPosition(u, node)
+                    if (el in params) seenUses += pos.getStartPosition(u, node)
+                }
+                super.visitIdentifier(node, unused)
+            }
+
+            override fun visitMethodInvocation(node: MethodInvocationTree, unused: Unit?) {
+                val selection = node.methodSelect
+                val selector = TreePath(currentPath, selection)
+                val method = trees.getElement(selector) as? ExecutableElement
+                if (method in movedMethods) {
+                    require(u == unit && selection is MemberSelectTree && selection.expression.toString() == "this") {
+                        "Direction-taking public overload is used outside its closed source slice"
+                    }
+                    for ((i,a) in node.arguments.withIndex()) {
+                        if (!task.types.isSameType(method!!.parameters[i].asType(), old.asType())) continue
+                        require(a is IdentifierTree && trees.getElement(TreePath(currentPath, a)) in params) {
+                            "Unported Direction argument to local overload"
+                        }
+                        approvedUses += pos.getStartPosition(u, a)
+                    }
+                }
+                if (u == unit && selection is MemberSelectTree && selection.identifier.toString() in directionAxes &&
+                    method?.enclosingElement == old) {
+                    val receiver = selection.expression
+                    require(receiver is IdentifierTree && trees.getElement(TreePath(selector, receiver)) in params &&
+                        method.parameters.isEmpty() && method.returnType.kind == TypeKind.INT &&
+                        Modifier.PUBLIC in method.modifiers && Modifier.STATIC !in method.modifiers &&
+                        node.arguments.isEmpty() && node.typeArguments.isEmpty()) {
+                        "Unproved Direction axis receiver or method shape"
+                    }
+                    approvedUses += pos.getStartPosition(u, receiver)
+                    val end = pos.getEndPosition(u, selection).toInt()
+                    val oldName = selection.identifier.toString()
+                    edits += edit(raw, end - oldName.length, end, oldName, directionAxes.getValue(oldName))
+                }
+                super.visitMethodInvocation(node, unused)
+            }
+
+            override fun visitMemberReference(node: com.sun.source.tree.MemberReferenceTree, unused: Unit?) {
+                require(trees.getElement(currentPath) !in movedMethods) { "Method reference to a Direction-taking authored overload" }
+                super.visitMemberReference(node, unused)
+            }
+
+            override fun visitMethod(node: com.sun.source.tree.MethodTree, unused: Unit?) {
+                val method = trees.getElement(currentPath) as? ExecutableElement
+                val owner = method?.enclosingElement as? TypeElement
+                if (method != null && owner != null && method !in movedMethods) {
+                    require(movedMethods.none { task.elements.overrides(method, it, owner) }) {
+                        "Another authored Java declaration overrides the Direction-taking ABI"
+                    }
+                }
+                super.visitMethod(node, unused)
+            }
+        }.scan(u, Unit)
+
+        require(edits.isNotEmpty() && seenTypes == approvedTypes && seenUses == approvedUses) {
+            "Other Direction uses require an independent migration before this import may move"
+        }
+        val count = edits.size
+        require(movedMethods.all { Modifier.PRIVATE in it.modifiers }) {
+            "Read-only Direction finding: $count stock axis calls in an externally visible signature; " +
+                "complete consumer closure is not established, source unchanged"
+        }
+        edits += edit(raw, pos.getStartPosition(unit, imp).toInt(), pos.getEndPosition(unit, imp).toInt(), oldDirection, targetDirection)
+        val ordered = edits.sortedBy { it.start }
+        require(ordered.zipWithNext().none { (a,b) -> a.end > b.start })
+        val output = StringBuilder(raw)
+        for (e in ordered.asReversed()) output.replace(e.start,e.end,e.to)
+        return Output(f, raw, output.toString(), count)
+    }
+
+    /** Prove the actual staged single Java unit and every target axis with the pinned named target. */
+    private fun verifyDirectionTarget(plan: Output, classpath: List<Path>) {
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+        val diagnostics = DiagnosticCollector<JavaFileObject>()
+        compiler.getStandardFileManager(diagnostics, null, Charsets.UTF_8).use { manager ->
+            manager.setLocationFromPaths(StandardLocation.CLASS_PATH, classpath)
+            manager.setLocationFromPaths(StandardLocation.SOURCE_PATH, emptyList())
+            val task = compiler.getTask(null, manager, diagnostics, listOf("-proc:none", "--release", "17"),
+                null, listOf(Input(plan.source, plan.after))) as JavacTask
+            val unit = task.parse().single()
+            task.analyze().toList()
+            require(diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR }) {
+                "Complete staged target Java unit does not attribute against the stock SDK; source unchanged"
+            }
+            val owner = requireNotNull(task.elements.getTypeElement(targetDirection))
+            require(owner.kind == javax.lang.model.element.ElementKind.ENUM && Modifier.FINAL in owner.modifiers)
+            val trees = Trees.instance(task)
+            var count = 0
+            object : TreePathScanner<Unit, Unit>() {
+                override fun visitMethodInvocation(node: MethodInvocationTree, unused: Unit?) {
+                    val select = node.methodSelect as? MemberSelectTree
+                    if (select != null && select.identifier.toString() in directionAxes.values) {
+                        val m = trees.getElement(TreePath(currentPath, select)) as? ExecutableElement
+                        if (m?.enclosingElement == owner && m.parameters.isEmpty() && m.returnType.kind == TypeKind.INT &&
+                            Modifier.PUBLIC in m.modifiers && Modifier.STATIC !in m.modifiers) count++
+                    }
+                    super.visitMethodInvocation(node, unused)
+                }
+            }.scan(unit, Unit)
+            require(count == plan.count) { "Staged Direction calls no longer bind to the exact target enum; source unchanged" }
+        }
+    }
+
     private fun edit(s: String, a: Int, b: Int, before: String, after: String): Edit {
         require(a >= 0 && b > a && b <= s.length && s.substring(a,b) == before) { "Packed-key source spelling or preimage differs" }
         return Edit(a,b,before,after)
@@ -198,6 +381,12 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
         private const val oldOwner = "net.minecraft.util.math.BlockPos"
         private const val targetOwner = "net.minecraft.core.BlockPos"
         const val profile = "native-packed-light-key-v1"
-        fun optIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let(::Forge1165PackedLightKeyPass)
+        private const val oldDirection = "net.minecraft.util.Direction"
+        private const val targetDirection = "net.minecraft.core.Direction"
+        private val directionAxes = mapOf("getXOffset" to "getStepX", "getYOffset" to "getStepY", "getZOffset" to "getStepZ")
+        private val nativeDirections = setOf("DOWN", "UP", "NORTH", "SOUTH", "WEST", "EAST")
+        const val directionProfile = "native-direction-step-v1"
+        fun optIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let { Forge1165PackedLightKeyPass(it, false) }
+        fun directionOptIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let { Forge1165PackedLightKeyPass(it, true) }
     }
 }
