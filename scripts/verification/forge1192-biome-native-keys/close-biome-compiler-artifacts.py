@@ -5,6 +5,8 @@ import zipfile
 from pathlib import Path
 
 SIDES = {
+    "modern-dye": "66b288aff9fc6e9bc77d646f6fea2a8d3856d3882cbd106e93d7343ac8d250bb",
+    "target-dye": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-audio": "6071fe0812df83264b62d8c300be4a9b35b9cdedaefeafb1c08dbe75e274b3aa",
     "target-audio": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-climate": "9bc8d35d6a0c9356dcbdfee14b772f0c5f525980c8429fd4d9e2714438d7a05c",
@@ -34,7 +36,7 @@ def main():
         "net/minecraft/world/level/biome/Biome$BiomeBuilder.class",
         "net/minecraft/world/level/biome/Biome$Precipitation.class",
     }
-    if side.endswith("-audio"):
+    if side.endswith(("-audio","-dye")):
         defined=defined | {s+".class" for s in (
             "net/minecraftforge/registries/DeferredRegister",
             "net/minecraftforge/registries/RegistryObject",
@@ -43,6 +45,12 @@ def main():
             "net/minecraft/sounds/SoundEvent",
             "net/minecraft/sounds/Musics",
             "net/minecraft/core/Holder",
+        )}
+    if side.endswith("-dye"):
+        defined=defined | {s+".class" for s in (
+            "net/minecraft/world/item/DyeColor",
+            "net/minecraft/world/level/material/MapColor",
+            "net/minecraft/world/level/material/MaterialColor",
         )}
     candidates = [named, *sorted((stock / "libraries").rglob("*.jar"))]
     seen = set()
@@ -54,7 +62,7 @@ def main():
             with zipfile.ZipFile(item) as archive:
                 overlap = defined.intersection(archive.namelist())
             if i and overlap:
-                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith("-audio") else ("-server.jar","-srg.jar")
+                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith(("-audio","-dye")) else ("-server.jar","-srg.jar")
                 if not item.name.endswith(allowed):
                     raise ValueError(f"Competing native owner in {item.name}")
                 continue
