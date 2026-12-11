@@ -5,7 +5,7 @@ internal object Forge1165OwnedModelGraph {
     private val javaIdentifier=Regex("[A-Za-z_][A-Za-z0-9_]*")
     private val decimal=Regex("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?[fF]?")
     internal data class Cube(val u:Int,val v:Int,val xyz:List<String>,val size:List<String>,val inflate:String,val mirror:Boolean)
-    internal data class Node(val name:String,val width:Int,val height:Int,val pose:List<String>,val cubes:List<Cube>,val children:List<String>)
+    internal data class Node(val name:String,val width:Int,val height:Int,val pose:List<String>,val cubes:List<Cube>,val children:List<String>,val rotation:List<String>?=null)
     internal data class Output(val code:String,val generatedNames:Set<String>)
     private fun number(s:String):Float? = if(decimal.matches(s)) s.removeSuffix("F").removeSuffix("f").toFloatOrNull()
         ?.takeIf { it.isFinite() && it in -4096f..4096f } else null
@@ -27,7 +27,7 @@ internal object Forge1165OwnedModelGraph {
         if(nodes.filter { it.name !in parents }.any { !visit(it,0) } || parts.size!=nodes.size)return null
         if(nodes.any { n->
             n.width !in 1..4096 || n.height !in 1..4096 || n.pose.size!=3 || n.pose.any { number(it)==null } ||
-                n.cubes.isEmpty() || n.cubes.any { c->
+                n.rotation?.let { it.size!=3 || it.any { s->number(s)?.let { t->t in -16f..16f }!=true } }==true || n.cubes.isEmpty() || n.cubes.any { c->
                     c.u !in 0..4096 || c.v !in 0..4096 || c.xyz.size!=3 || c.size.size!=3 ||
                         c.xyz.any { number(it)==null } ||
                         c.size.any { val z=number(it); z==null || z<0 || z>1024 } ||
@@ -62,8 +62,9 @@ internal object Forge1165OwnedModelGraph {
             for(c in n.children)out.append(childMap).append(".put(\"").append(c).append("\", ").append(c).append(");\n")
             out.append("final ").append(part).append(' ').append(n.name).append(" = new ").append(part)
                 .append("(java.util.List.copyOf(").append(cubes).append("), java.util.Collections.unmodifiableMap(").append(childMap).append("));\n")
-            out.append(n.name).append(".loadPose(").append(poseType).append(".offset(")
-                .append(n.pose.joinToString(", ",transform=::floatArg)).append("));\n")
+            out.append(n.name).append(".loadPose(").append(poseType)
+                .append(if(n.rotation==null)".offset(" else ".offsetAndRotation(")
+                .append((n.pose+(n.rotation?:emptyList())).joinToString(", ",transform=::floatArg)).append("));\n")
         }
         return Output(out.toString(),generated)
     }

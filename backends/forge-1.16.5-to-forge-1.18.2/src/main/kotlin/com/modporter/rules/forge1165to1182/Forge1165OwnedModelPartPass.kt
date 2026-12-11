@@ -27,10 +27,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind closed literal model geometry using the independently witnessed native ordered CPU path. */
-internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
-    override val name="Forge typed owned ordered CPU model graph"
+internal class Forge1165OwnedModelPartPass(private val marker:Path, private val literalRotations:Boolean=false):Pass {
+    private val selector=if(literalRotations)rotationProfile else profile
+    override val name=if(literalRotations)"Forge typed owned literal model rotation" else "Forge typed owned ordered CPU model graph"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(selector)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -47,6 +48,7 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
         var pose:List<String>?=null
         val cubes=mutableListOf<Forge1165OwnedModelGraph.Cube>()
         val children=mutableListOf<String>()
+        val angles=linkedMapOf<Int,String>()
     }
     private fun inspect(sources:List<Snapshot>, sdk:Path, old:Boolean, execution:RuleExecution):Pair<Map<Path,Result>,Boolean> {
         val compiler=requireNotNull(ToolProvider.getSystemJavaCompiler())
@@ -78,6 +80,7 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
             val setter=if(isMcp)"setRotationPoint" else "setPos";val uv=if(isMcp)"setTextureOffset" else "texOffs"
             val coords=if(isMcp)mapOf("rotationPointX" to "x","rotationPointY" to "y","rotationPointZ" to "z")
                 else mapOf("x" to "x","y" to "y","z" to "z")
+            val nativeAngles=if(isMcp)listOf("rotateAngleX","rotateAngleY","rotateAngleZ") else listOf("xRot","yRot","zRot")
             val result=linkedMapOf<Path,Result>()
             for(u in units) {
                 val f=index.getValue(u.sourceFile.toUri());val pos=tr.sourcePositions
@@ -86,7 +89,7 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
                 fun src(t:Tree)=span(t)?.let { f.text.substring(it) }
-                fun mark(t:Tree)=execution.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=execution.match(selector,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 val hits=mutableListOf<Hit>();val imports=mutableListOf<Edit>();val encountered=mutableListOf<TreePath>()
                 val admitted=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 val reserved=Regex("[A-Za-z_$][A-Za-z0-9_$]*").findAll(f.text).map { it.value }.toSet()
@@ -138,6 +141,18 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
                         } else {
                             val expr=(t as? ExpressionStatementTree)?.expression ?:return null
                             val cp=TreePath(st,expr)
+                            if(literalRotations && expr is AssignmentTree) {
+                                val l=expr.variable as? MemberSelectTree ?:return null
+                                val lp=TreePath(cp,l)
+                                val e=tr.getElement(lp) as? VariableElement ?:return null
+                                val axis=nativeAngles.indexOf(e.simpleName.toString())
+                                if(axis<0 || e.enclosingElement!=native || tr.getPath(e)!=null || e.asType().kind!=TypeKind.FLOAT ||
+                                    Modifier.PUBLIC !in e.modifiers || Modifier.STATIC in e.modifiers || Modifier.FINAL in e.modifiers)return null
+                                val n=origin(TreePath(lp,l.expression)) ?:return null
+                                val angle=literal(expr.expression) ?:return null
+                                if(n.angles.put(axis,angle)!=null)return null
+                                continue
+                            }
                             val c=call(cp) ?:return null
                             val name=c.symbol.simpleName.toString()
                             var recv=c.recv
@@ -194,7 +209,9 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
                     if(local.size>64 || local.values.any { root.name in it.children })return null
                     // Every declared part must be one element of this rooted variant.
                     if(local.values.sumOf { it.children.size }!=local.size-1)return null
-                    val nodes=local.values.map { Forge1165OwnedModelGraph.Node(it.name,it.w,it.h,it.pose?:listOf("0.0F","0.0F","0.0F"),it.cubes,it.children) }
+                    if(literalRotations && local.values.none { it.angles.isNotEmpty() })return null
+                    val nodes=local.values.map { Forge1165OwnedModelGraph.Node(it.name,it.w,it.h,it.pose?:listOf("0.0F","0.0F","0.0F"),it.cubes,it.children,
+                        it.angles.takeIf { a->a.isNotEmpty() }?.let { a->(0..2).map { j->a[j]?:"0.0F" } }) }
                     val emitted=Forge1165OwnedModelGraph.emit(nodes,reserved) ?:return null
                     val begin=span(statements.first())?.first ?:return null
                     val end=span(t)?.let { it.last+1 } ?:return null
@@ -273,7 +290,7 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected ordered CPU model profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==selector) { "Expected ordered CPU model profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -311,7 +328,7 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind literal CPU model cubes, texture dimensions, offset pose and ordered descendants",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,"Rebind literal CPU model cubes, texture dimensions, offset pose and ordered descendants",it.before,it.after,Confidence.HIGH,selector)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Owned CPU model proof failed"))
@@ -319,6 +336,7 @@ internal class Forge1165OwnedModelPartPass(private val marker:Path):Pass {
     }
 
     companion object {
+        const val rotationProfile="forge-native-java-owned-model-literal-rotation-v1"
         const val profile="forge-native-java-owned-model-cube-tree-v1"
         private const val oldOwner="net.minecraft.client.renderer.model.ModelRenderer"
         private const val targetOwner="net.minecraft.client.model.geom.ModelPart"
