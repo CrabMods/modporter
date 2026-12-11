@@ -39,8 +39,10 @@ final class Forge1192StrictStaticTagPlan {
         final String type;
         Role(String type) { this.type = type; }
     }
-    record Draft(String file, String originalSha, String source, String staged, List<Probe> original, List<Probe> target) {
-        Draft { original = List.copyOf(original); target = List.copyOf(target); }
+    record TagOutput(String path, String required, String optional) { }
+    record Draft(String file, String originalSha, String source, String staged, String binaryName,
+                 List<TagOutput> outputs, List<Probe> original, List<Probe> target) {
+        Draft { outputs = List.copyOf(outputs); original = List.copyOf(original); target = List.copyOf(target); }
         void requireExactCompilerProof(Result oldSide, Result newSide) {
             check(oldSide.exactJavaSourceHashes().equals(Map.of(file, originalSha))
                && newSide.exactJavaSourceHashes().equals(Map.of(file, digest(staged)))
@@ -88,6 +90,7 @@ final class Forge1192StrictStaticTagPlan {
             + Pattern.quote(".addOptional(new " + ID + "(\"" + ns + "\", \"") + "(?<optional>" + PATH + ")" + Pattern.quote("\"))")
             + ")?" + Pattern.quote(";\n"));
         List<String> names = new ArrayList<>();
+        List<TagOutput> outputs = new ArrayList<>();
         String entries = b.group("entries");
         Matcher e = entry.matcher(entries);
         int at = 0;
@@ -99,6 +102,9 @@ final class Forge1192StrictStaticTagPlan {
                     .noneMatch(token -> token.isEmpty() || token.equals(".") || token.equals("..")), "Unsafe static-tag resource component");
             }
             names.add(e.group("name"));
+            String tagPath="data/" + ns + "/tags/" + role.name().toLowerCase(java.util.Locale.ROOT) + "/" + e.group("name") + ".json";
+            outputs.add(new TagOutput(tagPath, "minecraft:" + e.group("value"),
+                e.group("optional") == null ? null : ns + ":" + e.group("optional")));
             at = e.end();
         }
         check(at == entries.length() && !names.isEmpty() && names.size() <= 32, "Callback is not a closed static typed tag stencil");
@@ -131,7 +137,7 @@ final class Forge1192StrictStaticTagPlan {
         methods(newProof, file, rendered, "event.getExistingFileHelper", EVENT, "getExistingFileHelper", false);
         allMethods(newProof, file, rendered, TAG + ".create", TAG, "create", "net.minecraft.resources.ResourceKey", ID);
         allMethods(newProof, file, rendered, KEY + ".create", KEY, "create", "net.minecraft.resources.ResourceKey", ID);
-        return new Draft(file, digest(source), source, rendered, oldProof, newProof);
+        return new Draft(file, digest(source), source, rendered, pkg + "." + owner, outputs, oldProof, newProof);
     }
 
     private static void fields(List<Probe> probes, String file, String src, String match, String owner, String field, String... wrongSuffix) {

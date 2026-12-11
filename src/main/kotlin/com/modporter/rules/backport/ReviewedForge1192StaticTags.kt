@@ -79,8 +79,19 @@ internal class ReviewedForge1192StaticTags private constructor(
             return Files.newBufferedReader(manifest, UTF_8).use { it.readLine() == HEADER }
         }
 
+        private data class Stage(
+            val root: Path, val sources: Map<String,String>, val target: Map<String,String>,
+            val draft: Forge1192StrictStaticTagPlan.Draft, val identity: TrustedNativeReceipt.Workspace,
+            val modern: List<Artifact>, val legacy: List<Artifact>, val evidence: TrustedNativeReceipt.Verified?,
+        )
+
         fun load(path: Path, project: Path, authority: Path?): ReviewedForge1192StaticTags {
             require(authority != null) { "No separately selected owner native authority for validated static tags" }
+            val stage = prepare(path, project, authority, issueStage = false)
+            return ReviewedForge1192StaticTags(stage.root, stage.sources, stage.draft, stage.target, checkNotNull(stage.evidence))
+        }
+
+        private fun prepare(path: Path, project: Path, authority: Path, issueStage: Boolean): Stage {
             val root = physical(project)
             val manifest = physical(path)
             require(selects(manifest, root))
@@ -127,15 +138,20 @@ internal class ReviewedForge1192StaticTags private constructor(
             val d = Forge1192StrictStaticTagPlan.plan(file, code)
             val target = sources + (file to Forge1192StrictStaticTagPlan.digest(d.staged())) +
                 ReviewedForge1192DimensionKey.TARGET_ENVELOPE.mapValues { Forge1192StrictStaticTagPlan.digest(it.value) }
-            val artifact = requireNotNull(signed) { "Missing detached native static-tag validation witness" }
-            val envelope = Files.readAllBytes(artifact.path())
-            require(envelope.size <= 8192 && ReviewedForge1192DimensionKey.sha(envelope) == artifact.sha256()) {
-                "Detached native static-tag witness identity changed"
-            }
-            val trust = TrustedNativeReceipt.fromOwnerDeployment(authority, root)
             val expected = TrustedNativeReceipt.Workspace(ROUTE,LANE,Forge1192FeatureWorkspace.fingerprint(sources),
                 Forge1192FeatureWorkspace.fingerprint(target),Forge1192FeatureWorkspace.compilerClosure(modern,legacy),RUNTIME)
-            val evidence = TrustedNativeReceipt.requireWorkspace(envelope, trust, expected)
+            val trust = TrustedNativeReceipt.fromOwnerDeployment(authority, root)
+            val evidence = if (issueStage) {
+                require(signed == null) { "Detached evidence is not an input to unsigned staging" }
+                null
+            } else {
+                val artifact = requireNotNull(signed) { "Missing detached native static-tag validation witness" }
+                val envelope = Files.newInputStream(artifact.path(), NOFOLLOW_LINKS).use { it.readNBytes(8193) }
+                require(envelope.size <= 8192 && ReviewedForge1192DimensionKey.sha(envelope) == artifact.sha256()) {
+                    "Detached native static-tag witness identity changed"
+                }
+                TrustedNativeReceipt.requireWorkspace(envelope, trust, expected)
+            }
             val originalOwners = d.original().map { it.ownerBinaryName() }.distinct().map {
                 Owner(it, MODERN[if (it.startsWith("net.minecraftforge.")) 1 else 0])
             }
@@ -152,7 +168,48 @@ internal class ReviewedForge1192StaticTags private constructor(
                 Files.walk(staged).use { it.sorted(Comparator.reverseOrder()).forEach { p -> Files.deleteIfExists(p) } }
             }
             require(inventory(root) == sources) { "Static-tag source changed during detached verification" }
-            return ReviewedForge1192StaticTags(root,sources.toMap(),d,target,evidence)
+            return Stage(root,sources.toMap(),target,d,expected,modern.toList(),legacy.toList(),evidence)
         }
+        internal fun exportUnsigned(path: Path, project: Path, authority: Path, destination: Path) {
+            val source = physical(project)
+            require(destination.isAbsolute && destination.normalize() == destination && !destination.startsWith(source) &&
+                physical(destination.parent) == destination.parent && Files.getOwner(destination.parent) == Files.getOwner(authority) &&
+                Files.getPosixFilePermissions(destination.parent) == java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) {
+                "Unsigned static-tag staging requires external owner-only 0700 receiver"
+            }
+            val stage = prepare(path, source, authority, issueStage = true)
+            val d = stage.draft
+            val bytes = ReviewedForge1192DimensionKey.readClosedProject(stage.root) +
+                ReviewedForge1192DimensionKey.TARGET_ENVELOPE.mapValues { it.value.toByteArray(UTF_8) } +
+                (d.file() to d.staged().toByteArray(UTF_8))
+            require(bytes.mapValues { ReviewedForge1192DimensionKey.sha(it.value) } == stage.target &&
+                inventory(source) == stage.sources) { "Static-tag source changed during staging" }
+            Files.createDirectory(destination, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")))
+            val output = destination.resolve("unsigned-build-input")
+            Files.createDirectory(output)
+            bytes.toSortedMap().forEach { (rel,content) ->
+                val file = output.resolve(rel)
+                Files.createDirectories(file.parent)
+                Files.write(file, content, java.nio.file.StandardOpenOption.CREATE_NEW)
+            }
+            val descriptor = mutableListOf(
+                "schema\tmodporter-unsigned-static-tags-stage-v1",
+                "source\t"+stage.identity.inputSha(),
+                "target\t"+stage.identity.targetSha(),
+                "compiler\t"+stage.identity.sdkSha(),
+                "runtime\t"+stage.identity.runtimeSha(),
+                "class\t"+d.binaryName(),
+            )
+            d.outputs().forEach { tag ->
+                descriptor.add("tag\t"+tag.path()+"\t"+tag.required()+"\t"+(tag.optional() ?: "-"))
+            }
+            for ((kind,group) in listOf("modern" to stage.modern,"target-sdk" to stage.legacy)) {
+                group.forEach { artifact -> descriptor.add(kind+"\t"+artifact.sha256()+"\t"+artifact.path()) }
+            }
+            Files.writeString(destination.resolve("UNSIGNED-STATIC-TAGS.tsv"), descriptor.joinToString("\n",postfix="\n"),
+                UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW)
+        }
+
     }
 }

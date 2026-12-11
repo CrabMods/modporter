@@ -1,0 +1,52 @@
+buildscript {
+ repositories {
+  maven { url = uri(System.getenv("FORGE_AUTH_MAVEN")) }
+  maven { url = uri("https://maven.minecraftforge.net/") }
+  mavenCentral()
+  gradlePluginPortal()
+ }
+ dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:6.0.54' }
+}
+apply plugin: 'java'
+apply plugin: 'net.minecraftforge.gradle'
+repositories {
+  maven { url = uri(System.getenv("FORGE_AUTH_MAVEN")) }
+  mavenCentral()
+}
+minecraft { mappings channel: 'official', version: '1.19.2' }
+dependencies { minecraft 'net.minecraftforge:forge:1.19.2-43.5.0' }
+java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }
+tasks.register('captureVerifiedCompileClasspath') {
+ dependsOn(tasks.compileJava)
+ doLast { sourceSets.main.compileClasspath.files.each { println("ACTUAL_FORGE435_CLASSPATH "+it.canonicalPath) } }
+}
+// Each of these exact versions is supplied by the official Forge 43.5.0 userdev profile.
+def userdevPins = [
+ 'org.apache.logging.log4j:log4j-api':'2.19.0',
+ 'org.apache.logging.log4j:log4j-core':'2.19.0',
+ 'cpw.mods:modlauncher':'10.0.8',
+ 'net.jodah:typetools':'0.8.3'
+]
+configurations.configureEach {
+ resolutionStrategy.eachDependency { d ->
+  def pin = userdevPins[d.requested.group+':'+d.requested.name]
+  if (pin != null && d.requested.version?.endsWith('+')) { d.useVersion(pin); d.because('Forge 43.5.0 userdev exact library') }
+ }
+}
+repositories { maven { url=uri("https://libraries.minecraft.net/") } }
+def verifiedPublisherRepo = repositories.maven {
+ name = 'verifiedPublisherLocal'
+ url = uri(System.getenv('FULL_FORGE_OFFICIAL_SEED'))
+ metadataSources { mavenPom(); artifact() }
+}
+repositories.remove(verifiedPublisherRepo)
+repositories.addFirst(verifiedPublisherRepo)
+minecraft {
+ runs {
+  data {
+   workingDirectory project.file('run-data')
+   args '--mod','modporter_static_tags_owner_probe','--server','--validate','--output',project.file(project.findProperty('scopedTagsOutput') ?: 'generated-tags').absolutePath
+   mods { modporter_static_tags_owner_probe { source sourceSets.main } }
+  }
+ }
+}

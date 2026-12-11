@@ -41,12 +41,13 @@ def verifier_id(paths):
     return _hash(_json(_entries([(role, _digest_file(path)) for role, path in paths])))
 
 
-def authority_file(key, verifier):
+def authority_file(key, verifier, *, route=ROUTE, lane=LANE):
     """Offline provisioning only. Install these bytes in a deployment-owned 0600 file."""
     der = _public(key)
     _require(HEX.fullmatch(verifier), "Invalid configured verifier identity")
+    _require(ID.fullmatch(route) and ID.fullmatch(lane), "Invalid operator-selected lane")
     return ("schema\tmodporter-owner-native-authority-v1\npublic-key\t" +
-            base64.b64encode(der).decode("ascii") + "\napprove\t" + ROUTE + "\t" + LANE +
+            base64.b64encode(der).decode("ascii") + "\napprove\t" + route + "\t" + lane +
             "\nverifier\t" + verifier + "\n").encode("ascii")
 
 
@@ -65,13 +66,13 @@ def _public(key):
                                     "-pubout", "-outform", "DER"], timeout=10)
 
 
-def issue(admission, measure_subjects, verifier_files, approved_verifier, signing_key):
+def issue(admission, measure_subjects, verifier_files, approved_verifier, signing_key, *, route=ROUTE, lane=LANE):
     """Return detached bytes only for an owner-operated, substantively verified Forge run.
 
     Admission and subject measurement are deployed Python code. None of these
     callbacks, verifier paths, or allow-list values comes from a project manifest.
     """
-    _require(isinstance(admission, OwnerAdmission) and (admission.route, admission.lane) == (ROUTE, LANE),
+    _require(isinstance(admission, OwnerAdmission) and (admission.route, admission.lane) == (route, lane),
              "Wrong managed authority")
     verifier_files = tuple(verifier_files)
     _require(verifier_files and verifier_id(verifier_files) == approved_verifier,
@@ -104,7 +105,7 @@ def issue(admission, measure_subjects, verifier_files, approved_verifier, signin
     for s in subjects:
         lines = [
             ("schema", "modporter-native-scoped-receipt-v1"), ("issuer", _hash(public)),
-            ("route", ROUTE), ("scope", LANE), ("source", s.original), ("target", s.staged),
+            ("route", route), ("scope", lane), ("source", s.original), ("target", s.staged),
             ("sdk", s.compiler), ("runtime", s.runtime), ("executable", exe),
             ("verifier", approved_verifier), ("raw", checked.raw_stdout_sha),
             ("outputs", checked.output_manifest_sha),

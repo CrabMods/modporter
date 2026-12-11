@@ -1,0 +1,7 @@
+modLoader="javafml"
+loaderVersion="[43,44)"
+license="MIT"
+[[mods]]
+modId="modporter_static_tags_owner_probe"
+version="1"
+displayName="ModPorter deployment static tag test"
