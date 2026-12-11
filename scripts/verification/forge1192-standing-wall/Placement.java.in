@@ -1,0 +1,10 @@
+package fixtures;
+import net.minecraft.core.Direction;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.StandingAndWallBlockItem;
+import net.minecraft.world.level.block.Block;
+public final class Placement {
+    public static StandingAndWallBlockItem one(java.util.function.IntFunction<Block> block, java.util.function.Supplier<Item.Properties> properties) {
+        return new StandingAndWallBlockItem(block.apply(1), block.apply(2), properties.get(), Direction.DOWN);
+    }
+}
