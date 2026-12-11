@@ -1,0 +1,20 @@
+package witness;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
+public final class StructureSlotTrace {
+    public static void main(String[] args) {
+        for (int i = -128; i <= 128; i++) {
+            var p=new BlockPos(i, 32, -i);
+            var data=new CompoundTag();
+            var b=new StructureBlockInfo(p, null, data);
+            if (b.POS_ACCESS!=p || b.STATE_ACCESS!=null || b.NBT_ACCESS!=data) throw new AssertionError("lost native alias");
+            if (!b.toString().contains("<StructureBlockInfo | ")) throw new AssertionError("lost native description");
+            var n=new StructureBlockInfo(p, null, null);
+            if (n.NBT_ACCESS!=null) throw new AssertionError("null component changed");
+            System.out.println(i+"|"+b+"|"+n);
+        }
+        var p=new BlockPos(1,2,3);
+        System.out.println("equality|"+new StructureBlockInfo(p,null,null).equals(new StructureBlockInfo(p,null,null)));
+    }
+}
