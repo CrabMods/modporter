@@ -17,6 +17,9 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -172,11 +175,20 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
      * its recipient can observe the original constructor's nominal Java class.
      * Do not borrow an outer parameter's spelling across a class member boundary.
      */
-    private fun opaqueParameterReceiver(call: MethodCallExpr): Boolean {
-        var scope = call.scope.orElse(null) ?: return false
+    private fun opaqueParameterReceiver(call: MethodCallExpr): Boolean =
+        call.scope.orElse(null)?.let { clearName(it) }?.let { receiver ->
+            reachesParameter(call, receiver, 24)
+        } ?: false
+
+    private fun clearName(value: com.github.javaparser.ast.expr.Expression): String? {
+        var scope = value
         while (scope is EnclosedExpr) scope = scope.inner
-        val receiver = (scope as? NameExpr)?.nameAsString ?: return false
-        var child: Node = call
+        return (scope as? NameExpr)?.nameAsString
+    }
+
+    private fun reachesParameter(site: Node, receiver: String, budget: Int): Boolean {
+        if (budget == 0) return false
+        var child: Node = site
         var parent = child.parentNode.orElse(null)
         while (parent != null) {
             when (parent) {
@@ -185,6 +197,19 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 is TypeDeclaration<*> -> return false
                 is ObjectCreationExpr -> if (parent.anonymousClassBody.orElse(null)?.any { it === child } == true)
                     return false
+                is BlockStmt -> {
+                    val statement = parent.statements.indexOfFirst { it === child }
+                    // A single preceding declaration in the same block is the Java value
+                    // binding. Resolve its initializer at that declaration, not the callsite.
+                    if (statement > 0) for (candidate in parent.statements.take(statement).asReversed()) {
+                        val declaration = (candidate as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                        if (declaration.variables.none { it.nameAsString == receiver }) continue
+                        val single = declaration.variables.singleOrNull() ?: return false
+                        if (!declaration.isFinal) return false
+                        val initial = single.initializer.orElse(null) ?: return false
+                        return clearName(initial)?.let { reachesParameter(candidate, it, budget - 1) } ?: false
+                    }
+                }
             }
             child = parent
             parent = child.parentNode.orElse(null)
