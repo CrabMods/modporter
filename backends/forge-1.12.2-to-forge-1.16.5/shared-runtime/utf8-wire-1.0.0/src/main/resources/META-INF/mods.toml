@@ -1,0 +1,8 @@
+modLoader="javafml"
+loaderVersion="[36,37)"
+license="MIT"
+
+[[mods]]
+modId="modporter_legacy1122_wire"
+version="1.0.0"
+displayName="ModPorter legacy Forge string wire"

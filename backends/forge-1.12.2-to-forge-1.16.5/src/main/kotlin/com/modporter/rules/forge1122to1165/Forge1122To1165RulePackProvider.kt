@@ -41,6 +41,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (compoundMergeTarget != null) add(Forge1122NativeClosedCompoundMergePass(targetSetting=compoundMergeTarget))
                 if (System.getenv(Forge1122NativeDyeNumericProjectionPass.TARGET_ENV) != null) add(Forge1122NativeDyeNumericProjectionPass())
                 if (System.getenv(Forge1122NativeLegacyAabbPointPass.TARGET_ENV) != null) add(Forge1122NativeLegacyAabbPointPass())
+                if (System.getenv(Forge1122NativeLegacyUtf8WirePass.TARGET_ENV) != null) add(Forge1122NativeLegacyUtf8WirePass())
                 val renderTickTarget=System.getenv(Forge1122NativeServerTickPhasePass.RENDER_TARGET_ENV)
                 if(renderTickTarget!=null) add(Forge1122NativeServerTickPhasePass(
                     targetSetting=renderTickTarget,
