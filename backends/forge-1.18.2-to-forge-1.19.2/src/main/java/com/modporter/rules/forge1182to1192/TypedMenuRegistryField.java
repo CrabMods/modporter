@@ -14,17 +14,29 @@ final class TypedMenuRegistryField {
     private static final String KEY="net.minecraft.resources.ResourceKey";
     private static final String FORGE="net.minecraftforge.registries.IForgeRegistry";
     private static final String PROFESSION="net.minecraft.world.entity.npc.VillagerProfession";
+    private static final String ENTITY="net.minecraft.world.entity.EntityType";
+    private static final String BLOCK_ENTITY="net.minecraft.world.level.block.entity.BlockEntityType";
     // Separate explicit profiles share the source proof without widening either one's authority.
     enum Scope {
-        MENU("menu registry", "MENU_TYPES"),
-        VILLAGER_PROFESSION("villager profession registry", "VILLAGER_PROFESSIONS");
+        MENU("menu registry"),
+        VILLAGER_PROFESSION("villager profession registry"),
+        ENTITY_REGISTRIES("entity registry");
         final String label;
-        final String replacement;
-        Scope(String label,String replacement){this.label=label;this.replacement=replacement;}
+        Scope(String label){this.label=label;}
         boolean matches(String owner,String token){
-            return this==MENU ? owner.equals(OWNER)&&token.equals("CONTAINERS")||
-                   owner.equals(OWNER+".Keys")&&token.equals("CONTAINER_TYPES")
-                : owner.equals(OWNER)&&token.equals("PROFESSIONS");
+            return switch(this) {
+                case MENU -> owner.equals(OWNER)&&token.equals("CONTAINERS")||
+                    owner.equals(OWNER+".Keys")&&token.equals("CONTAINER_TYPES");
+                case VILLAGER_PROFESSION -> owner.equals(OWNER)&&token.equals("PROFESSIONS");
+                case ENTITY_REGISTRIES -> owner.equals(OWNER)&&(token.equals("ENTITIES")||token.equals("BLOCK_ENTITIES"));
+            };
+        }
+        String replacement(String token){
+            return switch(this) {
+                case MENU -> "MENU_TYPES";
+                case VILLAGER_PROFESSION -> "VILLAGER_PROFESSIONS";
+                case ENTITY_REGISTRIES -> token.equals("ENTITIES") ? "ENTITY_TYPES" : "BLOCK_ENTITY_TYPES";
+            };
         }
     }
     record Edit(String file,String sha,int start,int end,String before,String after) {}
@@ -86,7 +98,7 @@ final class TypedMenuRegistryField {
                     holds.add(new Hold(u.relativePath(),loc,"Exact "+scope.label+" identifier span was not proven"));
                     return super.visitMemberSelect(n,ignored);
                 }
-                edits.add(new Edit(u.relativePath(),u.sourceSha(),(int)end-original.length(),(int)end,original,scope.replacement));
+                edits.add(new Edit(u.relativePath(),u.sourceSha(),(int)end-original.length(),(int)end,original,scope.replacement(original)));
                 return super.visitMemberSelect(n,ignored);
             }
         }.scan(u.tree(),null);
@@ -101,10 +113,14 @@ final class TypedMenuRegistryField {
             return singleType(u,f.asType(),FORGE) instanceof DeclaredType p&&p.getTypeArguments().isEmpty()&&
                 p.asElement() instanceof TypeElement nativeType&&nativeType.getQualifiedName().contentEquals(PROFESSION)&&
                 u.trees().getPath(nativeType)==null;
+        if(scope==Scope.ENTITY_REGISTRIES) {
+            String type=f.getSimpleName().contentEquals("ENTITIES")?ENTITY:BLOCK_ENTITY;
+            return singleType(u,f.asType(),FORGE) instanceof DeclaredType handle && isUnboundedWildcardOf(u,handle,type);
+        }
         if(owner.getQualifiedName().contentEquals(OWNER)&&f.getSimpleName().contentEquals("CONTAINERS"))
-            return singleType(u,f.asType(),FORGE) instanceof DeclaredType menu && isMenu(u,menu);
+            return singleType(u,f.asType(),FORGE) instanceof DeclaredType menu && isUnboundedWildcardOf(u,menu,MENU);
         if(owner.getQualifiedName().contentEquals(OWNER+".Keys")&&f.getSimpleName().contentEquals("CONTAINER_TYPES"))
-            return singleType(u,singleType(u,f.asType(),KEY),REGISTRY) instanceof DeclaredType menu && isMenu(u,menu);
+            return singleType(u,singleType(u,f.asType(),KEY),REGISTRY) instanceof DeclaredType menu && isUnboundedWildcardOf(u,menu,MENU);
         return false;
     }
     private static javax.lang.model.type.TypeMirror singleType(HistoricJavaAttribution.Unit u,javax.lang.model.type.TypeMirror mirror,String name) {
@@ -112,8 +128,8 @@ final class TypedMenuRegistryField {
           t.getTypeArguments().size()==1)return t.getTypeArguments().get(0);
         return null;
     }
-    private static boolean isMenu(HistoricJavaAttribution.Unit u,DeclaredType t) {
-        return singleType(u,t,MENU) instanceof javax.lang.model.type.WildcardType w&&
+    private static boolean isUnboundedWildcardOf(HistoricJavaAttribution.Unit u,DeclaredType t,String name) {
+        return singleType(u,t,name) instanceof javax.lang.model.type.WildcardType w&&
             w.getExtendsBound()==null&&w.getSuperBound()==null;
     }
 }

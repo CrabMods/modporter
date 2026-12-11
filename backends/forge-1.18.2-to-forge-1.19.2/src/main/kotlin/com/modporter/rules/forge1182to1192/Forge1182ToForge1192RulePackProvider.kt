@@ -84,11 +84,19 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         return StockBuiltinOriginProviderReview.review(evidence)
     }
 
-    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
-        selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context) + listOf(PlainLanguagePackMetadata(
+    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
+        val entityRegistry = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.entityRegistryEvidence") else null
+        // The legacy pass owns only these two names; never let it bypass the explicitly
+        // selected attributed profile's nonmatches, refusals or invalid evidence.
+        val legacyRegistryAliases = if (entityRegistry == null) ForgeRegistryFieldRenames() else null
+        return selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry) +
+            listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
-        ), LegacyChatFactories(), BlockTickRandomSource(), NativeMissingMappings(), ForgeRegistryFieldRenames(), ForgeEventAccessors(), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(), ForgeNativeCropRandom())
+        ), LegacyChatFactories(), BlockTickRandomSource(), NativeMissingMappings(), legacyRegistryAliases, ForgeEventAccessors(), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(), ForgeNativeCropRandom())
+    }
 
     private fun selectedOriginalDataProviderReview(context: MigrationContext): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
@@ -97,7 +105,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             ?.let { listOf(ForgeOriginalDataProviderReview(it)) }.orEmpty()
     }
 
-    private fun selectedOriginalRegistryPass(context: MigrationContext): List<Pass> {
+    private fun selectedOriginalRegistryPass(context: MigrationContext, entityRegistry: String?): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
         val dictionaryEnabled = !System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() &&
             SharedLegacyBiomeOwner.check()
@@ -109,7 +117,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
         val menuRegistry = System.getProperty("modporter.forge1182.menuRegistryEvidence")
         val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
-        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null)
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -166,8 +174,18 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                     TypedMenuRegistryField.Scope.VILLAGER_PROFESSION).inspect(oldRoot, graph)
             }
         }
+        val entityRegistryProof: ((Path, String) -> TypedMenuRegistryField.Plan)? = entityRegistry?.let { evidence ->
+            { oldRoot, graph ->
+                val fields = evidence.split('\t')
+                require(fields.size == 3 && fields[0].matches(Regex("[0-9a-f]{64}"))) {
+                    "Invalid explicit typed entity registry evidence"
+                }
+                TypedMenuRegistryProfile(Path.of(fields[1]), fields[0], Path.of(fields[2]),
+                    TypedMenuRegistryField.Scope.ENTITY_REGISTRIES).inspect(oldRoot, graph)
+            }
+        }
         return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof,
-            professionProof) { oldRoot, graph ->
+            professionProof, entityRegistryProof) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.

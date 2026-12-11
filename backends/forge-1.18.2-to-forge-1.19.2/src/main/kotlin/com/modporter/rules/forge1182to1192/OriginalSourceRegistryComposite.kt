@@ -19,6 +19,7 @@ internal class OriginalSourceRegistryComposite(
     private val stockSound: ((Path, String) -> TypedStockSoundName.Plan)? = null,
     private val menuField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val professionField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
+    private val entityRegistryField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -27,11 +28,13 @@ internal class OriginalSourceRegistryComposite(
     private val soundRule = "forge-typed-stock-sound-name-string"
     private val menuRule = "forge-typed-menu-registry-field"
     private val professionRule = "forge-typed-villager-profession-registry-field"
+    private val entityRegistryRule = "forge-typed-entity-registry-field"
     override val registeredRuleIds: Set<String> = buildSet {
         if (chat != null) add(chatRule)
         if (stockSound != null) add(soundRule)
         if (menuField != null) add(menuRule)
         if (professionField != null) add(professionRule)
+        if (entityRegistryField != null) add(entityRegistryRule)
     }
     override fun finishProject(projectDir: Path) {}
 
@@ -47,7 +50,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -82,7 +85,10 @@ internal class OriginalSourceRegistryComposite(
         val profession = runCatching { professionField?.invoke(root, exactGraph) }.getOrElse {
             return fail("Original villager profession registry source proof failed: ${it.message}")
         }
-        val nativeAliases = listOf(menuRule to menu, professionRule to profession)
+        val entityRegistries = runCatching { entityRegistryField?.invoke(root, exactGraph) }.getOrElse {
+            return fail("Original entity registry source proof failed: ${it.message}")
+        }
+        val nativeAliases = listOf(menuRule to menu, professionRule to profession, entityRegistryRule to entityRegistries)
         val aliasRefusals = nativeAliases.flatMap { (rule, plan) ->
             plan?.holds().orEmpty().map { h -> RuleRefusal(rule, root.resolve(h.file()), h.line(), h.reason()) }
         }
