@@ -44,7 +44,7 @@ internal class ReviewedForge1192ImmediateCriterion private constructor(
         return match.recordIn(PassResult(name,listOf(Change(p.resolve(file),line,
             "Use old native criterion composition without allowing the native criterion type to escape",
             before,projected,Confidence.HIGH,RULE_ID)),notes=listOf(
-            ReportNote("Native immediate criterion", "Direct create and exact wrap(ANY), consumed via matches or toJson. Trigger/codec deserialization, reflection, public type migration and dynamic entity wrapping remain unchanged.")
+            ReportNote("Native immediate criterion", "Direct create and exact wrap(ANY), consumed via matches or toJson; exact native entity-type builder, consumed only via toJson. Trigger/codec deserialization, reflection, public type migration and dynamic entity wrapping remain unchanged.")
         )))
     }
     override fun analyze(projectDir: Path): PassResult {
@@ -82,6 +82,8 @@ internal class ReviewedForge1192ImmediateCriterion private constructor(
     companion object {
         private const val RULE_ID = "forge1192-reviewed-immediate-criterion"
         private const val HEADER = "profile\tPUBLISHER_1201_TO_FORGE_435_IMMEDIATE_CRITERION"
+        private const val TYPED = "profile\tPUBLISHER_1201_TO_FORGE_435_IMMEDIATE_ENTITY_TYPE_JSON"
+        private const val TYPED_MODERN = "19f8bd718bf1165bdcc71890a650b20cf9287c5288eb29ba3253573723c38957"
         private const val MODERN = "d8f01327ac28d1f74fa48c2b4531204cf57e7ec69a0d6f93913eaeeb2a9f4758"
         private const val LEGACY = "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b"
         private const val ROOT = "src/main/java"
@@ -97,12 +99,13 @@ internal class ReviewedForge1192ImmediateCriterion private constructor(
         }
 
         fun selects(p: Path, src: Path): Boolean = Files.newBufferedReader(bounded(p,physical(src),16384),UTF_8)
-            .use { it.readLine() == HEADER }
+            .use { it.readLine() in setOf(HEADER,TYPED) }
 
         fun load(p: Path, src: Path): ReviewedForge1192ImmediateCriterion {
             val source = physical(src)
             val lines = Files.readAllLines(bounded(p,source,16384),UTF_8)
-            require(lines.size in 7..23 && lines.firstOrNull() == HEADER) { "Incomplete criterion native proof manifest" }
+            require(lines.size in 7..23 && lines.firstOrNull() in setOf(HEADER,TYPED)) { "Incomplete criterion native proof manifest" }
+            val typed=lines.first()==TYPED
             val verifiedSource = linkedMapOf<String,String>()
             val external = linkedMapOf<String,Path>()
             for (row in lines.drop(1)) {
@@ -135,14 +138,14 @@ internal class ReviewedForge1192ImmediateCriterion private constructor(
                 require(list.size in 1..256 && list[0].sha256()==digest) { "Wrong verified criterion native SDK" }
                 return list
             }
-            val modernCp = libs("modern-classpath", MODERN)
+            val modernCp = libs("modern-classpath", if (typed) TYPED_MODERN else MODERN)
             val targetCp = libs("target-classpath", LEGACY)
             val selection=srcFiles.filter { (f, a)->!a.contentEquals(targetFiles.getValue(f)) }.entries.singleOrNull()
             requireNotNull(selection) { "Expected one staged plain Java edit in the reviewed immediately consumed criterion scope graph" }
             val file=selection.key
             require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Criterion proof cannot change the build envelope" }
             val before=selection.value.toString(UTF_8)
-            val plan=Forge1192ImmediateCriterion.stage(file,before)
+            val plan=Forge1192ImmediateCriterion.stage(file,before,typed)
             require(targetFiles.getValue(file).contentEquals(plan.target().toByteArray(UTF_8))) {
                 "Staged immediately consumed criterion scope bytes differ from the closed plan"
             }
@@ -157,10 +160,14 @@ internal class ReviewedForge1192ImmediateCriterion private constructor(
                     val owner = if (legacy) "EntityPredicate.Composite" else "ContextAwarePredicate"
                     val expected = when(proved.site().memberName()) {
                         "create", "wrap" -> "net.minecraft.advancements.critereon." + owner
+                        "entity", "of" -> "net.minecraft.advancements.critereon.EntityPredicate.Builder"
+                        "build" -> "net.minecraft.advancements.critereon.EntityPredicate"
                         "ANY" -> "net.minecraft.advancements.critereon.EntityPredicate"
                         "matches" -> "boolean"
                         "toJson" -> "com.google.gson.JsonElement"
-                        else -> return@all false
+                        else -> if (!proved.site().method() &&
+                            proved.site().ownerBinaryName() == "net.minecraft.world.entity.EntityType")
+                            "net.minecraft.world.entity.EntityType" else return@all false
                     }
                     proved.erasedReturnOrFieldType() == expected
                 }
