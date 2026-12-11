@@ -12,26 +12,32 @@ class ForgeWorldSpawnEntityPassTest {
     private val pass = ForgeWorldSpawnEntityPass()
 
     @Test
-    fun `typed formal world preserves boolean argument evaluation and CRLF`() {
+    fun `typed formal world and its CRLF source are held without changing evaluation`() {
         val pre = code("meadow.charge", "World w, Entity e",
             "return enabled && w.spawnEntityInWorld(select(e)); // w.spawnEntityInWorld(e)")
             .replace("\n", "\r\n")
         val file = put(temp, "Action.java", pre)
-        assertEquals(1, pass.analyze(temp).changeCount)
+        for (result in listOf(pass.analyze(temp), pass.apply(temp))) {
+            assertEquals(0, result.changeCount)
+            val hold = result.refusals.single()
+            assertEquals("forge189-world-spawn-entity", hold.ruleId)
+            assertEquals(file, hold.file)
+            assertEquals(6, hold.line)
+            assertTrue("duplicate-UUID" in hold.reason)
+        }
         assertEquals(pre, Files.readString(file))
-        assertEquals(1, pass.apply(temp).changeCount)
-        assertEquals(pre.replace("w.spawnEntityInWorld(select(e))", "w.spawnEntity(select(e))"), Files.readString(file))
-        assertEquals(0, pass.apply(temp).changeCount)
     }
 
     @Test
-    fun `fully qualified proved World in an unrelated namespace`() {
+    fun `fully qualified stock World is held in an unrelated namespace`() {
         val pre = code("stone.canopy", "net.minecraft.world.World w, Entity e",
             "String text = \"w.spawnEntityInWorld(e)\"; return w.spawnEntityInWorld(e);",
             importLine = "")
         val f = put(temp, "Action.java", pre)
-        assertEquals(1, pass.apply(temp).changeCount)
-        assertEquals(pre.replace("return w.spawnEntityInWorld(e);", "return w.spawnEntity(e);"), Files.readString(f))
+        val result = pass.apply(temp)
+        assertEquals(0, result.changeCount)
+        assertEquals(1, result.refusals.size)
+        assertEquals(pre, Files.readString(f))
     }
 
     @Test
@@ -49,7 +55,9 @@ class ForgeWorldSpawnEntityPassTest {
         cases.forEachIndexed { i, pre ->
             val dir = temp.resolve("case$i")
             val f = put(dir, "Action.java", pre)
-            assertEquals(0, pass.apply(dir).changeCount)
+            val result = pass.apply(dir)
+            assertEquals(0, result.changeCount)
+            assertTrue(result.refusals.isEmpty(), result.toString())
             assertEquals(pre, Files.readString(f))
         }
     }

@@ -16,20 +16,19 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.TypeParameter
-import com.modporter.core.pipeline.Change
-import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Preserve the old virtual World.func_72838_d(Entity)Z call on an attributed formal receiver. */
+/** Recognize the existing stock formal-receiver scope, without replacing its unproved virtual dispatch. */
 internal class ForgeWorldSpawnEntityPass : Pass {
     override val name = "Forge World spawnEntity signature"
     override val order = 2
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, true)
+    override fun analyze(projectDir: Path): PassResult = run(projectDir)
+    override fun apply(projectDir: Path): PassResult = run(projectDir)
 
     private data class Source(val file: Path, val text: String, val unit: CompilationUnit) {
         val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -40,13 +39,10 @@ internal class ForgeWorldSpawnEntityPass : Pass {
             return start.takeIf { it >= 0 && text.startsWith(old, it) }
         }
     }
-    private data class Edit(val offset: Int, val change: Change)
-
-    private fun run(project: Path, write: Boolean): PassResult {
+    private fun run(project: Path): PassResult {
         val sources = mutableListOf<Source>()
         val skipped = mutableListOf<String>()
-        val errors = mutableListOf<String>()
-        val changes = mutableListOf<Change>()
+        val held = mutableListOf<RuleRefusal>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setTabSize(1))
         try {
             Files.walk(project).use { stream ->
@@ -81,7 +77,6 @@ internal class ForgeWorldSpawnEntityPass : Pass {
             val shadowed = packageTypes.getValue(source.pkg) +
                 unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
                 unit.findAll(TypeParameter::class.java).map { it.nameAsString }
-            val edits = mutableListOf<Edit>()
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString != old || call.arguments.size != 1 || call.typeArguments.isPresent) continue
                 val receiver = call.scope.orElse(null) as? NameExpr ?: continue
@@ -101,26 +96,13 @@ internal class ForgeWorldSpawnEntityPass : Pass {
                 if (type.typeArguments.isPresent || !exactWorld(type.nameWithScope, unit, shadowed)) continue
 
                 val range = call.name.range.orElse(null) ?: continue
-                val offset = source.offset(range) ?: continue
-                edits += Edit(offset, Change(source.file, range.begin.line,
-                    "Rename exact virtual World.func_72838_d(Lnet/minecraft/entity/Entity;)Z call",
-                    old, target, Confidence.HIGH, "forge189-world-spawn-entity"))
+                if (source.offset(range) == null) continue
+                held += RuleRefusal(ruleId, source.file, range.begin.line,
+                    "Legacy World.spawnEntityInWorld was kept: target WorldServer.spawnEntity can reject removed or " +
+                        "duplicate-UUID entities before the Forge join event; open World dispatch needs a behavior-preserving migration")
             }
-            if (write && edits.isNotEmpty()) {
-                try {
-                    var result = source.text
-                    for ((offset, change) in edits.sortedByDescending { it.offset }) {
-                        result = result.replaceRange(offset, offset + change.before.length, change.after)
-                    }
-                    Files.writeString(source.file, result)
-                } catch (failure: Exception) {
-                    errors += "Could not update ${source.file}: ${failure.message}"
-                    continue
-                }
-            }
-            changes += edits.map { it.change }
         }
-        return PassResult(name, changes, errors, skipped)
+        return PassResult(name, emptyList(), refusals = held, registeredRuleIds = setOf(ruleId))
     }
 
     private fun isAssigned(node: NameExpr): Boolean {
@@ -141,6 +123,7 @@ internal class ForgeWorldSpawnEntityPass : Pass {
     }
 
     private companion object {
+        const val ruleId = "forge189-world-spawn-entity"
         const val owner = "net.minecraft.world.World"
         const val old = "spawnEntityInWorld"
         const val target = "spawnEntity"
