@@ -138,7 +138,7 @@ class Neo2612TargetCompileGate internal constructor(
     }
 
     private fun notRun(preceding: List<PassResult>): PassResult? {
-        val gates = preceding.sumOf { it.errors.size + it.skipped.size }
+        val gates = preceding.sumOf { it.errorCount + it.skipped.size }
         if (gates == 0) return null
         return PassResult(name, emptyList(), notes = listOf(note("compile gate not run: $gates gates")))
     }

@@ -27,6 +27,10 @@ class TextReplacementPass(
     override val order = 1
 
     private data class PreparedTextRule(val rule: TextReplacement, val pattern: Regex?)
+    private val textRules by lazy { buildRuleList().map { PreparedTextRule(it, if (it.isRegex) Regex(it.pattern) else null) } }
+    override val registeredRuleIds by lazy {
+        textRules.mapTo(linkedSetOf()) { it.rule.id } + LegacyEnchantmentPostHurt.RULE_ID
+    }
 
     private inner class TextRuleSource(val source: String) {
         val executableOnlyCode by lazy { maskJavaCommentsAndLiterals(source) }
@@ -43,9 +47,11 @@ class TextReplacementPass(
 
     private fun processFiles(projectDir: Path, dryRun: Boolean): PassResult {
         // Combine explicit text replacements with auto-generated rules from class-renames
-        val rules = buildRuleList().map { PreparedTextRule(it, if (it.isRegex) Regex(it.pattern) else null) }
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
+        val ruleExecution = RuleExecution()
+        val postHurtSources = mutableMapOf<Path, Pair<LegacyEnchantmentPostHurt.Transport, RuleExecution.Match>>()
+        val refusedRegistries = mutableSetOf<Path>()
 
         val javaFiles = findJavaFiles(projectDir)
         logger.info { "Found ${javaFiles.size} Java files to process" }
@@ -67,7 +73,8 @@ class TextReplacementPass(
         }
 
         val migratedLegacyCustomEnchantments = try {
-            migrateLegacyCustomEnchantmentData(projectDir, javaFiles, changes, errors, dryRun)
+            migrateLegacyCustomEnchantmentData(projectDir, javaFiles, changes, errors, dryRun,
+                postHurtSources, ruleExecution, refusedRegistries)
         } catch (error: StackOverflowError) {
             throw IllegalStateException(
                 "Text Replacement pre-scan migrateLegacyCustomEnchantmentData overflowed the Java regex stack",
@@ -81,17 +88,23 @@ class TextReplacementPass(
 
         for (file in javaFiles) {
             try {
+                val postHurt = postHurtSources[file]
                 val result = processFile(
                     projectDir,
                     file,
-                    rules,
+                    textRules,
                     dryRun,
                     errors,
                     legacyDyeableLeatherItemClasses,
                     legacyLootCodecOwners,
-                    migratedLegacyCustomEnchantments.filter { it.file == file }
+                    migratedLegacyCustomEnchantments.filter { it.file == file },
+                    postHurt?.first, file in refusedRegistries, ruleExecution
                 )
                 changes.addAll(result)
+                if (postHurt != null && result.any { it.ruleId == LegacyEnchantmentPostHurt.RULE_ID }) {
+                    val fallback = postHurt.first.fallbackReason
+                    if (fallback == null) postHurt.second.accept() else postHurt.second.acceptFallback(fallback)
+                }
             } catch (e: Exception) {
                 errors.add("Error processing ${file}: ${e.message}")
                 logger.error(e) { "Error processing $file" }
@@ -101,13 +114,13 @@ class TextReplacementPass(
         changes.addAll(
             removeMigratedTopLevelCustomEnchantmentClasses(
                 migratedLegacyCustomEnchantments,
-                javaFiles,
+                javaFiles.filterNot { it in postHurtSources },
                 dryRun,
                 errors
             )
         )
 
-        return PassResult(name, changes, errors)
+        return ruleExecution.recordIn(PassResult(name, changes, errors, registeredRuleIds = registeredRuleIds))
     }
 
     private fun processFile(
@@ -118,11 +131,17 @@ class TextReplacementPass(
         errors: MutableList<String>,
         legacyDyeableLeatherItemClasses: Set<String>,
         legacyLootCodecOwners: Set<String>,
-        legacyCustomEnchantments: List<LegacyCustomEnchantmentRegistration>
+        legacyCustomEnchantments: List<LegacyCustomEnchantmentRegistration>,
+        postHurt: LegacyEnchantmentPostHurt.Transport?,
+        refusedRegistry: Boolean,
+        ruleExecution: RuleExecution
     ): List<Change> {
         val originalContent = file.readText()
-        var content = originalContent
+        var content = postHurt?.source ?: originalContent
         val changes = mutableListOf<Change>()
+        if (postHurt != null) changes += Change(file, 1, "Preserve the legacy post-hurt callback as a registered enchantment effect",
+            originalContent, content, if (postHurt.fallbackReason == null) Confidence.HIGH else Confidence.MEDIUM,
+            LegacyEnchantmentPostHurt.RULE_ID)
         val tierIncorrectTagResources = mutableListOf<TierIncorrectTagResource>()
         val relativePath = projectDir.relativize(file).toString().replace('\\', '/')
 
@@ -257,7 +276,7 @@ class TextReplacementPass(
         }
 
         val beforeLegacyEnchantmentSubclasses = content
-        content = removeLegacyPrivateStaticEnchantmentSubclasses(content)
+        if (!refusedRegistry) content = removeLegacyPrivateStaticEnchantmentSubclasses(content, file, ruleExecution)
         if (content != beforeLegacyEnchantmentSubclasses) {
             changes.add(
                 Change(
@@ -305,7 +324,7 @@ class TextReplacementPass(
         }
 
         val beforeCustomEnchantments = content
-        content = migrateAllCustomEnchantmentResourceKeys(content, legacyCustomEnchantments)
+        if (!refusedRegistry) content = migrateAllCustomEnchantmentResourceKeys(content, legacyCustomEnchantments)
         if (content != beforeCustomEnchantments) {
             changes.add(
                 Change(
@@ -498,7 +517,7 @@ class TextReplacementPass(
         }
 
         // Post-processing: clean up imports after all replacements
-        content = cleanupImports(content, changes, file)
+        content = cleanupImports(originalContent, content, changes, file)
 
         if (!dryRun && content != originalContent) {
             file.writeText(content)
@@ -513,7 +532,7 @@ class TextReplacementPass(
      * - Remove duplicate imports
      * - Add missing imports for classes introduced by replacements
      */
-    private fun cleanupImports(content: String, changes: MutableList<Change>, file: Path): String {
+    private fun cleanupImports(original: String, content: String, changes: MutableList<Change>, file: Path): String {
         var result = content
 
         // Remove stale imports that reference classes removed or renamed in NeoForge
@@ -763,12 +782,13 @@ class TextReplacementPass(
         }
 
 
-        if (missingImports.isNotEmpty()) {
+        val applicableImports = importedMigrationTypes(original, result, missingImports)
+        if (applicableImports.isNotEmpty()) {
             // Insert after the last existing import line
             val lines = result.lines().toMutableList()
             val lastImportIdx = lines.indexOfLast { it.trimStart().startsWith("import ") }
             if (lastImportIdx >= 0) {
-                for ((i, imp) in missingImports.distinct().withIndex()) {
+                for ((i, imp) in applicableImports.withIndex()) {
                     lines.add(lastImportIdx + 1 + i, imp)
                 }
                 result = lines.joinToString("\n")
@@ -779,18 +799,55 @@ class TextReplacementPass(
                     lines.add(insertIdx, "")
                     insertIdx++
                 }
-                for ((i, imp) in missingImports.distinct().withIndex()) {
+                for ((i, imp) in applicableImports.withIndex()) {
                     lines.add(insertIdx + i, imp)
                 }
-                val afterImports = insertIdx + missingImports.distinct().size
+                val afterImports = insertIdx + applicableImports.size
                 if (afterImports < lines.size && lines[afterImports].isNotBlank()) {
                     lines.add(afterImports, "")
                 }
                 result = lines.joinToString("\n")
             }
+            for (added in applicableImports) {
+                val line = result.lineSequence().indexOfFirst { it.trim() == added } + 1
+                changes += Change(file, line, "Import a Java type introduced by migration or restore its original binding",
+                    "", added, Confidence.HIGH, "text-migration-import")
+            }
         }
 
         return dedupeImports(result)
+    }
+
+    private fun importedMigrationTypes(original: String, rewritten: String, suggestions: List<String>): List<String> {
+        if (suggestions.isEmpty()) return emptyList()
+        val importLine = Regex("""(?m)^[ \t]*import[ \t]+(?:static[ \t]+)?([\w.$*]+)[ \t]*;""")
+        val source = maskJavaCommentsAndLiterals(original)
+        val target = maskJavaCommentsAndLiterals(rewritten)
+        val sourceImports = importLine.findAll(source).map { it.groupValues[1] }.toSet()
+        val targetImports = importLine.findAll(target).map { it.groupValues[1] }.toSet()
+        val sourceBody = importLine.replace(source, "")
+        val targetBody = importLine.replace(target, "")
+        return suggestions.distinct().filter { suggestion ->
+            val type = suggestion.removePrefix("import ").removeSuffix(";")
+            val simpleName = type.substringAfterLast('.')
+            if (type in targetImports || "${type.substringBeforeLast('.')}.*" in targetImports) return@filter false
+            if (targetImports.any { it.substringAfterLast('.') == simpleName }) return@filter false
+            val name = Regex("""(?<![\w$.])${Regex.escape(simpleName)}(?![\w$])""")
+            if (!name.containsMatchIn(targetBody)) return@filter false
+            if (type in sourceImports) return@filter true
+            if (type == "net.minecraft.client.DeltaTracker" &&
+                "net.minecraft.client.gui.LayeredDraw" in targetImports &&
+                "net.minecraft.client.gui.GuiGraphics" in targetImports &&
+                sourceImports.none { it.endsWith(".*") || it.substringAfterLast('.') == simpleName } &&
+                Regex("""implements\s+LayeredDraw\.Layer\b""").containsMatchIn(targetBody) &&
+                Regex("""\brender\s*\(\s*GuiGraphics\s+\w+\s*,\s*DeltaTracker\s+\w+\s*\)""")
+                    .containsMatchIn(targetBody) &&
+                !Regex("""\b(?:class|interface|record|enum)\s+DeltaTracker\b""").containsMatchIn(sourceBody)
+            ) return@filter true
+            // A previously unqualified use may bind to a project declaration or a wildcard import.
+            // An inferred explicit import must never rebind it.
+            !name.containsMatchIn(sourceBody)
+        }
     }
 
     private fun migrateMobEffectInstanceSaveCalls(source: String): String {
@@ -2317,7 +2374,10 @@ ${codecFields.joinToString(",\n")}
         javaFiles: List<Path>,
         changes: MutableList<Change>,
         errors: MutableList<String>,
-        dryRun: Boolean
+        dryRun: Boolean,
+        postHurtSources: MutableMap<Path, Pair<LegacyEnchantmentPostHurt.Transport, RuleExecution.Match>>,
+        ruleExecution: RuleExecution,
+        refusedRegistries: MutableSet<Path>
     ): List<LegacyCustomEnchantmentRegistration> {
         if (javaFiles.isEmpty()) return emptyList()
         val javaSources = javaFiles.map { it to it.readText() }
@@ -2360,7 +2420,23 @@ ${codecFields.joinToString(",\n")}
         val enchantmentTags = linkedMapOf<String, MutableList<String>>()
         val migratedRegistrations = mutableListOf<LegacyCustomEnchantmentRegistration>()
 
-        for (registration in registrations) {
+        val planned = registrations.mapNotNull { registration ->
+            val (classFile, source) = sourceForLegacyClass(registration.className, classSources, errors)
+                ?: return@mapNotNull null
+            val callback = legacyMethodBodySpan(source, "doPostHurt")
+            val match = callback?.let {
+                ruleExecution.match(LegacyEnchantmentPostHurt.RULE_ID, classFile, source.lineNumberAt(it.offset))
+            }
+            val transport = if (callback == null) null else try {
+                require(registrations.count { it.className == registration.className } == 1) {
+                    "the callback owner is registered under more than one enchantment ID"
+                }
+                LegacyEnchantmentPostHurt.plan(classFile, source, registration.className, registration.modId, registration.registryName)
+            } catch (failure: RuntimeException) {
+                requireNotNull(match).refuse(failure.message ?: failure.javaClass.simpleName)
+                refusedRegistries.add(registration.file)
+                return@mapNotNull null
+            }
             val definition = deriveLegacyEnchantmentDefinition(
                 registration = registration,
                 classSources = classSources,
@@ -2368,9 +2444,17 @@ ${codecFields.joinToString(",\n")}
                 registryEntries = registryEntries,
                 itemRegistryEntries = itemRegistryEntries,
                 enchantmentRefs = enchantmentRefs,
-                errors = errors
-            ) ?: continue
-
+                errors = errors,
+                postHurt = transport
+            ) ?: run {
+                if (callback != null) refusedRegistries.add(registration.file)
+                return@mapNotNull null
+            }
+            Triple(definition, classFile, transport?.let { it to requireNotNull(match) })
+        }
+        for ((definition, classFile, transport) in planned) {
+            val registration = definition.registration
+            if (registration.file in refusedRegistries) continue
             val target = projectDir.resolve("src/generated/resources/data/${registration.modId}/enchantment/${registration.registryName}.json")
             changes.add(Change(
                 file = target,
@@ -2385,6 +2469,7 @@ ${codecFields.joinToString(",\n")}
                 target.parent.createDirectories()
                 target.writeText(legacyEnchantmentJson(definition))
             }
+            if (transport != null) postHurtSources[classFile] = transport
             migratedRegistrations += registration
             legacyEnchantmentVanillaTags(registration, classSources, errors)?.forEach { tag ->
                 enchantmentTags.getOrPut(tag) { mutableListOf() } +=
@@ -3887,7 +3972,8 @@ ${codecFields.joinToString(",\n")}
         registryEntries: LegacyReferenceIndex<RegistryEntryRef>,
         itemRegistryEntries: LegacyItemRegistryIndex,
         enchantmentRefs: LegacyReferenceIndex<LegacyCustomEnchantmentRegistration>,
-        errors: MutableList<String>
+        errors: MutableList<String>,
+        postHurt: LegacyEnchantmentPostHurt.Transport?
     ): LegacyEnchantmentDefinition? {
         val (_, source) = sourceForLegacyClass(registration.className, classSources, errors) ?: return null
         val superArgs = extractLegacyConstructorSuperArgs(source, registration.className)
@@ -3968,7 +4054,7 @@ ${codecFields.joinToString(",\n")}
         val weight = if (lootOnly) 1 else legacyRarityWeight(rarity)
         val anvilCost = if (lootOnly) 8 else legacyRarityAnvilCost(rarity)
         val effectErrorsBefore = errors.size
-        val effectsJson = deriveLegacyEnchantmentEffects(source, registryEntries, errors, registration)
+        val effectsJson = deriveLegacyEnchantmentEffects(source, registryEntries, errors, registration, postHurt)
         if (errors.size > effectErrorsBefore) return null
         val exclusiveSet = deriveLegacyExclusiveSet(source, enchantmentRefs, errors, registration) ?: return null
 
@@ -4619,11 +4705,15 @@ ${codecFields.joinToString(",\n")}
         source: String,
         registryEntries: LegacyReferenceIndex<RegistryEntryRef>,
         errors: MutableList<String>,
-        registration: LegacyCustomEnchantmentRegistration
+        registration: LegacyCustomEnchantmentRegistration,
+        postHurt: LegacyEnchantmentPostHurt.Transport?
     ): String? {
         val effects = linkedMapOf<String, MutableList<String>>()
-        derivePostHurtIgniteEffect(source)?.let { effects.getOrPut("minecraft:post_attack") { mutableListOf() }.add(it) }
-        derivePostHurtMobEffect(source, registryEntries, errors, registration)?.let { effects.getOrPut("minecraft:post_attack") { mutableListOf() }.add(it) }
+        if (postHurt != null) {
+            // Keep the legacy effect-reference check for the source shape that uses a registry holder.
+            checkPostHurtEffectReference(source, registryEntries, errors, registration)
+            effects.getOrPut("minecraft:post_attack") { mutableListOf() }.add(postHurt.component)
+        }
         deriveDamageBonusEffect(source)?.let { effects.getOrPut("minecraft:damage") { mutableListOf() }.add(it) }
 
         val hasPostHurt = legacyMethodBody(source, "doPostHurt") != null
@@ -4651,36 +4741,13 @@ ${codecFields.joinToString(",\n")}
         }
     }
 
-    private fun derivePostHurtIgniteEffect(source: String): String? {
-        val body = legacyMethodBody(source, "doPostHurt") ?: return null
-        val executableBody = maskJavaCommentsAndLiterals(body)
-        if (!executableBody.contains("setSecondsOnFire(")) return null
-        val duration = Regex("""setSecondsOnFire\(\s*(\d+)\s*\+\s*\([^)]*nextInt\(\s*level\s*\)\s*\*\s*(\d+)\s*\)""")
-            .find(executableBody)
-            ?.let { LinearFloatValue(it.groupValues[1].toDouble(), it.groupValues[2].toDouble()) }
-            ?: Regex("""setSecondsOnFire\(\s*(\d+)""").find(executableBody)?.let { LinearFloatValue(it.groupValues[1].toDouble(), 0.0) }
-            ?: return null
-        val chance = legacyRandomChancePerLevel(source) ?: return null
-        return """
-{
-  "affected": "attacker",
-  "effect": {
-    "type": "minecraft:ignite",
-    "duration": ${legacyLevelBasedValueJson(duration)}
-  },
-  "enchanted": "victim",
-  "requirements": ${legacyRandomChanceJson(chance)}
-}
-""".trimIndent()
-    }
-
-    private fun derivePostHurtMobEffect(
+    private fun checkPostHurtEffectReference(
         source: String,
         registryEntries: LegacyReferenceIndex<RegistryEntryRef>,
         errors: MutableList<String>,
         registration: LegacyCustomEnchantmentRegistration
-    ): String? {
-        val body = legacyMethodBody(source, "doPostHurt") ?: return null
+    ) {
+        val body = legacyMethodBody(source, "doPostHurt") ?: return
         val helperCall = legacyMethodCalls(body)
             .firstOrNull { call ->
                 call.executableArguments.size >= 4 &&
@@ -4688,43 +4755,23 @@ ${codecFields.joinToString(",\n")}
                     legacyMethodBody(source, call.name)
                         ?.let { maskJavaCommentsAndLiterals(it).contains("new MobEffectInstance(") } == true
             }
-            ?: return null
+            ?: return
         val helperName = helperCall.name
-        val helperBodySpan = legacyMethodBodySpan(source, helperName) ?: return null
+        val helperBodySpan = legacyMethodBodySpan(source, helperName) ?: return
         val helperBody = helperBodySpan.text
         val executableHelperBody = maskJavaCommentsAndLiterals(helperBody)
         val effectRef = Regex("""new\s+MobEffectInstance\(\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.get\(\)""")
             .find(executableHelperBody)
-            ?: return null
-        val effectId = resolveLegacyReferenceExpression(
+            ?: return
+        val effect = resolveLegacyReferenceExpression(
             effectRef.groupValues[1],
             source,
             helperBodySpan.offset + effectRef.range.first,
             registryEntries
-        )?.id
-            ?: run {
-                errors.add("Cannot derive custom enchantment data for ${registration.className}: mob effect reference '${effectRef.groupValues[1]}' is unresolved")
-                return null
-            }
-        val durationTicks = helperCall.executableArguments[1].trim().toDoubleOrNull() ?: return null
-        val amplifier = parseLegacyAmplifierExpression(helperCall.executableArguments[2].trim()) ?: return null
-        val chance = legacyRandomChancePerLevel(source) ?: return null
-        val durationSeconds = LinearFloatValue(durationTicks / 20.0, 0.0)
-        return """
-{
-  "affected": "attacker",
-  "effect": {
-    "type": "minecraft:apply_mob_effect",
-    "to_apply": "$effectId",
-    "min_duration": ${legacyLevelBasedValueJson(durationSeconds)},
-    "max_duration": ${legacyLevelBasedValueJson(durationSeconds)},
-    "min_amplifier": ${legacyLevelBasedValueJson(amplifier)},
-    "max_amplifier": ${legacyLevelBasedValueJson(amplifier)}
-  },
-  "enchanted": "victim",
-  "requirements": ${legacyRandomChanceJson(chance)}
-}
-""".trimIndent()
+        )
+        if (effect == null) {
+            errors.add("Cannot derive custom enchantment data for ${registration.className}: mob effect reference '${effectRef.groupValues[1]}' is unresolved")
+        }
     }
 
     private data class LegacyMethodCall(
@@ -4753,23 +4800,11 @@ ${codecFields.joinToString(",\n")}
         return calls
     }
 
-    private fun parseLegacyAmplifierExpression(expression: String): LinearFloatValue? {
-        Regex("""level\s*-\s*(\d+)""").find(expression)?.let {
-            val subtract = it.groupValues[1].toDouble()
-            return LinearFloatValue(1.0 - subtract, 1.0)
-        }
-        Regex("""level""").find(expression)?.let {
-            return LinearFloatValue(1.0, 1.0)
-        }
-        expression.toDoubleOrNull()?.let { return LinearFloatValue(it, 0.0) }
-        return null
-    }
-
     private fun deriveDamageBonusEffect(source: String): String? {
         val body = legacyMethodBody(source, "getDamageBonus") ?: return null
         val executableBody = maskJavaCommentsAndLiterals(body)
-        val expression = Regex("""return\s+([^;]+);""").find(executableBody)?.groupValues?.get(1)?.trim() ?: return null
-        val value = Regex("""(-?)\s*level\s*\*\s*([0-9]+(?:\.[0-9]+)?)[Ff]?""").find(expression)?.let {
+        val expression = Regex("""return\s+([^;]+);""").matchEntire(executableBody.trim())?.groupValues?.get(1)?.trim() ?: return null
+        val value = Regex("""(-?)\s*level\s*\*\s*([0-9]+(?:\.[0-9]+)?)[Ff]?""").matchEntire(expression)?.let {
             val sign = if (it.groupValues[1].contains("-")) -1.0 else 1.0
             it.groupValues[2].toDouble() * sign
         } ?: return null
@@ -4782,33 +4817,6 @@ ${codecFields.joinToString(",\n")}
 }
 """.trimIndent()
     }
-
-    private fun legacyRandomChancePerLevel(source: String): LinearFloatValue? {
-        val executableSource = maskJavaCommentsAndLiterals(source)
-        Regex("""nextFloat\(\)\s*<\s*([0-9]+(?:\.[0-9]+)?)F?\s*\*\s*\(float\)\s*level""")
-            .find(executableSource)
-            ?.let {
-                val value = it.groupValues[1].toDouble()
-                return LinearFloatValue(value, value)
-            }
-        Regex("""nextFloat\(\)\s*<\s*([0-9]+(?:\.[0-9]+)?)F?\s*\*\s*level""")
-            .find(executableSource)
-            ?.let {
-                val value = it.groupValues[1].toDouble()
-                return LinearFloatValue(value, value)
-            }
-        return null
-    }
-
-    private fun legacyRandomChanceJson(chance: LinearFloatValue): String = """
-{
-  "chance": {
-    "type": "minecraft:enchantment_level",
-    "amount": ${legacyLevelBasedValueJson(chance)}
-  },
-  "condition": "minecraft:random_chance"
-}
-""".trimIndent()
 
     private fun legacyLevelBasedValueJson(value: LinearFloatValue): String {
         if (value.perLevelAboveFirst == 0.0) return formatJsonNumber(value.base)
@@ -6046,7 +6054,7 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
         return null
     }
 
-    private fun removeLegacyPrivateStaticEnchantmentSubclasses(source: String): String {
+    private fun removeLegacyPrivateStaticEnchantmentSubclasses(source: String, file: Path, ruleExecution: RuleExecution): String {
         if (!source.contains("Enchantment")) return source
         val executableCode = maskJavaCommentsAndLiterals(source)
         val headerPattern = Regex(
@@ -6059,7 +6067,14 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
             val openBrace = match.range.last
             val closeBrace = findMatchingBrace(source, openBrace)
             if (closeBrace >= 0) {
-                removals += match.range.first until endOfLine(source, closeBrace)
+                val contents = source.substring(openBrace + 1, closeBrace)
+                val callback = legacyMethodBodySpan(contents, "doPostHurt")
+                if (callback == null) {
+                    removals += match.range.first until endOfLine(source, closeBrace)
+                } else {
+                    ruleExecution.match(LegacyEnchantmentPostHurt.RULE_ID, file, source.lineNumberAt(openBrace + 1 + callback.offset))
+                        .refuse("Cannot retire a nested enchantment with an untransported doPostHurt callback")
+                }
                 searchStart = closeBrace + 1
             } else {
                 searchStart = match.range.last + 1
