@@ -601,6 +601,14 @@
         hostSchedulingServerLagNotice(lines[index])?.let {
             return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", blocksAcceptance = false)
         }
+        if (lines[index].substringAfter("[Render thread/WARN] [minecraft/ShaderInstance]: ", "") ==
+            vanillaEmissiveSamplerNotice && evidenceCache.vanillaEmissiveShaderEvidence
+        ) {
+            return RuntimeLogIssue(
+                "NeoForge 21.1.230 vanilla emissive shader declares an unused Sampler2",
+                blocksAcceptance = false
+            )
+        }
         journeyMapSepiaColorModulatorEvidence(lines, index, evidenceCache)?.let {
             return RuntimeLogIssue("pinned JourneyMap sepia shader metadata warning ($it)")
         }

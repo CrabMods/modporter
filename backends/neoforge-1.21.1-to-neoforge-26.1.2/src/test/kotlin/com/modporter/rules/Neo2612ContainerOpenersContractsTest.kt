@@ -189,7 +189,7 @@ class Neo2612ContainerOpenersContractsTest {
         val fieldInitSource = """
             package example;
             public class ChestEntity {
-                private final net.minecraft.world.level.block.entity.ContainerOpenersCounter counter =
+                private net.minecraft.world.level.block.entity.ContainerOpenersCounter counter =
                     new net.minecraft.world.level.block.entity.ContainerOpenersCounter() {
                         protected void onOpen(net.minecraft.world.level.Level level, net.minecraft.core.BlockPos pos,
                                 net.minecraft.world.level.block.state.BlockState state) {}

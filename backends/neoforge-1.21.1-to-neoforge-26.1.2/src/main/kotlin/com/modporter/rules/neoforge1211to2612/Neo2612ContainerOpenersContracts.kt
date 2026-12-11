@@ -55,10 +55,18 @@ internal class Neo2612ContainerOpenersContracts(
             }
             if (sourceCreations.isEmpty()) continue
 
-            require(declaration.isPrivate && declaration.isFinal && declaration.variables.size == 1) {
-                "Legacy ContainerOpenersCounter must be one private final field: ${field.nameAsString}"
+            require(declaration.isPrivate && declaration.variables.size == 1) {
+                "Legacy ContainerOpenersCounter must be one private field: ${field.nameAsString}"
             }
             val fromFieldInit = initializer is ObjectCreationExpr && assignments.isEmpty()
+            if (!declaration.isFinal) {
+                val nest = generateSequence<Node>(owner) { it.parentNode.orElse(null) }.filterIsInstance<TypeDeclaration<*>>().last()
+                require(fromFieldInit && nest.findAll(Expression::class.java).none {
+                    !owned(it, owner) && fieldReference(it, field, owner)
+                }) {
+                    "A non-final ContainerOpenersCounter needs one field allocation and no unowned references: ${field.nameAsString}"
+                }
+            }
             val fromCtorAssign = initializer == null && assignments.size == 1
             require((fromFieldInit || fromCtorAssign) && sourceCreations.size == 1 && creations.size == 1) {
                 "Legacy ContainerOpenersCounter needs one constructor or field-initializer allocation and no reassignment: ${field.nameAsString}"

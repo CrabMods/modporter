@@ -365,6 +365,9 @@
         val inputSourceDir: Path?
     ) {
         val targetMod: String? by lazy { projectDir?.let { detectBenchmarkModId(it) } }
+        val vanillaEmissiveShaderEvidence: Boolean by lazy {
+            projectDir?.let { this@RealModBenchmarkTest.vanillaEmissiveShaderEvidence(it, inputSourceDir) } == true
+        }
         private val fileNameMemo = mutableMapOf<String, Boolean>()
         private val textMemo = mutableMapOf<String, Boolean>()
         private val externalConfigMemo = mutableMapOf<String, String?>()

@@ -1304,6 +1304,15 @@ class RealModBenchmarkTest {
     }
 
     @Test
+    fun `runtime log audit keeps the emissive sampler warning without exact platform shaders`(@TempDir tempDir: Path) {
+        val line = "[18:40:02] [Render thread/WARN] [minecraft/ShaderInstance]: " + vanillaEmissiveSamplerNotice
+        val logFile = tempDir.resolve("unproven-emissive-shader.log")
+        logFile.writeText(line + "\n")
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = tempDir)
+        assertTrue(audit.findings.single().contains(vanillaEmissiveSamplerNotice), audit.findings.toString())
+    }
+
+    @Test
     fun `runtime log audit keeps slow deferred work warning without source evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         writeSourceInheritedDeferredWorkEvidence(
@@ -5551,6 +5560,14 @@ class RealModBenchmarkTest {
         hostSchedulingServerLagNotice(lines[index])?.let {
             return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", blocksAcceptance = false)
         }
+        if (lines[index].substringAfter("[Render thread/WARN] [minecraft/ShaderInstance]: ", "") ==
+            vanillaEmissiveSamplerNotice && evidenceCache.vanillaEmissiveShaderEvidence
+        ) {
+            return RuntimeLogIssue(
+                "NeoForge 21.1.230 vanilla emissive shader declares an unused Sampler2",
+                blocksAcceptance = false
+            )
+        }
         journeyMapSepiaColorModulatorEvidence(lines, index, evidenceCache)?.let {
             return RuntimeLogIssue("pinned JourneyMap sepia shader metadata warning ($it)")
         }
@@ -6504,6 +6521,9 @@ class RealModBenchmarkTest {
         val inputSourceDir: Path?
     ) {
         val targetMod: String? by lazy { projectDir?.let { detectBenchmarkModId(it) } }
+        val vanillaEmissiveShaderEvidence: Boolean by lazy {
+            projectDir?.let { this@RealModBenchmarkTest.vanillaEmissiveShaderEvidence(it, inputSourceDir) } == true
+        }
         private val fileNameMemo = mutableMapOf<String, Boolean>()
         private val textMemo = mutableMapOf<String, Boolean>()
         private val externalConfigMemo = mutableMapOf<String, String?>()
@@ -7932,6 +7952,37 @@ class RealModBenchmarkTest {
     enum class Status { PASS, FAIL, SKIP }
     @kotlinx.serialization.Serializable
     enum class CheckStatus { PASS, FAIL, NOT_RUN }
+
+    private val vanillaEmissiveSamplerNotice =
+        "Shader rendertype_entity_translucent_emissive could not find sampler named Sampler2 in the specified shader program."
+
+    private fun vanillaEmissiveShaderEvidence(project: Path, input: Path?): Boolean = runCatching {
+        // The platform descriptor declares Sampler2; neither of the exact shipped stages reads it.
+        val shader = "assets/minecraft/shaders/core/rendertype_entity_translucent_emissive"
+        val expected = mapOf(
+            "$shader.json" to "261beba54ad4fd1a317d32e2d2b3d1e809c314a18102ee5d486568f4d152261e",
+            "$shader.vsh" to "9dc4baf901b0c86caa6ef37fcfe9e2a0cf2b7b44fb2f36fbd2f079c38ce314fe",
+            "$shader.fsh" to "872c196de12c6dba23f662c9e8962439fa317130ca87b816f6dce78dd2eaccb3"
+        )
+        val resourceRoots = listOfNotNull(project, input).flatMap { root ->
+            listOf("src/main/resources", "src/generated/resources", "build/resources/main").map(root::resolve)
+        }
+        if (resourceRoots.any { root -> expected.keys.any { Files.exists(root.resolve(it)) } }) return@runCatching false
+        val owners = runtimeClasspathJars(project).filter { jar ->
+            ZipFile(jar.toFile()).use { zip -> expected.keys.any { zip.getEntry(it) != null } }
+        }
+        val platform = owners.singleOrNull() ?: return@runCatching false
+        if (platform.fileName.toString() != "neoforge-21.1.230-client-extra-aka-minecraft-resources.jar") return@runCatching false
+        ZipFile(platform.toFile()).use { zip ->
+            expected.all { (path, expectedHash) ->
+                val entry = zip.getEntry(path) ?: return@all false
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val bytes = zip.getInputStream(entry).use { it.readAllBytes() }
+                java.util.HexFormat.of().formatHex(digest.digest(bytes)) == expectedHash
+            }
+        }
+    }.getOrDefault(false)
+
 
     companion object {
         private const val CLIENT_SMOKE_WORLD = "modporter_smoke_world"

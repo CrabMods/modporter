@@ -28,6 +28,15 @@
     }
 
     @Test
+    fun `runtime log audit keeps the emissive sampler warning without exact platform shaders`(@TempDir tempDir: Path) {
+        val line = "[18:40:02] [Render thread/WARN] [minecraft/ShaderInstance]: " + vanillaEmissiveSamplerNotice
+        val logFile = tempDir.resolve("unproven-emissive-shader.log")
+        logFile.writeText(line + "\n")
+        val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = tempDir)
+        assertTrue(audit.findings.single().contains(vanillaEmissiveSamplerNotice), audit.findings.toString())
+    }
+
+    @Test
     fun `runtime log audit keeps slow deferred work warning without source evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         writeSourceInheritedDeferredWorkEvidence(
