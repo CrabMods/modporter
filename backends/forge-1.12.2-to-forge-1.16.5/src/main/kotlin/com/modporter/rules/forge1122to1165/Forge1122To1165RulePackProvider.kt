@@ -114,6 +114,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeAxisNamePass.TARGET_ENV) != null) add(Forge1122NativeAxisNamePass())
                 if (System.getenv(Forge1122NativeEntityBlockPosPass.TARGET_ENV) != null) add(Forge1122NativeEntityBlockPosPass())
                 if (System.getenv(Forge1122NativeBoxRayHitPass.TARGET_ENV) != null) add(Forge1122NativeBoxRayHitPass())
+                if (System.getenv(Forge1122NativeTwoBoxClipPass.TARGET_ENV) != null) add(Forge1122NativeTwoBoxClipPass())
                 if (System.getenv(Forge1122NativeDirectionRotatePass.TARGET_ENV) != null) add(Forge1122NativeDirectionRotatePass())
                 val nbtCardinality=System.getenv(Forge1122NativeNbtCardinalityPass.TARGET_ENV)
                 val nbtIntegral=System.getenv(Forge1122NativeNbtCardinalityPass.INTEGRAL_TARGET_ENV)
