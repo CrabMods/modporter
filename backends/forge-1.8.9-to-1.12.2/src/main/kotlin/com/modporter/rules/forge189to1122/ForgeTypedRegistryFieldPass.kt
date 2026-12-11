@@ -202,6 +202,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
         private const val maxFileBytes = 1_048_576
         private const val maxCohortBytes = 2_097_152
         private val sourceTopologyHolds=setOf(".kt",".kts",".groovy",".scala",".sbt",".gradle",".class",".jar",".clj")
+        const val clientPin = "af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"
         private const val oldPin = "0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"
         private const val targetPin = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"
     }

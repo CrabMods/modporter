@@ -3,10 +3,9 @@ package com.modporter.rules.forge189to1122
 import java.nio.file.Path
 
 internal class ForgeTypedGuiButtonPositionPass(inputs: Path) :
-    ForgeTypedRegistryFieldPass(inputs, buttonPositions, profile, clientSdkSha256) {
+    ForgeTypedRegistryFieldPass(inputs, buttonPositions, profile, ForgeTypedRegistryFieldPass.clientPin) {
     internal companion object {
         const val profile = "forge1122-typed-guibutton-position-v1"
-        private const val clientSdkSha256 = "af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"
         private val buttonPositions = TypedRegistryFieldSchema(
             owner = "net.minecraft.client.gui.GuiButton",
             descriptorRoot = "",
