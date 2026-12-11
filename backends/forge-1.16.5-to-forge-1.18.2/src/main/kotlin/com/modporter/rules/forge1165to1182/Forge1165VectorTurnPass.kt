@@ -28,10 +28,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Move stock ordered vector turn iteration and non-null native rotations observed by name. */
-internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
-    override val name="Forge typed vector turn"
+internal class Forge1165VectorTurnPass(private val marker:Path, private val componentProduct:Boolean=false):Pass {
+    private val selector=if(componentProduct)productProfile else profile
+    override val name=if(componentProduct)"Forge typed owned finite vector component product" else "Forge typed vector turn"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(selector)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -78,7 +79,7 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length) null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(selector,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun numeric(p:TreePath,bound:Double):Boolean {
                     var q=p
                     while(q.leaf is ParenthesizedTree)q=TreePath(q,(q.leaf as ParenthesizedTree).expression)
@@ -101,6 +102,17 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
                         t.classBody!=null || t.enclosingExpression!=null || t.typeArguments.isNotEmpty() ||
                         f.text.substring(r) !in setOf(owner,owner.substringAfterLast('.')))return null
                     return Edit(r.first,r.last+1,targetType)
+                }
+                fun coordinate(p:TreePath):String? {
+                    val q=p.parentPath ?:return null
+                    val node=q.leaf as? MemberSelectTree ?:return null
+                    val e=tr.getElement(q) as? VariableElement ?:return null
+                    return e.simpleName.toString().takeIf {
+                        node.expression===p.leaf && e.enclosingElement==vec && tr.getPath(e)==null &&
+                        e.kind==ElementKind.FIELD && e.asType().kind==TypeKind.DOUBLE &&
+                        e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.FINAL)) && Modifier.STATIC !in e.modifiers &&
+                        it in setOf("x","y","z")
+                    }
                 }
                 fun tail(p:TreePath):Pair<List<Pair<Tree,Edit>>,String>? {
                     var q=p
@@ -173,20 +185,28 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
                         val p=currentPath
                         val sel=t.methodSelect as? MemberSelectTree
                         val n=sel?.identifier?.toString()
-                        val kind=when(n) { "rotateYaw","yRot"->"yRot"; "rotatePitch","xRot"->"xRot";else->null }
+                        val kind=if(componentProduct) {
+                            when(n) { "mul"->if(old)"multiply" else null; "multiply"->"multiply";else->null }
+                        } else when(n) { "rotateYaw","yRot"->"yRot"; "rotatePitch","xRot"->"xRot";else->null }
                         if(sel!=null && n!=null && kind!=null) {
                             val sp=TreePath(p,sel)
                             val rp=TreePath(sp,sel.expression)
                             val m=tr.getElement(sp) as? ExecutableElement
                             if(m?.enclosingElement==vec || qn(tr.getTypeMirror(rp))==owner) {
                                 val primary=constructor(rp)
-                                val out=tail(p)
+                                val out=if(componentProduct)coordinate(p)?.let { emptyList<Pair<Tree,Edit>>() to it } else tail(p)
+                                val argsTyped=if(componentProduct) {
+                                    m?.parameters?.map { it.asType().kind }==List(3){TypeKind.DOUBLE} &&
+                                        t.arguments.size==3 && t.arguments.all { numeric(TreePath(p,it),1.0e100) }
+                                } else {
+                                    m?.parameters?.map { it.asType().kind }==listOf(TypeKind.FLOAT) &&
+                                        t.arguments.size==1 && numeric(TreePath(p,t.arguments.single()),Float.MAX_VALUE.toDouble())
+                                }
                                 val rs=span(sel)
                                 val i=rs?.let { it.last+1-n.length }
                                 if(m!=null && m.enclosingElement==vec && qn(m.returnType)==owner &&
                                     Modifier.PUBLIC in m.modifiers && Modifier.STATIC !in m.modifiers &&
-                                    m.parameters.map { it.asType().kind }==listOf(TypeKind.FLOAT) &&
-                                    t.arguments.size==1 && t.typeArguments.isEmpty() && numeric(TreePath(p,t.arguments.single()),Float.MAX_VALUE.toDouble()) &&
+                                    argsTyped && t.typeArguments.isEmpty() &&
                                     primary!=null && out!=null && rs!=null && i!=null && i>=rs.first && f.text.substring(i,rs.last+1)==n) {
                                     types.add((rp.leaf as NewClassTree).identifier)
                                     out.first.forEach { (r,_) -> types.add(r) }
@@ -254,7 +274,7 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected vector-turn profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==selector) { "Expected vector-turn profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -269,7 +289,7 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Vector rotation requires a freshly constructed bounded vector and bounded float angle, with a nonescaping native primitive coordinate observation")
+                return held(if(componentProduct) "Component product requires a fresh finite vector, three statically finite primitive factors, and an immediate native coordinate read; NaN payloads and escaping vectors are not migrated" else "Vector rotation requires a freshly constructed bounded vector and bounded float angle, with a nonescaping native primitive coordinate observation")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -281,13 +301,13 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held("Emitted vector did not rebind to the same native rotation and primitive result")
+                return held("Emitted vector did not rebind to the same selected native operation and primitive result")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
             fun verify() {
                 verifySdk()
                 require(Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)==markerText && cohort(root)==before) {
-                    "Legacy formatting proof input drift"
+                    "Vector proof input drift"
                 }
             }
             verify()
@@ -295,7 +315,7 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind stock vector preserving the native float angle and observed coordinate",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(componentProduct) "Preserve native component multiplication, argument order, and observed coordinate" else "Rebind stock vector preserving the native float angle and observed coordinate",it.before,it.after,Confidence.HIGH,selector)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed vector-turn proof failed"))
@@ -303,6 +323,7 @@ internal class Forge1165VectorTurnPass(private val marker:Path):Pass {
     }
 
     companion object {
+        const val productProfile="forge-native-java-owned-finite-vector-component-product-v1"
         const val profile="forge-native-java-vector-turn-v1"
         private const val oldType="net.minecraft.util.math.vector.Vector3d"
         private const val targetType="net.minecraft.world.phys.Vec3"
