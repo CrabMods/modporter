@@ -1,5 +1,9 @@
 package com.modporter.rules.forge189to1122
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.NameExpr
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -24,10 +28,11 @@ import javax.lang.model.type.TypeKind
 import javax.tools.*
 
 /** Closed primitive stock methods, verified independently of unresolved target calls elsewhere. */
-internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : Pass {
+internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false) : Pass {
     override val order = Int.MIN_VALUE
-    override val name = "Forge pinned primitive math cohort (scoped)"
-    override val registeredRuleIds = setOf(profile)
+    override val name = if (slots) "Forge pinned primitive math and slot coordinates (scoped)" else "Forge pinned primitive math cohort (scoped)"
+    private val selected = if (slots) slotProfile else profile
+    override val registeredRuleIds = setOf(selected)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
@@ -43,7 +48,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
     private fun run(raw: Path, write: Boolean): PassResult {
         val decisions = RuleExecution()
         val changes = mutableListOf<Change>()
-        val details = "Exact stock calls only. Per-file atomic replacement, not a project transaction or target compile acceptance. Other rules and existing gates still run."
+        val details = "Exact selected stock sites only. Per-file atomic replacement, not a project transaction or target compile acceptance. Other rules and existing gates still run."
         fun result(errors: List<String> = emptyList()) = decisions.recordIn(
             PassResult(name, changes, errors = errors, notes = listOf(ReportNote("Primitive math scope", details))))
         return try {
@@ -54,9 +59,11 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
             val inputs = verify(specification)
             val first = inventory(root)
             val originals = first.first
-            if (originals.values.none { oldOwner in it }) return result()
+            if (originals.values.none { oldOwner in it } && (!slots || !hasSlotCue(originals.values))) return result()
             require(originals.values.none { "\\u" in it }) { "Escaped Java is outside partial stock attribution" }
             val old = scan(originals, inputs.old, true)
+            if (slots && old.errors.isNotEmpty() && scan(originals, inputs.target, false, inspect = false).errors.isEmpty())
+                return result() // Complete target-only attribution is an idempotent/no-write outcome, not a port claim.
             require(old.errors.isEmpty()) { "Old compiler rejected the complete physical Java input (${old.errors.size} errors)" }
             val editsByFile = linkedMapOf<Path, List<Edit>>()
             val after = originals.toMutableMap()
@@ -65,13 +72,13 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
                 if (proof.uses.isEmpty()) return@forEach
                 val text = originals.getValue(file)
                 val edits = (proof.imports + proof.uses.map {
-                    Edit(it.selector, "MathHelper.${methods.getValue(it.method)}")
+                    Edit(it.selector, rename(it.method))
                 }).sortedBy { it.at.from }
                 require(edits.zipWithNext().none { (a,b) -> a.at.to > b.at.from }) { "Overlapping stock math spans" }
                 fun moved(x:Int) = x + edits.filter { it.at.to <= x }.sumOf { it.after.length - it.at.to + it.at.from }
                 fun shifted(r:Range) = Range(moved(r.from), moved(r.to))
                 expected[file] = proof.uses.map {
-                    Use(shifted(it.call), shifted(it.selector), methods.getValue(it.method), it.arguments, it.line)
+                    Use(shifted(it.call), shifted(it.selector), targetRole(it.method), it.arguments, it.line)
                 }
                 after[file] = StringBuilder(text).apply {
                     edits.asReversed().forEach { replace(it.at.from, it.at.to, it.after) }
@@ -94,7 +101,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
             // that enclosing operation. The checked call and every argument already have exact types.
             for ((file, wanted) in expected) {
                 val observed = target.proof[file]?.uses.orEmpty()
-                require(observed == wanted) { "Staged target did not preserve exact math call sites and argument roles" }
+                require(observed.sortedBy { it.selector.from } == wanted.sortedBy { it.selector.from }) { "Staged target did not preserve exact math call sites and argument roles" }
                 if (target.errors.any { d ->
                     d.source?.toUri() == file.toUri() && (d.position < 0 ||
                         wanted.any { d.position in it.call.from.toLong() until it.call.to.toLong() })
@@ -127,17 +134,30 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
                     } finally { Files.deleteIfExists(tmp) }
                     current[file] = revised
                 }
-                old.proof.getValue(file).uses.forEach { decisions.match(profile, file, it.line).accept() }
-                changes += Change(file, 1, "Relocate attributed stock primitive math calls", originals.getValue(file), revised, Confidence.HIGH, profile)
+                old.proof.getValue(file).uses.forEach { decisions.match(selected, file, it.line).accept() }
+                changes += Change(file, 1, if (slots) "Relocate attributed stock primitive math and slot coordinates" else "Relocate attributed stock primitive math calls", originals.getValue(file), revised, Confidence.HIGH, selected)
             }
             result()
         } catch (e: Held) {
-            decisions.match(profile,e.file,e.line).refuse(requireNotNull(e.message))
+            decisions.match(selected,e.file,e.line).refuse(requireNotNull(e.message))
             result()
         } catch (e: IOException) {
             result(listOf("Physical primitive math cohort unavailable: ${e.javaClass.simpleName}"))
         } catch (e: IllegalArgumentException) {
             result(listOf(e.message ?: "Closed primitive math attribution was not established"))
+        }
+    }
+
+    private fun hasSlotCue(sources:Collection<String>):Boolean {
+        val names=slotFields.map { it.old }.toSet()
+        val parser=JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
+        return sources.any { text ->
+            if (names.none { it in text }) return@any false
+            val parsed=parser.parse(text)
+            val unit=parsed.result.orElse(null)
+            !parsed.isSuccessful || unit==null ||
+                unit.findAll(FieldAccessExpr::class.java).any { it.nameAsString in names } ||
+                unit.findAll(NameExpr::class.java).any { it.nameAsString in names }
         }
     }
 
@@ -205,6 +225,16 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
         }
     }
 
+    private fun targetRole(role:String):String {
+        if (!role.startsWith("slot:")) return methods.getValue(role)
+        val (_, mode, name) = role.split(':')
+        return "slot:$mode:${slotFields.single { it.old == name }.target}"
+    }
+
+    private fun rename(role:String):String =
+        if (role.startsWith("slot:")) targetRole(role).substringAfterLast(':')
+        else "MathHelper.${targetRole(role)}"
+
     private fun inspectUnit(file:Path, unit:CompilationUnitTree, trees:Trees,text:String, old:Boolean):UnitProof {
         val owner = if (old) oldOwner else newOwner
         val uses = mutableListOf<Use>()
@@ -220,7 +250,47 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
         fun hold(t:Tree,why:String):Nothing = throw Held(file,line(t),why)
         fun stock(e:Element?) = e is TypeElement && e.qualifiedName.contentEquals(owner) && trees.getPath(e) == null
         fun literal(r:Range) = text.substring(r.from,r.to)
+        fun slot(e:Element?):Boolean = slots && e is VariableElement && e.kind == ElementKind.FIELD &&
+            e.enclosingElement is TypeElement && e.enclosingElement.toString() == slotOwner &&
+            trees.getPath(e.enclosingElement) == null
+        fun isCoordinate(e:Element?) = slot(e) &&
+            slotFields.any { (if (old) it.old else it.target) == e?.simpleName.toString() }
         object:TreePathScanner<Unit,Unit>() {
+            override fun visitIdentifier(t:IdentifierTree, v:Unit?) {
+                if (isCoordinate(trees.getElement(currentPath))) hold(t,"Unqualified inherited stock slot coordinate")
+                super.visitIdentifier(t,v)
+            }
+            override fun visitMemberSelect(t:MemberSelectTree,v:Unit?) {
+                val e=trees.getElement(currentPath)
+                if (isCoordinate(e)) {
+                    val field=e as VariableElement
+                    val raw=span(t)
+                    val member=field.simpleName.toString()
+                    val receiver=trees.getTypeMirror(TreePath(currentPath,t.expression))
+                    var operand:Tree=t
+                    var chain=currentPath.parentPath
+                    while (chain?.leaf is ParenthesizedTree) {
+                        operand=chain.leaf
+                        chain=chain.parentPath
+                    }
+                    val p=chain?.leaf
+                    val role=when {
+                        p is CompoundAssignmentTree && p.variable === operand ->
+                            hold(t,"Compound stock slot assignment is outside this selector")
+                        p is UnaryTree && p.kind in mutationKinds ->
+                            hold(t,"Increment/decrement of a stock slot coordinate is outside this selector")
+                        p is AssignmentTree && p.variable === operand -> "write"
+                        else -> "read"
+                    }
+                    val from=raw.to-member.length
+                    if (field.modifiers != setOf(Modifier.PUBLIC) || field.asType().kind != TypeKind.INT ||
+                        receiver?.toString() != slotOwner || from <= raw.from ||
+                        text.substring(from-1,raw.to)!=".$member")
+                        hold(t,"Stock slot coordinate must retain its exact typed receiver and field")
+                    uses += Use(raw,Range(from,raw.to),"slot:$role:$member",emptyList(),line(t))
+                }
+                super.visitMemberSelect(t,v)
+            }
             override fun visitImport(t:ImportTree,v:Unit?) {
                 val q = t.qualifiedIdentifier
                 if (old && q.toString().startsWith("$owner."))
@@ -258,7 +328,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
             }
         }.scan(unit,null)
         if (old && imports.isNotEmpty()) {
-            if (uses.isEmpty() || imports.size != 1) throw Held(file,1,"Unproved native math import")
+            if (uses.none { !it.method.startsWith("slot:") } || imports.size != 1) throw Held(file,1,"Unproved native math import")
             object:TreePathScanner<Unit,Unit>(){
                 override fun visitImport(t:ImportTree,v:Unit?) = Unit
                 private fun check(t:Tree) {
@@ -268,14 +338,14 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
                 override fun visitMemberSelect(t:MemberSelectTree,v:Unit?){check(t);super.visitMemberSelect(t,v)}
             }.scan(unit,null)
         }
-        if (old && uses.isNotEmpty() && imports.size!=1)
+        if (old && uses.any { !it.method.startsWith("slot:") } && imports.size!=1)
             throw Held(file,uses.first().line,"Native math calls must have the exact canonical import")
         return UnitProof(imports,uses)
     }
 
     private fun verify(specification:String):Inputs {
         val lines=specification.removeSuffix("\n").split('\n')
-        require(lines.size==12 && lines.first()==profile && lines[3]==Forge189ClientCompilerLibraries.version) {
+        require(lines.size==12 && lines.first()==selected && lines[3]==Forge189ClientCompilerLibraries.version) {
             "Expected exact pinned Forge SDKs and six ordered compiler-support inputs plus two Guava roles"
         }
         val p=lines.drop(1).mapIndexedNotNull { i,s -> if(i==2) null else Path.of(s) }
@@ -307,6 +377,11 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path) : 
     }
 
     companion object {
+        const val slotProfile="forge1122-typed-primitive-math-slot-cohort-v1"
+        private const val slotOwner="net.minecraft.inventory.Slot"
+        private val slotFields=ForgeTypedSlotPositionPass.slotPositions.fields
+        private val mutationKinds=setOf(Tree.Kind.PREFIX_INCREMENT,Tree.Kind.POSTFIX_INCREMENT,
+            Tree.Kind.PREFIX_DECREMENT,Tree.Kind.POSTFIX_DECREMENT)
         const val profile="forge1122-typed-partial-primitive-math-cohort-v1"
         private const val oldOwner="net.minecraft.util.MathHelper"
         private const val newOwner="net.minecraft.util.math.MathHelper"
