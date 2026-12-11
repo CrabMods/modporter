@@ -24,6 +24,7 @@ dependencies {
     runtimeOnly(project(path = ":backend-neoforge-2612", configuration = "shadow"))
     // Java AST parsing
     implementation("com.github.javaparser:javaparser-core:$javaParserVersion")
+    implementation("org.ow2.asm:asm:9.2")
     implementation("com.github.javaparser:javaparser-symbol-solver-core:$javaParserVersion")
 
     // CLI framework

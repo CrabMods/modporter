@@ -106,7 +106,8 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         }
         val registrate = System.getProperty("modporter.forge1182.registrateClassKeyEvidence")
         val chat = System.getProperty("modporter.forge1182.chatListInsertEvidence")
-        if (registrate == null && chat == null)
+        val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
+        if (registrate == null && chat == null && stockSound == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -132,7 +133,17 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 { oldRoot, graph -> SharedChatRegistrateProof.inspect(oldRoot, graph, Path.of(chatFields[1]),
                     chatFields[0], Path.of(chatFields[2]), Path.of(regFields[3])) }
             } else null
-        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof) { oldRoot, graph ->
+        val soundProof: ((Path, String) -> TypedStockSoundName.Plan)? = stockSound?.let { evidence ->
+            { oldRoot, graph ->
+                require(context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+                val fields = evidence.split('\t')
+                require(fields.size == 3 && fields[0].matches(Regex("[0-9a-f]{64}"))) {
+                    "Invalid explicit typed stock sound source evidence"
+                }
+                TypedStockSoundStringProfile(Path.of(fields[1]), fields[0], Path.of(fields[2])).inspect(oldRoot, graph)
+            }
+        }
+        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.
