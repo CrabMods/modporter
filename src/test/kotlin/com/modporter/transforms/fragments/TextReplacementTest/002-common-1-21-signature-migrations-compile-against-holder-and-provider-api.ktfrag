@@ -569,12 +569,12 @@
         assertTrue(result.changes.any { it.ruleId == "text-custom-enchantment-data" })
         assertTrue(result.changes.any { it.ruleId == "text-custom-enchantment-item-tag" })
         assertTrue(fireReact.contains(""""supported_items": "#minecraft:enchantable/armor""""))
-        assertTrue(fireReact.contains(""""type": "minecraft:ignite""""))
+        assertTrue(fireReact.contains(""""example:modporter/post_hurt/fire_react""""))
         assertTrue(fireReact.contains(""""example:chill_aura""""))
         assertTrue(fireReact.contains(""""minecraft:thorns""""))
-        assertTrue(chillAura.contains(""""type": "minecraft:apply_mob_effect""""))
-        assertTrue(chillAura.contains(""""to_apply": "example:frosty""""))
-        assertTrue(chillAura.contains(""""min_duration": 10.0"""))
+        assertTrue(chillAura.contains(""""example:modporter/post_hurt/chill_aura""""))
+        assertTrue(srcDir.resolve("FireReactEnchantment.java").readText().contains("random.nextInt(level) * 3"))
+        assertTrue(srcDir.resolve("ChillAuraEnchantment.java").readText().contains("doChillAuraEffect(entity, 200, level - 1"))
         assertTrue(destruction.contains(""""supported_items": "#example:enchantable/block_and_chain""""))
         assertTrue(destruction.contains(""""slots": [
     "hand"

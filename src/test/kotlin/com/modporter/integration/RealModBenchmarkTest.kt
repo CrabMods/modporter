@@ -7138,7 +7138,18 @@ class RealModBenchmarkTest {
                 "medium" to pass.mediumConfidence,
                 "low" to pass.lowConfidence,
                 "skipped" to pass.skipped.size,
-                "errors" to pass.errors.size
+                "errors" to pass.errorCount,
+                "rules" to pass.ruleOutcomes().map { rule ->
+                    linkedMapOf(
+                        "ruleId" to rule.ruleId,
+                        "registered" to rule.registered,
+                        "changes" to rule.changes,
+                        "accepted" to rule.accepted,
+                        "refused" to rule.refused,
+                        "fallbacks" to rule.fallbacks
+                    )
+                },
+                "refusals" to pass.refusals.map { it.toString() }
             )
         }
         return linkedMapOf(
@@ -7179,7 +7190,7 @@ class RealModBenchmarkTest {
 
     private fun BenchmarkOutcome.reviewSignalCount(): Int {
         val result = pipelineResult ?: return 0
-        return result.passResults.sumOf { it.mediumConfidence + it.lowConfidence + it.skipped.size + it.errors.size }
+        return result.passResults.sumOf { it.mediumConfidence + it.lowConfidence + it.skipped.size + it.errorCount }
     }
 
     private fun BenchmarkOutcome.rawReviewSignalCount(): Int {
