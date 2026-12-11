@@ -28,16 +28,18 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Closed native NBT accesses; never changes a public save boundary. */
-internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false):Pass {
+internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false, private val longsOnly:Boolean = false):Pass {
     constructor(marker:Path):this(marker,false)
-    init { require(listOf(stringsOnly,nestedOnly,booleansOnly).count { it }<=1) }
+    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly).count { it }<=1) }
     private val activeProfile=when {
+        longsOnly -> longProfile
         booleansOnly -> booleanProfile
         nestedOnly -> nestedProfile
         stringsOnly -> stringProfile
         else -> profile
     }
     override val name=when {
+        longsOnly -> "Forge typed closed Long NBT"
         booleansOnly -> "Forge typed closed Boolean NBT"
         nestedOnly -> "Forge typed closed nested compound NBT"
         stringsOnly -> "Forge typed closed String NBT"
@@ -84,6 +86,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
             val operations=when {
+                longsOnly -> longOperations
                 booleansOnly -> booleanOperations
                 nestedOnly -> nestedOperations
                 stringsOnly -> stringOperations
@@ -127,7 +130,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     return n.takeIf { sig==expected }
                 }
                 fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
-                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedOnly || booleansOnly) || fitsModifiedUtf(it) }
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedOnly || booleansOnly || longsOnly) || fitsModifiedUtf(it) }
                 fun literalUuid(path:TreePath):Boolean {
                     val p=unwrap(path)
                     val node=p.leaf as? NewClassTree ?:return false
@@ -302,7 +305,8 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                         val value=literalString(unwrap(TreePath(target,call.arguments[1])).leaf) ?:return false
                                         if(!fitsModifiedUtf(value))return false
                                     }
-                                    "contains" -> if((call.arguments[1] as? LiteralTree)?.value!=(if(booleansOnly)1 else 8))return false
+                                    "contains" -> if((call.arguments[1] as? LiteralTree)?.value!=(if(longsOnly)4 else if(booleansOnly)1 else 8))return false
+                                    "putLong" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.LONG)return false
                                     "putBoolean" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.BOOLEAN)return false
                                     "putInt" -> {
                                         if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.INT)return false
@@ -394,6 +398,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
                 return held(when {
+                    longsOnly -> "Long NBT requires a fresh native local, bounded literal key, primitive signed long writes and exact Long tag containment"
                     booleansOnly -> "Boolean NBT requires a fresh native local, bounded literal key, primitive Boolean writes and exact Byte tags for contains"
                     nestedOnly -> "Nested NBT requires fresh locals in a closed two-tier compound graph and immediate primitive child observations"
                     stringsOnly -> "String NBT requires a fresh native local, literal Modified UTF keys/values and, for contains, the exact String tag type"
@@ -426,6 +431,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
                 Change(it.path,1,when {
+                    longsOnly -> "Remap exact closed native signed Long NBT without narrowing or changing the Long tag"
                     booleansOnly -> "Remap exact closed native Boolean NBT with Byte encoding"
                     nestedOnly -> "Remap closed stock nested compound references without changing attachment or detachment"
                     stringsOnly -> "Remap exact closed native String NBT"
@@ -440,6 +446,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
     companion object {
         const val profile="forge-native-java-closed-nbt-int-uuid-v1"
         const val stringProfile="forge-native-java-closed-nbt-string-v1"
+        const val longProfile="forge-native-java-closed-nbt-long-v1"
         const val booleanProfile="forge-native-java-closed-nbt-boolean-v1"
         const val nestedProfile="forge-native-java-closed-nbt-nested-v1"
 
@@ -463,10 +470,13 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         private const val stringType="java.lang.String"
         private val targetOperations=listOf("putInt","getInt","putUUID","getUUID","hasUUID").associateWith { it }
         private val stringOperations=listOf("putString","getString","contains").associateWith { it }
+        private val longOperations=listOf("putLong","getLong","contains").associateWith { it }
         private val booleanOperations=listOf("putBoolean","getBoolean","contains").associateWith { it }
         private val nestedOperations=listOf("put","getCompound","putInt","getInt").associateWith { it }
         private val legacyOperations=targetOperations+mapOf("putUniqueId" to "putUUID","getUniqueId" to "getUUID","hasUniqueId" to "hasUUID")
         private val signatures=mapOf(
+            "putLong" to listOf(stringType,"LONG","VOID"),
+            "getLong" to listOf(stringType,"LONG"),
             "putBoolean" to listOf(stringType,"BOOLEAN","VOID"),
             "getBoolean" to listOf(stringType,"BOOLEAN"),
             "putString" to listOf(stringType,stringType,"VOID"),
