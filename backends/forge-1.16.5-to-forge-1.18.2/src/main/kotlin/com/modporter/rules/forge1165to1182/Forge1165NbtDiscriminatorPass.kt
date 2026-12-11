@@ -248,6 +248,19 @@ internal class Forge1165NbtDiscriminatorPass(private val marker:Path, private va
             }
         // Forge 1.16 named its inverse-shape bit UPDATE_NEIGHBORS. In 1.18 that spelling
         // is bit 1, so a same-name rewrite would change the argument sent to the world.
+        internal fun authenticatedTagKind(field:VariableElement,old:Boolean):Int? {
+            val owner=(field.enclosingElement as? TypeElement)?.qualifiedName?.toString() ?:return null
+            val name=field.simpleName.toString()
+            val edge=tagKindEdges.singleOrNull { (if(old)it.source else it.target)==name } ?:return null
+            val expectedOwner=if(old)"$sourceContainer.NBT" else "net.minecraft.nbt.Tag"
+            val kind=if(old)TypeKind.INT else TypeKind.BYTE
+            return edge.value.takeIf {
+                owner==expectedOwner && field.kind==ElementKind.FIELD && field.asType().kind==kind &&
+                    field.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)) &&
+                    (field.constantValue as? Number)?.toInt()==it
+            }
+        }
+
         private val blockFlagEdges=listOf(
             ConstantEdge("NOTIFY_NEIGHBORS","UPDATE_NEIGHBORS",1),
             ConstantEdge("BLOCK_UPDATE","UPDATE_CLIENTS",2),

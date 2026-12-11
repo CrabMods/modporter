@@ -30,11 +30,12 @@ import javax.tools.ToolProvider
 
 /** Closed native NBT accesses; never changes a public save boundary. */
 internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false, private val longsOnly:Boolean = false, private val intArraysOnly:Boolean = false,
-    private val mixedPrimitives:Boolean = false, private val mixedTree:Boolean = false, private val floatingOnly:Boolean = false, private val bytesOnly:Boolean = false):Pass {
+    private val mixedPrimitives:Boolean = false, private val mixedTree:Boolean = false, private val floatingOnly:Boolean = false, private val bytesOnly:Boolean = false, private val intKindsOnly:Boolean = false):Pass {
     constructor(marker:Path):this(marker,false)
-    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives,mixedTree,floatingOnly,bytesOnly).count { it }<=1) }
+    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives,mixedTree,floatingOnly,bytesOnly,intKindsOnly).count { it }<=1) }
     private val nestedStructure get()=nestedOnly || mixedTree
     private val activeProfile=when {
+        intKindsOnly -> intKindsProfile
         bytesOnly -> byteProfile
         floatingOnly -> floatingProfile
         mixedTree -> mixedTreeProfile
@@ -47,6 +48,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         else -> profile
     }
     override val name=when {
+        intKindsOnly -> "Forge typed owned integer NBT with exact native kind test"
         bytesOnly -> "Forge typed closed signed Byte NBT"
         floatingOnly -> "Forge typed closed Float and Double NBT"
         mixedTree -> "Forge typed mixed primitive NBT tree"
@@ -101,6 +103,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
             val operations=when {
+                intKindsOnly -> intKindOperations
                 bytesOnly -> byteOperations
                 floatingOnly -> floatingOperations
                 mixedTree -> nestedOperations+stringOperations+longOperations+booleanOperations
@@ -122,9 +125,14 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                 val hits=mutableListOf<Hit>()
                 val imports=mutableListOf<Edit>()
                 var blocked=u.packageName?.toString()?.let { it=="net.minecraft" || it.startsWith("net.minecraft.") ||
-                    it=="java" || it.startsWith("java.") }==true
+                    it=="java" || it.startsWith("java.") || intKindsOnly && it=="net" }==true
                 val ownTypes=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 val accepted=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
+                val kindNodes=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
+                fun kindCovered(t:Tree) {
+                    kindNodes.add(t)
+                    if(t is MemberSelectTree)kindCovered(t.expression)
+                }
                 fun span(t:Tree):IntRange? {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
@@ -153,7 +161,29 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     return n.takeIf { sig==expected }
                 }
                 fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
-                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedStructure || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives || floatingOnly || bytesOnly) || fitsModifiedUtf(it) }
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedStructure || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives || floatingOnly || bytesOnly || intKindsOnly) || fitsModifiedUtf(it) }
+                fun invariantKind(path:TreePath,origin:Origin):Int? {
+                    val arg=unwrap(path)
+                    val fieldPath=if(old)arg else {
+                        val cast=arg.leaf as? TypeCastTree ?:return null
+                        if(trees.getTypeMirror(arg)?.kind!=TypeKind.INT || cast.type.toString()!="int")return null
+                        unwrap(TreePath(arg,cast.expression))
+                    }
+                    val t=fieldPath.leaf as? MemberSelectTree ?:return null
+                    val field=trees.getElement(fieldPath) as? VariableElement ?:return null
+                    val qualifier=TreePath(fieldPath,t.expression)
+                    val declaring=field.enclosingElement as? TypeElement ?:return null
+                    if(trees.getElement(qualifier)!=declaring || trees.getPath(declaring)!=null || trees.getPath(field)!=null)return null
+                    val id=Forge1165NbtDiscriminatorPass.authenticatedTagKind(field,old) ?:return null
+                    if(id !in intKindIds)return null
+                    val r=span(t) ?:return null
+                    val raw=f.text.substring(span(t.expression) ?:return null)
+                    val choices=if(old) setOf(oldKinds,"Constants.NBT","NBT") else setOf(newKinds)
+                    if(raw !in choices || f.text.substring(r)!="$raw.${t.identifier}")return null
+                    if(old)origin.edits.add(Edit(r.first,r.last+1,"((int) $newKinds.${t.identifier})"))
+                    kindCovered(t)
+                    return id
+                }
                 fun literalUuid(path:TreePath):Boolean {
                     val p=unwrap(path)
                     val node=p.leaf as? NewClassTree ?:return false
@@ -215,9 +245,11 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     override fun visitImport(t:ImportTree,x:Unit) {
                         val v=t.qualifiedIdentifier.toString()
                         if(!t.isStatic && v.substringAfterLast('.')=="net")blocked=true
-                        if(old && !t.isStatic && v==owner) {
+                        if(intKindsOnly && old && v.startsWith(oldConstants) &&
+                            (t.isStatic || v !in setOf(oldConstants,oldKinds)))blocked=true
+                        if(old && !t.isStatic && (v==owner || intKindsOnly && v in setOf(oldConstants,oldKinds))) {
                             val r=span(t)
-                            if(r==null || !f.text.substring(r).matches(Regex("import[ \\t]+"+Regex.escape(owner)+"[ \\t]*;")))blocked=true
+                            if(r==null || !f.text.substring(r).matches(Regex("import[ \\t]+"+Regex.escape(v)+"[ \\t]*;")))blocked=true
                             else imports.add(Edit(r.first,r.last+1,""))
                         }
                     }
@@ -413,8 +445,11 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                         if(!fitsModifiedUtf(value))return false
                                     }
                                     "contains" -> {
-                                        val id=(call.arguments[1] as? LiteralTree)?.value as? Int ?:return false
-                                        if(mixedTree) {
+                                        val id=if(intKindsOnly) invariantKind(TreePath(target,call.arguments[1]),o) ?:return false
+                                            else (call.arguments[1] as? LiteralTree)?.value as? Int ?:return false
+                                        if(intKindsOnly) {
+                                            useFingerprint+=":$id"
+                                        } else if(mixedTree) {
                                             if(id !in treeTagIds)return false
                                             useFingerprint+=":$id"
                                         } else if(mixedPrimitives) {
@@ -463,6 +498,21 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         if(op(currentPath)!=null && t !in accepted)hits.add(Hit(note(t),null))
                         super.visitMethodInvocation(t,x)
                     }
+                }.scan(u,Unit)
+                if(intKindsOnly) object:TreePathScanner<Unit,Unit>() {
+                    override fun visitImport(t:ImportTree,x:Unit) {}
+                    private fun check(p:TreePath) {
+                        val resolved=trees.getElement(p)
+                        val q=when(resolved) {
+                            is TypeElement -> resolved.qualifiedName.toString()
+                            is VariableElement -> (resolved.enclosingElement as? TypeElement)?.qualifiedName?.toString()
+                            else -> null
+                        }
+                        val owners=if(old)setOf(oldConstants,oldKinds)else setOf(newKinds)
+                        if(q in owners && p.leaf !in kindNodes)blocked=true
+                    }
+                    override fun visitIdentifier(t:IdentifierTree,x:Unit) { check(currentPath);super.visitIdentifier(t,x) }
+                    override fun visitMemberSelect(t:MemberSelectTree,x:Unit) { check(currentPath);super.visitMemberSelect(t,x) }
                 }.scan(u,Unit)
                 if(nestedStructure && hits.isNotEmpty()) {
                     val children=links.map { it.child }.toSet()
@@ -526,6 +576,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
                 return held(when {
+                    intKindsOnly -> "Integer NBT kind composition requires a fresh native compound, literal keys and exact type-qualified discriminator; borrowed tags remain untouched"
                     bytesOnly -> "Signed Byte NBT requires a fresh native local, literal Modified UTF keys, primitive byte writes and byte or numeric containment; escaping compounds and mixed shapes are held"
                     floatingOnly -> "Floating NBT requires a fresh native local, literal Modified UTF keys, exact primitive Float or Double writes and Float, Double or numeric containment; escaping compounds are held"
                     mixedTree -> "Mixed NBT trees require owned two-tier compounds, literal Modified UTF keys, single attachment and immediate typed child observations"
@@ -564,6 +615,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
                 Change(it.path,1,when {
+                    intKindsOnly -> "Rebind owned integer compound and exact native discriminator in one transaction"
                     bytesOnly -> "Remap closed signed Byte NBT while retaining native tag type and signed payload"
                     floatingOnly -> "Remap closed native Float and Double NBT without changing primitive widths, native conversion or persistence"
                     mixedTree -> "Move a closed mixed NBT tree while preserving native attachment, detached defaults and typed parent/child data"
@@ -582,6 +634,12 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
     }
 
     companion object {
+        const val intKindsProfile="forge-native-java-owned-int-nbt-discriminator-v1"
+        private const val oldConstants="net.minecraftforge.common.util.Constants"
+        private const val oldKinds="$oldConstants.NBT"
+        private const val newKinds="net.minecraft.nbt.Tag"
+        private val intKindIds=setOf(3,10,99)
+        private val intKindOperations=listOf("putInt","getInt","contains").associateWith { it }
         const val floatingProfile="forge-native-java-closed-nbt-floating-v1"
         private val floatingTagIds=setOf(5,6,99)
         const val mixedTreeProfile="forge-native-java-closed-nbt-mixed-tree-v1"
