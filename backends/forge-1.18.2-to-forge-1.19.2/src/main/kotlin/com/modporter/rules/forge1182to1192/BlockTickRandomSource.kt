@@ -2,6 +2,13 @@ package com.modporter.rules.forge1182to1192
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypeExpr
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -63,6 +70,66 @@ internal class BlockTickRandomSource : Pass {
         "nextDouble" to setOf(0), "nextFloat" to setOf(0),
     )
 
+
+    /** Project-local evidence only: a native Builder source tells us its supplied RNG is not proved vanilla. */
+    private fun injectedLootEntropy(unit: CompilationUnit): List<Int> {
+        val context = nativeProducers.getValue("LootContext")
+        val builder = "$context.Builder"
+        val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk }.groupBy { it.name.identifier }
+        val declarations = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
+            unit.findAll(TypeParameter::class.java).map { it.nameAsString }
+        fun imported(simple: String, qualified: String) =
+            simple !in declarations && imports[simple]?.singleOrNull()?.nameAsString == qualified
+        fun exactBuilder(type: String) = when (type) {
+            builder -> "net" !in declarations
+            "LootContext.Builder" -> imported("LootContext", context)
+            "Builder" -> imported("Builder", builder)
+            else -> false
+        }
+        val locals = unit.findAll(VariableDeclarator::class.java)
+        val parameters = unit.findAll(Parameter::class.java)
+        val chained = setOf("withParameter", "withOptionalParameter", "withLuck",
+            "withOptionalRandomSeed", "withDynamicDrop", "withRandom", "withQueriedLootTableId")
+        fun boundBuilder(scope: Expression, depth: Int = 0): Boolean {
+            if (depth > 24) return false
+            return when (scope) {
+                is ObjectCreationExpr -> exactBuilder(scope.type.nameWithScope)
+                is EnclosedExpr -> boundBuilder(scope.inner, depth + 1)
+                is CastExpr -> exactBuilder(scope.type.asString())
+                is TypeExpr -> exactBuilder(scope.type.asString())
+                is MethodCallExpr -> scope.nameAsString in chained &&
+                    scope.scope.orElse(null)?.let { boundBuilder(it, depth + 1) } == true
+                is NameExpr -> {
+                    val callable = scope.findAncestor(CallableDeclaration::class.java).orElse(null)
+                        ?: return false
+                    val local = locals.filter {
+                        it.nameAsString == scope.nameAsString &&
+                            it.findAncestor(CallableDeclaration::class.java).orElse(null) === callable
+                    }
+                    val param = parameters.filter {
+                        it.nameAsString == scope.nameAsString &&
+                            it.findAncestor(CallableDeclaration::class.java).orElse(null) === callable
+                    }
+                    if (local.size + param.size != 1) false
+                    else if (param.isNotEmpty()) exactBuilder(param[0].typeAsString)
+                    else exactBuilder(local[0].typeAsString) || (local[0].type.isVarType &&
+                        local[0].initializer.orElse(null)?.let { boundBuilder(it, depth + 1) } == true)
+                }
+                else -> false
+            }
+        }
+        val calls = unit.findAll(MethodCallExpr::class.java).filter {
+            (it.nameAsString == "withRandom" && it.arguments.size == 1 ||
+             it.nameAsString == "withOptionalRandomSeed" && it.arguments.size == 2) &&
+                it.scope.orElse(null)?.let { scope -> boundBuilder(scope) } == true
+        }
+        val references = unit.findAll(MethodReferenceExpr::class.java).filter {
+            it.identifier == "withRandom" && boundBuilder(it.scope)
+        }
+        return (calls + references).map { it.begin.orElseThrow().line }.distinct().sorted()
+    }
+
+
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
 
@@ -75,6 +142,22 @@ internal class BlockTickRandomSource : Pass {
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        // Treat independently authored producer and consumer units as one source cohort.
+        val injectionSites = Files.walk(java).use { files ->
+            files.filter { it.fileName.toString().endsWith(".java") && Files.isRegularFile(it, NOFOLLOW_LINKS) }
+                .sorted().toList().flatMap { file ->
+                    val source = Files.readString(file)
+                    if ("withRandom" !in source && "withOptionalRandomSeed" !in source) emptyList()
+                    else {
+                        val parsed = parser.parse(source)
+                        if (!parsed.isSuccessful) emptyList() else injectedLootEntropy(parsed.result.orElseThrow()).map {
+                            "${project.relativize(file)}:$it: native LootContext builder accepts a caller RNG; its " +
+                                "producer/consumer migration requires explicit target RandomSource and behavior verification"
+                        }
+                    }
+                }
+        }
+        skipped += injectionSites
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -211,6 +294,12 @@ internal class BlockTickRandomSource : Pass {
                             body.findAll(Parameter::class.java).none { it.nameAsString == receiver.nameAsString }
                         val entityProducer = !suppliedProducer && nativeEntityGetter(method, init)
                         if (!suppliedProducer && !entityProducer) continue
+                        if (suppliedProducer && receiver != null && producers[receiver.nameAsString]?.typeAsString == "LootContext" &&
+                            injectionSites.isNotEmpty()) {
+                            skipped += "${project.relativize(file)}:${local.begin.orElseThrow().line}: " +
+                                "LootContext draw withheld because an authored caller RNG may reach this consumer"
+                            continue
+                        }
                         val rnd = local.nameAsString
                         if (locals.count { it.nameAsString == rnd } != 1 ||
                             method.parameters.any { it.nameAsString == rnd } || !stableDraws(body, rnd)) {
