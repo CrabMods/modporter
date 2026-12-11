@@ -27,10 +27,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind a known native equipment slot index, never the independent filter flag. */
-internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
-    override val name="Forge typed equipment slot index"
+internal class Forge1165EquipmentIndexPass(private val marker:Path, private val slotMask:Boolean=false):Pass {
+    private val selector=if(slotMask)maskProfile else profile
+    override val name=if(slotMask)"Forge typed fixed-width equipment slot config mask" else "Forge typed equipment slot index"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(selector)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -57,6 +58,8 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
             val owner=if(old)oldType else targetType
             val native=requireNotNull(task.elements.getTypeElement(owner))
             require(native.kind==ElementKind.ENUM && tr.getPath(native)==null)
+            if(slotMask)require(native.enclosedElements.filter { it.kind==ElementKind.ENUM_CONSTANT }
+                .map { it.simpleName.toString() }==listOf("MAINHAND","OFFHAND","FEET","LEGS","CHEST","HEAD"))
             val result=linkedMapOf<Path,Result>()
             for(u in units) {
                 val f=index.getValue(u.sourceFile.toUri())
@@ -70,7 +73,7 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(selector,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 // A final private initialized array has an immutable length even when its elements are subsequently updated.
                 fun observed(p:TreePath,slotIndex:Int):Boolean {
                     var current=p
@@ -102,6 +105,119 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
                     } ?:return false
                     return array.initializers?.let { slotIndex in it.indices && it.all { item -> item is LiteralTree } }==true
                 }
+                fun local(p:TreePath):Pair<VariableElement,TreePath>? {
+                    if(p.leaf !is IdentifierTree)return null
+                    val e=tr.getElement(p) as? VariableElement ?:return null
+                    if(e.kind!=ElementKind.LOCAL_VARIABLE || Modifier.FINAL !in e.modifiers)return null
+                    val q=tr.getPath(e) ?:return null
+                    if(q.compilationUnit!=u)return null
+                    return e to q
+                }
+                fun directEdit(p:TreePath):Edit? {
+                    val r=span(p.leaf) ?:return null
+                    if(tr.getElement(p)!=native || f.text.substring(r) !in setOf(owner,owner.substringAfterLast('.')))return null
+                    return Edit(r.first,r.last+1,targetType)
+                }
+                data class Call(val member:ExecutableElement,val invocation:MethodInvocationTree,val receiver:TreePath)
+                fun typedCall(p:TreePath):Call? {
+                    val call=p.leaf as? MethodInvocationTree ?:return null
+                    val member=call.methodSelect as? MemberSelectTree ?:return null
+                    val sel=TreePath(p,member)
+                    val e=tr.getElement(sel) as? ExecutableElement ?:return null
+                    if(tr.getPath(e)!=null || e.parameters.size!=call.arguments.size || call.typeArguments.isNotEmpty())return null
+                    return Call(e,call,TreePath(sel,member.expression))
+                }
+                fun orderedValues(p:TreePath):TreePath? {
+                    val c=typedCall(p) ?:return null
+                    val ret=c.member.returnType as? javax.lang.model.type.ArrayType ?:return null
+                    if(c.member.enclosingElement!=native || !c.member.simpleName.contentEquals("values") ||
+                        !c.member.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC)) ||
+                        c.member.parameters.isNotEmpty() || !task.types.isSameType(ret.componentType,native.asType()))return null
+                    return c.receiver.takeIf { directEdit(it)!=null }
+                }
+                fun sole(p:TreePath):TreePath? {
+                    val item=p.leaf
+                    if(item !is BlockTree)return p
+                    return item.statements.singleOrNull()?.let { TreePath(p,it) }
+                }
+                fun unparen(p:TreePath):TreePath {
+                    var q=p
+                    while(q.leaf is ParenthesizedTree)q=TreePath(q,(q.leaf as ParenthesizedTree).expression)
+                    return q
+                }
+                data class Mask(val nodes:List<Tree>,val edits:List<Edit>,val flags:VariableElement,val set:VariableElement,val shape:String)
+                val masks=mutableListOf<Mask>()
+                fun matchMask(p:TreePath,t:ForLoopTree):Mask? {
+                    val iv=t.initializer.singleOrNull() as? VariableTree ?:return null
+                    val ip=TreePath(p,iv)
+                    val i=tr.getElement(ip) as? VariableElement ?:return null
+                    if(i.asType().kind!=TypeKind.INT || (iv.initializer as? LiteralTree)?.value!=0)return null
+                    val cond=t.condition as? BinaryTree ?:return null
+                    val cp=TreePath(p,cond)
+                    if(cond.kind!=Tree.Kind.LESS_THAN || tr.getElement(TreePath(cp,cond.leftOperand))!=i)return null
+                    val len=cond.rightOperand as? MemberSelectTree ?:return null
+                    if(!len.identifier.contentEquals("length"))return null
+                    val values=orderedValues(TreePath(TreePath(cp,len),len.expression)) ?:return null
+                    val update=t.update.singleOrNull() ?:return null
+                    val inc=update.expression as? UnaryTree ?:return null
+                    if(inc.kind !in setOf(Tree.Kind.POSTFIX_INCREMENT,Tree.Kind.PREFIX_INCREMENT) ||
+                        tr.getElement(TreePath(TreePath(TreePath(p,update),inc),inc.expression))!=i)return null
+                    val b=sole(TreePath(p,t.statement)) ?:return null
+                    val iff=b.leaf as? IfTree ?:return null
+                    if(iff.elseStatement!=null)return null
+                    val condition=unparen(TreePath(b,iff.condition))
+                    val parse=typedCall(condition) ?:return null
+                    val jb=task.elements.getTypeElement("java.lang.Boolean")
+                    if(parse.member.enclosingElement!=jb || tr.getElement(parse.receiver)!=jb ||
+                        !parse.member.simpleName.contentEquals("parseBoolean") || parse.member.returnType.kind!=TypeKind.BOOLEAN ||
+                        Modifier.STATIC !in parse.member.modifiers || parse.member.parameters.singleOrNull()?.asType()?.toString()!="java.lang.String")return null
+                    val access=parse.invocation.arguments.singleOrNull() as? ArrayAccessTree ?:return null
+                    val ap=TreePath(condition,access)
+                    val flagRef=TreePath(ap,access.expression)
+                    val (flags,flagDecl)=local(flagRef) ?:return null
+                    if(flags.asType().toString()!="java.lang.String[]")return null
+                    val arr=(flagDecl.leaf as? VariableTree)?.initializer as? NewArrayTree ?:return null
+                    val elems=arr.initializers ?:return null
+                    if(elems.size !in 6..70 || elems.any { it !is LiteralTree || it.value!=null && it.value !is String })return null
+                    val ix=TreePath(ap,access.index)
+                    val offset=if(tr.getElement(ix)==i)0 else {
+                        val plus=ix.leaf as? BinaryTree ?:return null
+                        if(plus.kind!=Tree.Kind.PLUS || tr.getElement(TreePath(ix,plus.leftOperand))!=i)return null
+                        ((plus.rightOperand as? LiteralTree)?.value as? Int)?.takeIf { it in 0..64 } ?:return null
+                    }
+                    if(elems.size<offset+6)return null
+                    val yes=sole(TreePath(b,iff.thenStatement)) ?:return null
+                    val statement=yes.leaf as? ExpressionStatementTree ?:return null
+                    val addPath=TreePath(yes,statement.expression)
+                    val add=typedCall(addPath) ?:return null
+                    val enums=task.elements.getTypeElement("java.util.EnumSet")
+                    val abstract=task.elements.getTypeElement("java.util.AbstractCollection")
+                    val setBase=task.elements.getTypeElement("java.util.Set")
+                    if(add.member.enclosingElement !in setOf(enums,abstract,setBase) ||
+                        !add.member.simpleName.contentEquals("add") || add.member.returnType.kind!=TypeKind.BOOLEAN ||
+                        add.member.parameters.size!=1 || Modifier.STATIC in add.member.modifiers)return null
+                    val (set,sd)=local(add.receiver) ?:return null
+                    val decl=sd.leaf as? VariableTree ?:return null
+                    val param=decl.type as? ParameterizedTypeTree ?:return null
+                    val pt=TreePath(sd,param)
+                    val ct=TreePath(pt,param.typeArguments.singleOrNull() ?:return null)
+                    val st=set.asType() as? javax.lang.model.type.DeclaredType ?:return null
+                    if(st.asElement()!=enums || st.typeArguments.size!=1 || !task.types.isSameType(st.typeArguments.single(),native.asType()))return null
+                    val initPath=TreePath(sd,decl.initializer ?:return null)
+                    val init=typedCall(initPath) ?:return null
+                    if(init.member.enclosingElement!=enums || tr.getElement(init.receiver)!=enums ||
+                        !init.member.simpleName.contentEquals("noneOf") || Modifier.STATIC !in init.member.modifiers)return null
+                    val literal=init.invocation.arguments.singleOrNull() as? MemberSelectTree ?:return null
+                    if(!literal.identifier.contentEquals("class"))return null
+                    val classOwner=TreePath(TreePath(initPath,literal),literal.expression)
+                    val picked=add.invocation.arguments.singleOrNull() as? ArrayAccessTree ?:return null
+                    val pp=TreePath(addPath,picked)
+                    if(tr.getElement(TreePath(pp,picked.index))!=i)return null
+                    val pickedOwner=orderedValues(TreePath(pp,picked.expression)) ?:return null
+                    val ds=listOf(ct,classOwner,pickedOwner,values)
+                    return Mask(ds.map { it.leaf }+listOf(flagRef.leaf,add.receiver.leaf),ds.map { directEdit(it) ?:return null },
+                        flags,set,"mask:$offset:"+elems.size)
+                }
                 object:TreePathScanner<Unit,Unit>() {
                     override fun visitClass(t:ClassTree,x:Unit) {
                         if(t.simpleName.contentEquals("net"))blocked=true
@@ -125,13 +241,21 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
                         }
                         if(t.isStatic && n.startsWith(owner+".")) { hits.add(Hit(mark(t),null,emptyList()));blocked=true }
                     }
+                    override fun visitForLoop(t:ForLoopTree,x:Unit) {
+                        if(slotMask)matchMask(currentPath,t)?.let { shape ->
+                            if(masks.any { it.set==shape.set || it.flags==shape.flags }) blocked=true
+                            masks.add(shape);allowed.addAll(shape.nodes)
+                            hits.add(Hit(mark(t),shape.shape,if(old)shape.edits else emptyList()))
+                        }
+                        super.visitForLoop(t,x)
+                    }
                     override fun visitMethodInvocation(t:MethodInvocationTree,x:Unit) {
                         val p=currentPath
                         val sel=t.methodSelect as? MemberSelectTree
                         if(sel!=null) {
                             val sp=TreePath(p,sel)
                             val m=tr.getElement(sp) as? ExecutableElement
-                            if(m?.enclosingElement==native && m.simpleName.contentEquals("getIndex")) {
+                            if(!slotMask && m?.enclosingElement==native && m.simpleName.contentEquals("getIndex")) {
                                 val recv=sel.expression as? MemberSelectTree
                                 val rp=recv?.let { TreePath(sp,it) }
                                 val e=rp?.let { tr.getElement(it) as? VariableElement }
@@ -158,6 +282,20 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
                         scanned.add(currentPath);super.visitMemberSelect(t,x)
                     }
                 }.scan(u,Unit)
+                if(slotMask)for(p in scanned) {
+                    val e=tr.getElement(p)
+                    val mask=masks.firstOrNull { it.flags==e || it.set==e } ?:continue
+                    if(p.leaf in allowed)continue
+                    val sel=p.parentPath?.leaf as? MemberSelectTree
+                    val host=p.parentPath?.parentPath
+                    val c=host?.let(::typedCall)
+                    val method=c?.member?.simpleName?.toString()
+                    val safe=mask.set==e && sel?.expression===p.leaf && c!=null && c.receiver.leaf===p.leaf &&
+                        c.member.enclosingElement.toString() in setOf("java.util.EnumSet","java.util.Set","java.util.AbstractCollection") &&
+                        method in setOf("size","isEmpty") && c.member.parameters.isEmpty() &&
+                        c.member.returnType.kind in setOf(TypeKind.INT,TypeKind.BOOLEAN)
+                    if(!safe) {blocked=true;hits.add(Hit(mark(p.leaf),null,emptyList()))}
+                }
                 for(p in scanned) {
                     val e=tr.getElement(p)
                     if((e==native || e?.kind==ElementKind.ENUM_CONSTANT && e.enclosingElement==native) && p.leaf !in allowed) {
@@ -207,7 +345,7 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected equipment-index profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==selector) { "Expected equipment-index profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -222,7 +360,7 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Equipment index requires a known native enum constant and an observed scalar or statically bounded array access; open slots and filter flags are not moved")
+                return held(if(slotMask) "Slot-mask migration requires a fixed-width literal String array, a bounded native six-slot loop, and a nonescaping EnumSet observed only by size or emptiness" else "Equipment index requires a known native enum constant and an observed scalar or statically bounded array access; open slots and filter flags are not moved")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -248,7 +386,7 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind the exact native equipment slot constant and its scalar index",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(slotMask) "Preserve the native positional slot configuration and owned mask" else "Rebind the exact native equipment slot constant and its scalar index",it.before,it.after,Confidence.HIGH,selector)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed equipment-index proof failed"))
@@ -256,6 +394,7 @@ internal class Forge1165EquipmentIndexPass(private val marker:Path):Pass {
     }
 
     companion object {
+        const val maskProfile="forge-native-java-equipment-positional-config-mask-v1"
         const val profile="forge-native-java-equipment-index-v1"
         private const val oldType="net.minecraft.inventory.EquipmentSlotType"
         private const val targetType="net.minecraft.world.entity.EquipmentSlot"
