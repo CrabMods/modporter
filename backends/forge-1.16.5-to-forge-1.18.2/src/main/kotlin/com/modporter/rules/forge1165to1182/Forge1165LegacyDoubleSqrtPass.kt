@@ -216,7 +216,7 @@ internal class Forge1165LegacyDoubleSqrtPass(private val marker:Path):Pass {
                 }
                 if (!name.endsWith(".java")) return@map null
                 bytes += Files.size(f)
-                require(bytes <= 12_582_912) { "Plain-float-lerp cohort exceeds inventory limit" }
+                require(bytes <= 12_582_912) { "Legacy-double-sqrt cohort exceeds inventory limit" }
                 Snapshot(f, Forge1165TranslatableConstructorPass.readNativeInput(f, 2_097_152))
             }.filter { it != null }.map { requireNotNull(it) }.toList()
         }
@@ -267,7 +267,7 @@ internal class Forge1165LegacyDoubleSqrtPass(private val marker:Path):Pass {
             fun verify() {
                 verifySdk()
                 require(Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)==markerText && cohort(root)==before) {
-                    "Plain-float-lerp proof input drift"
+                    "Legacy-double-sqrt proof input drift"
                 }
             }
             verify()
