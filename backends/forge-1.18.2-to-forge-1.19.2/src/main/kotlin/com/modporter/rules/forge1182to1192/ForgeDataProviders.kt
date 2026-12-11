@@ -89,8 +89,12 @@ internal class ForgeDataProviders : Pass {
                             call.parentNode.orElse(null) !is ExpressionStmt ||
                             call.findAncestor(MethodDeclaration::class.java).orElse(null) !== method) continue
                         val scope = call.scope.orElse(null)
-                        val native = (scope is NameExpr && (scope.nameAsString in generators ||
-                            localAliases[scope.nameAsString]?.let { scope.begin.orElseThrow() > it } == true)) ||
+                        if (scope is NameExpr && scope.nameAsString in generators) {
+                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: open DataGenerator parameter may override historical addProvider"
+                            continue
+                        }
+                        val native = (scope is NameExpr &&
+                            localAliases[scope.nameAsString]?.let { scope.begin.orElseThrow() > it } == true) ||
                             (scope is MethodCallExpr && eventGenerator(scope))
                         if (!native) continue
                         val position = call.arguments.single().begin.orElseThrow()
