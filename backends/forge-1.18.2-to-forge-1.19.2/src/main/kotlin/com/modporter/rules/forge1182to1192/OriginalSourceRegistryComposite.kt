@@ -22,6 +22,7 @@ internal class OriginalSourceRegistryComposite(
     private val entityRegistryField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val missingMappingsProof: TypedMissingMappingsOptIn? = null,
     private val preparedSoundProof: TypedPreparedSoundOptIn? = null,
+    private val clientKeyBindingProof: TypedClientKeyBindingOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -31,6 +32,7 @@ internal class OriginalSourceRegistryComposite(
     private val menuRule = "forge-typed-menu-registry-field"
     private val professionRule = "forge-typed-villager-profession-registry-field"
     private val entityRegistryRule = "forge-typed-entity-registry-field"
+    private val clientKeyBindingRule = "forge-typed-preserve-client-key-binding-phase"
     private val preparedSoundRule = "forge-typed-prepared-sound-registration"
     private val missingRule = "forge-typed-keyed-missing-mappings"
     override val registeredRuleIds: Set<String> = buildSet {
@@ -41,6 +43,7 @@ internal class OriginalSourceRegistryComposite(
         if (entityRegistryField != null) add(entityRegistryRule)
         if (missingMappingsProof != null) add(missingRule)
         if (preparedSoundProof != null) add(preparedSoundRule)
+        if (clientKeyBindingProof != null) add(clientKeyBindingRule)
     }
     override fun finishProject(projectDir: Path) {}
 
@@ -56,7 +59,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -104,6 +107,9 @@ internal class OriginalSourceRegistryComposite(
         }
         val prepared = runCatching { preparedSoundProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original prepared sound registration not proved: ${it.message}")
+        }
+        val clientKeys = runCatching { clientKeyBindingProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original client key binding phase not proved: ${it.message}")
         }
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
@@ -196,6 +202,21 @@ internal class OriginalSourceRegistryComposite(
                         edit.start(), edit.end(), edit.before(), edit.after(), preparedSoundRule)
                 }
             }
+            for (draft in clientKeys?.files.orEmpty()) {
+                val p = root.resolve(draft.path())
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == draft.sourceSha())
+                for (edit in draft.edits()) {
+                    require(edit.start() >= 0 && edit.end() > edit.start() && edit.end() <= text.length &&
+                        text.substring(edit.start(), edit.end()) == edit.before())
+                    changesByFile.getOrPut(p) { mutableListOf() } += Segment(
+                        edit.start(), edit.end(), edit.before(), edit.after(), clientKeyBindingRule)
+                }
+            }
+            val phaseFiles = clientKeys?.files.orEmpty().flatMap { it.queueWitnessPaths() }.toSet()
+            require(phaseFiles.all { path -> changesByFile[root.resolve(path)].orEmpty().all { it.rule == clientKeyBindingRule } }) {
+                "A separate change touched the original client setup scheduling witness"
+            }
             val modifications = changesByFile.map { (p, pieces) ->
                 val pre = snapshot.getValue(p)
                 val post = StringBuilder(pre)
@@ -229,12 +250,27 @@ internal class OriginalSourceRegistryComposite(
             if (prepared != null && prepared.files.isNotEmpty()) {
                 requireNotNull(preparedSoundProof).verify(root, exactGraph, prepared, targetPostimages())
             }
+            if (clientKeys != null && clientKeys.files.isNotEmpty()) {
+                val sites = clientKeys.files.flatMap { draft ->
+                    val parts = changesByFile.getValue(root.resolve(draft.path()))
+                    draft.originalInvocationStarts().map { original ->
+                        val mapped = original.toLong() + parts.filter { it.end <= original }
+                            .sumOf { it.after.length.toLong() - it.before.length }
+                        TypedClientKeyBindingTarget.Site(draft.path(), mapped)
+                    }
+                }
+                requireNotNull(clientKeyBindingProof).verify(root, exactGraph, clientKeys, targetPostimages(), sites)
+            }
             val notes = a.notes + ReportNote("Original registry proof",
                 "Verified ${a.changes.size} dictionary spans and ${b.edits().size} Registrate spans across ${modifications.size} files.")
             val attributionNotes = if (pairedPlans == null) notes else notes + ReportNote("Shared historic compiler attribution",
                 "Chat and Registrate used one attribution over an identical independently admitted original graph.")
             val allNotes = if (c == null) attributionNotes else attributionNotes + ReportNote("Original chat proof",
                 "Verified ${c.edits().size} native Component-list insertion spans against the same historical Java graph.")
+            val reportNotes = if (clientKeys?.files.isNullOrEmpty()) allNotes else allNotes + ReportNote(
+                "Shared Forge client key binding runtime",
+                "The original client setup scheduling remains intact. Package and preflight the explicitly reviewed modporter client runtime 0.1.0; this source pass does not install it or run a client."
+            )
             val holds = a.skipped + b.unsupported()
             val chatAccepted = c?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             val soundAccepted = sound?.candidates().orEmpty().groupingBy { Path.of(it.relativePath()) }.eachCount()
@@ -244,13 +280,15 @@ internal class OriginalSourceRegistryComposite(
             val missingAccepted = missing?.files.orEmpty().mapKeys { Path.of(it.key) }
                 .mapValues { it.value.plan.iterableKeys.size }
             val preparedAccepted = prepared?.files.orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
+            val clientAccepted = clientKeys?.files.orEmpty().associate { Path.of(it.path()) to it.originalInvocationStarts().size }
             fun actualMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { chatRule } } + soundAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { soundRule } } + aliasAccepted.filter { (file, _) -> file in retained }
                 .map { it.second } + missingAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { missingRule } } +
-                preparedAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { preparedSoundRule } }
+                preparedAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { preparedSoundRule } } +
+                clientAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { clientKeyBindingRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys))
+                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"
@@ -260,7 +298,7 @@ internal class OriginalSourceRegistryComposite(
                 }, exactGraph, anchored)
                 val retained = result.installed().toSet()
                 PassResult(name, modifications.filter { root.relativize(it.file) in retained },
-                    errors = result.failures(), skipped = holds, notes = allNotes, acceptedMatches = actualMatches(retained))
+                    errors = result.failures(), skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(retained))
             }
         } catch (wrong: Exception) {
             fail("Cannot compose original Java compatibility plans: ${wrong.message}")
