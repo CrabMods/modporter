@@ -136,6 +136,40 @@ class VersionedMigrationTest {
         assertEquals(neo, ProjectInspector.inspect(second).resolve())
     }
 
+    @Test fun `selected NeoForge module keeps its Gradle root and ignores an unrelated loader in that root`() {
+        val root = temp.resolve("multiloader").createDirectories()
+        val module = mod("multiloader/minecraft/neoforge", "neoforge")
+        module.resolve("build.gradle.kts").writeText("plugins { alias(libs.plugins.moddevgradle) }")
+        val metadata = module.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        metadata.parent.createDirectories()
+        metadata.writeText("modLoader=\"javafml\"\n")
+        val fabric = mod("multiloader/minecraft/fabric")
+        fabric.resolve("build.gradle.kts").writeText("plugins { id(\"fabric-loom\") }")
+        root.resolve("settings.gradle.kts").writeText("""
+            include(
+                ":minecraft:neoforge",
+                ":minecraft:fabric",
+            )
+        """.trimIndent())
+        root.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(root).resolve(neo) }
+        val request = resolveMigrationRequest(module, neo.toString(), next.toString(), null, allowExperimental = true)
+        assertEquals(root, request.sourceRoot)
+        assertEquals(module, GradleModLayout.modModule(request.sourceRoot))
+        assertEquals(neo, request.context.source.coordinate)
+        val before = snapshot(root)
+        assertFailsWith<UsageError> {
+            PortCommand().parse(listOf("--src", module.toString(), "--out", root.toString(),
+                "--from", neo.toString(), "--to", next.toString(), "--experimental"))
+        }
+        assertEquals(before, snapshot(root))
+
+        root.resolve("settings.gradle.kts").writeText("// include(\":minecraft:neoforge\")\ninclude(\":minecraft:fabric\")")
+        val standalone = resolveMigrationRequest(module, neo.toString(), next.toString(), null, allowExperimental = true)
+        assertEquals(module, standalone.sourceRoot)
+    }
+
     @Test fun `included FML library using loader classes does not count as a second mod`() {
         val source = mod("with-transformer-library", "neoforge")
         source.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.140' }")

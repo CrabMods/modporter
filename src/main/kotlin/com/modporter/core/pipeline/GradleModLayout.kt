@@ -4,6 +4,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 import kotlin.io.path.readText
 
@@ -26,7 +27,10 @@ object GradleModLayout {
     /** The directory of the Forge mod module of the build rooted at [projectDir]. */
     fun modModule(projectDir: Path): Path {
         if (projectDir.resolve("src/main/java").isDirectory() || isLoaderBuild(projectDir)) return projectDir
-        val candidates = subprojectDirs(projectDir).filter { isLoaderBuild(it) && it.resolve("src/main/java").isDirectory() }
+        val candidates = subprojectDirs(projectDir).filter { dir ->
+            dir.resolve("src/main/java").isDirectory() && (isLoaderBuild(dir) ||
+                dir.resolve("src/main/resources/META-INF/neoforge.mods.toml").isRegularFile())
+        }
         return candidates.singleOrNull() ?: projectDir
     }
 

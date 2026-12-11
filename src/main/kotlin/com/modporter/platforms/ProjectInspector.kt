@@ -1,5 +1,6 @@
 package com.modporter.platforms
 
+import com.modporter.core.pipeline.GradleModLayout
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
@@ -15,7 +16,7 @@ data class ProjectInspection(val root: Path, val modules: List<ModuleFacts>) {
         val active = (sourceModules.ifEmpty { modules }).filter { it.loaders.isNotEmpty() }
         require(active.size <= 1) { "Multiple loader modules detected; select one module with --src before migrating" }
         active.singleOrNull()?.let { module ->
-            require(com.modporter.core.pipeline.GradleModLayout.modModule(root) == module.directory) {
+            require(GradleModLayout.modModule(root) == module.directory) {
                 "Build root and detected loader module disagree; select ${module.directory} with --src"
             }
         }
@@ -48,7 +49,28 @@ object ProjectInspector {
         // A nested standalone validation build is not a second module of the source mod.
         // When the root already owns mod sources, only explicitly included projects join it.
         val rootOwnsSources = project.resolve("src/main/java").isDirectory() && inspectModule(project, project).loaders.isNotEmpty()
-        val included = listOf("settings.gradle", "settings.gradle.kts").map { project.resolve(it) }
+        val included = includedModules(project)
+        val directories = listOf(project) + if (rootOwnsSources) included else discovered
+        val modules = directories.filter { dir ->
+            dir.resolve("src/main").isDirectory() || listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() }
+        }.map { inspectModule(project, it) }
+        return ProjectInspection(project, modules.ifEmpty { listOf(inspectModule(project, project)) })
+    }
+
+    /** An explicitly selected loader module still needs its declared Gradle root, siblings, and wrapper. */
+    fun inspectMigrationSource(source: Path): ProjectInspection {
+        val leaf = source.toAbsolutePath().normalize()
+        if (!leaf.resolve("settings.gradle").isRegularFile() && !leaf.resolve("settings.gradle.kts").isRegularFile()) {
+            val parent = generateSequence(leaf.parent) { it.parent }.take(2).firstOrNull { root ->
+                leaf in includedModules(root) && GradleModLayout.modModule(root) == leaf
+            }
+            if (parent != null) return ProjectInspection(parent, listOf(inspectModule(parent, leaf)))
+        }
+        return inspect(leaf)
+    }
+
+    private fun includedModules(project: Path): List<Path> {
+        return listOf("settings.gradle", "settings.gradle.kts").map { project.resolve(it) }
             .filter { it.isRegularFile() }.flatMap { settings ->
                 val text = SourceMask.mask(settings.readText(), literals = false)
                 val identifiers = SourceMask.mask(settings.readText())
@@ -57,11 +79,6 @@ object ProjectInspector {
                     .flatMap { include -> Regex("""["']([A-Za-z0-9_:-]+)["']""").findAll(include.value) }
                     .map { project.resolve(it.groupValues[1].trimStart(':').replace(':', '/')).normalize() }.toList()
             }
-        val directories = listOf(project) + if (rootOwnsSources) included else discovered
-        val modules = directories.filter { dir ->
-            dir.resolve("src/main").isDirectory() || listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() }
-        }.map { inspectModule(project, it) }
-        return ProjectInspection(project, modules.ifEmpty { listOf(inspectModule(project, project)) })
     }
 
     private fun inspectModule(root: Path, dir: Path): ModuleFacts {
