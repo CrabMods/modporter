@@ -9,6 +9,7 @@ final class TypedStockSoundStringProfile {
     private static final String PROJECTION="0a64678cd620f5c1811beca6c107861af669c7d39622f38858869f5f070fd5b6";
     private static final String PATCHED="fa72f90519ebefdce203837301e71c2f4401a740fc0d1425ba7fafb458256180";
     private static final String JOINED="21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be";
+    private static final String FULL_NAMED="3ec96a2c0484fe8b9829c95c2c239cc9ea2a73e4629ee9739dff0bdf2f36d1b5";
     private static final String FORGE="05ec49ef13ee7f586886b7a6af5496ab5c6482d37176773b2ecc37eb51ec454c";
     private static final String OLD_OWNER="net/minecraftforge/registries/ForgeRegistryEntry.class";
     private static final Set<String> STOCK_TYPES=Set.of("net/minecraft/sounds/SoundEvents.class",
@@ -44,14 +45,18 @@ final class TypedStockSoundStringProfile {
             "Changed historical sound manifest");
         var cp=new ArrayList<Path>();
         var seen=new HashSet<String>(); var found=new HashSet<String>(); long bytes=0;
-        var expected=List.of(PROJECTION,PATCHED,JOINED,FORGE);
+        var originalRoles=List.of(PROJECTION,PATCHED,JOINED,FORGE);
+        var completeRoles=List.of(PROJECTION,FULL_NAMED);
+        boolean complete=false;
         for(String row:new String(descriptor,java.nio.charset.StandardCharsets.UTF_8).lines().toList()){
             var a=row.split("\\t",-1);
             require(a.length==2&&a[0].matches("[a-f0-9]{64}"),"Bad historical sound manifest row");
             var p=physical(Path.of(a[1]));
             require(cp.size()<100&&(bytes+=Files.size(p))<450_000_000&&a[0].equals(sha(p))&&seen.add(a[0]),
                 "Invalid, excessive, or duplicate historic sound input");
-            if(cp.size()<4)require(expected.get(cp.size()).equals(a[0]),"Changed historical sound class role order");
+            if(cp.size()==1)complete=a[0].equals(FULL_NAMED);
+            var expected=complete?completeRoles:originalRoles;
+            if(cp.size()<expected.size())require(expected.get(cp.size()).equals(a[0]),"Changed historical sound class role order");
             for(var prior:cp)require(!Files.isSameFile(prior,p),"Repeated historical sound file");
             try(var jar=new JarFile(p.toFile(),false)){
                 var meta=jar.getManifest();
@@ -65,16 +70,21 @@ final class TypedStockSoundStringProfile {
                     }
                     if(watched(n)){
                         require(inJar.add(n),"Duplicate sound class entry");
-                        require(n.equals(OLD_OWNER)?a[0].equals(FORGE):(a[0].equals(PROJECTION)||a[0].equals(PATCHED)||a[0].equals(JOINED)),
+                        boolean exact=complete?
+                            (a[0].equals(FULL_NAMED)||!n.equals(OLD_OWNER)&&a[0].equals(PROJECTION)):
+                            (n.equals(OLD_OWNER)?a[0].equals(FORGE):(a[0].equals(PROJECTION)||a[0].equals(PATCHED)||a[0].equals(JOINED)));
+                        require(exact,
                             "Forge sound class role shadow");
                         found.add(n);
                     }
                 }
                 if(a[0].equals(PROJECTION))require(inJar.equals(STOCK_TYPES),"Incomplete exact three-owner old named projection");
+                if(a[0].equals(FULL_NAMED))require(inJar.contains(OLD_OWNER)&&inJar.containsAll(STOCK_TYPES),
+                    "Incomplete exact full historical named sound SDK");
             }
             cp.add(p);
         }
-        require(cp.size()>=4&&found.contains(OLD_OWNER)&&found.containsAll(STOCK_TYPES),"Incomplete historical sound closure");
+        require(cp.size()>=(complete?2:4)&&found.contains(OLD_OWNER)&&found.containsAll(STOCK_TYPES),"Incomplete historical sound closure");
         return List.copyOf(cp);
     }
     private static boolean watched(String n){return n.equals(OLD_OWNER)||STOCK_TYPES.contains(n);}
