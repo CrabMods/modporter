@@ -8,7 +8,7 @@ import com.modporter.rules.ProfiledRulePackProvider
 /** Source-only experimental pilot. Never claims a target build or native acceptance. */
 internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge189-forge1122"
-    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedGuiScreenFontPass.profile, ForgeTypedServerConnectionPass.profile, ForgeTypedExperienceSyncPass.profile, ForgeTypedRetainedGuiDrawPass.profile, ForgeTypedEntityVelocityPass.profile, ForgeTypedClientConnectionPass.profile, ForgeTypedStockSqrtPass.profile, ForgeTypedStockTrigPass.profile, ForgeTypedStockClampPass.profile, ForgeTypedMinecraftFontPass.profile, ForgeTypedTessellatorCpuPass.profile, ForgeTypedMouseHitKindPass.profile, ForgeTypedBlockLayerPass.profile, ForgeTypedBlockStateContainerPass.profile, ForgeTypedBlockConstructorMaterialPass.profile, ForgeTypedBlockMaskBridgePass.profile, ForgeTypedStockRoundingPass.profile, ForgeTypedNbtPredicatePass.profile, ForgeTypedLegacyNbtRuntime.profile, ForgeTypedLegacyNbtRuntime.mixedProfile, ForgeTypedLegacyHurtRuntime.profile)
+    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedGuiScreenFontPass.profile, ForgeTypedServerConnectionPass.profile, ForgeTypedExperienceSyncPass.profile, ForgeTypedRetainedGuiDrawPass.profile, ForgeTypedEntityVelocityPass.profile, ForgeTypedClientConnectionPass.profile, ForgeTypedStockSqrtPass.profile, ForgeTypedStockTrigPass.profile, ForgeTypedStockClampPass.profile, ForgeTypedMinecraftFontPass.profile, ForgeTypedTessellatorCpuPass.profile, ForgeTypedMouseHitKindPass.profile, ForgeTypedBlockLayerPass.profile, ForgeTypedBlockStateContainerPass.profile, ForgeTypedBlockConstructorMaterialPass.profile, ForgeTypedBlockMaskBridgePass.profile, ForgeTypedStockRoundingPass.profile, ForgeTypedNbtPredicatePass.profile, ForgeTypedFreshAabbGrowPass.profile, ForgeTypedLegacyNbtRuntime.profile, ForgeTypedLegacyNbtRuntime.mixedProfile, ForgeTypedLegacyHurtRuntime.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
@@ -126,6 +126,10 @@ internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
         if (options.validatedRouteRuleInputProfile == ForgeTypedMinecraftFontPass.profile) {
             require(runtimePin == null) { "The typed Minecraft font profile cannot be mixed with a shared runtime" }
             return listOf(ForgeTypedMinecraftFontPass(requireNotNull(options.routeRuleInputs)))
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeTypedFreshAabbGrowPass.profile) {
+            require(runtimePin == null) { "The typed fresh-box rule cannot be combined with a shared runtime profile" }
+            return listOf(ForgeTypedFreshAabbGrowPass(requireNotNull(options.routeRuleInputs)))
         }
         if (options.validatedRouteRuleInputProfile == ForgeTypedNbtPredicatePass.profile) {
             require(runtimePin == null) { "The exact NBT predicate profile cannot be mixed with a shared runtime" }
