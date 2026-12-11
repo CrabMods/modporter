@@ -5383,6 +5383,7 @@ class RealModBenchmarkTest {
             if (failOnWarnings) projectDir?.let { FlywheelJarJarRuntimeEvidence.audit(it, lines) }
             else null
         val evidenceCache = RuntimeLogEvidenceCache(projectDir, inputSourceDir)
+        val verifiedVanillaSounds by lazy { LegacyVanillaSoundOmissions.verified(lines) }
         var clientShutdownStarted = false
         lines.forEachIndexed { index, line ->
             if (line.contains("[minecraft/Minecraft]: Stopping!")) {
@@ -5393,7 +5394,14 @@ class RealModBenchmarkTest {
             val fatal = runtimeFatalPatterns.any { it.containsMatchIn(line) }
             val warning = failOnWarnings && runtimeWarningPatterns.any { it.containsMatchIn(line) }
             if (fatal || warning) {
-                val issue = flywheelJarJarEvidence?.allowedIssueAt(index)
+                val knownVanillaSound = LegacyVanillaSoundOmissions.soundName(trimmed)?.takeIf { sound ->
+                    warning && !fatal && projectDir != null && inputSourceDir != null && verifiedVanillaSounds &&
+                        !resourceDefinesSoundEvent(projectDir, "minecraft", sound) &&
+                        !resourceDefinesSoundEvent(inputSourceDir, "minecraft", sound)
+                }
+                val issue = knownVanillaSound?.let {
+                    RuntimeLogIssue("pinned 1.21.1 vanilla asset omission (minecraft:$it)", blocksAcceptance = false)
+                } ?: flywheelJarJarEvidence?.allowedIssueAt(index)
                     ?.let { RuntimeLogIssue(it, blocksAcceptance = false) }
                     ?: classifyRuntimeLogIssue(lines, index, evidenceCache)
                 if (issue?.blocksAcceptance == false) {
