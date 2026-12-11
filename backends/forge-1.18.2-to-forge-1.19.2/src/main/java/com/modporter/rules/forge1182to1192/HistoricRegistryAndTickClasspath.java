@@ -7,59 +7,64 @@ import java.util.jar.JarFile;
 
 /** Shared pin authority for the two audited, composable Forge compiler projections. */
 final class HistoricRegistryAndTickClasspath {
-    private record Side(String enchantment,String tick,String entity,String chunk,String compound,String sharedResourceLocation,List<String> nativePrefix,Map<String,Set<String>> roles){}
-    private static final Side OLD=new Side("d0a075da714852ec265db7aa18b181be674c6c215455fcb60250cc88fc74fd5f","49c7032332625150685d6d0c2f44b95eb26fcca19c75ba6cf109717c1c56dc28","60a85ad87fd592f4e999eac086f9665892515d911eb4962b8fcc1e50bdab5756","df43ed3b86029f742008cc274b07735753005d581e9f9f6a67820049fd6bd6a7","7642bd2edd351d513f000fc89e9b171e2a8cef1dfd8ebde8acd759af98036ade","b9a5f0f35bc81a7e4aaf38f8d0e9f7f18b61dded89039e4ad2a01efbe4318270",
+    private record Side(String enchantment,String tick,String entity,String chunk,String compound,String effect,String sharedResourceLocation,List<String> nativePrefix,Map<String,Set<String>> roles){}
+    private static final Side OLD=new Side("d0a075da714852ec265db7aa18b181be674c6c215455fcb60250cc88fc74fd5f","49c7032332625150685d6d0c2f44b95eb26fcca19c75ba6cf109717c1c56dc28","60a85ad87fd592f4e999eac086f9665892515d911eb4962b8fcc1e50bdab5756","df43ed3b86029f742008cc274b07735753005d581e9f9f6a67820049fd6bd6a7","7642bd2edd351d513f000fc89e9b171e2a8cef1dfd8ebde8acd759af98036ade","0d884a81c1776bbe995950e7784a4a593e81e10d7286d734e7ab2369cfc767cd","b9a5f0f35bc81a7e4aaf38f8d0e9f7f18b61dded89039e4ad2a01efbe4318270",
         List.of("4993f609d3a36a79be1d097cddd26b70b408110072852c669feaa47e0d4033ab","21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be","df22490651a6fe07a0996c3cf59a89df0b1e74579418be98aba0ccdc7b16ab7d"), Map.of(
         "df43ed3b86029f742008cc274b07735753005d581e9f9f6a67820049fd6bd6a7",classes("net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/world/level/ChunkPos"),
         "60a85ad87fd592f4e999eac086f9665892515d911eb4962b8fcc1e50bdab5756",classes("net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason"),
         "d0a075da714852ec265db7aa18b181be674c6c215455fcb60250cc88fc74fd5f",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/world/item/enchantment/Enchantment"),
         "49c7032332625150685d6d0c2f44b95eb26fcca19c75ba6cf109717c1c56dc28",classes("net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/level/Level"),
-        "4993f609d3a36a79be1d097cddd26b70b408110072852c669feaa47e0d4033ab",classes("net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be",classes("net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/world/level/ChunkPos","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/world/level/LevelAccessor","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "df22490651a6fe07a0996c3cf59a89df0b1e74579418be98aba0ccdc7b16ab7d",classes("net/minecraftforge/event/world/ChunkEvent","net/minecraftforge/event/world/ChunkEvent$Load","net/minecraftforge/event/world/ChunkEvent$Unload","net/minecraftforge/event/entity/living/LivingEvent","net/minecraftforge/event/entity/player/PlayerEvent","net/minecraftforge/event/entity/player/PlayerEvent$StartTracking","net/minecraftforge/event/entity/player/PlayerEvent$Clone","net/minecraftforge/event/entity/player/PlayerEvent$StopTracking","net/minecraftforge/event/entity/EntityEvent","net/minecraftforge/event/entity/EntityLeaveWorldEvent","net/minecraftforge/event/world/WorldEvent","net/minecraftforge/event/world/WorldEvent$Load","net/minecraftforge/event/world/WorldEvent$Unload","net/minecraftforge/event/world/WorldEvent$Save","net/minecraftforge/event/world/WorldEvent$CreateSpawnPosition","net/minecraftforge/event/world/WorldEvent$PotentialSpawns","net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/event/TickEvent$WorldTickEvent","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent","net/minecraftforge/registries/ForgeRegistryEntry","net/minecraftforge/registries/IForgeRegistryEntry"),
+        "4993f609d3a36a79be1d097cddd26b70b408110072852c669feaa47e0d4033ab",classes("net/minecraft/world/effect/MobEffectInstance","net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
+        "21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be",classes("net/minecraft/world/effect/MobEffectInstance","net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/world/level/ChunkPos","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/world/level/LevelAccessor","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
+        "df22490651a6fe07a0996c3cf59a89df0b1e74579418be98aba0ccdc7b16ab7d",classes("net/minecraftforge/event/entity/living/PotionEvent","net/minecraftforge/event/entity/living/PotionEvent$PotionAddedEvent","net/minecraftforge/event/entity/living/PotionEvent$PotionApplicableEvent","net/minecraftforge/event/entity/living/PotionEvent$PotionExpiryEvent","net/minecraftforge/event/entity/living/PotionEvent$PotionRemoveEvent","net/minecraftforge/event/world/ChunkEvent","net/minecraftforge/event/world/ChunkEvent$Load","net/minecraftforge/event/world/ChunkEvent$Unload","net/minecraftforge/event/entity/living/LivingEvent","net/minecraftforge/event/entity/player/PlayerEvent","net/minecraftforge/event/entity/player/PlayerEvent$StartTracking","net/minecraftforge/event/entity/player/PlayerEvent$Clone","net/minecraftforge/event/entity/player/PlayerEvent$StopTracking","net/minecraftforge/event/entity/EntityEvent","net/minecraftforge/event/entity/EntityLeaveWorldEvent","net/minecraftforge/event/world/WorldEvent","net/minecraftforge/event/world/WorldEvent$Load","net/minecraftforge/event/world/WorldEvent$Unload","net/minecraftforge/event/world/WorldEvent$Save","net/minecraftforge/event/world/WorldEvent$CreateSpawnPosition","net/minecraftforge/event/world/WorldEvent$PotentialSpawns","net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/event/TickEvent$WorldTickEvent","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent","net/minecraftforge/registries/ForgeRegistryEntry","net/minecraftforge/registries/IForgeRegistryEntry"),
         "81f34dea30f014aa45ec172370ae712476a6aa7b887428d9a85f9e2bd8eda2f9",classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event","net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus"),
         "7f03c6bf7c0dec61ee9fed43530b9de899f9634a17620be67f25558c8f965905",classes("net/minecraftforge/fml/common/Mod","net/minecraftforge/fml/javafmlmod/FMLJavaModLoadingContext"),
         "45d4462447ea50c19351436fad966618335adabb54a844cfe9bb6602bfc4365c",classes("net/minecraftforge/fml/LogicalSide")));
-    private static final Side NEW=new Side("c3e9e6f7a6ef45f593f62a074e26bc3ef07406364bb9792a54c84d3e8a1e1319","0388443f2996fdf35c4fc4845680b1e49a32642e58f0fce5fe8d2f13b9a1b290","90fdf18b3d55952c457a9aeed5613e59c400b393f66acbb3c74c8c52c60aacac","05df41c1d5d7e984e7a44cbf6b50331489917dcaf8916a08ab2a0ae839a97e4f","ed539ae12c80f862759806a74931c841be3699d733c09a335796e9858d248372","27c853cdfc5c71744bc2022045da6b00a0f1eda8219d8e3880aac5b4ab672733",
+    private static final Side NEW=new Side("c3e9e6f7a6ef45f593f62a074e26bc3ef07406364bb9792a54c84d3e8a1e1319","0388443f2996fdf35c4fc4845680b1e49a32642e58f0fce5fe8d2f13b9a1b290","90fdf18b3d55952c457a9aeed5613e59c400b393f66acbb3c74c8c52c60aacac","05df41c1d5d7e984e7a44cbf6b50331489917dcaf8916a08ab2a0ae839a97e4f","ed539ae12c80f862759806a74931c841be3699d733c09a335796e9858d248372","5d5e90cdd03cff52e46a7a09af85e11d0ae456871c8183d934ce576a98772607","27c853cdfc5c71744bc2022045da6b00a0f1eda8219d8e3880aac5b4ab672733",
         List.of("6b9bd8f6e6b7e5871d7e35d1d0516a15a76347c2399523826d63551a5d809db2","18c6084b06a112d1480dfd6c37d5ed92c9f8feaba3d8159719e0197813fef97a","a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75"), Map.of(
         "05df41c1d5d7e984e7a44cbf6b50331489917dcaf8916a08ab2a0ae839a97e4f",classes("net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/world/level/ChunkPos"),
         "90fdf18b3d55952c457a9aeed5613e59c400b393f66acbb3c74c8c52c60aacac",classes("net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason"),
         "c3e9e6f7a6ef45f593f62a074e26bc3ef07406364bb9792a54c84d3e8a1e1319",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/world/item/enchantment/Enchantment"),
         "0388443f2996fdf35c4fc4845680b1e49a32642e58f0fce5fe8d2f13b9a1b290",classes("net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/level/Level"),
-        "6b9bd8f6e6b7e5871d7e35d1d0516a15a76347c2399523826d63551a5d809db2",classes("net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "18c6084b06a112d1480dfd6c37d5ed92c9f8feaba3d8159719e0197813fef97a",classes("net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/world/level/ChunkPos","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/world/level/LevelAccessor","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75",classes("net/minecraftforge/event/level/ChunkEvent","net/minecraftforge/event/level/ChunkEvent$Load","net/minecraftforge/event/level/ChunkEvent$Unload","net/minecraftforge/event/entity/living/LivingEvent","net/minecraftforge/event/entity/player/PlayerEvent","net/minecraftforge/event/entity/player/PlayerEvent$StartTracking","net/minecraftforge/event/entity/player/PlayerEvent$Clone","net/minecraftforge/event/entity/player/PlayerEvent$StopTracking","net/minecraftforge/event/entity/EntityEvent","net/minecraftforge/event/entity/EntityLeaveLevelEvent","net/minecraftforge/event/level/LevelEvent","net/minecraftforge/event/level/LevelEvent$Load","net/minecraftforge/event/level/LevelEvent$Unload","net/minecraftforge/event/level/LevelEvent$Save","net/minecraftforge/event/level/LevelEvent$CreateSpawnPosition","net/minecraftforge/event/level/LevelEvent$PotentialSpawns","net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$LevelTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent"),
+        "6b9bd8f6e6b7e5871d7e35d1d0516a15a76347c2399523826d63551a5d809db2",classes("net/minecraft/world/effect/MobEffectInstance","net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
+        "18c6084b06a112d1480dfd6c37d5ed92c9f8feaba3d8159719e0197813fef97a",classes("net/minecraft/world/effect/MobEffectInstance","net/minecraft/nbt/CompoundTag","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/world/level/ChunkPos","net/minecraft/server/level/ServerPlayer","net/minecraft/world/entity/player/Player","net/minecraft/world/entity/Entity","net/minecraft/world/entity/Entity$RemovalReason","net/minecraft/world/level/LevelAccessor","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
+        "a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75",classes("net/minecraftforge/event/entity/living/MobEffectEvent","net/minecraftforge/event/entity/living/MobEffectEvent$Added","net/minecraftforge/event/entity/living/MobEffectEvent$Applicable","net/minecraftforge/event/entity/living/MobEffectEvent$Expired","net/minecraftforge/event/entity/living/MobEffectEvent$Remove","net/minecraftforge/event/level/ChunkEvent","net/minecraftforge/event/level/ChunkEvent$Load","net/minecraftforge/event/level/ChunkEvent$Unload","net/minecraftforge/event/entity/living/LivingEvent","net/minecraftforge/event/entity/player/PlayerEvent","net/minecraftforge/event/entity/player/PlayerEvent$StartTracking","net/minecraftforge/event/entity/player/PlayerEvent$Clone","net/minecraftforge/event/entity/player/PlayerEvent$StopTracking","net/minecraftforge/event/entity/EntityEvent","net/minecraftforge/event/entity/EntityLeaveLevelEvent","net/minecraftforge/event/level/LevelEvent","net/minecraftforge/event/level/LevelEvent$Load","net/minecraftforge/event/level/LevelEvent$Unload","net/minecraftforge/event/level/LevelEvent$Save","net/minecraftforge/event/level/LevelEvent$CreateSpawnPosition","net/minecraftforge/event/level/LevelEvent$PotentialSpawns","net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$LevelTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent"),
         "4bc0d5eaa086a4aecc613771fd02ad04373a06e83359185ee87f5caae4f29897",classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event","net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus"),
         "5952204ba4db34b9c0066988a5994f8eb414b32e970e7d2a03fd7dfe7a91877f",classes("net/minecraftforge/fml/common/Mod","net/minecraftforge/fml/javafmlmod/FMLJavaModLoadingContext"),
         "2695a3da2aae8e012a70530ca7e9ba3a537d6dc91f9c9ee97ae1fb8ec4cbb1c2",classes("net/minecraftforge/fml/LogicalSide")));
+    private static final Set<String> EFFECT=classes("net/minecraft/world/effect/MobEffectInstance");
     private static final Set<String> PERSISTENT=classes("net/minecraft/nbt/CompoundTag");
     private static final Set<String> WATCHED=java.util.stream.Stream.concat(OLD.roles().values().stream(),NEW.roles().values().stream())
         .flatMap(Collection::stream).collect(java.util.stream.Collectors.toUnmodifiableSet());
     static List<Path> admit(Path manifest,String expected,boolean historical,boolean levelTick)throws Exception{
-        return admit(manifest,expected,historical,levelTick,false,false,false,levelTick?"private level tick":"enchantment key");
+        return admit(manifest,expected,historical,levelTick,false,false,false,false,levelTick?"private level tick":"enchantment key");
     }
 
     static List<Path> admitLifetime(Path manifest,String expected,boolean historical)throws Exception {
-        return admit(manifest,expected,historical,true,false,false,false,"private level lifetime");
+        return admit(manifest,expected,historical,true,false,false,false,false,"private level lifetime");
     }
 
     static List<Path> admitTracking(Path manifest,String expected,boolean historical)throws Exception {
-        return admit(manifest,expected,historical,true,true,false,false,"private start tracking");
+        return admit(manifest,expected,historical,true,true,false,false,false,"private start tracking");
     }
 
     static List<Path> admitLeave(Path manifest,String expected,boolean historical)throws Exception {
-        return admit(manifest,expected,historical,true,true,false,false,"private entity leave");
+        return admit(manifest,expected,historical,true,true,false,false,false,"private entity leave");
     }
 
     static List<Path> admitChunk(Path manifest,String expected,boolean historical)throws Exception {
-        return admit(manifest,expected,historical,true,false,true,false,"private chunk lifetime");
+        return admit(manifest,expected,historical,true,false,true,false,false,"private chunk lifetime");
     }
 
     static List<Path> admitClone(Path manifest,String expected,boolean historical)throws Exception {
-        return admit(manifest,expected,historical,true,true,false,true,"private clone persistence");
+        return admit(manifest,expected,historical,true,true,false,true,false,"private clone persistence");
     }
 
-    private static List<Path> admit(Path manifest,String expected,boolean historical,boolean levelTick,boolean requireEntity,boolean requireChunk,boolean requireCompound,String label)throws Exception {
+    static List<Path> admitEffectAdded(Path manifest,String expected,boolean historical)throws Exception {
+        return admit(manifest,expected,historical,true,true,false,false,true,"private Added effect");
+    }
+
+    private static List<Path> admit(Path manifest,String expected,boolean historical,boolean levelTick,boolean requireEntity,boolean requireChunk,boolean requireCompound,boolean requireEffect,String label)throws Exception {
         var side=historical?OLD:NEW;
         var own=levelTick?side.tick():side.enchantment();
         var companion=levelTick?side.enchantment():side.tick();
@@ -74,7 +79,7 @@ final class HistoricRegistryAndTickClasspath {
         require(Arrays.equals(raw,body.getBytes(utf8)),"Invalid "+label+" compile manifest encoding");
         var roles=side.roles();
         var first=new ArrayList<String>();first.add(own);first.addAll(side.nativePrefix());
-        boolean paired=false, entityProjection=false, chunkProjection=false, compoundProjection=false;
+        boolean paired=false, entityProjection=false, chunkProjection=false, compoundProjection=false, effectProjection=false;
         var out=new ArrayList<Path>();var seen=new HashSet<String>();long bytes=0;
         for(String row:body.lines().toList()){
             var parts=row.split("\\t",-1);
@@ -83,28 +88,32 @@ final class HistoricRegistryAndTickClasspath {
             require((bytes+=Files.size(binary))<450_000_000&&parts[0].equals(sha(binary)),"Unverified "+label+" compile operand");
             for(var prior:out)require(!Files.isSameFile(prior,binary),"Duplicate "+label+" compile operand");
             boolean isCompanion=parts[0].equals(companion);
-            if(parts[0].equals(side.compound())){
-                require(!compoundProjection&&out.size()==1+(paired?1:0)+(entityProjection?1:0)+(chunkProjection?1:0),
+            if(parts[0].equals(side.effect())){
+                require(!effectProjection&&out.size()==1+(paired?1:0)+(entityProjection?1:0)+(chunkProjection?1:0)+(compoundProjection?1:0),
+                    label+" effect projection must follow the authorized named projections");
+                effectProjection=true;
+            } else if(parts[0].equals(side.compound())){
+                require(!compoundProjection&&!effectProjection&&out.size()==1+(paired?1:0)+(entityProjection?1:0)+(chunkProjection?1:0),
                     label+" CompoundTag projection must follow the authorized named projections");
                 compoundProjection=true;
             } else if(parts[0].equals(side.chunk())) {
-                require(!chunkProjection&&!compoundProjection&&out.size()==1+(paired?1:0)+(entityProjection?1:0),
+                require(!chunkProjection&&!compoundProjection&&!effectProjection&&out.size()==1+(paired?1:0)+(entityProjection?1:0),
                     label+" chunk projection must follow the authorized named projections");
                 chunkProjection=true;
             } else if(parts[0].equals(side.entity())) {
-                require(!entityProjection&&!chunkProjection&&!compoundProjection&&out.size()==(paired?2:1),label+" entity projection must follow the authorized named projections");
+                require(!entityProjection&&!chunkProjection&&!compoundProjection&&!effectProjection&&out.size()==(paired?2:1),label+" entity projection must follow the authorized named projections");
                 entityProjection=true;
             } else if(isCompanion) {
-                require(out.size()==1&&!paired&&!entityProjection&&!chunkProjection&&!compoundProjection,label+" companion must follow its exact primary projection");
+                require(out.size()==1&&!paired&&!entityProjection&&!chunkProjection&&!compoundProjection&&!effectProjection,label+" companion must follow its exact primary projection");
                 var expectedShared=side.sharedResourceLocation();
                 require(expectedShared.equals(sharedSha(out.get(0)))&&expectedShared.equals(sharedSha(binary)),
                     label+" overlapping native ResourceLocation bytecode differs");
                 paired=true;
             } else {
-                int index=out.size()-(paired?1:0)-(entityProjection?1:0)-(chunkProjection?1:0)-(compoundProjection?1:0);
+                int index=out.size()-(paired?1:0)-(entityProjection?1:0)-(chunkProjection?1:0)-(compoundProjection?1:0)-(effectProjection?1:0);
                 if(index<first.size())require(parts[0].equals(first.get(index)),label+" class role precedence changed");
             }
-            var exp=parts[0].equals(side.compound())?PERSISTENT:roles.getOrDefault(parts[0],Set.of());
+            var exp=parts[0].equals(side.effect())?EFFECT:parts[0].equals(side.compound())?PERSISTENT:roles.getOrDefault(parts[0],Set.of());
             require(jarRoles(binary,WATCHED).equals(exp),"Foreign or incomplete "+label+" compile role");
             if(!exp.isEmpty())require(seen.add(parts[0]),"Duplicate "+label+" compile role");
             out.add(binary);
@@ -116,6 +125,7 @@ final class HistoricRegistryAndTickClasspath {
         require(!requireChunk||chunkProjection,label+" missing verified ChunkAccess/ChunkPos named projection");
         if(!chunkProjection)required.remove(side.chunk());
         require(!requireCompound||compoundProjection,label+" missing verified CompoundTag named projection");
+        require(!requireEffect||effectProjection,label+" missing verified MobEffectInstance named projection");
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
@@ -148,7 +158,9 @@ final class HistoricRegistryAndTickClasspath {
             path.startsWith("net/minecraftforge/event/world/WorldEvent$")||
             path.startsWith("net/minecraftforge/event/level/LevelEvent$")||
             path.startsWith("net/minecraftforge/event/world/ChunkEvent$")||
-            path.startsWith("net/minecraftforge/event/level/ChunkEvent$"))&&path.endsWith(".class");
+            path.startsWith("net/minecraftforge/event/level/ChunkEvent$")||
+            path.startsWith("net/minecraftforge/event/entity/living/PotionEvent$")||
+            path.startsWith("net/minecraftforge/event/entity/living/MobEffectEvent$"))&&path.endsWith(".class");
     }
     static boolean complementary(List<Path> one,List<Path> two) {
         return one.size()==two.size()&&one.size()>5&&one.get(0).equals(two.get(1))&&one.get(1).equals(two.get(0))&&

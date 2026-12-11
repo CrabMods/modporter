@@ -30,6 +30,15 @@ final class TypedEntityJoinCallbackReview {
     private static final String TRACKING=PLAYER_EVENT+".StartTracking";
     private static final String CLONE=PLAYER_EVENT+".Clone";
     private static final String COMPOUND_TAG="net.minecraft.nbt.CompoundTag";
+    private static final String POTION_EVENT="net.minecraftforge.event.entity.living.PotionEvent";
+    private static final String MOB_EFFECT_EVENT="net.minecraftforge.event.entity.living.MobEffectEvent";
+    private static final String OLD_ADDED=POTION_EVENT+".PotionAddedEvent";
+    private static final String TARGET_ADDED=MOB_EFFECT_EVENT+".Added";
+    private static final String MOB_EFFECT_INSTANCE="net.minecraft.world.effect.MobEffectInstance";
+    private static final String FORGE_LIVING_EVENT="net.minecraftforge.event.entity.living.LivingEvent";
+    private static final String LIVING_ENTITY="net.minecraft.world.entity.LivingEntity";
+    private static final Map<String,String> ADDED_GETTERS=Map.of("getPotionEffect","getEffectInstance",
+        "getOldPotionEffect","getOldEffectInstance","getPotionSource","getEffectSource","getEntityLiving","getEntity");
     private static final String OLD_LEAVE="net.minecraftforge.event.entity.EntityLeaveWorldEvent";
     private static final String TARGET_LEAVE="net.minecraftforge.event.entity.EntityLeaveLevelEvent";
     private static final String WORLD_EVENT="net.minecraftforge.event.world.WorldEvent";
@@ -51,7 +60,8 @@ final class TypedEntityJoinCallbackReview {
         ENTITY_LEAVE(OLD_LEAVE,TARGET_LEAVE,"EntityLeaveWorldEvent","EntityLeaveLevelEvent",null,null),
         PLAYER_TRACKING(TRACKING,TRACKING,"StartTracking","StartTracking",PLAYER_EVENT,PLAYER_EVENT),
         CHUNK_LIFETIME(OLD_CHUNK,TARGET_CHUNK,"ChunkEvent","ChunkEvent",OLD_CHUNK,TARGET_CHUNK),
-        PLAYER_CLONE(CLONE,CLONE,"Clone","Clone",PLAYER_EVENT,PLAYER_EVENT);
+        PLAYER_CLONE(CLONE,CLONE,"Clone","Clone",PLAYER_EVENT,PLAYER_EVENT),
+        EFFECT_ADDED(OLD_ADDED,TARGET_ADDED,"PotionAddedEvent","Added",POTION_EVENT,MOB_EFFECT_EVENT);
         final String oldOwner,targetOwner,oldSimple,targetSimple,oldUmbrella,targetUmbrella;
         Scope(String oldOwner,String targetOwner,String oldSimple,String targetSimple,String oldUmbrella,String targetUmbrella){
             this.oldOwner=oldOwner;this.targetOwner=targetOwner;this.oldSimple=oldSimple;
@@ -75,8 +85,9 @@ final class TypedEntityJoinCallbackReview {
         String umbrella=target?scope.targetUmbrella:scope.oldUmbrella;
         boolean clone=scope==Scope.PLAYER_CLONE;
         boolean playerScope=clone||scope==Scope.PLAYER_TRACKING;
-        String nextGetter=playerScope?"getEntity":"getLevel";
-        String getter=target?nextGetter:playerScope?"getPlayer":"getWorld";
+        boolean added=scope==Scope.EFFECT_ADDED;
+        String nextGetter=playerScope||added?"getEntity":"getLevel";
+        String getter=target?nextGetter:playerScope?"getPlayer":added?"getEntityLiving":"getWorld";
         boolean chunk=scope==Scope.CHUNK_LIFETIME;
         boolean lifetime=scope==Scope.LEVEL_LIFETIME||chunk;
         String actorOwner=chunk?(target?LEVEL_EVENT:WORLD_EVENT):playerScope?PLAYER_EVENT:owner;
@@ -136,14 +147,15 @@ final class TypedEntityJoinCallbackReview {
                     "externally callable or annotated listener signature; no nominal ABI rewrite");
                 var eventType=((DeclaredType)method.param.asType()).asElement();
                 boolean canceled=eventType.getAnnotationMirrors().stream().anyMatch(a->type(u,a.getAnnotationType(),CANCELABLE));
-                if(scope!=Scope.LEVEL_TICK&&!lifetime&&scope!=Scope.ENTITY_LEAVE&&!playerScope)
+                if(scope!=Scope.LEVEL_TICK&&!lifetime&&scope!=Scope.ENTITY_LEAVE&&!playerScope&&!added)
                     require(canceled,"native event no longer promises cancellation");
                 if(scope==Scope.LEVEL_TICK)require(serverDominated(method,owner,target?"level":"world"),
                     "no side-effect-free initial ServerLevel or !isClientSide guard for the entire callback");
                 String leaf=lifetime?((TypeElement)eventType).getQualifiedName().toString():owner;
                 boolean exactServer=lifetime||scope==Scope.ENTITY_LEAVE||playerScope;
-                ExactServerGuard guarded=exactServer?existingExactServerGuard(method,leaf,actorOwner,
-                    getter,playerScope?SERVER_PLAYER:SERVER_LEVEL):null;
+                ExactServerGuard guarded=added?existingEffectServerGuard(method,leaf,getter):
+                    exactServer?existingExactServerGuard(method,leaf,actorOwner,getter,playerScope?SERVER_PLAYER:SERVER_LEVEL):null;
+                require(!added||guarded!=null,"existing exact Added class and its native unbound ServerLevel owner guard required");
                 require(!chunk||guarded!=null&&hasUnboundActorGuard(method),
                     "existing exact stock class and unbound ServerLevel guard required; no live level escape");
                 require(!clone||guarded!=null&&hasUnboundActorGuard(method),
@@ -172,6 +184,7 @@ final class TypedEntityJoinCallbackReview {
                     }
                 }
                 var cloneWrites=new int[]{0};
+                var addedReads=new int[]{0};
                 var scanRoot=new TreePath(method.path,method.syntax.getBody());
                 new TreePathScanner<Void,Void>(){
                     @Override public Void visitIdentifier(IdentifierTree tree,Void unused){
@@ -222,14 +235,28 @@ final class TypedEntityJoinCallbackReview {
                                 "clone persistent copy requires a native same-literal int get/put; live actors, non-scalar tags and lifecycle mutations are not covered");
                             if(name.equals(getter))cloneWrites[0]++;
                         }
-                        if(!target&&name.equals(getter)){
+                        if(added){
+                            if(name.equals(getter))require(invoke==guarded.actorGetter,"live effect actor must not escape the initial level guard");
+                            else {
+                                boolean source=name.equals(target?"getEffectSource":"getPotionSource");
+                                boolean prior=name.equals(target?"getOldEffectInstance":"getOldPotionEffect");
+                                var scalar=source?null:scalarEffectRead(u,called,invoke);
+                                require(scalar!=null||(source||prior)&&identityNullTest(called,invoke),
+                                    "Added payload is only proved for native duration/amplifier observation or nullable prior/source tests");
+                                addedReads[0]++;
+                            }
+                        }
+                        String replacement=added?ADDED_GETTERS.get(name):
+                            name.equals(getter)?nextGetter:null;
+                        if(!target&&replacement!=null){
                             int end=Math.toIntExact(u.trees().getSourcePositions().getEndPosition(u.tree(),s));
-                            spans.add(span(u,end-getter.length(),end,getter,nextGetter));
+                            spans.add(span(u,end-name.length(),end,name,replacement));
                         }
                         return super.visitIdentifier(tree,unused);
                     }
                 }.scan(scanRoot,null);
                 require(!clone||cloneWrites[0]>0,"no witnessed native clone scalar transfer in callback");
+                require(!added||addedReads[0]>0,"no witnessed Added scalar or nullable payload observation");
                 proof.addAll(spans);
                 out.add(new Callback(u.relativePath(),line,identity,true,"Explicit native global bus + private static callback",List.copyOf(spans)));
             }catch(Hold reason){
@@ -324,6 +351,45 @@ final class TypedEntityJoinCallbackReview {
         if(st==null&&filter.getPattern() instanceof BindingPatternTree b)st=b.getVariable().getType();
         if(st==null||!type(u,u.trees().getTypeMirror(TreePath.getPath(u.tree(),st)),guardType))return null;
         return new ExactServerGuard(nominal,clazz,level);
+    }
+
+    private static ExactServerGuard existingEffectServerGuard(Method m,String leaf,String getter){
+        var u=m.u;
+        var body=m.syntax.getBody();
+        if(body.getStatements().size()!=1||!(body.getStatements().get(0) instanceof IfTree guard)||guard.getElseStatement()!=null)
+            return null;
+        var terms=new ArrayList<ExpressionTree>();
+        flattenAnd(bare(guard.getCondition()),terms);
+        if(terms.size()<2||!(terms.get(0) instanceof BinaryTree eq)||eq.getKind()!=Tree.Kind.EQUAL_TO||
+            !(bare(eq.getLeftOperand()) instanceof MethodInvocationTree clazz)||!directAccessor(m,clazz,"java.lang.Object","getClass")||
+            !(bare(eq.getRightOperand()) instanceof MemberSelectTree literal)||!literal.getIdentifier().contentEquals("class"))return null;
+        var token=TreePath.getPath(u.tree(),literal.getExpression());
+        if(token==null||!type(u,u.trees().getTypeMirror(token),leaf)||
+            !(terms.get(1) instanceof InstanceOfTree filter)||filter.getPattern()!=null||
+            !(bare(filter.getExpression()) instanceof MemberSelectTree lev)||
+            !(bare(lev.getExpression()) instanceof MethodInvocationTree actor)||!directAccessor(m,actor,FORGE_LIVING_EVENT,getter))
+            return null;
+        if(!(u.trees().getElement(TreePath.getPath(u.tree(),lev)) instanceof VariableElement field)||!owns(u,field,ENTITY)||
+            !field.getSimpleName().contentEquals("level")||!type(u,field.asType(),LEVEL)||
+            field.getModifiers().contains(Modifier.STATIC)||!field.getModifiers().contains(Modifier.PUBLIC))return null;
+        return filter.getType()!=null&&type(u,u.trees().getTypeMirror(TreePath.getPath(u.tree(),filter.getType())),SERVER_LEVEL)?
+            new ExactServerGuard(token,clazz,actor):null;
+    }
+
+    private static TreePath scalarEffectRead(HistoricJavaAttribution.Unit u,TreePath p,MethodInvocationTree call){
+        var duration=methodInvokedOn(u,p,call,MOB_EFFECT_INSTANCE,"getDuration","int",0);
+        return duration!=null?duration:methodInvokedOn(u,p,call,MOB_EFFECT_INSTANCE,"getAmplifier","int",0);
+    }
+
+    private static boolean identityNullTest(TreePath p,MethodInvocationTree call){
+        for(var parent=p.getParentPath();parent!=null;parent=parent.getParentPath()){
+            if(parent.getLeaf() instanceof ParenthesizedTree)continue;
+            if(!(parent.getLeaf() instanceof BinaryTree b)||b.getKind()!=Tree.Kind.EQUAL_TO&&b.getKind()!=Tree.Kind.NOT_EQUAL_TO)
+                return false;
+            return bare(b.getLeftOperand())==call&&bare(b.getRightOperand()).getKind()==Tree.Kind.NULL_LITERAL||
+                bare(b.getRightOperand())==call&&bare(b.getLeftOperand()).getKind()==Tree.Kind.NULL_LITERAL;
+        }
+        return false;
     }
 
     private static boolean hasUnboundActorGuard(Method m){
@@ -444,7 +510,7 @@ final class TypedEntityJoinCallbackReview {
         require(inv.getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect() instanceof MemberSelectTree&&
             call.getArguments().size()==4&&call.getArguments().get(3)==ref,"expected explicit Forge callback class token");
         var call=(MethodInvocationTree)inv.getLeaf();
-        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||scope==Scope.PLAYER_TRACKING||scope==Scope.CHUNK_LIFETIME||scope==Scope.PLAYER_CLONE)
+        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||scope==Scope.PLAYER_TRACKING||scope==Scope.CHUNK_LIFETIME||scope==Scope.PLAYER_CLONE||scope==Scope.EFFECT_ADDED)
             require(call.getArguments().get(1) instanceof LiteralTree b&&Boolean.TRUE.equals(b.getValue()),
                 "target event cancelability differs; only an existing literal receiveCanceled=true keeps delivery");
         var select=(MemberSelectTree)call.getMethodSelect();
@@ -499,6 +565,12 @@ final class TypedEntityJoinCallbackReview {
             // silently rebind that occurrence to the target PlayerEvent covariant getter.
             return argc==0&&(owns(u,x,PLAYER_EVENT)&&name.equals(getter)&&type(u,ret,PLAYER)||
                 owns(u,x,TRACKING)&&name.equals("getTarget")&&type(u,ret,ENTITY));
+        }else if(scope==Scope.EFFECT_ADDED) {
+            boolean legacy=owner.equals(OLD_ADDED);
+            return argc==0&&(owns(u,x,FORGE_LIVING_EVENT)&&name.equals(getter)&&type(u,ret,LIVING_ENTITY)||
+                owns(u,x,owner)&&((name.equals(legacy?"getPotionEffect":"getEffectInstance")||
+                    name.equals(legacy?"getOldPotionEffect":"getOldEffectInstance"))&&type(u,ret,MOB_EFFECT_INSTANCE)||
+                    name.equals(legacy?"getPotionSource":"getEffectSource")&&type(u,ret,ENTITY)));
         }else if(scope==Scope.PLAYER_CLONE) {
             return argc==0&&(owns(u,x,PLAYER_EVENT)&&name.equals(getter)&&type(u,ret,PLAYER)||
                 owns(u,x,CLONE)&&(name.equals("getOriginal")&&type(u,ret,PLAYER)||
@@ -535,6 +607,8 @@ final class TypedEntityJoinCallbackReview {
             sameOrChange(u,t,"TickEvent."+scope.oldSimple,"TickEvent."+scope.targetSimple,out);
         } else if (scope==Scope.BLOCK_PLACE && t instanceof MemberSelectTree s && s.getExpression() instanceof IdentifierTree) {
             sameOrChange(u,t,"BlockEvent.EntityPlaceEvent","BlockEvent.EntityPlaceEvent",out);
+        } else if (scope==Scope.EFFECT_ADDED && t instanceof MemberSelectTree s && s.getExpression() instanceof IdentifierTree) {
+            sameOrChange(u,t,"PotionEvent."+scope.oldSimple,"MobEffectEvent."+scope.targetSimple,out);
         } else {
             sameOrChange(u,t,scope.oldOwner,scope.targetOwner,out);
         }
