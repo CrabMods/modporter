@@ -521,6 +521,7 @@ class Neo2612BlockContractsTest {
                 }
                 @Override
                 public void onDataPacket(Connection connection, ClientboundBlockEntityDataPacket packet, HolderLookup.Provider lookup) {
+                    super.onDataPacket(connection, packet, lookup);
                     if (packet != null) {
                         CompoundTag compound = packet.getTag();
                         if (compound != null) this.handleUpdateTag(compound, lookup);
@@ -536,6 +537,7 @@ class Neo2612BlockContractsTest {
         assertTrue(output.contains("CompoundTag tag = $io.tag(input);"), output)
         assertTrue(output.contains("public void onDataPacket(Connection connection, net.minecraft.world.level.storage.ValueInput input)"), output)
         assertTrue(output.contains("net.minecraft.nbt.CompoundTag packetTag = $io.tag(input);"), output)
+        assertTrue(Regex("""if \(!packetTag\.isEmpty\(\)\)\s+super\.onDataPacket\(connection, input\);""").containsMatchIn(output), output)
         assertTrue(output.contains("CompoundTag compound = packetTag;"), output)
         assertTrue(output.contains("if (true) {"), output)
         assertTrue(output.contains("$io.load(compound, lookup, this::handleUpdateTag);"), output)
@@ -954,8 +956,9 @@ class Neo2612BlockContractsTest {
                 public BlockState updateShape(BlockState state, Direction facing, BlockState neighbour, LevelAccessor world, BlockPos pos, BlockPos neighbourPos) {
                     if (!state.canSurvive(world, pos) && !world.getBlockTicks().hasScheduledTick(pos, this))
                         world.scheduleTick(pos, this, 1);
-                    return super.updateShape(state, facing, neighbour, world, pos, neighbourPos);
+                    return super.updateShape(transformed(state), facing, neighbour, world, pos, neighbourPos);
                 }
+                private BlockState transformed(BlockState state) { return state; }
                 @Override
                 public boolean propagatesSkylightDown(BlockState state, net.minecraft.world.level.BlockGetter level, BlockPos pos) {
                     return true;
@@ -968,7 +971,7 @@ class Neo2612BlockContractsTest {
         assertTrue(output.contains("public BlockState updateShape(BlockState state, net.minecraft.world.level.LevelReader world, net.minecraft.world.level.ScheduledTickAccess scheduledTicks, BlockPos pos, Direction facing, BlockPos neighbourPos, BlockState neighbour, net.minecraft.util.RandomSource random)"), output)
         assertTrue(output.contains("scheduledTicks.scheduleTick(pos, this, 1);"), output)
         assertTrue(output.contains("!scheduledTicks.getBlockTicks().hasScheduledTick(pos, this)"), output)
-        assertTrue(output.contains("super.updateShape(state, world, scheduledTicks, pos, facing, neighbourPos, neighbour, random)"), output)
+        assertTrue(output.contains("super.updateShape(transformed(state), world, scheduledTicks, pos, facing, neighbourPos, neighbour, random)"), output)
         assertTrue(output.contains("public boolean propagatesSkylightDown(BlockState state) {"), output)
     }
 
@@ -1157,6 +1160,38 @@ class Neo2612BlockContractsTest {
         assertContains(output, "withLookup(() -> seen = world.getBlockState(pos));")
         assertContains(output, "schedule(world, pos);")
         assertEquals(1, Regex("Keep the duplicate tick check").findAll(output).count())
+    }
+
+    @Test fun `legacy shape writes use the checked level and keep their drop and update flags`() {
+        val (source, api) = fixture()
+        val accessor = api.resolve("net/minecraft/world/level/LevelAccessor.java")
+        accessor.writeText(accessor.readText().replace("extends LevelReader", "extends LevelReader, LevelWriter")
+            .replace("default boolean setBlock(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, int flags) { return true; }", ""))
+        put(api, "net/minecraft/world/level/LevelWriter.java", """
+            package net.minecraft.world.level;
+            public interface LevelWriter {
+                default boolean destroyBlock(net.minecraft.core.BlockPos pos, boolean drops) { return true; }
+                default boolean setBlock(net.minecraft.core.BlockPos pos, net.minecraft.world.level.block.state.BlockState state, int flags) { return true; }
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Plant.java", """
+            package example;
+            import net.minecraft.core.*;
+            import net.minecraft.world.level.LevelAccessor;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Plant extends Block {
+                @Override public BlockState updateShape(BlockState state, Direction facing, BlockState neighbour, LevelAccessor world, BlockPos pos, BlockPos neighbourPos) {
+                    if (facing == Direction.DOWN) world.destroyBlock(pos, true);
+                    else world.setBlock(pos, state, 3);
+                    return state;
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertContains(file.readText(), "LegacyBlockShapeUpdates.writableLevel(world, scheduledTicks).destroyBlock(pos, true)")
+        assertContains(file.readText(), "LegacyBlockShapeUpdates.writableLevel(world, scheduledTicks).setBlock(pos, state, 3)")
     }
 
     @Test fun `shape update that writes the level aborts every Java edit`() {

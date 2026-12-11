@@ -124,6 +124,29 @@ class Neo2612ItemFamilyContractsTest {
         Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
     }
 
+    @Test fun `block item super arguments evaluate the block before properties exactly once`() {
+        val (source, api) = fixture("block-item-captured-super")
+        val item = put(source, "src/main/java/example/ChosenItem.java", """
+            package example;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            public class ChosenItem extends BlockItem {
+                public ChosenItem(int tier) {
+                    super(choose(tier), properties(tier));
+                }
+                private static Block choose(int tier) { return null; }
+                private static Item.Properties properties(int tier) { return new Item.Properties(); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = item.readText().replace(Regex("""\s+"""), " ")
+        assertContains(text, "final net.minecraft.world.level.block.Block modporterBlock = choose(tier);", message = text)
+        assertContains(text, "super(modporterBlock, properties(tier).overrideDescription(modporterBlock.getDescriptionId()));", message = text)
+        assertEquals(1, Regex("""choose\(tier\)""").findAll(text).count())
+    }
+
     @Test fun `tiered items keep the tier's durability repair and enchantability and a cached stateless tier`() {
         val (source, api) = fixture("tiered")
         val hammer = put(source, "src/main/java/example/Hammer.java", """

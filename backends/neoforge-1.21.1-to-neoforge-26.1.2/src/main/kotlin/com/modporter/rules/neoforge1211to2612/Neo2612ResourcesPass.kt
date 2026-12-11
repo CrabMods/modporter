@@ -51,6 +51,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         val itemNotes = mutableListOf<ReportNote>()
         val tagNotes = mutableListOf<ReportNote>()
         val lootNotes = mutableListOf<ReportNote>()
+        val legacyRecipeTags = linkedSetOf<String>()
         val itemRoots = Neo2612ItemModelRoots(project)
         fun update(file: Path, rawAfter: String, rule: String) {
             val after = itemRoots.definition(file, rawAfter)
@@ -92,6 +93,38 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                 (layers + indices).maxOrNull()?.plus(1) ?: 0
             }.max().orElse(0) }
         }?.coerceAtLeast(if (visuals.spawnEggs) 2 else 1) ?: 0 else 0
+        fun migrateLoot(file: Path, target: Path = file) {
+            val before = Json.parseToJsonElement(updates[file] ?: file.readText())
+            val payload = if (file == target) before else Neo2612LegacyLootTables.migrate(before, file.toString())
+            val predicates = Neo2612LootEntityPredicates.migrate(payload, file.toString())
+            val air = Neo2612AirLoot.migrateResource(predicates) {
+                val modId = requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) {
+                    "AIR loot entry requires the owning mod ID for its NeoForge codec: $file"
+                }
+                val (source, text) = Neo2612AirLoot.supportSource(project, modId)
+                require((updates[source] ?: source.takeIf { it.exists() }?.readText())?.let { it == text } != false) {
+                    "AIR loot codec support conflicts with existing source: $source"
+                }
+                update(source, text, Neo2612AirLoot.RESOURCE_RULE)
+                "$modId:modporter_legacy_air"
+            }
+            if (file != target) {
+                require(file !in updates && file !in resourceMoves && target !in updates && target !in resourceMoves.values) {
+                    "Legacy loot table conflicts with another planned resource edit: $file -> $target"
+                }
+                resourceMoves[file] = target
+                changes += Change(target, 1, "Move the checked-in loot table to its registered 26.1.2 resource path",
+                    project.relativize(file).toString(), project.relativize(target).toString(), Confidence.HIGH, Neo2612LegacyLootTables.RULE)
+            }
+            if (air != before) {
+                val rule = when {
+                    file != target -> Neo2612LegacyLootTables.RULE
+                    air != predicates -> Neo2612AirLoot.RESOURCE_RULE
+                    else -> Neo2612LootEntityPredicates.RULE
+                }
+                update(target, json.encodeToString(JsonElement.serializer(), air) + "\n", rule)
+            }
+        }
         fun modelReference(id: String): JsonObject = buildJsonObject {
             put("type", "minecraft:model"); put("model", id)
             if (tintCount > 0) putJsonArray("tints") {
@@ -370,27 +403,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                         }
                         val lootTables = namespace.resolve("loot_table")
                         if (lootTables.isDirectory()) Files.walk(lootTables).use { files ->
-                            files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { file ->
-                                val before = Json.parseToJsonElement(updates[file] ?: file.readText())
-                                val predicates = Neo2612LootEntityPredicates.migrate(before, file.toString())
-                                if (predicates != before) {
-                                    update(file, json.encodeToString(JsonElement.serializer(), predicates) + "\n", Neo2612LootEntityPredicates.RULE)
-                                }
-                                val air = Neo2612AirLoot.migrateResource(predicates) {
-                                    val modId = requireNotNull(Neo2612ModMetadata.modIdOrNull(project)) {
-                                        "AIR loot entry requires the owning mod ID for its NeoForge codec: $file"
-                                    }
-                                    val (source, text) = Neo2612AirLoot.supportSource(project, modId)
-                                    require((updates[source] ?: source.takeIf { it.exists() }?.readText())?.let { it == text } != false) {
-                                        "AIR loot codec support conflicts with existing source: $source"
-                                    }
-                                    update(source, text, Neo2612AirLoot.RESOURCE_RULE)
-                                    "$modId:modporter_legacy_air"
-                                }
-                                if (air != predicates) {
-                                    update(file, json.encodeToString(JsonElement.serializer(), air) + "\n", Neo2612AirLoot.RESOURCE_RULE)
-                                }
-                            }
+                            files.filter { it.isRegularFile() && it.extension == "json" }.sorted().forEach { migrateLoot(it) }
                         }
                         val recipes = namespace.resolve("recipe")
                         if (recipes.isDirectory()) Files.walk(recipes).use { files ->
@@ -408,6 +421,8 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
                                     return@recipeLoop
                                 } ?: return@recipeLoop
                                 val withSourceTags = tagProviders?.reconcileShapedRecipe(project, roots, file, migrated) ?: migrated
+                                Neo2612RecipeData.referencedTags(withSourceTags, recipeFields)
+                                    .mapNotNullTo(legacyRecipeTags) { Neo2612RecipeTagAliases.legacyTag(it.content) }
                                 if (withSourceTags != content) {
                                     update(file, json.encodeToString(JsonObject.serializer(), withSourceTags) + "\n", "neo2612-recipe-ingredients")
                                 }
@@ -443,6 +458,17 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             } catch (error: IllegalArgumentException) {
                 errors += error.message ?: "Unsupported resource contract in $root"
             }
+        }
+        if (errors.isEmpty()) try {
+            Neo2612RecipeTagAliases.plan(project, roots, legacyRecipeTags) { file -> updates[file] ?: file.readText() }
+                .forEach { (file, content) -> update(file, json.encodeToString(JsonObject.serializer(), content) + "\n", Neo2612RecipeTagAliases.RULE) }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot preserve the original common recipe tag: ${error.message}"
+        }
+        if (errors.isEmpty()) try {
+            Neo2612LegacyLootTables.moves(roots).forEach { (from, to) -> migrateLoot(from, to) }
+        } catch (error: IllegalArgumentException) {
+            errors += "Cannot transport legacy loot tables: ${error.message}"
         }
         if (errors.isEmpty() && moveGeckoLibAssets()) try {
             for ((from, to) in Neo2612GeckoLibAssets.plan(roots)) {
