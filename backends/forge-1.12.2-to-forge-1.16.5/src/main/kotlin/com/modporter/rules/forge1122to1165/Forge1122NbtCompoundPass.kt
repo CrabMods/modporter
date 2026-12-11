@@ -7,12 +7,15 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserVariableDeclaration
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
@@ -143,6 +146,14 @@ internal class Forge1122NbtCompoundPass(
                 if (floating != null) {
                     skipped += "$file:${floating.begin.map { it.line }.orElse(0)} native floating NBT setter held: " +
                         "legacy signed zero storage needs a verified floating-value contract"
+                    continue
+                }
+                // The target native raw reader also canonicalizes -0.0. Only hold a positively
+                // linked raw input result with a floating observation, not unrelated integral readers.
+                val floatingRead = unit.findFirst(MethodCallExpr::class.java, ::observesFloatingRawRead).orElse(null)
+                if (floatingRead != null) {
+                    skipped += "$file:${floatingRead.begin.map { it.line }.orElse(0)} native floating NBT read held: " +
+                        "target raw decoding discards legacy negative zero"
                     continue
                 }
                 val packageName = unit.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -314,6 +325,41 @@ internal class Forge1122NbtCompoundPass(
         return !native.isStatic && native.declaringType().qualifiedName == NbtCompoundCalls.OWNER &&
             native.numberOfParams == 2 && native.returnType.describe() == "void" &&
             native.getParam(0).type.describe() == "java.lang.String" && native.getParam(1).type.describe() == expected
+    }
+
+    private fun observesFloatingRawRead(call: MethodCallExpr): Boolean {
+        val kind = when (call.nameAsString) {
+            "getFloat" -> "float"
+            "getDouble" -> "double"
+            else -> return false
+        }
+        if (call.arguments.size != 1) return false
+        return runCatching {
+            val native = call.resolve()
+            !native.isStatic && native.declaringType().qualifiedName == NbtCompoundCalls.OWNER &&
+                native.numberOfParams == 1 && native.returnType.describe() == kind &&
+                native.getParam(0).type.describe() == "java.lang.String" &&
+                call.scope.map { isNativeRawReadResult(it, 24) }.orElse(false)
+        }.getOrDefault(false)
+    }
+
+    private fun isNativeRawReadResult(value: Expression, steps: Int): Boolean {
+        if (steps == 0) return false
+        if (value.isEnclosedExpr) return isNativeRawReadResult(value.asEnclosedExpr().inner, steps - 1)
+        if (value.isNameExpr) {
+            val local = value.asNameExpr().resolve() as? JavaParserVariableDeclaration ?: return false
+            val binding = local.variableDeclarator
+            if (binding.parentNode.orElse(null) !is VariableDeclarationExpr) return false
+            return binding.initializer.map { isNativeRawReadResult(it, steps - 1) }.orElse(false)
+        }
+        val call = if (value.isMethodCallExpr) value.asMethodCallExpr() else return false
+        if (call.nameAsString != "read" || call.arguments.size !in 1..2) return false
+        val method = call.resolve()
+        return method.isStatic && method.declaringType().qualifiedName == "net.minecraft.nbt.CompressedStreamTools" &&
+            method.returnType.describe() == NbtCompoundCalls.OWNER &&
+            (0 until method.numberOfParams).map { method.getParam(it).type.describe() } in setOf(
+                listOf("java.io.DataInputStream"), listOf("java.io.DataInput", "net.minecraft.nbt.NBTSizeTracker"),
+            )
     }
 
     companion object {
