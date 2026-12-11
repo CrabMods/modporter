@@ -50,14 +50,18 @@ internal class Forge1165NativeNamespacePass private constructor(
     private val markerPreimage: String,
     private val cornerMode: Boolean,
     private val angleMode: Boolean,
+    private val clampMode: Boolean,
 ) : Pass {
-    override val name = modeName(cornerMode,angleMode)
-    private val evidenceProfile = if(cornerMode) cornerProfile else if(angleMode) angleProfile else null
+    override val name = modeName(cornerMode,angleMode,clampMode)
+    private val mathMode = angleMode || clampMode
+    private val mathMethod = if(clampMode) "clamp" else "wrapDegrees"
+    private val mathArity = if(clampMode) 3 else 1
+    private val evidenceProfile = when { cornerMode -> cornerProfile; angleMode -> angleProfile; clampMode -> clampProfile; else -> null }
     override val order = 99
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
-    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val angleKind:TypeKind?=null)
+    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathKind:TypeKind?=null)
     private data class Snapshot(val path: Path, val raw: String) {
         val uri: URI = path.toUri()
         fun source(): JavaFileObject = object : SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
@@ -211,9 +215,9 @@ internal class Forge1165NativeNamespacePass private constructor(
                     val okImports=linkedSetOf<String>()
                     var failed=false
                     var explicitCornerHold: String?=null
-                    var unsupportedAngles=false
-                    val angleMatches=mutableListOf<RuleExecution.Match>()
-                    val angleOldImport=unit.imports.singleOrNull { !it.isStatic && it.qualifiedIdentifier.toString()==angleOld }
+                    var unsupportedMath=false
+                    val mathMatches=mutableListOf<RuleExecution.Match>()
+                    val mathOldImport=unit.imports.singleOrNull { !it.isStatic && it.qualifiedIdentifier.toString()==mathOld }
                     val dropped=linkedSetOf<String>()
                     val oldNames=unit.imports.mapNotNull { declaration ->
                         if (declaration.isStatic) null else declaration.qualifiedIdentifier.toString()
@@ -225,31 +229,31 @@ internal class Forge1165NativeNamespacePass private constructor(
                     }
                     object: TreePathScanner<Unit,Boolean>() {
                         override fun visitMethodInvocation(t: com.sun.source.tree.MethodInvocationTree, withinImport: Boolean) {
-                            if (!angleMode) { super.visitMethodInvocation(t,withinImport); return }
-                            val m=trees.getElement(currentPath) as? ExecutableElement
-                            if (m==null || (m.enclosingElement as? TypeElement)?.qualifiedName?.toString()!=angleOld ||
-                                m.simpleName.toString()!=angleMethod) {
-                                super.visitMethodInvocation(t,withinImport)
-                                return
-                            }
-                            val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
-                            angleMatches.add(execution.match(angleProfile,f.path,line))
+                            if (!mathMode) { super.visitMethodInvocation(t,withinImport); return }
                             val select=t.methodSelect as? MemberSelectTree
-                            val shape=anglePrimitive(m,angleOld,trees)
                             val scope=select?.let { sel ->
                                 val p=TreePath(TreePath(currentPath,sel),sel.expression)
                                 (trees.getElement(p) as? TypeElement)?.takeIf { trees.getPath(it)==null }?.qualifiedName?.toString()
                             }
+                            val m=trees.getElement(currentPath) as? ExecutableElement
+                            val boundOld=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()==mathOld &&
+                                m?.simpleName?.toString()==mathMethod
+                            val unresolvedExactScope=scope==mathOld && select?.identifier?.toString()==mathMethod &&
+                                (m==null || m.returnType.kind==TypeKind.ERROR)
+                            if (!boundOld && !unresolvedExactScope) {
+                                super.visitMethodInvocation(t,withinImport)
+                                return
+                            }
+                            val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                            mathMatches.add(execution.match(requireNotNull(evidenceProfile),f.path,line))
+                            val shape=m?.let { mathPrimitive(it,mathOld,trees) }
                             val at=select?.let(::span)
-                            val callBound=t.arguments.singleOrNull()?.let { argument ->
-                                val kind=trees.getTypeMirror(TreePath(currentPath,argument))?.kind
-                                kind!=null && kind !in setOf(TypeKind.NONE,TypeKind.ERROR,TypeKind.OTHER,TypeKind.VOID)
-                            }==true
+                            val callBound=mathOperandsProven(t.arguments,currentPath,trees)
                             val raw=at?.let { f.raw.substring(it.first,it.second) }
-                            val simpleQualified=raw=="MathHelper.$angleMethod" && angleOldImport!=null
-                            if (scope!=angleOld || !callBound || shape==null || at==null || raw==null || t.typeArguments.isNotEmpty() ||
-                                !(simpleQualified || raw=="$angleOld.$angleMethod")) unsupportedAngles=true
-                            else edits.add(Edit(at.first,at.second,raw,"$angleTarget.$angleMethod",angleKind=shape))
+                            val simpleQualified=raw=="MathHelper.$mathMethod" && mathOldImport!=null
+                            if (scope!=mathOld || !callBound || shape==null || at==null || raw==null || t.typeArguments.isNotEmpty() ||
+                                !(simpleQualified || raw=="$mathOld.$mathMethod")) unsupportedMath=true
+                            else edits.add(Edit(at.first,at.second,raw,"$mathTarget.$mathMethod",mathKind=shape))
                             t.arguments.forEach { scan(it,withinImport) }
                             if(t.typeArguments.isNotEmpty()) t.typeArguments.forEach { scan(it,withinImport) }
                         }
@@ -291,17 +295,17 @@ internal class Forge1165NativeNamespacePass private constructor(
                         }
 
                         override fun visitImport(t: ImportTree, withinImport: Boolean) {
-                            if (angleMode) {
+                            if (mathMode) {
                                 val fq=t.qualifiedIdentifier.toString()
-                                if (t.isStatic && (fq.startsWith("$angleOld.") || fq=="net.minecraft.util.math.*")) unsupportedAngles=true
-                                if (!t.isStatic && fq=="net.minecraft.util.math.*") unsupportedAngles=true
-                                if (t==angleOldImport) {
+                                if (t.isStatic && (fq.startsWith("$mathOld.") || fq=="net.minecraft.util.math.*")) unsupportedMath=true
+                                if (!t.isStatic && fq=="net.minecraft.util.math.*") unsupportedMath=true
+                                if (t==mathOldImport) {
                                     val element=trees.getElement(TreePath(currentPath,t.qualifiedIdentifier)) as? TypeElement
                                     val at=span(t)
-                                    if(element==null || element.qualifiedName.toString()!=angleOld || trees.getPath(element)!=null ||
-                                        at==null || f.raw.substring(at.first,at.second)!="import $angleOld;") unsupportedAngles=true
-                                    else edits.add(Edit(at.first,at.second,"import $angleOld;",""))
-                                } else if(!t.isStatic && fq==angleOld) unsupportedAngles=true
+                                    if(element==null || element.qualifiedName.toString()!=mathOld || trees.getPath(element)!=null ||
+                                        at==null || f.raw.substring(at.first,at.second)!="import $mathOld;") unsupportedMath=true
+                                    else edits.add(Edit(at.first,at.second,"import $mathOld;",""))
+                                } else if(!t.isStatic && fq==mathOld) unsupportedMath=true
                                 return
                             }
                             if (!t.isStatic && t.qualifiedIdentifier.toString() in replacements) {
@@ -323,8 +327,8 @@ internal class Forge1165NativeNamespacePass private constructor(
                         override fun visitIdentifier(t: IdentifierTree, withinImport: Boolean) {
                             val elem=trees.getElement(currentPath)
                             val ty=elem as? TypeElement
-                            if (angleMode) {
-                                if(ty?.qualifiedName?.toString()==angleOld || (ty?.asType()?.kind==TypeKind.ERROR && t.name.toString()=="MathHelper")) unsupportedAngles=true
+                            if (mathMode) {
+                                if(ty?.qualifiedName?.toString()==mathOld || (ty?.asType()?.kind==TypeKind.ERROR && t.name.toString()=="MathHelper")) unsupportedMath=true
                                 return
                             }
                             if (ty==null || ty.asType().kind==TypeKind.ERROR) {
@@ -336,8 +340,8 @@ internal class Forge1165NativeNamespacePass private constructor(
                         }
                         override fun visitMemberSelect(t: MemberSelectTree, withinImport: Boolean) {
                             val ty=trees.getElement(currentPath) as? TypeElement
-                            if (angleMode) {
-                                if (ty?.qualifiedName?.toString()==angleOld) unsupportedAngles=true
+                            if (mathMode) {
+                                if (ty?.qualifiedName?.toString()==mathOld) unsupportedMath=true
                                 super.visitMemberSelect(t,withinImport)
                                 return
                             }
@@ -371,13 +375,13 @@ internal class Forge1165NativeNamespacePass private constructor(
                             return true
                         }
                     }.scan(unit,false)
-                    if (angleMode) {
-                        if(angleMatches.isEmpty()) continue
-                        if(unsupportedAngles || edits.none { it.angleKind!=null }) {
-                            angleMatches.forEach { it.refuse("Cannot prove every legacy static owner use has a closed native selector") }
+                    if (mathMode) {
+                        if(mathMatches.isEmpty()) continue
+                        if(unsupportedMath || edits.none { it.mathKind!=null }) {
+                            mathMatches.forEach { it.refuse("Cannot prove every legacy static owner use has a closed native selector") }
                             continue
                         }
-                        exactFactories[f.path]=angleMatches
+                        exactFactories[f.path]=mathMatches
                     }
                     if (failed) {
                         if(explicitCornerHold==null)skip(f,"Unproven type reference, source span or ambiguous import")
@@ -404,7 +408,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             if(unresolved.isEmpty()) break
             for(s in unresolved) {
                 stages.remove(s)
-                if (angleMode) exactFactories.remove(s.path)?.forEach {
+                if (mathMode) exactFactories.remove(s.path)?.forEach {
                     it.refuse("Postimage does not rebind to the exact independently verified native static signature")
                 }
                 skip(s,"Postimage has unproven target type attribution; write withheld")
@@ -415,10 +419,10 @@ internal class Forge1165NativeNamespacePass private constructor(
             }
         }
         val result=stages.map { (f, staged) ->
-            val label=if(cornerMode || angleMode) "Remap ${staged.first.size} exact native Java source spans"
+            val label=if(cornerMode || mathMode) "Remap ${staged.first.size} exact native Java source spans"
                 else "Remap ${staged.first.size} native Java type source spans"
             Change(f.path,1,label,f.raw,staged.second,Confidence.HIGH,when {
-                staged.first.any { it.angleKind!=null } -> angleProfile
+                staged.first.any { it.mathKind!=null } -> requireNotNull(evidenceProfile)
                 staged.first.any { it.constructorFactory } -> cornerProfile
                 else -> profile
             })
@@ -479,18 +483,26 @@ internal class Forge1165NativeNamespacePass private constructor(
             binding.getPath(ctor)==null && binding.getPath(owner)==null && Modifier.PUBLIC in ctor.modifiers &&
             ctor.parameters.map { it.asType().kind }==listOf(TypeKind.INT,TypeKind.INT,TypeKind.INT)
     }
-    private fun anglePrimitive(m:ExecutableElement,owner:String,trees:Trees):TypeKind? {
+    private fun mathPrimitive(m:ExecutableElement,owner:String,trees:Trees):TypeKind? {
         val declaring=m.enclosingElement as? TypeElement ?: return null
-        val param=m.parameters.singleOrNull()?.asType()?.kind ?: return null
+        val param=m.parameters.firstOrNull()?.asType()?.kind ?: return null
+        val primitives=if(clampMode) setOf(TypeKind.INT,TypeKind.LONG,TypeKind.FLOAT,TypeKind.DOUBLE)
+            else setOf(TypeKind.INT,TypeKind.FLOAT,TypeKind.DOUBLE)
         return param.takeIf {
-            it in setOf(TypeKind.INT,TypeKind.FLOAT,TypeKind.DOUBLE) && m.returnType.kind==param &&
-            m.simpleName.toString()==angleMethod && declaring.qualifiedName.toString()==owner &&
+            it in primitives && m.returnType.kind==param &&
+            m.parameters.size==mathArity && m.parameters.all { it.asType().kind==param } &&
+            m.simpleName.toString()==mathMethod && declaring.qualifiedName.toString()==owner &&
             trees.getPath(m)==null && trees.getPath(declaring)==null &&
             Modifier.PUBLIC in m.modifiers && Modifier.STATIC in m.modifiers && Modifier.PUBLIC in declaring.modifiers
         }
     }
+    private fun mathOperandsProven(operands:List<com.sun.source.tree.ExpressionTree>, path:TreePath, trees:Trees):Boolean =
+        operands.size==mathArity && operands.all {
+            val kind=trees.getTypeMirror(TreePath(path,it))?.kind
+            kind!=null && kind !in setOf(TypeKind.NONE,TypeKind.ERROR,TypeKind.OTHER,TypeKind.VOID)
+        }
     private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String,val constructorFactory:Boolean=false,
-        val angleKind:TypeKind?=null)
+        val mathKind:TypeKind?=null)
     private fun targetUnproven(
         compiler: javax.tools.JavaCompiler,
         original: List<Snapshot>,
@@ -501,7 +513,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             stage.first.mapNotNull { op ->
                 val begin=op.from+delta
                 delta+=op.after.length-op.before.length
-                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.angleKind) }
+                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathKind) }
             }.toMutableSet()
         }
         val channel=DiagnosticCollector<JavaFileObject>()
@@ -521,16 +533,13 @@ internal class Forge1165NativeNamespacePass private constructor(
                     override fun visitMethodInvocation(call:com.sun.source.tree.MethodInvocationTree,extra:Unit) {
                         val m=binding.getElement(currentPath) as? ExecutableElement
                         val owner=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
-                        if(angleMode && m!=null) {
-                            val k=anglePrimitive(m,angleTarget,binding)
-                            val callBound=call.arguments.singleOrNull()?.let { argument ->
-                                val kind=binding.getTypeMirror(TreePath(currentPath,argument))?.kind
-                                kind!=null && kind !in setOf(TypeKind.NONE,TypeKind.ERROR,TypeKind.OTHER,TypeKind.VOID)
-                            }==true
+                        if(mathMode && m!=null) {
+                            val k=mathPrimitive(m,mathTarget,binding)
+                            val callBound=mathOperandsProven(call.arguments,currentPath,binding)
                             if(k!=null && callBound) {
                                 val select=call.methodSelect
                                 required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
-                                    "$angleTarget.$angleMethod",angleKind=k))
+                                    "$mathTarget.$mathMethod",mathKind=k))
                             }
                         }
                         if(owner=="net.minecraft.world.level.levelgen.structure.BoundingBox" &&
@@ -588,19 +597,20 @@ internal class Forge1165NativeNamespacePass private constructor(
         const val profile="forge-native-java-namespace"
         const val cornerProfile="forge-native-java-geometry-corners-v1"
         const val angleProfile="forge-native-java-static-angle-v1"
-        private const val angleOld="net.minecraft.util.math.MathHelper"
-        private const val angleTarget="net.minecraft.util.Mth"
-        private const val angleMethod="wrapDegrees"
-        private fun modeName(corners:Boolean,angles:Boolean)=when {
+        private const val mathOld="net.minecraft.util.math.MathHelper"
+        private const val mathTarget="net.minecraft.util.Mth"
+        const val clampProfile="forge-native-java-static-clamp-v1"
+        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean)=when {
             corners -> "Forge typed native bounding-box corners"
             angles -> "Forge typed native static angles"
+            clamps -> "Forge typed native static clamp"
             else -> "Forge typed native Java namespace"
         }
-        fun optIn(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
+        fun optIn(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false, selectClamps:Boolean=false):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
             object : Pass {
-                override val name=modeName(selectCorners,selectAngles)
+                override val name=modeName(selectCorners,selectAngles,selectClamps)
                 override val order=99
-                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); else -> emptySet() }
+                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); else -> emptySet() }
                 override fun analyze(projectDir:Path)=run(projectDir,false)
                 override fun apply(projectDir:Path)=run(projectDir,true)
                 private fun run(projectDir:Path,write:Boolean):PassResult = try {
@@ -611,12 +621,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                         bytes.decodeToString(throwOnInvalidSequence=true)
                     }
                     val lines=raw.removeSuffix("\n").split('\n')
-                    require(!(selectCorners && selectAngles)) { "Exactly one native profile at a time" }
-                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; else -> profile }
+                    require(listOf(selectCorners,selectAngles,selectClamps).count { it }<=1) { "Exactly one native profile at a time" }
+                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; else -> profile }
                     require(lines.size==5 && lines[0]==expected) { "Expected selected native profile and four pinned files" }
                     val a=Path.of(lines[1]); val b=Path.of(lines[2])
                     Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
-                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles).run(projectDir,write)
+                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles,selectClamps).run(projectDir,write)
                 } catch(ex:Exception) {
                     PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
                 }

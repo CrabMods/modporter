@@ -19,7 +19,7 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
     override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile, Forge1182ExistingNativeMaterialPass.profile,
         Forge1182LegacyRgbPass.profile, Forge1165NativeRawLightAuditPass.profile,
         Forge1165PackedLightKeyPass.profile, Forge1165PackedLightKeyPass.directionProfile,
-        Forge1165PackedLightKeyPass.fluidProfile, Forge1165NativeNamespacePass.profile, Forge1165NativeNamespacePass.cornerProfile, Forge1165NativeNamespacePass.angleProfile)
+        Forge1165PackedLightKeyPass.fluidProfile, Forge1165NativeNamespacePass.profile, Forge1165NativeNamespacePass.cornerProfile, Forge1165NativeNamespacePass.angleProfile, Forge1165NativeNamespacePass.clampProfile)
 
     override val analyzeOnlyRouteRuleInputProfiles = setOf(Forge1165NativeRawLightAuditPass.profile)
 
@@ -29,7 +29,8 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
                 requireNotNull(context.source.resourcePackFormat),
                 requireNotNull(context.target.resourcePackFormat)
             ),
-            Forge1165TypedStaticCallsPass(options.namedApiInputs),
+            Forge1165TypedStaticCallsPass(options.namedApiInputs,
+                exactClampProfileSelected = options.validatedRouteRuleInputProfile == Forge1165NativeNamespacePass.clampProfile),
             Forge1165NativeArmorValuePass(options.namedApiInputs),
             Forge1165ThornsFactoryPass(options.namedApiInputs),
             Forge1165LastAttackTrackingPass(options.namedApiInputs),
@@ -49,6 +50,7 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
             Forge1165PackedLightKeyPass.directionProfile -> Forge1165PackedLightKeyPass.directionOptIn(options.routeRuleInputs)
             Forge1165PackedLightKeyPass.fluidProfile -> Forge1165PackedLightKeyPass.fluidOptIn(options.routeRuleInputs)
             Forge1165NativeNamespacePass.profile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs)
+            Forge1165NativeNamespacePass.clampProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectClamps = true)
             Forge1165NativeNamespacePass.angleProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectAngles = true)
             Forge1165NativeNamespacePass.cornerProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectCorners = true)
             else -> null

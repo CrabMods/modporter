@@ -28,7 +28,10 @@ import java.util.HexFormat
 import java.util.IdentityHashMap
 
 /** Owner/descriptor contracts, not mod rules. This initial rule moves type-qualified static calls only. */
-internal class Forge1165TypedStaticCallsPass(private val inputs: Path?) : Pass {
+internal class Forge1165TypedStaticCallsPass(
+    private val inputs: Path?,
+    private val exactClampProfileSelected: Boolean = false,
+) : Pass {
     override val name = "Forge 1.16.5 to 1.18.2 typed static API"
     override val order = 2
     override fun analyze(projectDir: Path) = process(projectDir, false)
@@ -119,10 +122,17 @@ internal class Forge1165TypedStaticCallsPass(private val inputs: Path?) : Pass {
                         skipped += "$path: static import of $owner requires a separate contract"
                         continue
                     }
+                    // The explicit authoritative profile owns this method contract only. Keep any
+                    // independently unsupported static imports and all other contracts visible.
+                    val active = if (exactClampProfileSelected) rules.filterNot {
+                        it.source == "net.minecraft.util.math.MathHelper" && it.method == "clamp"
+                    } else rules
+                    if (active.isEmpty()) continue
+                    var blockedDefaultOverload = false
                     val calls = unit.findAll(MethodCallExpr::class.java).mapNotNull { call ->
                         val scope = call.scope.orElse(null) ?: return@mapNotNull null
                         if (scope.toString() != owner && (imports.size != 1 || scope.toString() != simple)) return@mapNotNull null
-                        if (rules.none { it.method == call.nameAsString }) return@mapNotNull null
+                        if (active.none { it.method == call.nameAsString }) return@mapNotNull null
                         // Do not drop a Java expression receiver: even a static invocation evaluates it.
                         var qualifier = scope
                         while (qualifier is FieldAccessExpr) qualifier = qualifier.scope
@@ -133,7 +143,22 @@ internal class Forge1165TypedStaticCallsPass(private val inputs: Path?) : Pass {
                             skipped += "$path: could not resolve $call"
                             return@mapNotNull null
                         }
-                        rules.singleOrNull { matching(resolved, owner, it) }?.let { call to it }
+                        val edge = active.singleOrNull { matching(resolved, owner, it) } ?: return@mapNotNull null
+                        if (edge.source == "net.minecraft.util.math.MathHelper" && edge.method == "clamp" &&
+                            edge.descriptor == "(III)I" && call.arguments.none {
+                                runCatching { it.calculateResolvedType().let { t -> t.isPrimitive && t.describe() == "int" } }
+                                    .getOrDefault(false)
+                            }) {
+                            // A target byte overload exists. Source numeric promotion alone
+                            // cannot prove which target overload the caller will select.
+                            blockedDefaultOverload = true
+                            return@mapNotNull null
+                        }
+                        call to edge
+                    }
+                    if (blockedDefaultOverload) {
+                        skipped += "$path: target byte clamp overload is not excluded by an exact primitive-int operand"
+                        continue
                     }
                     if (calls.isEmpty()) continue
                     if (imports.isNotEmpty()) {
