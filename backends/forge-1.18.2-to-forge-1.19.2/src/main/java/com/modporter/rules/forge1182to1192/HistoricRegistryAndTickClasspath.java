@@ -145,6 +145,14 @@ final class HistoricRegistryAndTickClasspath {
     }
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
     static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,false);
+    }
+
+    static List<Path> admitDamageActor(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,true);
+    }
+
+    private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,boolean damage)throws Exception {
         var file=physical(manifest);
         require(expected.matches("[0-9a-f]{64}")&&Files.size(file)<=65_536,"Invalid crafted-result manifest");
         byte[] raw;
@@ -165,11 +173,16 @@ final class HistoricRegistryAndTickClasspath {
         var patchNames=classes("net/minecraft/world/entity/Entity","net/minecraft/world/entity/LivingEntity",
             "net/minecraft/world/entity/player/Player","net/minecraft/world/item/ItemStack");
         var baseNames=new HashSet<>(patchNames);baseNames.add("net/minecraft/world/Container.class");
-        var forgeNames=classes("net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/entity/EntityEvent",
+        var forgeNames=new HashSet<>(classes("net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/entity/EntityEvent",
             "net/minecraftforge/event/entity/living/LivingEvent","net/minecraftforge/event/entity/player/PlayerEvent",
-            "net/minecraftforge/event/entity/player/PlayerEvent$ItemCraftedEvent");
+            "net/minecraftforge/event/entity/player/PlayerEvent$ItemCraftedEvent"));
         var busNames=classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event",
             "net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus");
+        if(damage){
+            baseNames.add("net/minecraft/world/damagesource/DamageSource.class");
+            forgeNames.add("net/minecraftforge/event/entity/living/LivingAttackEvent.class");
+            forgeNames.add("net/minecraftforge/event/entity/living/LivingHurtEvent.class");
+        }
         var roles=Map.of(patch,patchNames,base,baseNames,forge,forgeNames,bus,busNames);
         var order=List.of(patch,base,forge,bus);
         var watched=new HashSet<String>();roles.values().forEach(watched::addAll);

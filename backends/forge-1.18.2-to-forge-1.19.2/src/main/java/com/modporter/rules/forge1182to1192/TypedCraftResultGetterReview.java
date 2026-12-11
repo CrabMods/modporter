@@ -6,30 +6,47 @@ import javax.lang.model.element.*;
 import javax.lang.model.type.*;
 import java.util.*;
 
-/** Finds the legacy player getter only where an existing exact-class check dominates its use. */
+/** Finds verified old receiver getter calls dominated by an existing exact runtime class check. */
 final class TypedCraftResultGetterReview {
     private static final String PLAYER="net.minecraft.world.entity.player.Player";
     private static final String PLAYER_EVENT="net.minecraftforge.event.entity.player.PlayerEvent";
-    private static final String EVENT=PLAYER_EVENT+".ItemCraftedEvent";
+    private static final String CRAFT_EVENT=PLAYER_EVENT+".ItemCraftedEvent";
+    private static final String LIVING_EVENT="net.minecraftforge.event.entity.living.LivingEvent";
+    private static final String LIVING_ENTITY="net.minecraft.world.entity.LivingEntity";
+    private static final String ATTACK="net.minecraftforge.event.entity.living.LivingAttackEvent";
+    private static final String HURT="net.minecraftforge.event.entity.living.LivingHurtEvent";
+    private static final String RESULT_EVENT="net.minecraftforge.eventbus.api.Event";
+    private record Gate(String event,String owner,String oldGetter,String actor,boolean craft){}
+    private static final Gate CRAFT=new Gate(CRAFT_EVENT,PLAYER_EVENT,"getPlayer",PLAYER,true);
+    private static final Gate ATTACK_GATE=new Gate(ATTACK,LIVING_EVENT,"getEntityLiving",LIVING_ENTITY,false);
+    private static final Gate HURT_GATE=new Gate(HURT,LIVING_EVENT,"getEntityLiving",LIVING_ENTITY,false);
     private static final String BUS="net.minecraftforge.common.MinecraftForge";
     private static final String I_BUS="net.minecraftforge.eventbus.api.IEventBus";
 
     record Span(String path,String sha,int start,int end,String before,String after) {}
-    record Observation(String path,long line,boolean admitted,String reason,int getterCount,List<Span> edits) {}
+    record Observation(String path,long line,String subscriber,boolean admitted,String reason,int getterCount,List<Span> edits) {}
     private record Handler(HistoricJavaAttribution.Unit u,TreePath path,MethodTree tree,ExecutableElement method,
-                           VariableElement event) {}
+                           VariableElement event,Gate gate,String id) {}
     private record Site(TreePath path,MemberSelectTree select) {}
 
     static List<Observation> inspect(List<HistoricJavaAttribution.Unit> units,boolean target) {
-        String getter=target?"getEntity":"getPlayer";
+        return inspect(units,target,List.of(CRAFT));
+    }
+    static List<Observation> inspectDamage(List<HistoricJavaAttribution.Unit> units,boolean target) {
+        return inspect(units,target,List.of(ATTACK_GATE,HURT_GATE));
+    }
+    private static List<Observation> inspect(List<HistoricJavaAttribution.Unit> units,boolean target,List<Gate> gates) {
         var handlers=new HashMap<ExecutableElement,Handler>();
         var references=new HashMap<ExecutableElement,List<TreePath>>();
         for(var u:units)new TreePathScanner<Void,Void>(){
             @Override public Void visitMethod(MethodTree t,Void v){
                 if(t.getBody()!=null&&u.trees().getElement(getCurrentPath()) instanceof ExecutableElement m &&
-                    m.getParameters().size()==1 && m.getReturnType().getKind()==TypeKind.VOID &&
-                    isType(u,m.getParameters().get(0).asType(),EVENT))
-                    handlers.put(m,new Handler(u,getCurrentPath(),t,m,m.getParameters().get(0)));
+                    m.getParameters().size()==1 && m.getEnclosingElement() instanceof TypeElement owner && !owner.getQualifiedName().isEmpty()){
+                    var event=m.getParameters().get(0);
+                    for(var gate:gates)if((!gate.craft||m.getReturnType().getKind()==TypeKind.VOID)&&isType(u,event.asType(),gate.event))
+                        handlers.put(m,new Handler(u,getCurrentPath(),t,m,event,gate,
+                            owner.getQualifiedName()+"#"+m.getSimpleName()+"("+gate.event+")"));
+                }
                 return super.visitMethod(t,v);
             }
             @Override public Void visitMemberReference(MemberReferenceTree t,Void v){record(getCurrentPath());return super.visitMemberReference(t,v);}
@@ -45,6 +62,7 @@ final class TypedCraftResultGetterReview {
         var out=new ArrayList<Observation>();
         for(var h:handlers.values()){
             var u=h.u;
+            String getter=target?"getEntity":h.gate.oldGetter;
             var bodyPath=new TreePath(h.path,h.tree.getBody());
             var sites=new ArrayList<Site>();
             var invalid=new ArrayList<String>();
@@ -52,18 +70,22 @@ final class TypedCraftResultGetterReview {
                 @Override public Void visitIdentifier(IdentifierTree t,Void v){
                     var p=getCurrentPath();var member=p.getParentPath();var parent=member.getParentPath();
                     if(h.event.equals(u.trees().getElement(p))){
+                        if(!h.gate.craft) for(var q=parent;q!=null&&q!=bodyPath;q=q.getParentPath())
+                            if(q.getLeaf() instanceof LambdaExpressionTree||q.getLeaf() instanceof ClassTree)
+                                invalid.add("Native event is deferred past the callback");
                         if(!(member.getLeaf() instanceof MemberSelectTree sel)||sel.getExpression()!=t||
                            !(parent.getLeaf() instanceof MethodInvocationTree call)||call.getMethodSelect()!=sel||
-                           !call.getArguments().isEmpty()||!call.getTypeArguments().isEmpty()||
+                           !call.getTypeArguments().isEmpty()||
                            !(u.trees().getElement(member) instanceof ExecutableElement m)){
-                            invalid.add("Crafted event escapes direct accessor custody");
-                        }else if(owns(u,m,PLAYER_EVENT)&&m.getSimpleName().contentEquals(getter)&&isType(u,m.getReturnType(),PLAYER)){
+                            invalid.add("Native event escapes direct accessor custody");
+                        }else if(owns(u,m,h.gate.owner)&&m.getSimpleName().contentEquals(getter)&&m.getParameters().isEmpty()&&
+                                 call.getArguments().isEmpty()&&!m.getModifiers().contains(Modifier.STATIC)&&isType(u,m.getReturnType(),h.gate.actor)){
                             for(var q=parent;q!=null&&q!=bodyPath;q=q.getParentPath())
                                 if(q.getLeaf() instanceof LambdaExpressionTree||q.getLeaf() instanceof ClassTree)
-                                    invalid.add("Crafted getter is deferred past the callback");
+                                    invalid.add("Native getter is deferred past the callback");
                             sites.add(new Site(member,sel));
-                        }else if(!side(u,m)){
-                            invalid.add("Crafted event observes foreign, cancellation or unknown API");
+                        }else if(!side(u,m,h.gate,call.getArguments().size())){
+                            invalid.add("Native event observes foreign or unproved API");
                         }
                     }
                     return super.visitIdentifier(t,v);
@@ -73,10 +95,11 @@ final class TypedCraftResultGetterReview {
             var line=u.tree().getLineMap().getLineNumber(u.trees().getSourcePositions().getStartPosition(u.tree(),h.tree));
             var refs=references.getOrDefault(h.method,List.of());
             var reason=invalid.isEmpty()?null:invalid.get(0);
-            if(reason==null&&!exactGuard(h,bodyPath))reason="Missing existing exact native ItemCraftedEvent gate";
+            if(reason==null&&!exactGuard(h,bodyPath))reason="Missing existing exact native "+h.gate.event.substring(h.gate.event.lastIndexOf('.')+1)+" gate";
             if(reason==null&&(!h.method.getModifiers().containsAll(Set.of(Modifier.PRIVATE,Modifier.STATIC))||
-                             refs.size()!=1||!registered(h,refs.get(0))))
-                reason="No closed native Forge callback with existing receiveCanceled=true";
+                             h.method.getReturnType().getKind()!=TypeKind.VOID||refs.size()!=1||!registered(h,refs.get(0))))
+                reason=h.gate.craft?"No closed native Forge callback with existing receiveCanceled=true":
+                    "No closed native Forge callback with literal receiveCanceled";
             var spans=new ArrayList<Span>();
             if(reason==null&&!target){
                 for(var site:sites){
@@ -88,18 +111,31 @@ final class TypedCraftResultGetterReview {
                     spans.add(new Span(u.relativePath(),u.sourceSha(),start,end,getter,"getEntity"));
                 }
             }
-            out.add(new Observation(u.relativePath(),line,reason==null,reason==null?"Exact stock Craft actor getter":reason,
+            out.add(new Observation(u.relativePath(),line,h.id,reason==null,reason==null?
+                (h.gate.craft?"Exact stock Craft actor getter":"Exact native damage-stage actor getter"):reason,
                                     reason==null?sites.size():0,reason==null?List.copyOf(spans):List.of()));
         }
-        out.sort(Comparator.comparing(Observation::path).thenComparingLong(Observation::line));
+        out.sort(Comparator.comparing(Observation::path).thenComparingLong(Observation::line).thenComparing(Observation::subscriber));
         return List.copyOf(out);
     }
 
-    private static boolean side(HistoricJavaAttribution.Unit u,ExecutableElement m) {
+    private static boolean side(HistoricJavaAttribution.Unit u,ExecutableElement m,Gate g,int argc) {
+        if(m.getParameters().size()!=argc||m.getModifiers().contains(Modifier.STATIC))return false;
         var n=m.getSimpleName().toString();
-        return owns(u,m,"java.lang.Object")&&n.equals("getClass")&&m.getModifiers().contains(Modifier.FINAL)||
-            owns(u,m,EVENT)&&(n.equals("getCrafting")&&isType(u,m.getReturnType(),"net.minecraft.world.item.ItemStack")||
-                             n.equals("getInventory")&&isType(u,m.getReturnType(),"net.minecraft.world.Container"));
+        var kind=m.getReturnType().getKind();
+        if(argc==0&&owns(u,m,"java.lang.Object")&&n.equals("getClass")&&m.getModifiers().contains(Modifier.FINAL))return true;
+        if(g.craft)return argc==0&&owns(u,m,g.event)&&(
+            n.equals("getCrafting")&&isType(u,m.getReturnType(),"net.minecraft.world.item.ItemStack")||
+            n.equals("getInventory")&&isType(u,m.getReturnType(),"net.minecraft.world.Container"));
+        if(owns(u,m,g.event)){
+            if(argc==0)return n.equals("getAmount")&&kind==TypeKind.FLOAT||n.equals("getSource")&&
+                isType(u,m.getReturnType(),"net.minecraft.world.damagesource.DamageSource");
+            return g.event.equals(HURT)&&argc==1&&n.equals("setAmount")&&kind==TypeKind.VOID&&
+                m.getParameters().get(0).asType().getKind()==TypeKind.FLOAT;
+        }
+        if(!owns(u,m,RESULT_EVENT))return false;
+        if(argc==0)return kind==TypeKind.BOOLEAN&&(n.equals("isCancelable")||n.equals("isCanceled"));
+        return argc==1&&n.equals("setCanceled")&&kind==TypeKind.VOID&&m.getParameters().get(0).asType().getKind()==TypeKind.BOOLEAN;
     }
     private static TreePath unparen(TreePath p) {
         while(p.getLeaf() instanceof ParenthesizedTree paren)p=new TreePath(p,paren.getExpression());
@@ -122,14 +158,14 @@ final class TypedCraftResultGetterReview {
         return u.trees().getElement(call) instanceof ExecutableElement m&&owns(u,m,"java.lang.Object")&&
             m.getSimpleName().contentEquals("getClass")&&m.getModifiers().contains(Modifier.FINAL)&&
             h.event.equals(u.trees().getElement(new TreePath(call,sel.getExpression())))&&
-            isType(u,u.trees().getTypeMirror(new TreePath(rp,literal.getExpression())),EVENT);
+            isType(u,u.trees().getTypeMirror(new TreePath(rp,literal.getExpression())),h.gate.event);
     }
     private static boolean registered(Handler h,TreePath ref) {
         var p=ref.getParentPath();
         if(!(ref.getLeaf() instanceof MemberReferenceTree mr)||mr.getMode()!=MemberReferenceTree.ReferenceMode.INVOKE||
            p==null||!(p.getLeaf() instanceof MethodInvocationTree call)||call.getArguments().size()!=4||
            call.getArguments().get(3)!=mr||!(call.getArguments().get(1) instanceof LiteralTree l)||
-           !Boolean.TRUE.equals(l.getValue())||!(call.getArguments().get(2) instanceof MemberSelectTree literal)||
+           !(l.getValue() instanceof Boolean)||(h.gate.craft&&!Boolean.TRUE.equals(l.getValue()))||!(call.getArguments().get(2) instanceof MemberSelectTree literal)||
            !literal.getIdentifier().contentEquals("class")||!(call.getMethodSelect() instanceof MemberSelectTree sel))return false;
         var u=h.u;var access=new TreePath(p,sel);
         if(!(u.trees().getElement(access) instanceof ExecutableElement m)||!owns(u,m,I_BUS)||
@@ -137,7 +173,7 @@ final class TypedCraftResultGetterReview {
         var receiver=new TreePath(access,sel.getExpression());
         return u.trees().getElement(receiver) instanceof VariableElement owner&&owns(u,owner,BUS)&&
             owner.getSimpleName().contentEquals("EVENT_BUS")&&owner.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.FINAL))&&
-            isType(u,u.trees().getTypeMirror(new TreePath(new TreePath(p,literal),literal.getExpression())),EVENT);
+            isType(u,u.trees().getTypeMirror(new TreePath(new TreePath(p,literal),literal.getExpression())),h.gate.event);
     }
     private static boolean owns(HistoricJavaAttribution.Unit u,Element as,String owner) {
         return as.getEnclosingElement() instanceof TypeElement t&&
