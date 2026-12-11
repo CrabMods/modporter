@@ -58,6 +58,10 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
     private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client.render" }
     private val legacyVirtual = Neo2612LegacyVirtualBlockEntities(project)
     private var virtualBlockEntities = false
+    // The owner check below can only match members declared on the source renderer interface.
+    private val rendererMemberNames by lazy {
+        runCatching { types?.solveType(RENDERER)?.declaredMethods?.mapTo(mutableSetOf()) { it.name } }.getOrNull()
+    }
 
     private companion object {
         const val RENDERER = "net.minecraft.client.renderer.blockentity.BlockEntityRenderer"
@@ -647,6 +651,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 }
             }
             for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (rendererMemberNames?.contains(call.nameAsString) == false) continue
                 val declaring = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
                 if (declaring != RENDERER || call === virtual?.immediateCall) continue
                 val scope = call.scope.orElse(null)
@@ -667,6 +672,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 }
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
+                if (rendererMemberNames?.contains(reference.identifier) == false) continue
                 val declaring = runCatching { reference.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
                 require(declaring != RENDERER) { "A 1.21.1 BlockEntityRenderer member reference has no 26.1.2 counterpart: $reference" }
             }
