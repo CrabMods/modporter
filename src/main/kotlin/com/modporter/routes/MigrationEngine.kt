@@ -29,6 +29,7 @@ import com.modporter.rules.backport.ReviewedForge1192OwnedLootDisjunction
 import com.modporter.rules.backport.ReviewedForge1192GuardedChunkStatus
 import com.modporter.rules.backport.ReviewedForge1192PrivateStructureReference
 import com.modporter.rules.backport.ReviewedForge1192DetachedPackJsonPath
+import com.modporter.rules.backport.ReviewedForge1192BiomePrecipitationRead
 import com.modporter.rules.backport.ReviewedForge1192ArmorSlotAccessor
 import com.modporter.rules.backport.ReviewedForge1192EntityGroundAccessor
 import com.modporter.rules.backport.ReviewedForge1192ConstantBonemealBridge
@@ -68,6 +69,10 @@ object MigrationEngine {
         if (ReviewedForge1192DetachedPackJsonPath.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native detached pack JSON path only consumes reviewed compiler inputs" }
             return ReviewedForge1192DetachedPackJsonPath.load(manifest,source)
+        }
+        if (ReviewedForge1192BiomePrecipitationRead.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native Biome precipitation read only consumes reviewed compiler inputs" }
+            return ReviewedForge1192BiomePrecipitationRead.load(manifest,source)
         }
         if (ReviewedForge1192ArmorSlotAccessor.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native ArmorItem slot getter only consumes reviewed compiler inputs" }
