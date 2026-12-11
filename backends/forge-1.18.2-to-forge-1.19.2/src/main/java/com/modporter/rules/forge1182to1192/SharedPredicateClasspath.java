@@ -18,8 +18,27 @@ final class SharedPredicateClasspath {
         "net/minecraft/world/level/block/Block.class");
     private static final String BRIDGE =
         "com/modporter/compat/forge1192/predicate/LegacyBlockPredicates.class";
+    private static final String DAMAGE_RUNTIME = "37ddfcb0781e4aacc677810c30cb4a07f3debca9b6912b4b83bc512a51463182";
+    private static final String DAMAGE_PACKAGE = "com/modporter/compat/forge1192/durability/";
+    private static final Set<String> DAMAGE_BRIDGE = Set.of(
+        DAMAGE_PACKAGE+"LegacyItemDamage.class",DAMAGE_PACKAGE+"LegacyItemDamage$Borrowed.class");
+    private static final Set<String> DAMAGE_NATIVE = Set.of(
+        "net/minecraft/world/item/ItemStack.class", "net/minecraft/world/item/Items.class",
+        "net/minecraft/world/item/Item.class", "net/minecraft/world/item/enchantment/EnchantmentHelper.class",
+        "net/minecraft/world/item/enchantment/Enchantments.class",
+        "net/minecraft/world/item/enchantment/DigDurabilityEnchantment.class");
 
     static List<Path> admit(Path supplied, String expected, boolean historical) throws Exception {
+        return admit(supplied,expected,historical,NATIVE,Set.of(BRIDGE),RUNTIME,
+            "com/modporter/compat/forge1192/predicate/");
+    }
+
+    static List<Path> admitDurability(Path supplied, String expected, boolean historical) throws Exception {
+        return admit(supplied,expected,historical,DAMAGE_NATIVE,DAMAGE_BRIDGE,DAMAGE_RUNTIME,DAMAGE_PACKAGE);
+    }
+
+    private static List<Path> admit(Path supplied,String expected,boolean historical,Set<String> nativeRoles,
+                                    Set<String> bridgeRoles,String runtimePin,String packagePrefix)throws Exception{
         var manifest = physical(supplied);
         require(Files.size(manifest) <= 65536, "Oversized predicate compiler manifest");
         byte[] raw = Files.readAllBytes(manifest);
@@ -39,7 +58,7 @@ final class SharedPredicateClasspath {
             bytes += Files.size(jar);
             require(bytes < 500_000_000 && pair[0].equals(digest(jar)), "Predicate compiler artifact changed");
             if (i==0) require(pair[0].equals(historical ? OLD : TARGET), "Unexpected named predicate SDK");
-            if (!historical && i==1) require(pair[0].equals(RUNTIME), "Unexpected shared predicate runtime identity");
+            if (!historical && i==1) require(pair[0].equals(runtimePin), "Unexpected shared predicate runtime identity");
             Set<String> actual = new HashSet<>();
             try (var z = new JarFile(jar.toFile(),false)) {
                 var meta = z.getManifest();
@@ -53,15 +72,15 @@ final class SharedPredicateClasspath {
                     require(names.add(name), "Duplicate predicate archive entry");
                     if (name.startsWith("META-INF/versions/")) {
                         var role = name.split("/",4);
-                        if (role.length==4) require(!NATIVE.contains(role[3]) && !BRIDGE.equals(role[3]),
+                        if (role.length==4) require(!nativeRoles.contains(role[3]) && !bridgeRoles.contains(role[3]),
                              "Versioned predicate role forbidden");
                     }
-                    if (NATIVE.contains(name) || BRIDGE.equals(name)) actual.add(name);
-                    if (name.startsWith("com/modporter/compat/forge1192/predicate/") && name.endsWith(".class"))
-                        require(name.equals(BRIDGE) && !historical && i==1, "Foreign shared predicate runtime class");
+                    if (nativeRoles.contains(name) || bridgeRoles.contains(name)) actual.add(name);
+                    if (name.startsWith(packagePrefix) && name.endsWith(".class"))
+                        require(bridgeRoles.contains(name) && !historical && i==1, "Foreign shared predicate runtime class");
                 }
             }
-            require(actual.equals(i==0 ? NATIVE : !historical && i==1 ? Set.of(BRIDGE) : Set.of()),
+            require(actual.equals(i==0 ? nativeRoles : !historical && i==1 ? bridgeRoles : Set.of()),
                 "Missing or shadowed predicate compiler role");
             result.add(jar);
         }

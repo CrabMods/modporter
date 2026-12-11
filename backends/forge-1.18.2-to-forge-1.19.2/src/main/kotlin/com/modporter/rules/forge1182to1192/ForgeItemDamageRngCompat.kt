@@ -22,7 +22,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** The no-player ItemStack damage path keeps the caller's Java Random and its current state. */
-internal class ForgeItemDamageRngCompat : Pass {
+internal class ForgeItemDamageRngCompat(private val selected: Boolean = false) : Pass {
     override val name = "Forge native durability caller RNG compatibility"
     override val order = 23
     override val registeredRuleIds = setOf("forge-native-durability-caller-rng")
@@ -35,6 +35,7 @@ internal class ForgeItemDamageRngCompat : Pass {
     override fun apply(projectDir: Path) = inspect(projectDir)
 
     private fun inspect(project: Path): PassResult {
+        if (selected) return PassResult(name, emptyList())
         val roots = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = roots.last()
         if (roots.any(Files::isSymbolicLink)) return refuse("Java source root is linked")
