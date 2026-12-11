@@ -137,6 +137,14 @@ internal class Forge1122NbtCompoundPass(
                         "legacy read/close failure ordering requires a validated GZIP reader rewrite"
                     continue
                 }
+                // Target FloatNBT/DoubleNBT canonicalize -0.0 to +0.0 before insertion.
+                // Do not emit a partially migrated compound while the floating storage is unproved.
+                val floating = unit.findFirst(MethodCallExpr::class.java, ::isLegacyFloatingSetter).orElse(null)
+                if (floating != null) {
+                    skipped += "$file:${floating.begin.map { it.line }.orElse(0)} native floating NBT setter held: " +
+                        "legacy signed zero storage needs a verified floating-value contract"
+                    continue
+                }
                 val packageName = unit.packageDeclaration.map { it.nameAsString }.orElse("")
                 if (unit.types.any {
                         val fqn = "$packageName.${it.nameAsString}"
@@ -293,6 +301,19 @@ internal class Forge1122NbtCompoundPass(
         return method.isStatic && method.declaringType().qualifiedName == "net.minecraft.nbt.CompressedStreamTools" &&
             method.numberOfParams == 1 && method.returnType.describe() == "net.minecraft.nbt.NBTTagCompound" &&
             method.getParam(0).type.describe() == "java.io.InputStream"
+    }
+
+    private fun isLegacyFloatingSetter(call: MethodCallExpr): Boolean {
+        val expected = when (call.nameAsString) {
+            "setFloat" -> "float"
+            "setDouble" -> "double"
+            else -> return false
+        }
+        if (call.arguments.size != 2) return false
+        val native = runCatching { call.resolve() }.getOrNull() ?: return false
+        return !native.isStatic && native.declaringType().qualifiedName == NbtCompoundCalls.OWNER &&
+            native.numberOfParams == 2 && native.returnType.describe() == "void" &&
+            native.getParam(0).type.describe() == "java.lang.String" && native.getParam(1).type.describe() == expected
     }
 
     companion object {
