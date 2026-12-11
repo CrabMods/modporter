@@ -22,9 +22,11 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 System.getenv(Forge1122NativePrimitiveArrayNbtPass.TARGET_ENV) else null
             val compoundMergeTarget=if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
                 System.getenv(Forge1122NativeClosedCompoundMergePass.TARGET_ENV) else null
+            val keyViewTarget=if(context.target.javaRelease==8 && context.target.loaderVersion=="36.2.42")
+                System.getenv(Forge1122NativeNbtKeyViewPass.TARGET_ENV) else null
             addAll(listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(snowTarget = stockSnow),
                 Forge1122NbtCompoundPass(coordinateTarget = nativeCoordinates, borrowedPositionTarget = borrowedCoordinates,
-                    primitiveArrayOwned = primitiveArrayTarget != null, compoundMergeOwned = compoundMergeTarget != null), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
+                    primitiveArrayOwned = primitiveArrayTarget != null, compoundMergeOwned = compoundMergeTarget != null, keyViewOwned = keyViewTarget != null), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
                 add(Forge1122PacketTextWireGuard())
@@ -53,6 +55,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeIntPositionListPass.TARGET_ENV) != null) add(Forge1122NativeIntPositionListPass())
                 if (primitiveArrayTarget != null) add(Forge1122NativePrimitiveArrayNbtPass(targetSetting = primitiveArrayTarget))
                 if (compoundMergeTarget != null) add(Forge1122NativeClosedCompoundMergePass(targetSetting=compoundMergeTarget))
+                if (keyViewTarget != null) add(Forge1122NativeNbtKeyViewPass(targetSetting=keyViewTarget))
                 if (System.getenv(Forge1122NativeDyeNumericProjectionPass.TARGET_ENV) != null) add(Forge1122NativeDyeNumericProjectionPass())
                 if (System.getenv(Forge1122NativeLegacyAabbPointPass.TARGET_ENV) != null) add(Forge1122NativeLegacyAabbPointPass())
                 if (System.getenv(Forge1122NativeLegacyUtf8WirePass.TARGET_ENV) != null) add(Forge1122NativeLegacyUtf8WirePass())
