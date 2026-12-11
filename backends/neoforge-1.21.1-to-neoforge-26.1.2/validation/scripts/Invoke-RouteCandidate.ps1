@@ -385,25 +385,32 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
     return $laneEvidence
 }
 
-function Get-RouteReuse($NativeJar) {
+function Get-RouteReuse($NativeJar, $LibraryBuild = $null) {
     $cacheRoot = Join-Path $validationRoot 'build/strict-case-cache'
     $scopePath = Join-Path $evidenceRoot 'strict-cache-scope.json'
     $snapshot = Join-Path $evidenceRoot 'strict-cache-fingerprint.json'
     $inventory = Join-Path $evidenceRoot 'strict-runtime-classpaths.json'
     $resolver = Join-Path $PSScriptRoot 'port_catalog.py'
     $inputModule = if ($SourceModule) { Join-Path $InputRoot $SourceModule } else { $InputRoot }
-    $required = @(Get-RequiredRuntimeMods $inputModule $modId)
+    $required = @(Get-RequiredRuntimeMods $inputModule $modId $sourceSet)
     $mods = @(($required + $IntegrationRuntimeMods) | Sort-Object -Unique)
     $runtime = Resolve-RouteRuntimeDependencies -Python $python -CatalogScript $resolver -RequiredMods $mods `
         -CandidateJar $NativeJar.path -DependencyCatalog $DependencyCatalog -PortCatalog $PortCatalog `
         -EvidencePrefix (Join-Path $evidenceRoot 'strict-cache-dependencies')
+    $dependencies = @($runtime.runtimeDependencies)
+    if ($LibraryBuild) {
+        $export = Get-Content -Raw -LiteralPath $LibraryBuild.export.path | ConvertFrom-Json
+        $libraryPin = "file:$(Get-PortablePath $LibraryBuild.library.path)#sha256=$($LibraryBuild.library.sha256)"
+        $dependencies = @($libraryPin) + @($export.dependencies | ForEach-Object { [string]$_.coordinate } |
+            Where-Object { $_ -notin $dependencies }) + $dependencies
+    }
     $config = Join-Path $evidenceRoot 'strict-cache.properties'
     [IO.File]::WriteAllLines($config, [string[]]@(
         "targetModId=$modId"
         "targetJarSha256=$($NativeJar.sha256)"
         "expectedContentManifestPath=$manifestRelative"
         "expectedContentManifestSha256=$(Get-Sha256 $manifestPath)"
-        "runtimeDependencies=$($runtime.runtimeDependencies -join ';')"
+        "runtimeDependencies=$($dependencies -join ';')"
     ))
     $gradleRunner = Join-Path $PSScriptRoot 'run_gradle.py'
     $exit = Invoke-HiddenProcess $python (@('-B', $gradleRunner, 'gradle', '--', 'writeValidationRuntimeInputs',
@@ -413,7 +420,7 @@ function Get-RouteReuse($NativeJar) {
     if ($exit -ne 0) { throw "Could not resolve the exact test classpaths ($exit)" }
 
     $pins = [ordered]@{}
-    foreach ($dependency in $runtime.runtimeDependencies) {
+    foreach ($dependency in $dependencies) {
         if ($dependency -cmatch '^file:(.+)#sha256=([0-9a-f]{64})$') {
             $pins[$Matches[2]] = $Matches[1]
         }
@@ -428,6 +435,28 @@ function Get-RouteReuse($NativeJar) {
         contentManifest = $manifestPath
         cacheCode = Join-Path $PSScriptRoot '../../../../scripts/strict_case_cache.py'
     }
+    if ($LibraryBuild) {
+        $files.library = $LibraryBuild.library.path
+        $files.libraryRuntime = Join-Path $libraryGateDirectory 'runtime-classpath.txt'
+    }
+    if ($env:MODPORTER_PRIVATE_FRAMEWORK_ROOT) {
+        $privateRoot = (Resolve-Path -LiteralPath $env:MODPORTER_PRIVATE_FRAMEWORK_ROOT).Path
+        $install = Join-Path $privateRoot '.minecraft-mod-testing/install.json'
+        $manifest = Get-Content -LiteralPath $install -Raw | ConvertFrom-Json -AsHashtable
+        if (!$manifest.managed_files -or $manifest.managed_files -isnot [Collections.IDictionary]) {
+            throw 'Private framework manifest does not pin managed files'
+        }
+        $files.privateInstall = $install
+        foreach ($relative in $manifest.managed_files.Keys) {
+            $managed = [IO.Path]::GetFullPath((Join-Path $privateRoot $relative))
+            $inside = [IO.Path]::GetRelativePath($privateRoot, $managed).Replace('\', '/')
+            if ($inside -eq '..' -or $inside.StartsWith('../') -or [IO.Path]::IsPathRooted($inside) -or
+                    (Get-Sha256 $managed) -cne $manifest.managed_files[$relative]) {
+                throw "Private framework file differs from its verified manifest: $relative"
+            }
+            $files["private:$inside"] = $managed
+        }
+    }
     $optionalFiles = @{
         dependencyCatalog = $DependencyCatalog; portCatalog = $PortCatalog
         dataBaseline = $DatagenBaseline; baselineArchive = $BaselineArchiveRecord
@@ -439,11 +468,12 @@ function Get-RouteReuse($NativeJar) {
     }
     $trees = [ordered]@{
         input = $InputRoot; originalSource = $OriginalSourceRoot; candidateProject = $ProjectRoot
-        validation = $validationRoot; pristineWorld = $PristineWorldPath
+        validation = $validationRoot
     }
+    if ($PristineWorldPath) { $trees.pristineWorld = $PristineWorldPath }
     if ($AcceptedGameTestSourceRoot) { $trees.acceptedGameTestSource = $AcceptedGameTestSourceRoot }
-    $archive = Get-Content -Raw -LiteralPath $directBuild.archiveExport.path | ConvertFrom-Json
-    if ($archive.PSObject.Properties.Name -contains 'gameTestResourceRoots') {
+    $archive = if (!$LibraryBuild) { Get-Content -Raw -LiteralPath $directBuild.archiveExport.path | ConvertFrom-Json } else { $null }
+    if ($archive -and $archive.PSObject.Properties.Name -contains 'gameTestResourceRoots') {
         $index = 0
         foreach ($root in $archive.gameTestResourceRoots) {
             $data = Join-Path $root 'data'
@@ -455,6 +485,7 @@ function Get-RouteReuse($NativeJar) {
         target = 'neoforge@26.1.2'; case = $modId; mode = 'native'; sourceModule = $SourceModule
         files = $files; trees = $trees; runtimeDependencies = $pins; runtimeClasspaths = $inventory
         profile = [ordered]@{
+            gate = if ($LibraryBuild) { 'library' } else { $Scope.ToLowerInvariant() }
             os = $ledger.runnerOs; architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
             integrations = @($IntegrationRuntimeMods | Sort-Object -Unique); maxHeap = $MaxHeap
             offline = [bool]$Offline; javaOptions = [string]$env:JAVA_TOOL_OPTIONS; jdkOptions = [string]$env:JDK_JAVA_OPTIONS
@@ -488,6 +519,43 @@ function Get-RouteReuse($NativeJar) {
     }
 }
 
+function Find-RouteReuse($NativeJar, $LibraryBuild = $null) {
+    if ($Fresh) { return $null }
+    try { Get-RouteReuse $NativeJar $LibraryBuild } catch { Write-Warning "Strict receipt reuse unavailable: $($_.Exception.Message)" }
+}
+
+function Save-RouteReuse([string]$ReceiptPath) {
+    if (!$strictReuse) { return }
+    $retained = & $python -B $strictReuse.script $strictReuse.scope $strictReuse.cache $strictReuse.snapshot --receipt $ReceiptPath | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or ($retained -and $retained.PSObject.Properties.Name -contains 'unavailable')) {
+        Write-Warning "Strict receipt was not cached: $($retained.unavailable)"
+    }
+}
+
+function Write-RouteReuse($NativeJar) {
+    $cached = $strictReuse.hit
+    $accepted = Get-Content -Raw -LiteralPath $cached.path | ConvertFrom-Json
+    $fileName = if ($Scope -eq 'Strict') { 'acceptance.json' } else { 'candidate.json' }
+    $receipt = Join-Path $evidenceRoot $fileName
+    Copy-Item -LiteralPath $cached.path -Destination $receipt
+    if ((Get-Sha256 $receipt) -cne $cached.sha256) { throw 'Reused acceptance changed while it was copied' }
+    $ledger.reuse = [ordered]@{ receipt = $cached; currentCandidate = $NativeJar; acceptedProducer = $accepted.producer }
+    $ledger.steps.acceptance = [ordered]@{ passed = $true; reused = $true; result = [ordered]@{ receipt = Get-Artifact $receipt } }
+    $ledger.passed = $true
+    Save-Ledger
+    $lanes = [ordered]@{}
+    foreach ($lane in $accepted.lanes.PSObject.Properties) {
+        $lanePath = if ($Scope -eq 'Strict') { $lane.Value.receipt.path } else { $lane.Value.path }
+        $lanes[$lane.Name] = Split-Path -Parent $lanePath
+    }
+    if ($Scope -eq 'Strict') {
+        Write-WebsiteRecord (Join-Path (Split-Path -Parent $cached.path) 'route-candidate.json')
+        [pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; reused = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $lanes }
+    } else {
+        [pscustomobject]@{ runId = $RunId; modId = $modId; scope = $ledger.scope; passed = $true; reused = $true; candidate = $receipt; ledger = $ledgerPath; lanes = $lanes }
+    }
+}
+
 function Write-WebsiteRecord([string]$AcceptedLedgerPath) {
     if ($LibraryGate -or $SkipWebsiteCatalog) { return }
     $catalogRecorder = Join-Path $PSScriptRoot '../../../../scripts/record_tested_mod.py'
@@ -513,6 +581,7 @@ function Write-RouteCheckpoint($NativeJar, $LaneEvidence, [string]$DatagenEviden
         runnerOs = $ledger.runnerOs
         target = 'neoforge@26.1.2'
         modId = $modId
+        sourceModule = $SourceModule
         passed = $true
         build = 'passed'
         server = 'passed'
@@ -532,6 +601,7 @@ function Write-RouteCheckpoint($NativeJar, $LaneEvidence, [string]$DatagenEviden
     })
     $ledger.passed = $true
     Save-Ledger
+    Save-RouteReuse $receiptPath
     [pscustomobject]@{ runId = $RunId; modId = $modId; scope = $ledger.scope; passed = $true; candidate = $receiptPath; ledger = $ledgerPath; lanes = $LaneEvidence }
 }
 
@@ -772,32 +842,19 @@ $directBuild = if (-not $LibraryGate) {
     }
 }
 
+$strictReuse = $null
+try {
+if (!$LibraryGate) {
+    $strictReuse = Find-RouteReuse $directBuild.jar
+    if ($strictReuse -and $strictReuse.hit) {
+        Write-RouteReuse $directBuild.jar
+        return
+    }
+}
 if ($Scope -eq 'Candidate') {
     $laneEvidence = Invoke-RouteLanes $directBuild.jar '' @('server')
     Write-RouteCheckpoint $directBuild.jar $laneEvidence
     return
-}
-
-$strictReuse = $null
-try {
-if ($Scope -eq 'Strict' -and -not $LibraryGate -and -not $Fresh -and -not $env:MODPORTER_PRIVATE_FRAMEWORK_ROOT) {
-    try { $strictReuse = Get-RouteReuse $directBuild.jar } catch { Write-Warning "Strict receipt reuse unavailable: $($_.Exception.Message)" }
-    if ($strictReuse -and $strictReuse.hit) {
-        $cached = $strictReuse.hit
-        $receipt = Join-Path $evidenceRoot 'acceptance.json'
-        $accepted = Get-Content -Raw -LiteralPath $cached.path | ConvertFrom-Json
-        Copy-Item -LiteralPath $cached.path -Destination $receipt
-        if ((Get-Sha256 $receipt) -cne $cached.sha256) { throw 'Reused acceptance changed while it was copied' }
-        $ledger.reuse = [ordered]@{ receipt = $cached; currentCandidate = $directBuild.jar; acceptedProducer = $accepted.producer }
-        $ledger.steps.acceptance = [ordered]@{ passed = $true; reused = $true; result = [ordered]@{ receipt = Get-Artifact $receipt } }
-        $ledger.passed = $true
-        Save-Ledger
-        Write-WebsiteRecord (Join-Path (Split-Path -Parent $cached.path) 'route-candidate.json')
-        $lanes = [ordered]@{}
-        foreach ($lane in $accepted.lanes.PSObject.Properties) { $lanes[$lane.Name] = Split-Path -Parent $lane.Value.receipt.path }
-        [pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; reused = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $lanes }
-        return
-    }
 }
 
 # --- data generation, through the owned-runtime session ------------------------------------------------
@@ -1127,6 +1184,11 @@ $nativeJar = if ($LibraryGate) { $jar.jar } else { $directBuild.jar }
 # --- library linkage against its exact 26.1.2 runtime classpath -------------------------------------------------
 $linkageReport = Join-Path $libraryGateDirectory 'linkage.json'
 if ($LibraryGate) {
+    $strictReuse = Find-RouteReuse $nativeJar $jar
+    if ($strictReuse -and $strictReuse.hit) {
+        Write-RouteReuse $nativeJar
+        return
+    }
     Invoke-Step 'library-linkage' {
         $log = Join-Path $libraryGateDirectory 'linkage.log'
         $exit = Invoke-HiddenProcess (Join-Path $JavaHome 'bin\java.exe') @((Join-Path $PSScriptRoot 'JarLinkage.java'),
@@ -1186,12 +1248,7 @@ Invoke-Step 'acceptance' {
 
 $ledger.passed = $true
 Save-Ledger
-if ($strictReuse) {
-    $retained = & $python -B $strictReuse.script $strictReuse.scope $strictReuse.cache $strictReuse.snapshot --receipt $receipt | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0 -or ($retained -and $retained.PSObject.Properties.Name -contains 'unavailable')) {
-        Write-Warning "Strict receipt was not cached: $($retained.unavailable)"
-    }
-}
+Save-RouteReuse $receipt
 Write-WebsiteRecord $ledgerPath
 [pscustomobject]@{ runId = $RunId; modId = $modId; passed = $true; acceptance = $receipt; ledger = $ledgerPath; lanes = $laneEvidence }
 } finally {

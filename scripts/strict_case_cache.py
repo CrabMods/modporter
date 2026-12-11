@@ -9,11 +9,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from verify_neo2612_acceptance import verify_records
+from verify_neo2612_acceptance import verify_lane, verify_records
 
 
 SCHEMA = "modporter.strict-case-cache.v1"
 ACCEPTANCE = "modporter.neo2612-candidate-strict-checkpoint.v1"
+CHECKPOINT = "modporter.neo2612-candidate-checkpoint.v1"
+LIBRARY = "modporter.neo2612-library-gate.v1"
 LANES = {"server", "gametest", "client"}
 SOURCE_SCRATCH = {".git", ".gradle", ".modporter", ".minecraft-mod-testing", "build", "__pycache__"}
 NATIVE_EVIDENCE = {"gameLog", "harnessReceipt", "runtimeSessionReceipt", "logAuditReceipt", "harnessSourceManifest"}
@@ -72,7 +74,10 @@ def fingerprint(scope):
     trees = scope["trees"]
     required_files = {"java", "javaModules", "verifier", "runtimePolicy"}
     required_files.add("producer" if mode == "full" else "candidate")
-    if (not required_files <= files.keys() or not {"input", "originalSource", "validation", "pristineWorld"} <= trees.keys()
+    required_trees = {"input", "originalSource", "validation"}
+    if scope["profile"].get("gate", "strict") in {"strict", "library", "client"}:
+        required_trees.add("pristineWorld")
+    if (not required_files <= files.keys() or not required_trees <= trees.keys()
             or ("runtimePlatform" not in trees and "runtimeClasspaths" not in scope)):
         raise ValueError("Strict cache scope is missing required inputs")
     # Generated builds and session workspaces are outside the source roots being compared.
@@ -127,6 +132,33 @@ def check_artifact(record):
 
 
 def validate_acceptance(scope, accepted):
+    gate = scope["profile"].get("gate", "strict")
+    if gate in {"candidate", "headless"}:
+        required = {"server"} if gate == "candidate" else {"server", "gametest"}
+        if (accepted["schema"] != CHECKPOINT or accepted["passed"] is not True
+                or accepted["scope"] != gate or accepted["target"] != scope["target"]
+                or accepted["modId"] != scope["case"] or accepted["sourceModule"] != scope["sourceModule"]
+                or set(accepted["lanes"]) != required or accepted["build"] != "passed"
+                or accepted["candidate"]["sha256"] != scope["files"]["candidate"]):
+            raise ValueError("Receipt is not a complete checkpoint for this scope")
+        verify_records({k: v for k, v in accepted.items() if k != "producer"})
+        for name, receipt in accepted["lanes"].items():
+            check_artifact(receipt)
+            lane = verify_lane(Path(receipt["path"]).parent, name, accepted["candidate"]["sha256"], scope["case"])
+            check_runtime_pins(scope, lane)
+        return
+    if gate == "library":
+        if (accepted["schema"] != LIBRARY or accepted["passed"] is not True
+                or accepted["target"] != scope["target"] or accepted["testMod"]["modId"] != scope["case"]
+                or accepted["testMod"]["jar"]["sha256"] != scope["files"]["candidate"]
+                or accepted["library"]["sha256"] != scope["files"]["library"]
+                or accepted["verifier"]["sha256"] != scope["files"]["verifier"]
+                or set(accepted["lanes"]) != LANES):
+            raise ValueError("Receipt is not a complete library gate for this scope")
+        verify_records({k: v for k, v in accepted.items() if k != "producer"})
+        for name, lane in accepted["lanes"].items():
+            check_native_lane(scope, name, lane, accepted["testMod"]["jar"]["sha256"])
+        return
     if (accepted["schema"] != ACCEPTANCE or accepted["passed"] is not True
             or accepted["target"] != scope["target"] or accepted["modId"] != scope["case"]
             or accepted["sourceModule"].removeprefix(":").replace(":", "/")
@@ -154,28 +186,35 @@ def validate_acceptance(scope, accepted):
             or data_readback["candidateJarSha256"] != candidate_hash or data_readback["failures"]):
         raise ValueError("Direct resource evidence does not match the accepted candidate")
     for name, lane in accepted["lanes"].items():
-        if (lane["passed"] is not True or lane["unknownLogFindingCount"] != 0 or lane["processStartCount"] != 1
-                or lane["worldLoadCount"] != 1):
-            raise ValueError("Acceptance contains an incomplete native lane")
-        check_artifact(lane["receipt"])
-        run = read(lane["receipt"]["path"])
-        evidence = run["artifacts"]
-        required = NATIVE_EVIDENCE | {"stagingReceipt"}
-        if name == "client":
-            required.add("pristineWorldPostRunReceipt")
-        if run["passed"] is not True or run["lane"] != name or any(not evidence.get(role) for role in required):
-            raise ValueError(f"Missing native evidence for {name}")
-        for record in evidence.values():
-            if record is not None:
-                check_artifact(record)
-        staging = read(evidence["stagingReceipt"]["path"])
-        if (staging["targetJarSha256"] != accepted["candidate"]["sha256"] or staging["lane"] != name
-                or staging["targetModId"] != scope["case"]):
-            raise ValueError(f"The {name} lane staged a different candidate")
-        observed = {item["sha256"] for item in lane["pinnedRuntimeDependencies"]}
-        expected = set(scope["runtimeDependencies"].values())
-        if observed != expected:
-            raise ValueError("Acceptance and strict scope have different runtime dependencies")
+        check_native_lane(scope, name, lane, candidate_hash)
+
+
+def check_native_lane(scope, name, lane, candidate_hash):
+    if (lane["passed"] is not True or lane["unknownLogFindingCount"] != 0 or lane["processStartCount"] != 1
+            or lane["worldLoadCount"] != 1):
+        raise ValueError("Acceptance contains an incomplete native lane")
+    check_artifact(lane["receipt"])
+    run = read(lane["receipt"]["path"])
+    evidence = run["artifacts"]
+    required = NATIVE_EVIDENCE | {"stagingReceipt"}
+    if name == "client":
+        required.add("pristineWorldPostRunReceipt")
+    if run["passed"] is not True or run["lane"] != name or any(not evidence.get(role) for role in required):
+        raise ValueError(f"Missing native evidence for {name}")
+    for record in evidence.values():
+        if record is not None:
+            check_artifact(record)
+    staging = read(evidence["stagingReceipt"]["path"])
+    if (staging["targetJarSha256"] != candidate_hash or staging["lane"] != name
+            or staging["targetModId"] != scope["case"]):
+        raise ValueError(f"The {name} lane staged a different candidate")
+    check_runtime_pins(scope, lane)
+
+
+def check_runtime_pins(scope, lane):
+    observed = {item["sha256"] for item in lane["pinnedRuntimeDependencies"]}
+    if observed != set(scope["runtimeDependencies"].values()):
+        raise ValueError("Acceptance and strict scope have different runtime dependencies")
 
 
 def lookup(current, cache):

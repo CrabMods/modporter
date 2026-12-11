@@ -326,10 +326,12 @@ port catalog. Test the feature the dependency enables as well as the base run.
 Loading the dependency alone establishes the runtime setup for the feature test.
 Use `-SkipWebsiteCatalog` for local batch runs.
 
-The public 26.1.2 mod runner checks the strict receipt cache by default after building
-the direct candidate JAR. The cache binds the exact JAR, runtime classpaths and
-assets, source inputs, validation policy, and integration profile. A hit
-references the original sealed acceptance and skips datagen and all three
-Minecraft launches. The run ledger records the reused receipt and both producer
-identities. Use `-Fresh` when investigating a flaky run. Cache entries live under
+The 26.1.2 route runner checks the receipt cache by default for server candidates,
+headless checkpoints, full strict mods, and library gates. The cache binds the
+exact JARs, runtime classpaths and assets, source inputs, validation policy, and
+integration profile. A hit references the original sealed evidence and skips
+Minecraft launches. Full mod and headless hits also skip datagen. The library
+gate builds its library and test mod before checking for a hit. The ledger
+records the reused receipt and both producer identities. Use `-Fresh` when
+investigating a flaky run. Cache entries live under
 `validation/build/strict-case-cache` in the 26.1.2 backend.

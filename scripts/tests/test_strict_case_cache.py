@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from strict_case_cache import ACCEPTANCE, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember, run_case
+from strict_case_cache import ACCEPTANCE, CHECKPOINT, LIBRARY, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember, run_case
 
 
 class StrictCaseCacheTests(unittest.TestCase):
@@ -138,6 +138,33 @@ class StrictCaseCacheTests(unittest.TestCase):
         self.scope["sourceModule"] = "minecraft/fabric"
         with self.assertRaisesRegex(ValueError, "strict scope"):
             self.record()
+
+    def test_checkpoints_reuse_only_their_own_required_native_lanes(self):
+        for gate, required in (("candidate", ("server",)), ("headless", ("server", "gametest"))):
+            self.scope["profile"]["gate"] = gate
+            checkpoint = {
+                **self.accepted, "schema": CHECKPOINT, "scope": gate, "build": "passed",
+                "lanes": {name: self.accepted["lanes"][name]["receipt"] for name in required},
+            }
+            self.receipt.write_text(json.dumps(checkpoint), encoding="utf-8")
+            with patch("strict_case_cache.verify_lane", side_effect=lambda _dir, name, *_args: self.accepted["lanes"][name]):
+                self.record()
+                self.assertIsNotNone(lookup(fingerprint(self.scope), self.entry))
+            self.scope["profile"]["gate"] = "strict"
+            self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_library_cache_pins_both_library_and_test_mod(self):
+        self.scope["profile"]["gate"] = "library"
+        self.scope["files"]["library"] = self.scope["runtimeDependencies"]["required-library"]
+        library = {
+            **self.accepted, "schema": LIBRARY, "testMod": {"modId": "example", "jar": self.accepted["candidate"]},
+            "library": artifact(self.scope["files"]["library"]),
+        }
+        self.receipt.write_text(json.dumps(library), encoding="utf-8")
+        self.record()
+        self.assertIsNotNone(lookup(fingerprint(self.scope), self.entry))
+        Path(self.scope["files"]["library"]).write_bytes(b"different library")
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
 
     def test_verifier_dependency_drift_invalidates_native_reuse(self):
         self.record()
