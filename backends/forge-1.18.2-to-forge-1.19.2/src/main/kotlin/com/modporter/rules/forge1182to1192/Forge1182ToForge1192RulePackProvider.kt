@@ -102,7 +102,10 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val clientKeys = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.preservedClientKeyBindingsEvidence")?.let(::TypedClientKeyBindingOptIn) else null
-        return selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys) +
+        val clientColorReview = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.clientColorReviewEvidence")?.let(::ForgeOriginalClientColorReview) else null
+        return listOfNotNull(clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
