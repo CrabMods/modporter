@@ -28,6 +28,25 @@ also appear in planning refusal. Arbitrary convention statements and the
 primary archive remain unverified, so the producer continues to refuse these
 multi-project inputs without moving, flattening or writing any files.
 
+An optional read-only historical Gradle evidence view is available on
+`inspect` for an independently verified direct source/copy bridge. Provide
+all of `--effective-binding`, `--effective-graph-log`,
+`--effective-exit-status`, and `--trusted-effective-binding-sha256` from
+the trusted runner. The binding is a JSON object with integer `schema: 1`,
+`kind: "fabric-historical-effective-graph-review"`, exact `source_game` and
+`source_tree_sha256`, and `native_run_binding_sha256`, `gradle_log_sha256`,
+`exit_status_sha256`. The binding hash is a trust input obtained
+independently: hashing a self-reported binding does not authenticate a runner.
+Only the selected author tree, separately reviewed runner and actual process
+exit can back that evidence. This feature does not run Gradle, and ordinary
+inspection without evidence is unchanged.
+
+This qualified view shows the actual graph's source sets, owning projects,
+remap/development JAR task provider paths and direct dependencies. It asserts
+neither physical outputs nor target qualification; a historical graph does
+not enable `plan`, `port`, `chain`, or the existing root-project native
+archive handoff. Its output carries these limitations explicitly.
+
 Second-hop `plan` and `port` require `--original` and exact replay of the first-hop source. A source receipt does not prove
 an actual JAR was built. Use each application's authentic pinned Gradle project/wrapper and verify the primary JAR before any
 same-JAR runtime, headless GameTest or strict acceptance. None of those stages are run by this source producer.

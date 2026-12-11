@@ -12,6 +12,7 @@ import tempfile
 
 from fabric.artifact import admit_first_build, expected_source_fields
 from fabric.catalog import route_catalog
+from fabric.effective import read_review
 from fabric.route import (
     Entry, HOPS, RECEIPT, Refused, blockers, inspect, prepare, render_json, require, scan, tree_digest,
 )
@@ -69,6 +70,11 @@ def main(argv=None):
     for name in ("inspect", "plan", "port", "chain"):
         mode = modes.add_parser(name)
         mode.add_argument("--src", required=True, type=Path)
+        if name == "inspect":
+            mode.add_argument("--effective-binding", type=Path)
+            mode.add_argument("--effective-graph-log", type=Path)
+            mode.add_argument("--effective-exit-status", type=Path)
+            mode.add_argument("--trusted-effective-binding-sha256")
         if name in ("port", "chain"):
             mode.add_argument("--out", required=True, type=Path)
         if name in ("plan", "port", "chain"):
@@ -96,6 +102,12 @@ def main(argv=None):
             facts = inspect(tree)
             doc = {**facts, "tree_sha256": tree_digest(tree), "next_route_coordinate": HOPS.get(facts["minecraft"]),
                    "static_scan": "INSPECT_ONLY", "known_blockers": blockers(tree, facts), "strict": "NOT_VERIFIED"}
+            evidence = (a.effective_binding, a.effective_graph_log, a.effective_exit_status,
+                        a.trusted_effective_binding_sha256)
+            if any(item is not None for item in evidence):
+                require(all(item is not None for item in evidence),
+                        "supply effective binding, raw graph log, process status and independent binding SHA-256 together")
+                doc["historical_effective_review"] = read_review(tree, facts, *evidence)
         elif a.command == "handoff-binding":
             lock = a.lock.read_bytes()
             replay_first_source(tree, a.original, lock)

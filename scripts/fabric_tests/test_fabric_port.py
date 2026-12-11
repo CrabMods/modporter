@@ -269,7 +269,7 @@ public final class ServerStart implements DedicatedServerModInitializer {{
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("{routes,handoff-binding,inspect,plan,port,chain}", result.stdout)
         for module in (SCRIPTS / "fabric",):
-            self.assertEqual({p.name for p in module.glob("*.py")}, {"__init__.py", "artifact.py", "catalog.py", "route.py"})
+            self.assertEqual({p.name for p in module.glob("*.py")}, {"__init__.py", "artifact.py", "catalog.py", "effective.py", "route.py"})
         self.assertNotIn("fabric_review_fixtures", (SCRIPTS / "fabric_port.py").read_text())
 
         # Run the real entry point with the fixture tree physically impossible to import.
