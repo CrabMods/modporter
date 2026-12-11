@@ -18,8 +18,8 @@ final class NativeTargetTileRegistrationSource {
     private static final String FORGE="net.minecraftforge.registries.ForgeRegistries";
     private static final String LOADING="net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext";
 
-    record Plan(String relative,String source,String targetBlockHolder,NativeLinkedTileCallback.Output tick) {}
-    private record Inspection(Holder holder,NativeLinkedTileCallback.Shape tick) {}
+    record Plan(String relative,String source,String targetBlockHolder,NativeLinkedTileCallback.Output tick,NativeLinkedTileBlockFactory.Output factory) {}
+    private record Inspection(Holder holder,NativeLinkedTileCallback.Shape tick, NativeLinkedTileBlockFactory.Anchor block) {}
     private record Holder(String owner,String field) {}
 
     static Plan generate(List<Path> cp,Map<String,String> target,NativeLegacyTileRegistrationGraph.Legacy legacy)throws Exception {
@@ -27,7 +27,11 @@ final class NativeTargetTileRegistrationSource {
     }
 
     static Plan generate(List<Path> cp,Map<String,String> target,NativeLegacyTileRegistrationGraph.Legacy legacy,NativeLinkedTileCallback.Shape original)throws Exception {
-        var before=compile(cp,target,legacy,null,original==null?-1:1);
+        return generate(cp,target,legacy,original,false);
+    }
+
+    static Plan generate(List<Path> cp,Map<String,String> target,NativeLegacyTileRegistrationGraph.Legacy legacy,NativeLinkedTileCallback.Shape original,boolean withFactory)throws Exception {
+        var before=compile(cp,target,legacy,null,original==null?-1:1,withFactory);
         var holder=before.holder();
         var tick=original==null?null:NativeLinkedTileCallback.rewrite(original,before.tick(),target);
         var full=legacy.tile();
@@ -54,13 +58,15 @@ final class NativeTargetTileRegistrationSource {
         var after=new LinkedHashMap<>(target);
         check(after.put(generated+".java",body)==null,"Generated source filename already exists");
         if(tick!=null)after.put(tick.filename(),tick.text());
-        var second=compile(cp,after,legacy,qualified,original==null?-1:2);
+        var factory=withFactory?NativeLinkedTileBlockFactory.rewrite(before.block(),legacy,target,qualified):null;
+        if(factory!=null)after.put(factory.filename(),factory.text());
+        var second=compile(cp,after,legacy,qualified,original==null?-1:2,withFactory);
         if(tick!=null)NativeLinkedTileCallback.same(original,second.tick());
         check(holder.equals(second.holder()),"The emitted unit changes the authenticated block-holder binding");
-        return new Plan(qualified.replace('.','/')+".java",body,holder.owner+"."+holder.field,tick);
+        return new Plan(qualified.replace('.','/')+".java",body,holder.owner+"."+holder.field,tick,factory);
     }
 
-    private static Inspection compile(List<Path> cp,Map<String,String> units,NativeLegacyTileRegistrationGraph.Legacy legacy,String generated,int phase)throws Exception {
+    private static Inspection compile(List<Path> cp,Map<String,String> units,NativeLegacyTileRegistrationGraph.Legacy legacy,String generated,int phase,boolean withFactory)throws Exception {
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -185,7 +191,8 @@ final class NativeTargetTileRegistrationSource {
                     TYPE+".Builder:create",TYPE+".Builder:build",LOADING+":getModEventBus")),
                     "Generated registration stage failed its native postimage symbol checks");
             }
-            return new Inspection(holdings.get(0),phase<0?null:NativeLinkedTileCallback.read(task,tile,units,phase));
+            return new Inspection(holdings.get(0),phase<0?null:NativeLinkedTileCallback.read(task,tile,units,phase),
+                withFactory?NativeLinkedTileBlockFactory.inspect(task,block,tile,units,generated):null);
         }
     }
 

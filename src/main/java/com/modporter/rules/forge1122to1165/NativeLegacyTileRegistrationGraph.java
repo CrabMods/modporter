@@ -24,6 +24,10 @@ final class NativeLegacyTileRegistrationGraph {
     }
 
     static WithTick compile(List<Path> abi,Map<String,String> input,boolean withTick)throws Exception {
+        return compile(abi,input,withTick,false);
+    }
+
+    static WithTick compile(List<Path> abi,Map<String,String> input,boolean withTick,boolean withFactory)throws Exception {
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -39,6 +43,10 @@ final class NativeLegacyTileRegistrationGraph {
             var scan=new Scope(javac);for(var u:parsed)scan.scan(u,null);
             var graph=scan.finish();
             var tile=javac.getElements().getTypeElement(graph.tile());
+            if(withFactory){
+                scan.requirePlainCtor(tile);
+                scan.requireNativeBlockState(javac.getElements().getTypeElement(graph.block()));
+            }
             return new WithTick(graph,withTick?NativeLinkedTileCallback.read(javac,tile,input,0):null);
         }
     }
@@ -58,6 +66,38 @@ final class NativeLegacyTileRegistrationGraph {
         final Map<VariableElement,Set<Element>> aliases=new HashMap<>();
         final List<TreePath> loops=new ArrayList<>();
         Scope(JavacTask j){task=j;trees=Trees.instance(j);}
+        void requireNativeBlockState(TypeElement block){
+            for(var m:task.getElements().getAllMembers(block))if(m instanceof ExecutableElement e&&
+                Set.of("hasTileEntity","createTileEntity").contains(e.getSimpleName().toString()))
+                check(trees.getPath(e.getEnclosingElement())==null,"Legacy author tile-state or Forge factory override is held");
+            var base=task.getElements().getTypeElement(BLOCK);
+            var original=base.getEnclosedElements().stream().filter(e->nativeMethod(e,BLOCK,"getMetaFromState",
+                "net.minecraft.block.state.IBlockState")).map(e->(ExecutableElement)e).findFirst().orElseThrow();
+            var methodsForMeta=methods.stream().filter(m->block.equals(m.element.getEnclosingElement())&&
+                task.getElements().overrides(m.element,original,block)).toList();
+            check(methodsForMeta.size()==1,"Legacy caller evaluates virtual getMetaFromState before allocation; no constant metadata proof");
+            var metadata=methodsForMeta.get(0);
+            check(!metadata.element.getModifiers().contains(Modifier.SYNCHRONIZED),
+                "Dropping a synchronized metadata accessor removes observable locking");
+            var body=metadata.tree.getBody();
+            check(body!=null&&body.getStatements().size()==1&&body.getStatements().get(0) instanceof ReturnTree result&&
+                result.getExpression() instanceof LiteralTree literal&&literal.getValue() instanceof Integer,
+                "Dropped legacy getMetaFromState can observe state, execute side effects or throw");
+        }
+        void requirePlainCtor(TypeElement actor){
+            var ctors=methods.stream().filter(m->m.element.getKind()==ElementKind.CONSTRUCTOR&&
+                actor.equals(m.element.getEnclosingElement())).toList();
+            check(ctors.size()==1,"Linked block factory requires an explicit legacy actor constructor");
+            var c=ctors.get(0);
+            var body=c.tree.getBody();
+            check(trees.getSourcePositions().getEndPosition(c.path.getCompilationUnit(),c.tree)>=0&&c.element.getModifiers().contains(Modifier.PUBLIC)&&c.element.getParameters().isEmpty()&&
+                body!=null&&body.getStatements().size()==1&&body.getStatements().get(0) instanceof ExpressionStatementTree,
+                "Legacy actor constructor effects are held by the factory stage");
+            var st=(ExpressionStatementTree)body.getStatements().get(0);
+            var q=child(child(child(c.path,body),st),st.getExpression());
+            check(q.getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect().toString().equals("super")&&call.getArguments().isEmpty()&&
+                nativeMethod(sym(q),TILE,"<init>"),"Factory requires the actual old native no-arg super constructor");
+        }
         Element sym(TreePath p){return trees.getElement(p);}
         TreePath child(TreePath p,Tree t){return new TreePath(p,Objects.requireNonNull(t));}
         String owner(Element e){return e==null?"":e.getEnclosingElement().toString();}
