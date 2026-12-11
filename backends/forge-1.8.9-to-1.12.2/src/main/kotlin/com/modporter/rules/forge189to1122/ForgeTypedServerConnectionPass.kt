@@ -6,7 +6,7 @@ internal class ForgeTypedServerConnectionPass(inputs: Path) :
     ForgeTypedRegistryFieldPass(inputs, playerConnection, profile) {
     internal companion object {
         const val profile = "forge1122-typed-server-player-connection-v1"
-        private val playerConnection = TypedRegistryFieldSchema(
+        val playerConnection = TypedRegistryFieldSchema(
             owner = "net.minecraft.entity.player.EntityPlayerMP",
             descriptorRoot = "",
             fields = listOf(NativeRegistryField("playerNetServerHandler", "connection",

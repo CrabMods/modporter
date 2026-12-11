@@ -145,6 +145,92 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         return finalBlocks.values.map { it.first }
     }
 
+    /** One old attribution and one complete staged target attribution for disjoint field and constructor edits. */
+    fun prepareConstructionWithFields(
+        sources: Map<Path, String>, oldSdk: Path, targetSdk: Path,
+        writing: Boolean, contract: TypedConstructionContract
+    ): List<Prepared> {
+        require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact stock construction profile" }
+        data class Move(
+            val start: Int, val end: Int, val replacement: String, val line: Int,
+            val field: Site? = null, val construction: TypedConstructionContract.Kind? = null
+        )
+        data class TargetConstruction(val start: Int, val end: Int, val kind: TypedConstructionContract.Kind)
+        data class Proof(
+            val update: Prepared, val fields: Map<Int, Expected>, val constructions: Set<TargetConstruction>
+        )
+        val plans = try {
+            analyze(sources, listOf(oldSdk), "old") { graph ->
+                graph.associate { scope ->
+                    val source = sources.getValue(scope.file)
+                    val fields = select(scope, source).map { site ->
+                        Move(site.end - site.field.old.length, site.end, site.field.target, site.line, field = site)
+                    }
+                    val constructors = contract.select(scope.file, scope.unit, scope.trees, source, false).map { site ->
+                        Move(site.start, site.end, site.replacement, site.line, construction = site.kind)
+                    }
+                    if (fields.isNotEmpty() && schema.heldOverrides.isNotEmpty()) verifyHeldOverrides(scope)
+                    scope.file to (fields + constructors).sortedBy(Move::end)
+                }.filterValues { it.isNotEmpty() }
+            }
+        } catch (oldFailure: AttributionFailure) {
+            try {
+                analyze(sources, listOf(targetSdk), "target") { graph ->
+                    graph.forEach { scope ->
+                        verifyAlreadyTarget(scope)
+                        contract.select(scope.file, scope.unit, scope.trees, sources.getValue(scope.file), true)
+                    }
+                }
+            } catch (targetFailure: AttributionFailure) {
+                throw oldFailure
+            }
+            return emptyList()
+        }
+        if (plans.isEmpty()) return emptyList()
+        require(!writing || plans.size == 1) {
+            "The stock construction profile can atomically write one edited Java unit per closed cohort"
+        }
+        val final = plans.mapValues { (file, moves) ->
+            val ends = moves.map(Move::end).toIntArray()
+            val offsets = IntArray(moves.size + 1)
+            val expectedFields = sortedMapOf<Int, Expected>()
+            val expectedConstructors = mutableSetOf<TargetConstruction>()
+            var priorEnd = 0
+            for ((i, move) in moves.withIndex()) {
+                require(move.start >= priorEnd) { "Conflicting stock construction and field edits" }
+                val start = move.start + offsets[i]
+                val newEnd = start + move.replacement.length
+                offsets[i + 1] = newEnd - move.end
+                move.field?.let { field ->
+                    val index = ends.binarySearch(field.start, toIndex = i)
+                    val startOfReceiver = field.start + offsets[if (index < 0) -index - 1 else index + 1]
+                    check(expectedFields.put(newEnd, Expected(startOfReceiver, field)) == null)
+                }
+                move.construction?.let { kind -> check(expectedConstructors.add(TargetConstruction(start, newEnd, kind))) }
+                priorEnd = move.end
+            }
+            val after = StringBuilder(sources.getValue(file)).apply {
+                moves.asReversed().forEach { move -> replace(move.start, move.end, move.replacement) }
+            }.toString()
+            Proof(Prepared(file, after, moves.map(Move::line)), expectedFields, expectedConstructors)
+        }
+        val staged = sources.toMutableMap().also { material ->
+            final.forEach { (file, proof) -> material[file] = proof.update.text }
+        }
+        analyze(staged, listOf(targetSdk), "target") { graph ->
+            graph.forEach { scope ->
+                val witness = final[scope.file] ?: return@forEach
+                checkFinal(scope, witness.fields)
+                val packetUses = contract.select(scope.file, scope.unit, scope.trees, staged.getValue(scope.file), true)
+                    .map { TargetConstruction(it.start, it.end, it.kind) }.toSet()
+                require(packetUses == witness.constructions) {
+                    "Staged construction does not match exact target stock owner, signature and source spans"
+                }
+            }
+        }
+        return final.values.map(Proof::update)
+    }
+
     class AttributionFailure(message: String) : IllegalArgumentException(message)
     private data class Scope(val file: Path, val unit: CompilationUnitTree, val trees: Trees, val elements: Elements)
     private fun <R> analyze(sources: Map<Path, String>, classpath: List<Path>, side: String, block: (List<Scope>) -> R): R {

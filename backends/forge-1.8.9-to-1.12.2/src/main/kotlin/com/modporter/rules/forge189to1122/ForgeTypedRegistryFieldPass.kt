@@ -29,7 +29,8 @@ internal abstract class ForgeTypedRegistryFieldPass(
     private val selectedProfile: String,
     private val targetSdkSha256: String = targetPin,
     private val fields: List<TypedRegistryFieldSchema> = listOf(schema),
-    private val previewOnly: Boolean = false
+    private val previewOnly: Boolean = false,
+    private val construction: TypedConstructionContract? = null
 ) : ProjectScopedPass {
     private val label = if (previewOnly) "client field union" else schema.label
     private val planner = ForgeTypedRegistryFieldPlanner(schema)
@@ -91,8 +92,12 @@ internal abstract class ForgeTypedRegistryFieldPass(
                     "Not target-accepted. " + counts.toSortedMap().entries.joinToString { (owner, count) -> "$owner: $count" })
             }
             val prepared = try {
-                planner.prepareUnion(beforeCohort.sources, compilerInputs.first, compilerInputs.second,
-                    commit, fields, onOldMatches)
+                if (construction == null) {
+                    planner.prepareUnion(beforeCohort.sources, compilerInputs.first, compilerInputs.second,
+                        commit, fields, onOldMatches)
+                } else {
+                    planner.prepareConstructionWithFields(beforeCohort.sources, pins[0], pins[1], commit, construction)
+                }
             } catch (failure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
                 if (observed != null) revalidate()
                 throw failure
@@ -122,11 +127,17 @@ internal abstract class ForgeTypedRegistryFieldPass(
             val decisions = RuleExecution()
             val changes = prepared.map { update ->
                 update.lines.forEach { line -> decisions.match(selectedProfile, update.file, line).accept() }
-                Change(update.file, 1, "Rename exact typed stock $label fields with verified identical native descriptors",
+                val summary = if (construction == null)
+                    "Rename exact typed stock $label fields with verified identical native descriptors"
+                else "Migrate exact typed stock construction and field with verified native signatures"
+                Change(update.file, 1, summary,
                     beforeCohort.sources.getValue(update.file), update.text, Confidence.HIGH, selectedProfile)
             }
             val scopeNotes = mutableListOf(
-                ReportNote("$label scope", "Exact native declaration and every staged output field owner, descriptor and source span were verified in the complete pinned Java cohort.")
+                ReportNote("$label scope", if (construction == null)
+                    "Exact native declaration and every staged output field owner, descriptor and source span were verified in the complete pinned Java cohort."
+                else
+                    "Exact native field and constructor owners, signatures and source spans were verified in the complete pinned Java cohort.")
             )
             scopeNotes.addAll(notes())
             if (observed == null && beforeCohort.topology.hasGradle) scopeNotes.add(
@@ -245,7 +256,10 @@ internal abstract class ForgeTypedRegistryFieldPass(
                 require(attrs?.getValue("Class-Path") == null && attrs?.getValue("Multi-Release") == null &&
                     jar.stream().noneMatch { it.name.startsWith("META-INF/versions/", ignoreCase = true) } &&
                     jar.getJarEntry("META-INF/INDEX.LIST") == null &&
-                    fields.all { jar.getJarEntry(it.owner.replace('.', '/') + ".class") != null }) {
+                    fields.all { jar.getJarEntry(it.owner.replace('.', '/') + ".class") != null } &&
+                    (construction == null || jar.getJarEntry(
+                        (if (i == 0) construction.oldOwner else construction.targetOwner).replace('.', '/') + ".class"
+                    ) != null)) {
                     "Named $label SDK includes alternate class loading or does not contain the stock owner"
                 }
             }
