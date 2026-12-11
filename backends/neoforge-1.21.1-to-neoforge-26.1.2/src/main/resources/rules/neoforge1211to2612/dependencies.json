@@ -237,6 +237,14 @@
       "note": "The only API line for 26.1: JourneyMap 26.1.2-6.0.10 (https://api.modrinth.com/v2/version/9CsaQLo2) states it implements JourneyMap API v2.0.0-26.1. Pinned to the timestamped build, not the moving SNAPSHOT."
     },
     {
+      "module": "me.shedaniel:RoughlyEnoughItems-neoforge",
+      "coordinate": "me.shedaniel:RoughlyEnoughItems-neoforge:26.1.819",
+      "repository": "https://maven.shedaniel.me",
+      "evidence": "https://api.modrinth.com/v2/version/isd1MxO2",
+      "stability": "beta",
+      "note": "Full REI NeoForge artifact for declarations that require its implementation. The same upstream target build is used for the API and default plugin."
+    },
+    {
       "module": "me.shedaniel:RoughlyEnoughItems-api-forge",
       "coordinate": "me.shedaniel:RoughlyEnoughItems-api-neoforge:26.1.819",
       "repository": "https://maven.shedaniel.me",
@@ -251,6 +259,20 @@
       "evidence": "https://api.modrinth.com/v2/version/isd1MxO2",
       "stability": "beta",
       "note": "Same REI release as the API pin."
+    },
+    {
+      "module": "mcjty.theoneprobe:theoneprobe",
+      "coordinate": "curse.maven:the-one-probe-245211:9523577",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/the-one-probe/files/9523577",
+      "note": "The published NeoForge 26.1.2 binary includes the API used by the original McJty Maven artifact."
+    },
+    {
+      "module": "curse.maven:worldedit-225608",
+      "coordinate": "curse.maven:worldedit-225608:8037379",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/worldedit/files/8037379",
+      "note": "EngineHub WorldEdit 7.4.3 declares NeoForge and Minecraft 26.1.2."
     },
     {
       "module": "curse.maven:the-one-probe-245211",
