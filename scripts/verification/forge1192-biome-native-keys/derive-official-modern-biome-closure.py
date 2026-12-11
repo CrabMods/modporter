@@ -3,17 +3,18 @@
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','pack-version','map-color-copy'):
- raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|pack-version|map-color-copy")
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','pack-version','map-color-copy','entity-type-tag'):
+ raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|pack-version|map-color-copy|entity-type-tag")
 r=Path(sys.argv[1]).absolute()
 installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
-map_color_copy=sys.argv[-1]=='map-color-copy'
+entity_type_tag=sys.argv[-1]=='entity-type-tag'
+map_color_copy=sys.argv[-1]=='map-color-copy' or entity_type_tag
 pack_version=sys.argv[-1]=='pack-version' or map_color_copy
 criterion=sys.argv[-1]=='criterion' or pack_version
 dye=sys.argv[-1]=='dye' or criterion
 audio=sys.argv[-1]=='audio' or dye
 climate=sys.argv[-1]=='climate' or audio
-original=sys.argv[-1] in ('original','climate','audio','dye','criterion','pack-version','map-color-copy')
+original=sys.argv[-1] in ('original','climate','audio','dye','criterion','pack-version','map-color-copy','entity-type-tag')
 assert r.resolve()==r and r.parent.is_dir() and not r.exists()
 assert shutil.disk_usage(r.parent).free>=12_000_000
 j=bin_dir/'java'
@@ -128,6 +129,12 @@ if map_color_copy:
  roots += ["net/minecraft/world/level/block/state/BlockBehaviour",
            "net/minecraft/world/level/block/Block","net/minecraft/world/level/block/Blocks",
            "net/minecraft/world/level/block/state/BlockState","net/minecraft/world/level/material/MapColor"]
+if entity_type_tag:
+ roots += ["net/minecraft/world/entity/Entity","net/minecraft/world/Nameable",
+           "net/minecraft/world/level/entity/EntityAccess","net/minecraft/world/level/entity/EntityTypeTest",
+           "net/minecraft/world/flag/FeatureElement","net/minecraft/commands/CommandSource",
+           "net/minecraftforge/common/capabilities/CapabilityProvider","net/minecraftforge/common/capabilities/ICapabilityProvider",
+           "net/minecraftforge/common/capabilities/ICapabilityProviderImpl","net/minecraftforge/common/extensions/IForgeEntity"]
 surface={r+'.class' for r in roots}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}

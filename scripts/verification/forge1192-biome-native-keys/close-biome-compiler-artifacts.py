@@ -5,6 +5,8 @@ import zipfile
 from pathlib import Path
 
 SIDES = {
+    "modern-entity-type-tag": "f586456bf8723029d237c5b8e40273a4eb6406a4d95f825ad568daf7bfffba0a",
+    "target-entity-type-tag": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-map-color-copy": "8fc719d5c0457181cc0d3dd7777f7c930f84426d345c72d46169f616983a9bd8",
     "target-map-color-copy": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-pack-version": "53b85b6509253441978fa0330324b93032d4518a78d3814a000de9c3b3b2da23",
@@ -42,7 +44,7 @@ def main():
         "net/minecraft/world/level/biome/Biome$BiomeBuilder.class",
         "net/minecraft/world/level/biome/Biome$Precipitation.class",
     }
-    if side.endswith(("-audio","-dye","-criterion","-pack-version","-map-color-copy")):
+    if side.endswith(("-audio","-dye","-criterion","-pack-version","-map-color-copy","-entity-type-tag")):
         defined=defined | {s+".class" for s in (
             "net/minecraftforge/registries/DeferredRegister",
             "net/minecraftforge/registries/RegistryObject",
@@ -52,13 +54,13 @@ def main():
             "net/minecraft/sounds/Musics",
             "net/minecraft/core/Holder",
         )}
-    if side.endswith(("-dye","-criterion","-pack-version","-map-color-copy")):
+    if side.endswith(("-dye","-criterion","-pack-version","-map-color-copy","-entity-type-tag")):
         defined=defined | {s+".class" for s in (
             "net/minecraft/world/item/DyeColor",
             "net/minecraft/world/level/material/MapColor",
             "net/minecraft/world/level/material/MaterialColor",
         )}
-    if side.endswith(("-criterion","-pack-version","-map-color-copy")):
+    if side.endswith(("-criterion","-pack-version","-map-color-copy","-entity-type-tag")):
         defined=defined | {s+".class" for s in (
             "net/minecraft/advancements/critereon/" + ("ContextAwarePredicate" if side.startswith("modern") else "EntityPredicate$Composite"),
             "net/minecraft/advancements/critereon/EntityPredicate",
@@ -66,17 +68,23 @@ def main():
             "net/minecraft/world/level/storage/loot/LootContext",
             "net/minecraft/world/level/storage/loot/predicates/LootItemCondition",
         )}
-    if side.endswith(("-pack-version","-map-color-copy")):
+    if side.endswith(("-pack-version","-map-color-copy","-entity-type-tag")):
         defined=defined | {s+".class" for s in (
             "net/minecraft/DetectedVersion",
             "net/minecraft/WorldVersion",
             "net/minecraft/server/packs/PackType",
         )}
-    if side.endswith("-map-color-copy"):
+    if side.endswith(("-map-color-copy","-entity-type-tag")):
         defined=defined | {s+".class" for s in (
             "net/minecraft/world/level/block/state/BlockBehaviour",
             "net/minecraft/world/level/block/state/BlockBehaviour$Properties",
             "net/minecraft/world/level/material/" + ("MapColor" if side.startswith("modern") else "MaterialColor"),
+        )}
+    if side.endswith("-entity-type-tag"):
+        defined=defined | {s+".class" for s in (
+            "net/minecraft/world/entity/Entity",
+            "net/minecraft/world/entity/EntityType",
+            "net/minecraft/tags/TagKey",
         )}
     candidates = [named, *sorted((stock / "libraries").rglob("*.jar"))]
     seen = set()
@@ -88,7 +96,7 @@ def main():
             with zipfile.ZipFile(item) as archive:
                 overlap = defined.intersection(archive.namelist())
             if i and overlap:
-                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith(("-audio","-dye","-criterion","-pack-version","-map-color-copy")) else ("-server.jar","-srg.jar")
+                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith(("-audio","-dye","-criterion","-pack-version","-map-color-copy","-entity-type-tag")) else ("-server.jar","-srg.jar")
                 if not item.name.endswith(allowed):
                     raise ValueError(f"Competing native owner in {item.name}")
                 continue
