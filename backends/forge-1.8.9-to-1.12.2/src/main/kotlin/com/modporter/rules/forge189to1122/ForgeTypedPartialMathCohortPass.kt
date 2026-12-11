@@ -30,9 +30,10 @@ import javax.lang.model.util.Elements
 import javax.tools.*
 
 /** Closed primitive stock methods, verified independently of unresolved target calls elsewhere. */
-internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false, private val registry: Boolean = false, private val screenFont: Boolean = false) : Pass {
+internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false, private val registry: Boolean = false, private val screenFont: Boolean = false, private val armorIndex: Boolean = false) : Pass {
     override val order = Int.MIN_VALUE
     override val name = when {
+        armorIndex -> "Forge independently verified fields and legacy armor index (scoped)"
         screenFont -> "Forge independently verified fields, registry, XP and screen font (scoped)"
         registry -> "Forge independently verified fields, stock registry constants and XP (scoped)"
         experience -> "Forge independently verified primitive fields and direct XP packet (scoped)"
@@ -41,8 +42,9 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         slots -> "Forge pinned primitive math and slot coordinates (scoped)"
         else -> "Forge pinned primitive math cohort (scoped)"
     }
-    private val selected = when { screenFont -> screenFontProfile; registry -> registryProfile; experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
-    private val includesRegistry = registry || screenFont
+    private val selected = when { armorIndex -> armorIndexProfile; screenFont -> screenFontProfile; registry -> registryProfile; experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
+    private val includesScreenFont = screenFont || armorIndex
+    private val includesRegistry = registry || includesScreenFont
     private val includesExperience = experience || includesRegistry
     private val includesButtons = buttons || includesExperience
     private val includesWorlds = worlds || includesButtons
@@ -50,7 +52,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         (if (includesWorlds) listOf(clientGroup,entityGroup) else emptyList()) +
         (if (includesButtons) listOf(buttonGroup) else emptyList()) +
         (if (includesRegistry) listOf(itemsGroup,blocksGroup) else emptyList()) +
-        (if (screenFont) listOf(screenFontGroup) else emptyList())
+        (if (includesScreenFont) listOf(screenFontGroup) else emptyList())
     override val registeredRuleIds = setOf(selected)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
@@ -58,7 +60,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
     private data class Range(val from: Int, val to: Int)
     private data class Edit(val at: Range, val after: String)
     private data class Use(val call: Range, val selector: Range, val method: String,
-                           val arguments: List<TypeKind>, val line: Int, val receiver: String? = null)
+                           val arguments: List<TypeKind>, val line: Int, val receiver: String? = null, val operator: Int? = null)
     private data class UnitProof(val imports: List<Edit>, val uses: List<Use>)
     private data class Graph(val proof: Map<Path, UnitProof>, val errors: List<Diagnostic<out JavaFileObject>>)
     private data class Inputs(val old: List<Path>, val target: List<Path>)
@@ -79,7 +81,8 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             val first = inventory(root)
             val originals = first.first
             if (originals.values.none { oldOwner in it || includesExperience && xp.oldOwner.substringAfterLast('.') in it } &&
-                (fieldGroups.isEmpty() || !hasFieldCue(originals.values))) return result()
+                (fieldGroups.isEmpty() || !hasFieldCue(originals.values)) &&
+                (!armorIndex || originals.values.none { "armorType" in it })) return result()
             require(originals.values.none { "\\u" in it }) { "Escaped Java is outside partial stock attribution" }
             val old = scan(originals, inputs.old, true)
             if (fieldGroups.isNotEmpty() && old.errors.isNotEmpty() && scan(originals, inputs.target, false, inspect = false).errors.isEmpty())
@@ -97,14 +100,21 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                     val uses = chosen.getValue(file)
                     if (uses.isEmpty()) return@forEach
                     val text = originals.getValue(file)
+                    val prefix=if (armorIndex) ForgeTypedArmorInventoryIndex.prefix(text,portableEnumOwner = true) else ""
                     val edits = (proof.imports + uses.map {
-                        Edit(it.selector, rename(it.method))
+                        val replacement=if (it.method == armorRole)
+                            prefix+text.substring(it.selector.from,it.selector.to)+")" else rename(it.method)
+                        Edit(it.selector, replacement)
                     }).sortedBy { it.at.from }
                     require(edits.zipWithNext().none { (a,b) -> a.at.to > b.at.from }) { "Overlapping stock spans" }
                     fun moved(x:Int) = x + edits.filter { it.at.to <= x }.sumOf { it.after.length - it.at.to + it.at.from }
                     fun shifted(r:Range) = Range(moved(r.from), moved(r.to))
                     expected[file] = uses.map {
-                        Use(shifted(it.call), shifted(it.selector), targetRole(it.method), it.arguments, it.line, it.receiver)
+                        if (it.method == armorRole) {
+                            val a=moved(it.selector.from)+prefix.length
+                            val span=Range(a,a+it.selector.to-it.selector.from)
+                            Use(Range(a-prefix.length,span.to+1),span,armorRole,it.arguments,it.line)
+                        } else Use(shifted(it.call), shifted(it.selector), targetRole(it.method), it.arguments, it.line, it.receiver)
                     }
                     after[file] = StringBuilder(text).apply {
                         edits.asReversed().forEach { replace(it.at.from, it.at.to, it.after) }
@@ -115,7 +125,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             stage()
             if (editsByFile.isEmpty()) return result()
             val beforeTarget = scan(originals, inputs.target, false, inspect = false)
-            var target = scan(after, inputs.target, false)
+            var target = scan(after, inputs.target, false, expectedArmor=expected)
             val heldReceivers = linkedMapOf<Path,List<Use>>()
             if (includesWorlds) {
                 // An obsolete public producer can hide a target access error until its enclosing old
@@ -132,7 +142,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                 if (heldReceivers.isNotEmpty()) {
                     heldReceivers.forEach { (file, blocked) -> chosen[file] = chosen.getValue(file) - blocked.toSet() }
                     stage()
-                    target = scan(after, inputs.target, false)
+                    target = scan(after, inputs.target, false, expectedArmor=expected)
                 }
             }
             val allowedErrors = setOf("compiler.err.cant.resolve.location", "compiler.err.cant.resolve.location.args")
@@ -140,7 +150,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             fun counts(errors: List<Diagnostic<out JavaFileObject>>) = errors.groupingBy(::key).eachCount()
             val beforeErrors = counts(beforeTarget.errors)
             val afterErrors = counts(target.errors)
-            val selectedFontDiagnostics = if (screenFont) counts(beforeTarget.errors.filter { d ->
+            val selectedFontDiagnostics = if (includesScreenFont) counts(beforeTarget.errors.filter { d ->
                 d.code == "compiler.err.cant.resolve" && chosen.entries.any { (path, uses) ->
                     d.source?.toUri() == path.toUri() && uses.any {
                         it.method.startsWith("screenfont:") &&
@@ -148,10 +158,17 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                     }
                 }
             }) else emptyMap()
+            val armorDiagnostics = if (armorIndex) counts(beforeTarget.errors.filter { d ->
+                d.code == "compiler.err.operator.cant.be.applied.1" && chosen.entries.any { (path, uses) ->
+                    d.source?.toUri() == path.toUri() && uses.any {
+                        it.method==armorRole && it.operator?.toLong()==d.position
+                    }
+                }
+            }) else emptyMap()
             require(afterErrors.all { (id,n) -> n <= (beforeErrors[id] ?: 0) } &&
                 beforeErrors.all { (id,n) ->
                     val removed=n-(afterErrors[id]?:0)
-                    removed==0 || id.second in allowedErrors || removed in 1..(selectedFontDiagnostics[id]?:0)
+                    removed==0 || id.second in allowedErrors || removed in 1..((selectedFontDiagnostics[id]?:0)+(armorDiagnostics[id]?:0))
                 }) {
                 "Staging the partial math changes introduced or altered unrelated target diagnostics"
             }
@@ -257,7 +274,8 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         return units to controls
     }
 
-    private fun scan(sources: Map<Path,String>, cp: List<Path>, old: Boolean, inspect: Boolean = true): Graph {
+    private fun scan(sources: Map<Path,String>, cp: List<Path>, old: Boolean, inspect: Boolean = true,
+                     expectedArmor:Map<Path,List<Use>> = emptyMap()): Graph {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "Full JDK is required for the math cohort" }
         val diagnostic = DiagnosticCollector<JavaFileObject>()
         return compiler.getStandardFileManager(diagnostic, null, Charsets.UTF_8).use { fm ->
@@ -284,7 +302,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             val trees = Trees.instance(task)
             Graph(if (!inspect || old && errors.isNotEmpty()) emptyMap() else units.associate { u ->
                 val file = keys.getValue(u.sourceFile.toUri())
-                file to inspectUnit(file, u, trees, task.elements, sources.getValue(file), old)
+                file to inspectUnit(file, u, trees, task.elements, sources.getValue(file), old, expectedArmor[file].orEmpty())
             }, errors)
         }
     }
@@ -305,7 +323,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         else -> "MathHelper.${targetRole(role)}"
     }
 
-    private fun inspectUnit(file:Path, unit:CompilationUnitTree, trees:Trees,elements:Elements,text:String, old:Boolean):UnitProof {
+    private fun inspectUnit(file:Path, unit:CompilationUnitTree, trees:Trees,elements:Elements,text:String, old:Boolean, staged:List<Use>):UnitProof {
         val owner = if (old) oldOwner else newOwner
         val uses = mutableListOf<Use>()
         val imports = mutableListOf<Edit>()
@@ -482,6 +500,27 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                 uses += Use(range,range,role,emptyList(),site.line)
             }
         }
+        if (armorIndex) {
+            val scope=ForgeTypedRegistryFieldPlanner.Scope(file,unit,trees,elements)
+            try {
+                if (old) {
+                    ForgeTypedArmorInventoryIndex.oldSites(scope,text).forEach { site ->
+                        if (site.operator == null) throw Held(file,site.line,
+                            "Incremental armor index requires a directly bound integer plus operator")
+                        val span=Range(site.start,site.end)
+                        uses += Use(span,span,armorRole,emptyList(),site.line,operator=site.operator)
+                    }
+                } else {
+                    val expected=staged.filter { it.method==armorRole }
+                    if (expected.isNotEmpty()) ForgeTypedArmorInventoryIndex.verify(scope,expected.associate {
+                        it.selector.from to ForgeTypedArmorInventoryIndex.Site(it.selector.from,it.selector.to,it.line)
+                    })
+                    uses += expected
+                }
+            } catch (e:ForgeTypedRegistryFieldPlanner.HeldField) {
+                throw Held(e.file,e.line,requireNotNull(e.message))
+            }
+        }
         return UnitProof(imports,uses)
     }
 
@@ -524,6 +563,8 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
 
     companion object {
         const val slotProfile="forge1122-typed-primitive-math-slot-cohort-v1"
+        const val armorIndexProfile="forge1122-typed-incremental-armor-index-v1"
+        private const val armorRole="armor|index"
         const val screenFontProfile="forge1122-typed-incremental-screen-font-v1"
         private val screenFontGroup=ForgeTypedGuiScreenFontPass.screenFont.let {
             FieldGroup("screenfont",it.owner,it.fields,protectedThis=true)

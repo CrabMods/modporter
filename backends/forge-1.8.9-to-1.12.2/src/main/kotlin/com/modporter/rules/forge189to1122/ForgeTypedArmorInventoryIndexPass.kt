@@ -33,12 +33,12 @@ internal class ForgeTypedArmorInventoryIndexPass(inputs: Path) :
     }
 }
 
-private object ForgeTypedArmorInventoryIndex {
+internal object ForgeTypedArmorInventoryIndex {
     private const val armor = "net.minecraft.item.ItemArmor"
     private const val field = "armorType"
     private const val slot = "net.minecraft.inventory.EntityEquipmentSlot"
     private const val function = "java.util.function.ToIntFunction"
-    private data class Site(val start: Int, val end: Int, val line: Int)
+    internal data class Site(val start: Int, val end: Int, val line: Int, val operator: Int? = null)
 
     fun prepare(planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path,String>, oldSdk: Path,
         targetSdk: Path, writing: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
@@ -58,12 +58,7 @@ private object ForgeTypedArmorInventoryIndex {
         val expected = mutableMapOf<Path,Map<Int,Site>>()
         val prepared = selection.map { (file,sites) ->
             val original = sources.getValue(file)
-            val parameter = generateSequence(0) { it+1 }.map { "modporterArmorSlot$it" }
-                .first { !original.contains(it) }
-            val prefix = "(($function<$slot>) $parameter -> { " +
-                "if ($parameter.getSlotType() != $slot.Type.ARMOR) " +
-                "throw new java.lang.IllegalArgumentException(\"legacy armor index requires an armor slot\"); " +
-                "return 3 - $parameter.getIndex(); }).applyAsInt("
+            val prefix = prefix(original)
             val suffix = ")"
             val sorted = sites.sortedBy(Site::start)
             require(sorted.zipWithNext().none { (a,b) -> a.end > b.start }) { "Nested armor index reads are outside the exact scope" }
@@ -80,6 +75,16 @@ private object ForgeTypedArmorInventoryIndex {
         return prepared
     }
 
+    internal fun prefix(text:String, portableEnumOwner:Boolean = false):String {
+        val parameter = generateSequence(0) { it+1 }.map { "modporterArmorSlot$it" }
+                .first { !text.contains(it) }
+        val armorKind=if (portableEnumOwner) "$slot.HEAD.getSlotType()" else "$slot.Type.ARMOR"
+        return "(($function<$slot>) $parameter -> { " +
+                "if ($parameter.getSlotType() != $armorKind) " +
+                "throw new java.lang.IllegalArgumentException(\"legacy armor index requires an armor slot\"); " +
+                "return 3 - $parameter.getIndex(); }).applyAsInt("
+    }
+
     private fun ForgeTypedRegistryFieldPlanner.Scope.native(element: Element?, name: String): Boolean =
         element is TypeElement && element.qualifiedName.contentEquals(name) && trees.getPath(element) == null
 
@@ -91,7 +96,7 @@ private object ForgeTypedArmorInventoryIndex {
             else variable.asType().kind==TypeKind.INT
     }
 
-    private fun oldSites(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String): List<Site> = with(scope) {
+    internal fun oldSites(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String): List<Site> = with(scope) {
         val out=mutableListOf<Site>()
         fun at(node: Tree)=trees.sourcePositions.getStartPosition(unit,node).toInt()
         object : TreePathScanner<Unit,Unit>() {
@@ -129,7 +134,14 @@ private object ForgeTypedArmorInventoryIndex {
                     }
                     if (!inScope) throw ForgeTypedRegistryFieldPlanner.HeldField(file,line,
                         "Legacy armor index is only checked in an int initializer or native int addition")
-                    out.add(Site(start,end,line))
+                    val operator=(expression as? BinaryTree)?.let { binary ->
+                        val leftEnd=trees.sourcePositions.getEndPosition(unit,binary.leftOperand).toInt()
+                        val rightStart=trees.sourcePositions.getStartPosition(unit,binary.rightOperand).toInt()
+                        if (leftEnd in 0 until rightStart && rightStart <= text.length &&
+                            text.substring(leftEnd,rightStart).trim() == "+")
+                            leftEnd+text.substring(leftEnd,rightStart).indexOf('+') else null
+                    }
+                    out.add(Site(start,end,line,operator))
                 }
                 super.visitMemberSelect(node,u)
             }
@@ -137,7 +149,7 @@ private object ForgeTypedArmorInventoryIndex {
         out
     }
 
-    private fun verify(scope: ForgeTypedRegistryFieldPlanner.Scope, expected: Map<Int,Site>)=with(scope) {
+    internal fun verify(scope: ForgeTypedRegistryFieldPlanner.Scope, expected: Map<Int,Site>)=with(scope) {
         val seen=mutableSetOf<Int>()
         object : TreePathScanner<Unit,Unit>() {
             override fun visitMemberSelect(node: MemberSelectTree,u: Unit?) {
