@@ -24,7 +24,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** An OreFeature can thread the same placement entropy through its exact native override graph. */
+/** Recognizes exact native entropy graphs, but does not rewrite exported Java callback descriptors. */
 internal class ForgeOreFeatureRandomGraph : Pass {
     override val name = "Forge native ore placement RandomSource graph"
     override val order = 24
@@ -56,6 +56,7 @@ internal class ForgeOreFeatureRandomGraph : Pass {
         if (!Files.isDirectory(root, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val changes = mutableListOf<Change>()
+        val skipped = mutableListOf<String>()
         Files.walk(root).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -130,13 +131,20 @@ internal class ForgeOreFeatureRandomGraph : Pass {
                         "Random", target, Confidence.MEDIUM, "forge-native-ore-feature-random-graph"))
                 }
                 if (edits.size != randomTypes.size) continue
+                // Every currently recognized graph exports at least one changed Java method.
+                // Internal stable entropy flow does not establish a complete set of callers.
+                if (verified.drop(1).any { it.isPublic || it.isProtected }) {
+                    skipped += "${project.relativize(file)}:${place.begin.orElseThrow().line}: " +
+                        "exported OreFeature Random callback may have external Java callers; descriptor left unchanged"
+                    continue
+                }
                 if (apply) Files.writeString(file, edits.sortedByDescending(Edit::begin).fold(text) { source, edit ->
                     source.replaceRange(edit.begin, edit.end, target)
                 })
                 changes += edits.map(Edit::change)
             }
         }
-        return PassResult(name, changes)
+        return PassResult(name, changes, skipped = skipped)
     }
 
     private fun boundUses(method: MethodDeclaration, body: Node, rnd: String, next: Api?, index: Int): Boolean {
