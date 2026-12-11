@@ -18,17 +18,35 @@ final class SnowStateJavacPair {
     record Proof(List<Patch> edits, List<String> unchangedCalls, List<String> nativeSites) {}
 
     static Proof inspect(List<Path> classpath, String filename, String raw, boolean legacy) throws Exception {
+        return inspectObserved(classpath, Map.of(filename,raw), filename, legacy);
+    }
+
+    /** External snapshots are reserved for the current compiler observer, not user-provided files or receipts. */
+    static Proof inspectObserved(List<Path> classpath, Map<String,String> snapshot, String selected, boolean legacy) throws Exception {
+        require(snapshot.containsKey(selected) && !snapshot.isEmpty());
+        String raw=snapshot.get(selected);
         var compiler = Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         try (var fm = compiler.getStandardFileManager(diagnostics, Locale.ROOT, null)) {
             fm.setLocationFromPaths(StandardLocation.CLASS_PATH, classpath);
             fm.setLocationFromPaths(StandardLocation.SOURCE_PATH, List.of());
             fm.setLocationFromPaths(StandardLocation.ANNOTATION_PROCESSOR_PATH, List.of());
-            var source = new SimpleJavaFileObject(new URI("string", null, "/"+filename, null), JavaFileObject.Kind.SOURCE) {
-                @Override public CharSequence getCharContent(boolean ignore) { return raw; }
-            };
+            var sources = new ArrayList<JavaFileObject>();
+            URI selectedUri=null;
+            for(var entry:snapshot.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+                String key=entry.getKey();
+                Path rel=Path.of(key);
+                require(!rel.isAbsolute() && rel.normalize().equals(rel) && !rel.startsWith("..") &&
+                    key.endsWith(".java") && !key.contains("\\"));
+                URI uri=new URI("string", null, "/"+key, null);
+                if(key.equals(selected))selectedUri=uri;
+                sources.add(new SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
+                    @Override public CharSequence getCharContent(boolean ignore) { return entry.getValue(); }
+                });
+            }
+            final URI chosen=Objects.requireNonNull(selectedUri);
             var javac = (JavacTask) compiler.getTask(null, fm, diagnostics,
-                List.of("--release", "8", "-proc:none", "-implicit:none"), null, List.of(source));
+                List.of("--release", "8", "-proc:none", "-implicit:none"), null, sources);
             var units = javac.parse();
             javac.analyze();
             for (var d : diagnostics.getDiagnostics()) {
@@ -53,7 +71,7 @@ final class SnowStateJavacPair {
             var fields = Collections.newSetFromMap(new IdentityHashMap<Tree, Boolean>());
             var qualifiers = Collections.newSetFromMap(new IdentityHashMap<Tree, Boolean>());
 
-            for (var unit : units) new TreePathScanner<Void,Void>() {
+            for (var unit : units) if(unit.getSourceFile().toUri().equals(chosen)) new TreePathScanner<Void,Void>() {
                 private void edit(Tree tree, String expected, String replacement) {
                     if (!legacy) return;
                     int a = Math.toIntExact(trees.getSourcePositions().getStartPosition(unit, tree));
@@ -99,6 +117,26 @@ final class SnowStateJavacPair {
                         return i>=1 && i<=8;
                     if (!(p.getLeaf() instanceof IdentifierTree) || !(trees.getElement(p) instanceof VariableElement v)
                         || !v.getModifiers().contains(Modifier.FINAL) || !v.asType().toString().equals("java.lang.Integer")) return false;
+                    if(v.getKind()!=ElementKind.LOCAL_VARIABLE) return false;
+                    var declaration=trees.getPath(v);
+                    if(declaration!=null && declaration.getLeaf() instanceof VariableTree entry &&
+                        entry.getInitializer() instanceof MethodInvocationTree invoke && invoke.getArguments().size()==1) {
+                        var init=new TreePath(declaration,invoke);
+                        var material=new TreePath(init,invoke.getArguments().get(0));
+                        if(isNativeLayersCollection(material)) {
+                            // The fact is local to the same immediate block; no deferred scopes or externally supplied value.
+                            require(anchor.getParentPath()!=null && declaration.getParentPath()!=null);
+                            Tree block=declaration.getParentPath().getLeaf();
+                            boolean seen=false;
+                            for(var parent=anchor.getParentPath();parent!=null;parent=parent.getParentPath()) {
+                                if(parent.getLeaf() instanceof LambdaExpressionTree || parent.getLeaf() instanceof ClassTree)break;
+                                if(parent.getLeaf() instanceof BlockTree){seen=parent.getLeaf()==block;break;}
+                            }
+                            require(seen);
+                            ObservedCollectionSelector.prove(trees,javac.getTypes(),init,material.getLeaf());
+                            return true;
+                        }
+                    }
                     for(var parent=anchor.getParentPath();parent!=null;parent=parent.getParentPath()) {
                         if (parent.getLeaf() instanceof LambdaExpressionTree || parent.getLeaf() instanceof ClassTree) break;
                         if (parent.getLeaf() instanceof EnhancedForLoopTree loop &&
@@ -110,6 +148,12 @@ final class SnowStateJavacPair {
                         }
                     }
                     return false;
+                }
+                private boolean isNativeLayersCollection(TreePath p) {
+                    if(!call(p,property,"getAllowedValues",0))return false;
+                    var e=trees.getElement(receiver(p,(MethodInvocationTree)p.getLeaf()));
+                    return e instanceof VariableElement && e.getEnclosingElement().equals(keyElem) &&
+                        e.getSimpleName().contentEquals("LAYERS");
                 }
                 private boolean nativeOwner(Element e) {
                     return e != null && (e.equals(keyElem) || e.equals(blocksElem));
@@ -126,10 +170,20 @@ final class SnowStateJavacPair {
                     var path=getCurrentPath();
                     if (roots.containsKey(tree)) return super.visitMethodInvocation(tree,v);
                     if(call(path,property,"getAllowedValues",0)) {
-                        require(path.getParentPath().getLeaf() instanceof EnhancedForLoopTree loop && loop.getExpression()==tree);
+                        var parent=path.getParentPath();
                         require(trees.getTypeMirror(path).toString().equals("java.util.Collection<java.lang.Integer>"));
+                        if(parent.getLeaf() instanceof EnhancedForLoopTree loop && loop.getExpression()==tree) {
+                            sites.add("foreach<Integer>");
+                        } else {
+                            require(parent.getLeaf() instanceof MethodInvocationTree);
+                            var varPath=parent.getParentPath();
+                            require(varPath.getLeaf() instanceof VariableTree vb && vb.getInitializer()==parent.getLeaf() &&
+                                trees.getElement(varPath) instanceof VariableElement ve && ve.getKind()==ElementKind.LOCAL_VARIABLE &&
+                                ve.getModifiers().contains(Modifier.FINAL) && ve.asType().toString().equals("java.lang.Integer"));
+                            ObservedCollectionSelector.prove(trees,javac.getTypes(),parent,tree);
+                            sites.add("authored-chooser<Integer>");
+                        }
                         key(receiver(path,tree));
-                        sites.add("foreach<Integer>");
                     } else if(call(path,owner,read,1)) {
                         var transition=receiver(path,tree);
                         require(call(transition,owner,set,2));

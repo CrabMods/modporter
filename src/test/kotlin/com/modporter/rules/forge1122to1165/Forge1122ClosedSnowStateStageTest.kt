@@ -85,4 +85,59 @@ class Forge1122ClosedSnowStateStageTest {
         assertTrue(outcome.changes.none { it.ruleId==Forge1122ClosedSnowStateStage.RULE })
         assertFalse("SnowBlock.LAYERS" in Files.readString(file))
     }
+
+    @Test fun sourceProvenNamedIndependentlyCollectionChooserDoesNotChangeTheChooser() {
+        val originalWithChooser="""
+            import java.util.*;
+            import com.google.common.base.Preconditions;
+            import net.minecraft.block.BlockSnow;
+            import net.minecraft.init.Blocks;
+            class Probe {
+                Integer select() {
+                    final Integer value = Chooser.choose(BlockSnow.LAYERS.getAllowedValues());
+                    return Blocks.SNOW_LAYER.getDefaultState().withProperty(BlockSnow.LAYERS,value).getValue(BlockSnow.LAYERS);
+                }
+            }
+            class Chooser {
+                static final Random generator = new Random();
+                static <A> A head(Collection<A> input) {
+                    Preconditions.checkArgument(!input.isEmpty(), "empty");
+                    return input.iterator().next();
+                }
+                static <A> A choose(Collection<A> input) { return select(input, generator); }
+                static <A> A select(Collection<A> input, Random fallback) {
+                    final int count = input.size();
+                    Preconditions.checkArgument(count > 0, "empty");
+                    if (count == 1) return head(input);
+                    int draw = generator.nextInt(count);
+                    int index = 0;
+                    for (A member : input) {
+                        if (index == draw) return member;
+                        index = index + 1;
+                    }
+                    return null;
+                }
+            }
+        """.trimIndent()
+        val work=fixture("chooser",originalWithChooser)
+        val pass=pins().pass()
+        val applied=pass.apply(work.first)
+        assertEquals(listOf(Forge1122ClosedSnowStateStage.RULE),applied.acceptedMatches,applied.toString())
+        val output=Files.readString(work.second)
+        assertTrue("Chooser.choose(SnowBlock.LAYERS.getAllowedValues())" in output)
+        assertTrue("Blocks.SNOW.getDefaultState().with(SnowBlock.LAYERS,value).get(SnowBlock.LAYERS)" in output)
+        assertEquals(originalWithChooser.substringAfter("class Chooser"),output.substringAfter("class Chooser"))
+        val unsupported=listOf(
+            originalWithChooser.replace("if (index == draw) return member;","if (index == draw) return null;"),
+            originalWithChooser.replace("generator.nextInt(count)","fallback.nextInt(count)"),
+            originalWithChooser.replace("new Random()","new Random(){ public int nextInt(int bound){return bound;} }")
+        )
+        for((index,body) in unsupported.withIndex()) {
+            val case=fixture("chooser-held"+index,body)
+            val held=pass.apply(case.first)
+            assertEquals(0,held.changes.size,held.toString())
+            assertEquals(1,held.refusals.size,held.toString())
+            assertEquals(body,Files.readString(case.second))
+        }
+    }
 }
