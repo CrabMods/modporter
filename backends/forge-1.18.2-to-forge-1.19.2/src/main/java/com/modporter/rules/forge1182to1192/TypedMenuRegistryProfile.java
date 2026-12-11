@@ -38,7 +38,7 @@ final class TypedMenuRegistryProfile {
         return result;
     }
 
-    private List<Path> admit()throws Exception {
+    List<Path> admit()throws Exception {
         require(manifestSha.matches("[0-9a-f]{64}")&&Files.size(physical(manifest))<=65_536,
             "Invalid historical menu registry manifest");
         byte[] descriptor;

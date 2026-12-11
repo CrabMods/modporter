@@ -94,12 +94,20 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val legacyQuadCopies = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.legacyQuadCopiesEvidence")?.let(::ForgeLegacyQuadCopies) else null
-        val entityRegistry = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+        val registryBatch = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.stockRegistryBatchEvidence")?.let { evidence ->
+                val conflicts = listOf("menuRegistryEvidence", "entityRegistryEvidence",
+                    "stockDeferredSoundRegisterEvidence", "stockSoundStringEvidence", "preparedSoundRegistrationEvidence")
+                    .any { System.getProperty("modporter.forge1182."+it) != null }
+                ForgeStockRegistryBatch(evidence, conflicts)
+            } else null
+        val entityRegistry = if (registryBatch == null && context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.entityRegistryEvidence") else null
         // The legacy pass owns only these two names; never let it bypass the explicitly
         // selected attributed profile's nonmatches, refusals or invalid evidence.
-        val legacyRegistryAliases = if (entityRegistry == null) ForgeRegistryFieldRenames() else null
+        val legacyRegistryAliases = if (entityRegistry == null && registryBatch == null) ForgeRegistryFieldRenames() else null
         val missingMappings = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.missingMappingsEvidence")?.let(::TypedMissingMappingsOptIn) else null
@@ -222,7 +230,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val sharedDurability = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.sharedDurabilityEvidence")?.let(::TypedSharedDurabilityOptIn) else null
-        return listOfNotNull(accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + selectedStockDeferredSoundRegister(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
+        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
@@ -284,7 +292,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             ?.let { listOf(ForgeOriginalDataProviderReview(it)) }.orEmpty()
     }
 
-    private fun selectedOriginalRegistryPass(context: MigrationContext, entityRegistry: String?,
+    private fun selectedOriginalRegistryPass(context: MigrationContext, registryBatch: Boolean, entityRegistry: String?,
                                              missingMappings: TypedMissingMappingsOptIn?,
                                              preparedSound: TypedPreparedSoundOptIn?,
                                              clientKeys: TypedClientKeyBindingOptIn?,
@@ -317,7 +325,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val registrate = System.getProperty("modporter.forge1182.registrateClassKeyEvidence")
         val chat = System.getProperty("modporter.forge1182.chatListInsertEvidence")
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
-        val menuRegistry = System.getProperty("modporter.forge1182.menuRegistryEvidence")
+        val menuRegistry = if (registryBatch) null else System.getProperty("modporter.forge1182.menuRegistryEvidence")
         val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
         if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null && playerClone == null && effectAdded == null && fluidVolume == null && entitySerializer == null && craftResult == null && damageActor == null && anvilRepair == null && finalDamage == null && craftRemainder == null && blockPath == null && itemMaximum == null && freshModelData == null && sharedLegacyTool == null && sharedPredicate == null && sharedDurability == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
