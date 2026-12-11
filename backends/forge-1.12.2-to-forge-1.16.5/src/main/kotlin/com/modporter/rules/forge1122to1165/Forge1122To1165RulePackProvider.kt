@@ -73,6 +73,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeScalarIntListPass.TARGET_ENV) != null) add(Forge1122NativeScalarIntListPass())
                 if (System.getenv(Forge1122NativeSavedPackedPositionPass.TARGET_ENV) != null) add(Forge1122NativeSavedPackedPositionPass())
                 if (System.getenv(Forge1122NativeDecodedNbtIntegerKeysPass.TARGET_ENV) != null) add(Forge1122NativeDecodedNbtIntegerKeysPass())
+                if (System.getenv(Forge1122NativeFacingNamePass.TARGET_ENV) != null) add(Forge1122NativeFacingNamePass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
