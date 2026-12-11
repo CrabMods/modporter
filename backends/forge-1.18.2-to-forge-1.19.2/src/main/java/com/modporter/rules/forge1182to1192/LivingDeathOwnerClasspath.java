@@ -36,6 +36,8 @@ final class LivingDeathOwnerClasspath {
     private static final String CHANGE_BASE="483126784d3736fc9863135f9409b5497b3a5c89f73f590a82875202bc148d29";
     private static final String CHANGE_FORGE="8a355283d1b35c994a2176ffef03e8b59ec9be3bfeb641ee31fcede17e249f17";
     private static final String CHANGE_LOADER="3dd6e75363f44cfb41efaf19e8f0973cd7f0b1d711cf7dd65f284f2abef329fd";
+    private static final String STOCK_ITEMS_CLASS="net/minecraft/world/item/Items.class";
+    private static final String STOCK_ITEMS_PROJECTION="3b569a197857bccfca94bd130905ff3970a526de2004e0261540c1eb44f7d3bb";
     private static final String CHANGE="net/minecraftforge/event/entity/living/LivingChangeTargetEvent";
     private static final Set<String> CHANGE_EVENTS=classes(CHANGE,CHANGE+"$LivingTargetType",CHANGE+"$ILivingTargetType",ENTITY_EVENT,LIVING_EVENT);
     private static final Map<String,Set<String>> CHANGE_OLD=Map.of(
@@ -69,9 +71,21 @@ final class LivingDeathOwnerClasspath {
         var utf8=java.nio.charset.StandardCharsets.UTF_8;
         var body=new String(raw,utf8);
         require(Arrays.equals(raw,body.getBytes(utf8)),"Invalid living-death compile manifest encoding");
-        boolean old403=historical&&(change||body.startsWith(CHANGE_PATCH+"\t"));
+        boolean stockItems=historical&&body.startsWith(STOCK_ITEMS_PROJECTION+"\t");
+        boolean old403=historical&&(stockItems||change||body.startsWith(CHANGE_PATCH+"\t"));
         var roles=change?(historical?CHANGE_OLD:CHANGE_NEW):(historical?(old403?DEATH_403_OLD:OLD):NEW);
         var first=historical?(old403?List.of(CHANGE_PATCH,CHANGE_BASE,CHANGE_FORGE):List.of(NAMED,PATCH,BASE)):List.of(TARGET);
+        if(stockItems) {
+            // The separately reviewed Items projection cannot contribute a contributor or event type;
+            // both real 40.3.10 class containers retain their watched SRG Items duplicate.
+            watched=withClass(watched,STOCK_ITEMS_CLASS);
+            var shared=new HashMap<>(roles);
+            shared.put(STOCK_ITEMS_PROJECTION,Set.of(STOCK_ITEMS_CLASS));
+            shared.put(CHANGE_PATCH,withClass(shared.get(CHANGE_PATCH),STOCK_ITEMS_CLASS));
+            shared.put(CHANGE_BASE,withClass(shared.get(CHANGE_BASE),STOCK_ITEMS_CLASS));
+            roles=Map.copyOf(shared);
+            first=List.of(STOCK_ITEMS_PROJECTION,CHANGE_PATCH,CHANGE_BASE,CHANGE_FORGE);
+        }
         var out=new ArrayList<Path>();var seen=new HashSet<String>();long bytes=0;
         for(String row:body.lines().toList()){
             var parts=row.split("\\t",-1);
@@ -87,6 +101,9 @@ final class LivingDeathOwnerClasspath {
         }
         require(seen.containsAll(roles.keySet()),"Missing living-death compile role");
         return List.copyOf(out);
+    }
+    private static Set<String> withClass(Set<String> known,String extra) {
+        var out=new HashSet<>(known);out.add(extra);return Set.copyOf(out);
     }
     private static Set<String> classes(String... names) {
         var out=new HashSet<String>();
