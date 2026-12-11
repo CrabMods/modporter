@@ -27,11 +27,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind closed native ItemStack tag comparison, retaining Forge capability policy. */
-internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fullStack:Boolean=false, private val remainderOnly:Boolean=false):Pass {
-    private val selectedProfile=if(remainderOnly)remainderProfile else if(fullStack)fullProfile else profile
+internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fullStack:Boolean=false, private val remainderOnly:Boolean=false, private val damageOnly:Boolean=false):Pass {
+    private val selectedProfile=if(damageOnly)damageProfile else if(remainderOnly)remainderProfile else if(fullStack)fullProfile else profile
     private val targetOperation=if(fullStack)"matches" else "tagMatches"
     private val legacyOperation=if(fullStack)"areItemStacksEqual" else "areItemStackTagsEqual"
-    override val name=if(remainderOnly)"Forge typed stock stack remainder" else if(fullStack)"Forge typed native complete stack matching" else "Forge typed native stack tag matching"
+    override val name=if(damageOnly)"Forge typed owned native item durability" else if(remainderOnly)"Forge typed stock stack remainder" else if(fullStack)"Forge typed native complete stack matching" else "Forge typed native stack tag matching"
     override val order=99
     override val registeredRuleIds=setOf(selectedProfile)
     override fun analyze(projectDir:Path)=run(projectDir,false)
@@ -70,6 +70,12 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
             val forgeStack=if(remainderOnly)requireNotNull(task.elements.getTypeElement("net.minecraftforge.common.extensions.IForgeItemStack"))else null
             require(forgeStack==null || (forgeStack.kind==ElementKind.INTERFACE && tr.getPath(forgeStack)==null &&
                 task.types.isSubtype(stack.asType(),forgeStack.asType())))
+            val legacyDamage=old && stack.enclosedElements.any { it.simpleName.contentEquals("setDamage") }
+            val setDamage=if(legacyDamage)"setDamage" else "setDamageValue"
+            val getDamage=if(legacyDamage)"getDamage" else "getDamageValue"
+            val damageable=if(legacyDamage)"isDamageable" else "isDamageableItem"
+            val damageOps=mapOf(setDamage to "setDamageValue",getDamage to "getDamageValue",damageable to "isDamageableItem",
+                "getMaxDamage" to "getMaxDamage","isDamaged" to "isDamaged","hasTag" to "hasTag")
             val roles=setOf(stack,items,item,like)
             require(roles.all { tr.getPath(it)==null } && Modifier.FINAL in stack.modifiers &&
                 task.types.isSubtype(item.asType(),like.asType()))
@@ -114,7 +120,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
                 }
                 fun input(p0:TreePath):Fact? {
                     val p=unwrap(p0)
-                    if(p.leaf is MemberSelectTree)return field(p,stack,stack,setOf("EMPTY"),destStack)
+                    if(p.leaf is MemberSelectTree)return if(damageOnly)null else field(p,stack,stack,setOf("EMPTY"),destStack)
                     val c=p.leaf as? NewClassTree ?:return null
                     val e=tr.getElement(p) as? ExecutableElement ?:return null
                     val params=e.parameters.map { it.asType() }
@@ -124,8 +130,9 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
                         !task.types.isSameType(params[0],like.asType()) ||
                         (params.size==2 && (params[1].kind!=TypeKind.INT ||
                             tr.getTypeMirror(TreePath(p,c.arguments[1]))?.kind !in integers)))return null
-                    val stock=field(unwrap(TreePath(p,c.arguments[0])),items,item,if(remainderOnly)remainderItems else if(fullStack)fullItems else stockItems,destItems) ?:return null
+                    val stock=field(unwrap(TreePath(p,c.arguments[0])),items,item,if(damageOnly)damageItems else if(remainderOnly)remainderItems else if(fullStack)fullItems else stockItems,destItems) ?:return null
                     if(remainderOnly && c.arguments.size==2 && ((c.arguments[1] as? LiteralTree)?.value as? Int)?.let { it in 1..65 } !=true)return null
+                    if(damageOnly && c.arguments.size==2 && ((c.arguments[1] as? LiteralTree)?.value as? Int)?.let { it in 1..2 }!=true)return null
                     val rename=edit(c.identifier,namesOf(stack),destStack) ?:return null
                     return Fact("stock:${stock.kind}:${params.size}",stock.nodes+listOf(c.identifier),stock.edits+rename)
                 }
@@ -165,6 +172,29 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
                     val s=field(unwrap(TreePath(parent,other)),stack,stack,setOf("EMPTY"),destStack) ?:return null
                     return s.copy(kind="empty-identity:"+op.kind.name+":"+(op.leftOperand===p.leaf))
                 }
+                fun damageTerm(p:TreePath,owner:VariableElement?):Boolean {
+                    val q=unwrap(p);val t=q.leaf
+                    if(tr.getTypeMirror(q)?.kind!=TypeKind.INT)return false
+                    if((t as? LiteralTree)?.value is Int ||
+                        t is UnaryTree && t.kind in setOf(Tree.Kind.UNARY_MINUS,Tree.Kind.UNARY_PLUS) &&
+                        (t.expression as? LiteralTree)?.value is Int)return true
+                    val e=tr.getElement(q) as? VariableElement
+                    if(e!=null && e.enclosingElement.toString()=="java.lang.Integer" && tr.getPath(e)==null &&
+                        e.simpleName.toString() in setOf("MIN_VALUE","MAX_VALUE") && e.constantValue is Int &&
+                        t is MemberSelectTree && tr.getElement(TreePath(q,t.expression))==e.enclosingElement)return true
+                    val binary=t as? BinaryTree ?:return false
+                    if(owner==null || binary.kind!=Tree.Kind.PLUS || (binary.rightOperand as? LiteralTree)?.value!=1)return false
+                    val left=unwrap(TreePath(q,binary.leftOperand))
+                    val getter=left.leaf as? MethodInvocationTree ?:return false
+                    val sel=getter.methodSelect as? MemberSelectTree ?:return false
+                    val sp=TreePath(left,sel)
+                    val b=tr.getElement(sp) as? ExecutableElement ?:return false
+                    return sel.expression is IdentifierTree && tr.getElement(TreePath(sp,sel.expression))==owner &&
+                        b.enclosingElement==stack && tr.getPath(b)==null && b.simpleName.contentEquals(getDamage) &&
+                        b.returnType.kind==TypeKind.INT && b.parameters.isEmpty() &&
+                        Modifier.PUBLIC in b.modifiers && Modifier.STATIC !in b.modifiers &&
+                        getter.arguments.isEmpty() && getter.typeArguments.isEmpty()
+                }
                 object:TreePathScanner<Unit,Unit>() {
                     override fun visitClass(t:ClassTree,x:Unit) {
                         if(t.simpleName.contentEquals("net"))blocked=true
@@ -172,7 +202,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
                     }
                     override fun visitVariable(t:VariableTree,x:Unit) {
                         if(t.name.contentEquals("net"))blocked=true
-                        if(remainderOnly) {
+                        if(remainderOnly || damageOnly) {
                             val p=currentPath
                             val e=tr.getElement(p) as? VariableElement
                             if(e!=null && task.types.isSameType(e.asType(),stack.asType())) {
@@ -213,7 +243,30 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
                             val sp=TreePath(p,s)
                             val q=TreePath(sp,s.expression)
                             val e=tr.getElement(sp) as? ExecutableElement
-                            if(remainderOnly && s.identifier.toString() in setOf("hasContainerItem","getContainerItem") &&
+                            if(damageOnly && s.identifier.toString() in damageOps &&
+                                task.types.isSameType(tr.getTypeMirror(q),stack.asType())) {
+                                val q0=unwrap(q)
+                                val v=tr.getElement(q0) as? VariableElement
+                                val local=if(q0.leaf is IdentifierTree)locals[v]?.takeIf { it.second===scope(p) }?.first else null
+                                val direct=input(q0)
+                                val name=s.identifier.toString()
+                                val dest=damageOps.getValue(name)
+                                val r=range(s)
+                                val valid=e!=null && e.enclosingElement==stack && tr.getPath(e)==null &&
+                                    Modifier.PUBLIC in e.modifiers && Modifier.STATIC !in e.modifiers && t.typeArguments.isEmpty() &&
+                                    (if(name==setDamage) local!=null && e.returnType.kind==TypeKind.VOID &&
+                                        e.parameters.map { it.asType().kind }==listOf(TypeKind.INT) &&
+                                        t.arguments.singleOrNull()?.let { damageTerm(TreePath(p,it),v) }==true
+                                    else e.parameters.isEmpty() && t.arguments.isEmpty() &&
+                                        e.returnType.kind==if(name in setOf(getDamage,"getMaxDamage"))TypeKind.INT else TypeKind.BOOLEAN)
+                                if(valid && (direct!=null || local!=null) && r!=null && f.text.substring(r).endsWith("."+name)) {
+                                    if(local!=null)allowed.add(q0.leaf)
+                                    if(direct!=null)allowed.addAll(direct.nodes)
+                                    val rename=Edit(r.last+1-name.length,r.last+1,dest)
+                                    hits.add(Hit(mark(t),dest+":"+(direct?:local)!!.kind,
+                                        if(old)(direct?.edits?:emptyList())+listOfNotNull(rename.takeIf { name!=dest })else emptyList()))
+                                } else hits.add(Hit(mark(t),null,emptyList()))
+                            } else if(remainderOnly && s.identifier.toString() in setOf("hasContainerItem","getContainerItem") &&
                                 task.types.isSameType(tr.getTypeMirror(q),stack.asType())) {
                                 val q0=unwrap(q)
                                 val direct=input(q0)
@@ -232,7 +285,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
                                     hits.add(Hit(mark(t),result.kind+":"+(direct?:local)!!.kind,
                                         if(old)(direct?.edits?:emptyList())+result.edits else emptyList()))
                                 } else hits.add(Hit(mark(t),null,emptyList()))
-                            } else if(!remainderOnly && (tr.getElement(q)==stack || e?.enclosingElement==stack && Modifier.STATIC in e.modifiers)) {
+                            } else if(!remainderOnly && !damageOnly && (tr.getElement(q)==stack || e?.enclosingElement==stack && Modifier.STATIC in e.modifiers)) {
                                 val ins=t.arguments.map { input(TreePath(p,it)) }
                                 val r=range(s)
                                 if(tr.getElement(q)==stack && e?.enclosingElement==stack &&
@@ -321,7 +374,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held(if(remainderOnly) "Stock stack remainder requires an owned registered vanilla stack and immediate primitive or EMPTY identity observation; borrowed stacks and custom item hooks are untouched" else "ItemStack $targetOperation requires proven nonnull, native fresh stack or EMPTY operands; dynamic or escaped stacks are not moved")
+                return held(if(damageOnly) "Native item durability requires a fresh owned stock tool, integer literal or the same stack read-plus-one, and closed scalar use; breakage, hooks and escaping tags are held" else if(remainderOnly) "Stock stack remainder requires an owned registered vanilla stack and immediate primitive or EMPTY identity observation; borrowed stacks and custom item hooks are untouched" else "ItemStack $targetOperation requires proven nonnull, native fresh stack or EMPTY operands; dynamic or escaped stacks are not moved")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -333,7 +386,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held(if(remainderOnly) "Emitted remainder did not preserve the same typed Forge stock contract" else "Emitted comparison did not bind native ItemStack.$targetOperation with the same proven stack operands")
+                return held(if(damageOnly) "Emitted durability did not preserve the exact stock primitive setter/getter and owned stack roles" else if(remainderOnly) "Emitted remainder did not preserve the same typed Forge stock contract" else "Emitted comparison did not bind native ItemStack.$targetOperation with the same proven stack operands")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
             fun verify() {
@@ -357,6 +410,8 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fu
 
     companion object {
         const val profile="forge-native-java-item-tag-match-v1"
+        const val damageProfile="forge-native-java-owned-stock-durability-v1"
+        private val damageItems=setOf("FLINT_AND_STEEL","WOODEN_PICKAXE","LEATHER_BOOTS")
         const val remainderProfile="forge-native-java-owned-stock-crafting-remainder-v1"
         private val remainderItems=setOf("WATER_BUCKET","LAVA_BUCKET","MILK_BUCKET","HONEY_BOTTLE","DRAGON_BREATH",
             "MUSHROOM_STEW","RABBIT_STEW","BEETROOT_SOUP","PAPER","GLASS_BOTTLE","BUCKET","BOWL","AIR")
