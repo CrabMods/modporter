@@ -52,20 +52,26 @@ internal class Forge1122TileTickForwardingStage(
         val old=Path.of(requireNotNull(oldAbi) {"Exact old ABI is required."})
         val target=Path.of(requireNotNull(targetAbi) {"Exact target ABI is required."})
         val libraries=Path.of(requireNotNull(targetLibraries) {"Exact target compiler support is required."})
+        val eventBus=System.getenv(EVENTBUS_ENV)?.let(Path::of)
         fun verify() {
             pin(old,OLD_SHA);pin(target,TARGET_SHA);pin(libraries,LIBRARIES_SHA)
+            eventBus?.let{pin(it,EVENTBUS_SHA)}
             Forge1122NativeOwnerSourceGuard.check(sourceRoot,mapOf(
                 "net.minecraft.tileentity" to setOf("TileEntity","TileEntityType","ITickableTileEntity"),
                 "net.minecraft.util" to setOf("ITickable","ResourceLocation"),
                 "net.minecraft.util.registry" to setOf("Registry"),
-                "net.minecraftforge.fml.common.registry" to setOf("GameRegistry")))
+                "net.minecraftforge.fml.common.registry" to setOf("GameRegistry"),
+                "net.minecraftforge.registries" to setOf("DeferredRegister","ForgeRegistries"),
+                "net.minecraftforge.fml" to setOf("RegistryObject"),
+                "net.minecraftforge.fml.javafmlmod" to setOf("FMLJavaModLoadingContext")))
             require(source.toRealPath()==source && candidate.toRealPath()==candidate
                 && Files.readAllBytes(source).contentEquals(oldBytes) && Files.readAllBytes(candidate).contentEquals(targetBytes)) {
                 "A source witness changed while the stage was selected."
             }
         }
         verify()
-        val plan=NativeTileTickForwardingJavacPair.plan(listOf(old),listOf(target,libraries),leaf,oldText,text)
+        val plan=NativeTileTickForwardingJavacPair.plan(listOf(old),listOfNotNull(target,libraries,eventBus),leaf,oldText,text)
+        require(plan.registryForm()!="forge-deferred" || eventBus!=null) { "Exact target native event bus ABI is required for deferred registration." }
         require(plan.owner()==(pkg?.plus(".") ?: "")+leaf.removeSuffix(".java")) { "Target nominal owner differs from the paired path." }
         val destination=output.resolve("src/main/java").resolve(within)
         val checksum=sha(plan.output().toByteArray(Charsets.UTF_8))
@@ -81,7 +87,7 @@ internal class Forge1122TileTickForwardingStage(
                 }
                 writes.createText(destination,plan.output())
                 writes.createText(output.resolve("TILE-TICK-FORWARDING.tsv"),
-                    "TILE_TICK_FORWARDING_V1\nowner\t${plan.owner()}\nregistry_id\t${plan.key()}\n"+
+                    "TILE_TICK_FORWARDING_V1\nowner\t${plan.owner()}\nregistry_id\t${plan.key()}\nregistry_shape\t${plan.registryForm()}\n"+
                     "original_sha256\t${sha(oldBytes)}\ntarget_input_sha256\t${sha(targetBytes)}\noutput_sha256\t$checksum\n"+
                     "source_proof\tDUAL_JAVAC\nruntime_registration_and_world_tick\tHELD\n")
             }catch(error:Exception){
@@ -109,6 +115,8 @@ internal class Forge1122TileTickForwardingStage(
     companion object {
         const val RULE="forge1122-1165.native-tile-tick-forwarding"
         const val TARGET_ENV="MODPORTER_FORGE1122_TILE_TICK_TARGET_ABI"
+        const val EVENTBUS_ENV="MODPORTER_FORGE1122_TILE_TICK_TARGET_EVENTBUS"
+        private const val EVENTBUS_SHA="8754a57ff4d15dffcab15f50b691f4a9c1108b057fbcfff5c915ce928c41f84e"
         const val LIBRARIES_ENV="MODPORTER_FORGE1122_TILE_TICK_TARGET_LIBRARIES"
         private val PACKAGE=Regex("""(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*;""")
         private const val OLD_SHA="af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"

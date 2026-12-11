@@ -16,10 +16,14 @@ final class NativeTileTickForwardingJavacPair {
     private static final String TARGET="net.minecraft.tileentity.ITickableTileEntity";
     private static final String OLD_REG="net.minecraftforge.fml.common.registry.GameRegistry";
     private static final String NEW_REG="net.minecraft.util.registry.Registry";
+    private static final String DEFERRED="net.minecraftforge.registries.DeferredRegister";
+    private static final String REGISTRY_OBJECT="net.minecraftforge.fml.RegistryObject";
+    private static final String FORGE_REGISTRIES="net.minecraftforge.registries.ForgeRegistries";
+    private static final String MOD_CONTEXT="net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext";
     private static final String TICK="\n    @Override\n    public void tick() { this.update(); }\n";
 
-    record Evidence(String owner,String key,String sameBody,List<String> callbackFacts,List<String> otherInterfaces,int interfaceAt,int memberAt) {}
-    record Plan(String owner,String key,String output) {}
+    record Evidence(String owner,String key,String registryForm,String sameBody,List<String> callbackFacts,List<String> otherInterfaces,int interfaceAt,int memberAt) {}
+    record Plan(String owner,String key,String registryForm,String output) {}
 
     static Plan plan(List<Path> oldPath,List<Path> newPath,String filename,String original,String target)throws Exception {
         var legacy=read(oldPath,filename,original,0);
@@ -32,10 +36,10 @@ final class NativeTileTickForwardingJavacPair {
         changes.insert(before.interfaceAt,(before.otherInterfaces.isEmpty()?" implements ":", ")+TARGET+" ");
         var after=changes.toString();
         var check=read(newPath,filename,after,2);
-        check(before.owner.equals(check.owner)&&before.key.equals(check.key)&&before.sameBody.equals(check.sameBody)&&before.callbackFacts.equals(check.callbackFacts)
+        check(before.owner.equals(check.owner)&&before.key.equals(check.key)&&before.registryForm.equals(check.registryForm)&&before.sameBody.equals(check.sameBody)&&before.callbackFacts.equals(check.callbackFacts)
             &&before.otherInterfaces.equals(check.otherInterfaces),
             "Forwarder changed a previously admitted contract");
-        return new Plan(before.owner,before.key,after);
+        return new Plan(before.owner,before.key,before.registryForm,after);
     }
 
     static Evidence read(List<Path> cp,String fileName,String code,int phase)throws Exception {
@@ -99,18 +103,27 @@ final class NativeTileTickForwardingJavacPair {
                 &&tile.equals(ctorMethod.getEnclosingElement())&&ctorMethod.getParameters().size()==(old?0:1),
                 "Constructor does not target the admitted native TileEntity");
             Element typeField=null;
+            DeferredWitness deferred=null;
             if(!old){
                 var ctorCall=(MethodInvocationTree)superPath.getLeaf();
                 var bodyType=j.getElements().getTypeElement(TYPE);
                 check(bodyType!=null&&nativeOwner(t,bodyType)&&ctorCall.getArguments().size()==1,"Missing native TileEntityType");
-                var field=t.getElement(child(superPath,ctorCall.getArguments().get(0)));
-                check(field!=null&&field.getKind()==ElementKind.FIELD&&owner.equals(field.getEnclosingElement())
-                    &&field.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.FINAL))
-                    &&field.asType() instanceof DeclaredType dt&&bodyType.equals(dt.asElement())
-                    &&dt.getTypeArguments().size()==1&&j.getTypes().isSameType(dt.getTypeArguments().get(0),owner.asType()),
-                    "Target constructor does not bind the same owner's exact typed tile registry field");
-                typeField=field;
-                verifyBuiltType(t,field,owner,ctor);
+                var argument=child(superPath,ctorCall.getArguments().get(0));
+                if(argument.getLeaf() instanceof MethodInvocationTree getter){
+                    var ref=qualifier(argument,getter);
+                    var field=t.getElement(ref);
+                    exactMember(t,argument,REGISTRY_OBJECT,"get");
+                    check(getter.getArguments().isEmpty()&&typedNested(t.getTypeMirror(argument),TYPE,owner,j.getTypes())
+                        &&ownFinal(field,owner)&&typedDeferredField(field.asType(),owner,j.getTypes()),
+                        "Target constructor must unwrap this owner's exact RegistryObject<TileEntityType<Self>>");
+                    deferred=deferredWitness(t,field,owner,ctor,ref.getLeaf());
+                }else{
+                    var field=t.getElement(argument);
+                    check(ownFinal(field,owner)&&typedNested(field.asType(),TYPE,owner,j.getTypes()),
+                        "Target constructor does not bind this owner's exact typed tile registry field");
+                    typeField=field;
+                    verifyBuiltType(t,field,ctor);
+                }
             }
             var allTicks=j.getElements().getAllMembers(owner).stream().filter(e->e instanceof ExecutableElement f&&
                 f.getSimpleName().contentEquals("tick")&&f.getParameters().isEmpty()).map(e->(ExecutableElement)e).toList();
@@ -130,6 +143,7 @@ final class NativeTileTickForwardingJavacPair {
                     "Forwarder does not call the existing public virtual update()");
             }else check(allTicks.isEmpty(),"Existing tick() signature would be shadowed");
             final Element field=typeField;
+            final DeferredWitness deferredInput=deferred;
             List<String> bindings=new ArrayList<>();
             new TreePathScanner<Void,Void>(){
                 @Override public Void visitMethodInvocation(MethodInvocationTree call,Void ignored){
@@ -142,6 +156,7 @@ final class NativeTileTickForwardingJavacPair {
                             check(args.size()==2&&args.get(0) instanceof MemberSelectTree typeLit&&typeLit.getIdentifier().contentEquals("class")
                                 &&owner.equals(t.getElement(child(child(q,typeLit),typeLit.getExpression()))),"Legacy registration does not register this tile");
                         }else{
+                            check(deferredInput==null,"A deferred witness cannot also perform direct native registry registration in this unit");
                             check(args.size()==3&&field.equals(t.getElement(child(q,args.get(2)))),"Target registry does not install the same type field used by the constructor");
                             var reg=t.getElement(child(q,args.get(0)));
                             check(reg!=null&&reg.getSimpleName().contentEquals("BLOCK_ENTITY_TYPE")
@@ -152,12 +167,17 @@ final class NativeTileTickForwardingJavacPair {
                     return super.visitMethodInvocation(call,ignored);
                 }
             }.scan(p,null);
+            if(deferred!=null){
+                check(bindings.isEmpty(),"Multiple tile registration forms present");
+                verifyDeferredBus(t,p,deferred);
+                bindings.add(deferred.key);
+            }
             check(bindings.size()==1,"Expected one exact author tile registry binding");
             var prior=top.getImplementsClause();
             int at=(int)t.getSourcePositions().getEndPosition(u,prior.isEmpty()?top.getExtendsClause():prior.get(prior.size()-1));
             int end=(int)t.getSourcePositions().getEndPosition(u,top)-1;
             check(at>0&&end>at&&code.charAt(end)=='}',"Unstable source insertion points");
-            return new Evidence(owner.getQualifiedName().toString(),bindings.get(0),
+            return new Evidence(owner.getQualifiedName().toString(),bindings.get(0),old?"legacy":deferred!=null?"forge-deferred":"native-direct",
                 code.substring((int)t.getSourcePositions().getStartPosition(u,body),(int)t.getSourcePositions().getEndPosition(u,body)),callbackFacts,List.copyOf(priorInterfaces),at,end);
         }
     }
@@ -199,8 +219,105 @@ final class NativeTileTickForwardingJavacPair {
         return List.copyOf(facts);
     }
 
-    private static void verifyBuiltType(Trees t,Element field,TypeElement owner,ExecutableElement ctor){
-        var decl=t.getPath(field);var v=(VariableTree)decl.getLeaf();var p=child(decl,v.getInitializer());
+    private record DeferredWitness(String key,Element register,Element typeField,Tree declaration,Tree registerRef,Tree ctorRef) {}
+
+    private static boolean ownFinal(Element field,TypeElement owner){
+        return field!=null&&field.getKind()==ElementKind.FIELD&&owner.equals(field.getEnclosingElement())
+            &&field.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.FINAL));
+    }
+    private static boolean typedNested(TypeMirror type,String nominal,TypeElement owner,javax.lang.model.util.Types types){
+        return type instanceof DeclaredType dt&&dt.asElement().toString().equals(nominal)
+            &&dt.getTypeArguments().size()==1&&types.isSameType(dt.getTypeArguments().get(0),owner.asType());
+    }
+    private static boolean typedDeferredField(TypeMirror type,TypeElement owner,javax.lang.model.util.Types types){
+        return type instanceof DeclaredType dt&&dt.asElement().toString().equals(REGISTRY_OBJECT)
+            &&dt.getTypeArguments().size()==1&&typedNested(dt.getTypeArguments().get(0),TYPE,owner,types);
+    }
+    private static TreePath qualifier(TreePath path, MethodInvocationTree call){
+        check(call.getMethodSelect() instanceof MemberSelectTree,"Expected native qualified call");
+        var select=(MemberSelectTree)call.getMethodSelect();
+        return child(child(path,select),select.getExpression());
+    }
+    private static TreePath initializer(Trees t,Element field){
+        var p=t.getPath(field);
+        check(p!=null&&p.getLeaf() instanceof VariableTree,"Registration field requires local source");
+        return child(p,((VariableTree)p.getLeaf()).getInitializer());
+    }
+
+    private static DeferredWitness deferredWitness(Trees t,Element field,TypeElement owner,ExecutableElement ctor,Tree ctorRef){
+        check(field.getModifiers().contains(Modifier.PRIVATE),"Exposed RegistryObject is outside the closed deferred source contract");
+        var p=initializer(t,field);
+        check(p.getLeaf() instanceof MethodInvocationTree,"Expected direct DeferredRegister.register source");
+        var reg=(MethodInvocationTree)p.getLeaf();
+        exactMember(t,p,DEFERRED,"register");
+        var args=reg.getArguments();
+        check(args.size()==2&&args.get(0) instanceof LiteralTree literal&&literal.getValue() instanceof String path
+            &&path.matches("[a-z0-9_./-]+")&&args.get(1) instanceof LambdaExpressionTree lambda
+            &&lambda.getParameters().isEmpty()&&lambda.getBody() instanceof MethodInvocationTree,
+            "Expected a literal resource path and exact one-call typed tile factory");
+        var lambda=(LambdaExpressionTree)args.get(1);
+        verifyTypeFactory(t,child(child(p,lambda),lambda.getBody()),ctor);
+        var registerRef=qualifier(p,reg);
+        var declarations=t.getElement(registerRef);
+        check(ownFinal(declarations,owner)&&declarations.getModifiers().contains(Modifier.PRIVATE)&&declarations.asType() instanceof DeclaredType dr
+            &&dr.asElement().toString().equals(DEFERRED)&&dr.getTypeArguments().size()==1
+            &&dr.getTypeArguments().get(0).toString().equals(TYPE+"<?>"),"Expected owned DeferredRegister<TileEntityType<?>>");
+        var init=initializer(t,declarations);
+        check(init.getLeaf() instanceof MethodInvocationTree,"Missing native DeferredRegister.create");
+        var create=(MethodInvocationTree)init.getLeaf();
+        exactMember(t,init,DEFERRED,"create");
+        check(create.getArguments().size()==2&&create.getArguments().get(1) instanceof LiteralTree ns
+            &&ns.getValue() instanceof String namespace&&namespace.matches("[a-z0-9_.-]{2,}"),"Expected a literal deferred registry namespace");
+        var forgeReg=t.getElement(child(init,create.getArguments().get(0)));
+        check(forgeReg!=null&&forgeReg.getSimpleName().contentEquals("TILE_ENTITIES")
+            &&forgeReg.getEnclosingElement().toString().equals(FORGE_REGISTRIES)
+            &&nativeOwner(t,forgeReg.getEnclosingElement()),"Wrong native Forge tile type registry");
+        return new DeferredWitness(((LiteralTree)create.getArguments().get(1)).getValue()+":"+((LiteralTree)args.get(0)).getValue(),declarations,field,reg,registerRef.getLeaf(),ctorRef);
+    }
+
+    private static void verifyDeferredBus(Trees t,TreePath owner,DeferredWitness witness){
+        var binds=new ArrayList<MethodInvocationTree>();
+        Set<Tree> closed=Collections.newSetFromMap(new IdentityHashMap<>());
+        closed.add(witness.registerRef);closed.add(witness.ctorRef);
+        new TreePathScanner<Void,Void>(){
+            void use(Tree tree){
+                var symbol=t.getElement(getCurrentPath());
+                if(witness.register.equals(symbol)||witness.typeField.equals(symbol))
+                    check(closed.contains(tree),"Deferred tile holder or registry escapes its exact constructor/factory/bus contract");
+            }
+            @Override public Void visitIdentifier(IdentifierTree x,Void v){use(x);return super.visitIdentifier(x,v);}
+            @Override public Void visitMemberSelect(MemberSelectTree x,Void v){use(x);return super.visitMemberSelect(x,v);}
+            @Override public Void visitMethodInvocation(MethodInvocationTree call,Void ignored){
+                var p=getCurrentPath();
+                if(call!=witness.declaration&&call.getMethodSelect() instanceof MemberSelectTree&&
+                    witness.register.equals(t.getElement(qualifier(p,call)))){
+                    exactMember(t,p,DEFERRED,"register");
+                    check(call.getArguments().size()==1&&call.getArguments().get(0) instanceof MethodInvocationTree,
+                        "Deferred tile type must bind once to the original native FML MOD bus");
+                    var bus=child(p,call.getArguments().get(0));
+                    exactMember(t,bus,MOD_CONTEXT,"getModEventBus");
+                    var busCall=(MethodInvocationTree)bus.getLeaf();
+                    check(busCall.getArguments().isEmpty()&&qualifier(bus,busCall).getLeaf() instanceof MethodInvocationTree,"No admitted native mod context receiver");
+                    var ctx=qualifier(bus,busCall);
+                    exactMember(t,ctx,MOD_CONTEXT,"get");
+                    var obtain=(MethodInvocationTree)ctx.getLeaf();
+                    var contextOwner=t.getElement(qualifier(ctx,obtain));
+                    check(obtain.getArguments().isEmpty()&&contextOwner!=null&&contextOwner.toString().equals(MOD_CONTEXT)
+                        &&nativeOwner(t,contextOwner),"Wrong native FML mod context binding");
+                    closed.add(qualifier(p,call).getLeaf());
+                    binds.add(call);
+                }
+                return super.visitMethodInvocation(call,ignored);
+            }
+        }.scan(owner,null);
+        check(binds.size()==1,"Expected exactly one real native deferred tile registry/bus binding");
+    }
+
+    private static void verifyBuiltType(Trees t,Element field,ExecutableElement ctor){
+        verifyTypeFactory(t,initializer(t,field),ctor);
+    }
+
+    private static void verifyTypeFactory(Trees t,TreePath p,ExecutableElement ctor){
         check(p.getLeaf() instanceof MethodInvocationTree build&&build.getMethodSelect() instanceof MemberSelectTree
             &&build.getArguments().size()==1&&build.getArguments().get(0).getKind()==Tree.Kind.NULL_LITERAL,
             "Expected the existing native type factory build(null)");
