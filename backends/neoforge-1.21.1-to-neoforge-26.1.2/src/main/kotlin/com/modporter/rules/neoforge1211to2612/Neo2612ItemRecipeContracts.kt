@@ -664,7 +664,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     }
 
     /** The consumable steps of a builder chain `new FoodProperties.Builder()...build()`, or null when it has none. */
-    private fun foodChain(value: Expression): Pair<List<MethodCallExpr>, Map<MethodCallExpr, ObjectCreationExpr>>? {
+    private fun foodChain(value: Expression): Pair<List<MethodCallExpr>, Map<MethodCallExpr, Expression>>? {
         val build = strip(value) as? MethodCallExpr ?: return null
         if (build.nameAsString != "build" || build.arguments.isNotEmpty()) return null
         val steps = mutableListOf<MethodCallExpr>()
@@ -683,31 +683,54 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         }
         conversion[build] = conversions.singleOrNull()
         handledFoodSteps += conversions
-        val effects = IdentityHashMap<MethodCallExpr, ObjectCreationExpr>()
+        val effects = IdentityHashMap<MethodCallExpr, Expression>()
         for (step in consumable.filter { it.nameAsString == "effect" }) {
             require(step.arguments.size == 2 && constant(step.getArgument(1))) { "Food effect probability needs a constant: $step" }
             val supplied = strip(step.getArgument(0))
-            val instance = if (supplied is LambdaExpr) {
+            val effect = if (supplied is LambdaExpr) {
                 require(supplied.parameters.isEmpty()) { "Food effect supplier has parameters: $step" }
                 val returned = when (val body = supplied.body) {
                     is ExpressionStmt -> body.expression
                     is BlockStmt -> (body.statements.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
                     else -> null
                 }
-                returned?.let(::strip) as? ObjectCreationExpr
-            } else supplied as? ObjectCreationExpr
-            require(instance != null && runCatching { instance.type.resolve().asReferenceType().qualifiedName }.getOrNull() ==
-                "net.minecraft.world.effect.MobEffectInstance" && instance.anonymousClassBody.isEmpty && instance.arguments.all(::constant)) {
-                "Food effect needs a MobEffectInstance built from constants on every call: $step"
+                returned?.let(::strip)
+            } else supplied
+            val proven = when (effect) {
+                is ObjectCreationExpr -> isEffectConstructor(effect) && effect.arguments.all(::constant)
+                is MethodCallExpr -> isConstantEffectFactory(effect)
+                else -> false
             }
-            effects[step] = instance!!
+            require(proven) { "Food effect needs a MobEffectInstance built from constants on every call: $step" }
+            effects[step] = requireNotNull(effect)
         }
         handledFoodSteps += consumable
         return consumable to effects
     }
 
+    private fun isEffectConstructor(creation: ObjectCreationExpr): Boolean =
+        creation.anonymousClassBody.isEmpty &&
+            runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ==
+            "net.minecraft.world.effect.MobEffectInstance"
+
+    /** A local constant factory can run during component construction. The target effect copies its instance on use. */
+    private fun isConstantEffectFactory(call: MethodCallExpr): Boolean {
+        if (call.scope.isPresent || !call.arguments.all(::constant)) return false
+        val resolved = runCatching { call.resolve() }.getOrNull() ?: return false
+        if (!resolved.isStatic || resolved.declaringType().qualifiedName !in sourceTypes) return false
+        val factory = resolved.toAst().orElse(null) as? MethodDeclaration ?: return false
+        val statement = factory.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return false
+        val creation = statement.expression.orElse(null)?.let(::strip) as? ObjectCreationExpr ?: return false
+        if (!isEffectConstructor(creation)) return false
+        val parameters = factory.parameters.map { it.nameAsString }.toSet()
+        return creation.arguments.all { argument ->
+            val value = strip(argument)
+            constant(value) || (value is NameExpr && value.nameAsString in parameters)
+        }
+    }
+
     /** Remove the consumable steps from their chain and return the equivalent 26.1.2 Consumable expression. */
-    private fun consumable(steps: List<MethodCallExpr>, effects: Map<MethodCallExpr, ObjectCreationExpr>): Expression {
+    private fun consumable(steps: List<MethodCallExpr>, effects: Map<MethodCallExpr, Expression>): Expression {
         var chain = StaticJavaParser.parseExpression<Expression>("net.minecraft.world.item.component.Consumables.defaultFood()")
         for (step in steps) {
             chain = if (step.nameAsString == "fast") MethodCallExpr(chain, "consumeSeconds").addArgument(StaticJavaParser.parseExpression("0.8F"))

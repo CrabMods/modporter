@@ -271,6 +271,9 @@ class Neo2612ItemFamilyContractsTest {
                 static Item.Properties propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }
                 static Item.Properties wrappedDrink() { return propertiesFor(DRINK); }
                 static Item.Properties wrappedPlain() { return propertiesFor(new FoodProperties.Builder().nutrition(1).build()); }
+                static MobEffectInstance effectFor(int ticks) { return new MobEffectInstance(MobEffects.HASTE, ticks, 0); }
+                static Item.Properties withEffectFactory() { return new Item.Properties().food(new FoodProperties.Builder()
+                    .nutrition(4).effect(() -> effectFor(60), 0.5F).build()); }
                 static Item.Properties stew() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT).build()); }
             }
         """)
@@ -289,6 +292,7 @@ class Neo2612ItemFamilyContractsTest {
         assertTrue(output.contains("propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }"), output)
         assertTrue(output.contains("propertiesFor(new FoodProperties.Builder().nutrition(1).build())"), output)
         assertTrue(output.contains("food(food, modporterConsumable)"), output)
+        assertTrue(output.contains("ApplyStatusEffectsConsumeEffect(effectFor(60), 0.5F)"), output)
         assertTrue(output.contains("return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).build()).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT);"), output)
     }
 
@@ -402,6 +406,24 @@ class Neo2612ItemFamilyContractsTest {
         val cases = listOf(
             "package example; class Probe { Object m() { return new net.minecraft.world.food.FoodProperties(1, 1.0F, false, 1.6F, java.util.Optional.empty(), java.util.List.of()); } }" to "has no 26.1.2 record",
             "package example; class Probe { static Object make() { return null; } Object m(net.minecraft.world.food.FoodProperties.Builder b) { return b.effect(() -> (net.minecraft.world.effect.MobEffectInstance) make(), 1.0F); } }" to "FoodProperties.Builder#effect",
+            """
+                package example;
+                import net.minecraft.world.effect.MobEffectInstance;
+                import net.minecraft.world.effect.MobEffects;
+                import net.minecraft.world.food.FoodProperties;
+                import net.minecraft.world.item.Item;
+                class Probe {
+                    static int calls;
+                    static MobEffectInstance make(int duration) {
+                        calls++;
+                        return new MobEffectInstance(MobEffects.HASTE, duration, 0);
+                    }
+                    Item.Properties place() {
+                        return new Item.Properties().food(new FoodProperties.Builder()
+                            .nutrition(3).effect(() -> make(60), 1.0F).build());
+                    }
+                }
+            """ to "Food effect needs a MobEffectInstance built from constants",
             "package example; public class Probe extends net.minecraft.world.item.Item { public Probe(Properties p) { super(p); } @Override public net.minecraft.sounds.SoundEvent getEatingSound() { return null; } }" to "Item#getEatingSound",
         )
         for ((index, case) in cases.withIndex()) {
