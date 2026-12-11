@@ -20,18 +20,29 @@ internal class Forge1122NativeNamedBlockRegistryPass(
     private val sourceSetting:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val targetSetting:String?=System.getenv(TARGET_ENV),
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
+    private val itemTargetSetting:String?=System.getenv(ITEM_TARGET_ENV),
 ):ProjectScopedPass {
-    override val name="Forge 1.12.2 closed native literal named block registry"
+    private val roles=buildSet {
+        if(targetSetting!=null)add(NativeNamedBlockRegistryJavacPair.Role.BLOCK)
+        if(itemTargetSetting!=null)add(NativeNamedBlockRegistryJavacPair.Role.ITEM)
+    }
+    private val rule=when {
+        roles.size==2 -> "forge1122-1165.native-literal-named-block-item-registry"
+        NativeNamedBlockRegistryJavacPair.Role.ITEM in roles -> "forge1122-1165.native-literal-named-item-registry"
+        else -> RULE
+    }
+    override val name=if(rule==RULE)"Forge 1.12.2 closed native literal named block registry" else
+        "Forge 1.12.2 closed native literal named item or combined registry"
     override val order=90
-    override val registeredRuleIds=if(targetSetting!=null)setOf(RULE)else emptySet()
+    override val registeredRuleIds=if(roles.isNotEmpty())setOf(rule)else emptySet()
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
     override fun finishProject(projectDir:Path)=Unit
 
-    private data class Pins(val old:Path,val target:Path,val dependencies:List<PinnedSourceRoots>)
+    private data class Pins(val old:Path,val target:Path,val targetItem:Path?,val dependencies:List<PinnedSourceRoots>)
 
     private fun run(project:Path,write:Boolean):PassResult {
-        if(targetSetting==null)return PassResult(name,emptyList())
+        if(roles.isEmpty())return PassResult(name,emptyList())
         val changes=mutableListOf<Change>()
         val errors=mutableListOf<String>()
         val matches=RuleExecution()
@@ -41,7 +52,8 @@ internal class Forge1122NativeNamedBlockRegistryPass(
             require(root.toRealPath()==root)
             val pins=lazy { runCatching {
                 Pins(Path.of(requireNotNull(sourceSetting)),
-                    Path.of(targetSetting),PinnedSourceRoots.read(availableRoots))
+                    Path.of(targetSetting ?: requireNotNull(itemTargetSetting)),
+                    itemTargetSetting?.let(Path::of),PinnedSourceRoots.read(availableRoots))
                     .also { verify(it,root) }
             }}
             val files=Files.walk(root).use{xs->xs.filter{Files.isRegularFile(it,NOFOLLOW_LINKS)&&
@@ -51,11 +63,11 @@ internal class Forge1122NativeNamedBlockRegistryPass(
                 val bytes=Files.readAllBytes(file)
                 val source=bytes.decodeToString(throwOnInvalidSequence=true)
                 if(!candidate(source))continue
-                val matched=matches.match(RULE,file,1)
+                val matched=matches.match(rule,file,1)
                 val checked=runCatching {
                     require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(source)) {"Escaped native literal named block registry source is held"}
                     val p=pins.value.getOrThrow()
-                    val plan=NativeNamedBlockRegistryJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true)
+                    val plan=NativeNamedBlockRegistryJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true,roles)
                     val edits=plan.edits().sortedByDescending{it.start()}
                     require(edits.isNotEmpty())
                     var ceiling=source.length
@@ -66,7 +78,7 @@ internal class Forge1122NativeNamedBlockRegistryPass(
                         ceiling=e.start()
                     }
                     val after=staged.toString()
-                    val bound=NativeNamedBlockRegistryJavacPair.inspect(listOf(p.target),file.fileName.toString(),after,false)
+                    val bound=NativeNamedBlockRegistryJavacPair.inspect(listOf(p.target),file.fileName.toString(),after,false,roles)
                     require(plan.sites()==bound.sites() && plan.surrounding()==bound.surrounding()) {
                         "Target native literal named block registry operations or surrounding call bindings differ"
                     }
@@ -86,8 +98,8 @@ internal class Forge1122NativeNamedBlockRegistryPass(
                 if(checked.isSuccess) {
                     matched.accept()
                     changes+=Change(file,1,"Closed ordered native literal named block registry",
-                        "Legacy Block.getBlockFromName with namespaced literal",
-                        "Typed Forge block registry lookup with preserved missing-key null",Confidence.HIGH,RULE)
+                        "Legacy named block or item roles with namespaced literals",
+                        "Typed Forge registry lookup with preserved missing-key null",Confidence.HIGH,rule)
                 } else matched.refuse(checked.exceptionOrNull()?.message ?: "Closed native literal named block registry proof failed")
             }
         } catch(e:Exception) {errors+=e.message ?: e.javaClass.simpleName}
@@ -97,7 +109,8 @@ internal class Forge1122NativeNamedBlockRegistryPass(
     private fun verify(p:Pins,root:Path) {
         pin(p.old,SOURCE_SHA)
         pin(p.target,TARGET_SHA)
-        val owners=mapOf("net.minecraft.block" to setOf("Block"),"net.minecraft.util" to setOf("ResourceLocation"),"net.minecraftforge.registries" to setOf("ForgeRegistries","IForgeRegistry"))
+        p.targetItem?.takeIf {it!=p.target}?.let { pin(it,TARGET_SHA) }
+        val owners=mapOf("net.minecraft.block" to setOf("Block"),"net.minecraft.item" to setOf("Item"),"net.minecraft.util" to setOf("ResourceLocation"),"net.minecraftforge.registries" to setOf("ForgeRegistries","IForgeRegistry"))
         Forge1122NativeOwnerSourceGuard.check(root,owners)
         p.dependencies.forEach{it.verify();Forge1122NativeOwnerSourceGuard.check(it.root,owners)}
     }
@@ -113,13 +126,17 @@ internal class Forge1122NativeNamedBlockRegistryPass(
         JarFile(path.toFile()).use {require(it.manifest?.mainAttributes?.getValue(Attributes.Name.CLASS_PATH)==null)}
     }
 
+    private fun candidate(raw:String)=
+        (NativeNamedBlockRegistryJavacPair.Role.BLOCK in roles && "Block" in raw && "getBlockFromName" in raw) ||
+        (NativeNamedBlockRegistryJavacPair.Role.ITEM in roles && "Item" in raw && "getByNameOrId" in raw)
+
     companion object {
         const val RULE="forge1122-1165.native-literal-named-block-registry"
         const val TARGET_ENV="MODPORTER_FORGE1122_LITERAL_NAMED_BLOCK_REGISTRY_TARGET_ABI"
+        const val ITEM_TARGET_ENV="MODPORTER_FORGE1122_LITERAL_NAMED_ITEM_REGISTRY_TARGET_ABI"
         private const val SOURCE_SHA="af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"
         private const val TARGET_SHA="895431a2b602762601c5fd051d201a18e6da7c87c81cc60740d9da1861e486b5"
 
-        private fun candidate(raw:String) =
-            "Block" in raw && "getBlockFromName" in raw
+
     }
 }

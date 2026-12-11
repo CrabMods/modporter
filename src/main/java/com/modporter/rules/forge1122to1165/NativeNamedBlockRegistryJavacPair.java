@@ -11,17 +11,29 @@ import java.util.*;
 
 /** Legacy registry lookup for canonical namespaced literal keys; never numeric registry IDs. */
 final class NativeNamedBlockRegistryJavacPair {
-    private static final String BLOCK="net.minecraft.block.Block", KEY="net.minecraft.util.ResourceLocation";
+    private static final String KEY="net.minecraft.util.ResourceLocation";
     private static final String FORGE="net.minecraftforge.registries.ForgeRegistries", REGISTRY="net.minecraftforge.registries.IForgeRegistry";
-    private static final String HELPER="modporter$lookupNamedBlock";
-    private static final String BODY="private static "+BLOCK+" "+HELPER+"(String name) {\n"
-        +"        "+KEY+" key = new "+KEY+"(name);\n"
-        +"        return "+FORGE+".BLOCKS.containsKey(key) ? "+FORGE+".BLOCKS.getValue(key) : null;\n"
-        +"    }";
+    enum Role {
+        BLOCK("net.minecraft.block.Block","Block","getBlockFromName","BLOCKS","modporter$lookupNamedBlock"),
+        ITEM("net.minecraft.item.Item","Item","getByNameOrId","ITEMS","modporter$lookupNamedItem");
+        final String type,simple,legacyName,field,helper;
+        Role(String type,String simple,String legacyName,String field,String helper){
+            this.type=type;this.simple=simple;this.legacyName=legacyName;this.field=field;this.helper=helper;
+        }
+        String body(){
+            return "private static "+type+" "+helper+"(String name) {\n"
+                +"        "+KEY+" key = new "+KEY+"(name);\n"
+                +"        return "+FORGE+"."+field+".containsKey(key) ? "+FORGE+"."+field+".getValue(key) : null;\n"
+                +"    }";
+        }
+    }
     record Edit(int start,int end,String expected,String replacement) {}
     record Proof(List<Edit> edits,List<String> sites,List<String> surrounding) {}
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception {
-        check(!legacy||!raw.contains(HELPER));
+        return inspect(libs,filename,raw,legacy,Set.of(Role.BLOCK));
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,Set<Role> roles)throws Exception {
+        check(!roles.isEmpty()&&(!legacy||roles.stream().noneMatch(x->raw.contains(x.helper))));
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)) {
@@ -36,14 +48,18 @@ final class NativeNamedBlockRegistryJavacPair {
             for(var d:diagnostics.getDiagnostics())if(d.getKind()==Diagnostic.Kind.ERROR)
                 throw new IllegalArgumentException("Native literal block registry attribution failed: "+d.getMessage(Locale.ROOT));
             var trees=Trees.instance(task);
-            var block=Objects.requireNonNull(task.getElements().getTypeElement(BLOCK));
-            check(trees.getPath(block)==null);
+            var owners=new EnumMap<Role,TypeElement>(Role.class);
+            for(var role:roles){
+                var typ=Objects.requireNonNull(task.getElements().getTypeElement(role.type));
+                check(trees.getPath(typ)==null);owners.put(role,typ);
+            }
             var edits=new ArrayList<Edit>();var sites=new ArrayList<String>();var surrounding=new ArrayList<String>();
             for(var unit:units){
                 check(unit.getTypeDecls().size()==1&&unit.getTypeDecls().get(0) instanceof ClassTree);
                 var top=(ClassTree)unit.getTypeDecls().get(0);check(top.getKind()==Tree.Kind.CLASS);
                 var author=trees.getElement(TreePath.getPath(unit,top));
-                boolean[] helper={false};
+                var helpers=EnumSet.noneOf(Role.class);
+                var selected=EnumSet.noneOf(Role.class);
                 new TreePathScanner<Void,Void>(){
                     Element sym(TreePath p){return trees.getElement(p);}
                     ExecutableElement fn(TreePath p){var e=sym(p);check(e instanceof ExecutableElement);return (ExecutableElement)e;}
@@ -57,25 +73,42 @@ final class NativeNamedBlockRegistryJavacPair {
                         }
                         return null;
                     }
+                    Role original(ExecutableElement e){
+                        for(var x:owners.entrySet())
+                            if(x.getValue().equals(e.getEnclosingElement())&&e.getSimpleName().contentEquals(x.getKey().legacyName))
+                                return x.getKey();
+                        return null;
+                    }
+                    Role generated(Element e){
+                        if(author.equals(e.getEnclosingElement()))
+                            for(var r:roles)if(e.getSimpleName().contentEquals(r.helper))return r;
+                        return null;
+                    }
                     @Override public Void visitMethodInvocation(MethodInvocationTree t,Void v){
-                        var p=getCurrentPath();var e=fn(p);var name=e.getSimpleName().toString();
-                        if(legacy&&block.equals(e.getEnclosingElement())&&name.equals("getBlockFromName")
-                              ||!legacy&&author.equals(e.getEnclosingElement())&&name.equals(HELPER)){
+                        var p=getCurrentPath();var e=fn(p);
+                        String declaring=e.getEnclosingElement().toString(), name=e.getSimpleName().toString();
+                        check(!(declaring.equals("java.lang.Class")&&Set.of("forName","getMethod","getMethods",
+                            "getDeclaredMethod","getDeclaredMethods").contains(name))
+                            && !(declaring.equals("java.lang.invoke.MethodHandles.Lookup")&&
+                                 (name.startsWith("find")||name.startsWith("unreflect"))));
+                        var role=legacy?original(e):generated(e);
+                        if(role!=null){
+                            selected.add(role);
                             var m=method(p);check(m!=null&&author.equals(m.getEnclosingElement()));
                             check(t.getTypeArguments().isEmpty()&&t.getArguments().size()==1&&e.getParameters().size()==1
                                 &&e.getParameters().get(0).asType().toString().equals("java.lang.String")
-                                &&e.getReturnType().toString().equals(BLOCK)&&e.getModifiers().contains(Modifier.STATIC));
+                                &&e.getReturnType().toString().equals(role.type)&&e.getModifiers().contains(Modifier.STATIC));
                             var value=t.getArguments().get(0);
                             check(value instanceof LiteralTree literal&&literal.getValue() instanceof String s
                                 &&s.matches("[a-z0-9_.-]+:[a-z0-9_./-]+"));
                             if(legacy){
                                 check(e.getModifiers().contains(Modifier.PUBLIC)&&t.getMethodSelect() instanceof MemberSelectTree);
                                 var sel=(MemberSelectTree)t.getMethodSelect();var q=child(child(p,sel),sel.getExpression());
-                                check(block.equals(sym(q))&&Set.of("Block",BLOCK).contains(span(q.getLeaf())));
-                                var orig=span(sel);check(Set.of("Block.getBlockFromName",BLOCK+".getBlockFromName").contains(orig));
-                                edits.add(new Edit(start(sel),end(sel),orig,HELPER));
-                            }else check(span(t.getMethodSelect()).equals(HELPER)&&e.getModifiers().contains(Modifier.PRIVATE));
-                            sites.add("literal:"+span(value));
+                                check(owners.get(role).equals(sym(q))&&Set.of(role.simple,role.type).contains(span(q.getLeaf())));
+                                var orig=span(sel);check(Set.of(role.simple+"."+role.legacyName,role.type+"."+role.legacyName).contains(orig));
+                                edits.add(new Edit(start(sel),end(sel),orig,role.helper));
+                            }else check(span(t.getMethodSelect()).equals(role.helper)&&e.getModifiers().contains(Modifier.PRIVATE));
+                            sites.add("literal:"+role+":"+span(value));
                         } else surrounding.add("call:"+e.getEnclosingElement()+"#"+e+":"+e.getReturnType()+":"+trees.getTypeMirror(p));
                         return super.visitMethodInvocation(t,v);
                     }
@@ -85,13 +118,14 @@ final class NativeNamedBlockRegistryJavacPair {
                     }
                     @Override public Void visitMemberReference(MemberReferenceTree t,Void v){
                         var e=fn(getCurrentPath());
-                        check(!block.equals(e.getEnclosingElement())||!e.getSimpleName().contentEquals("getBlockFromName"));
+                        check(original(e)==null&&generated(e)==null);
                         surrounding.add("reference:"+e.getEnclosingElement()+"#"+e);return super.visitMemberReference(t,v);
                     }
                     @Override public Void visitMethod(MethodTree t,Void v){
                         var p=getCurrentPath();var e=fn(p);
-                        if(!legacy&&author.equals(e.getEnclosingElement())&&e.getSimpleName().contentEquals(HELPER)){
-                            check(!helper[0]&&span(t).equals(BODY));helper[0]=true;
+                        var role=legacy?null:generated(e);
+                        if(role!=null){
+                            check(helpers.add(role)&&span(t).equals(role.body()));
                             var seen=new ArrayList<String>();
                             new TreePathScanner<Void,Void>(){
                                 @Override public Void visitNewClass(NewClassTree x,Void z){
@@ -105,13 +139,13 @@ final class NativeNamedBlockRegistryJavacPair {
                                     check(e.getEnclosingElement().toString().equals(REGISTRY)&&trees.getPath(e.getEnclosingElement())==null
                                         &&e.getParameters().size()==1&&e.getParameters().get(0).asType().toString().equals(KEY));
                                     check(name.equals("containsKey")&&trees.getTypeMirror(p).toString().equals("boolean")
-                                        ||name.equals("getValue")&&trees.getTypeMirror(p).toString().equals(BLOCK));
+                                        ||name.equals("getValue")&&trees.getTypeMirror(p).toString().equals(role.type));
                                     var sel=(MemberSelectTree)x.getMethodSelect();var actual=child(child(p,sel),sel.getExpression());
                                     var f=sym(actual);
-                                    check(f!=null&&f.getKind()==ElementKind.FIELD&&f.getSimpleName().contentEquals("BLOCKS")
+                                    check(f!=null&&f.getKind()==ElementKind.FIELD&&f.getSimpleName().contentEquals(role.field)
                                         &&f.getEnclosingElement().toString().equals(FORGE)&&trees.getPath(f.getEnclosingElement())==null
                                         &&f.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL))
-                                        &&f.asType().toString().equals(REGISTRY+"<"+BLOCK+">"));
+                                        &&f.asType().toString().equals(REGISTRY+"<"+role.type+">"));
                                     seen.add(name);return super.visitMethodInvocation(x,z);
                                 }
                             }.scan(child(p,t.getBody()),null);
@@ -121,22 +155,34 @@ final class NativeNamedBlockRegistryJavacPair {
                     }
                     void refuseForeignStatics(Tree t){
                         var p=getCurrentPath();var e=sym(p);
-                        if(legacy&&e!=null&&e.getKind()==ElementKind.METHOD&&block.equals(e.getEnclosingElement())
-                            &&e.getSimpleName().contentEquals("getBlockFromName"))
+                        if(legacy&&e instanceof ExecutableElement f&&original(f)!=null)
                             check(p.getParentPath().getLeaf() instanceof MethodInvocationTree);
                     }
                     @Override public Void visitIdentifier(IdentifierTree t,Void v){refuseForeignStatics(t);return super.visitIdentifier(t,v);}
-                    @Override public Void visitMemberSelect(MemberSelectTree t,Void v){refuseForeignStatics(t);return super.visitMemberSelect(t,v);}
+                    @Override public Void visitMemberSelect(MemberSelectTree t,Void v){
+                        if(t.getIdentifier().contentEquals("class")){
+                            var object=sym(child(getCurrentPath(),t.getExpression()));
+                            check(!owners.containsValue(object));
+                        }
+                        refuseForeignStatics(t);return super.visitMemberSelect(t,v);
+                    }
+                    @Override public Void visitLiteral(LiteralTree t,Void v){
+                        if(t.getValue() instanceof String name)
+                            check(roles.stream().noneMatch(x->x.legacyName.equals(name)||x.type.equals(name)));
+                        return super.visitLiteral(t,v);
+                    }
                 }.scan(unit,null);
                 if(legacy){
                     int at=Math.toIntExact(trees.getSourcePositions().getEndPosition(unit,top))-1;
-                    check(at>0&&raw.charAt(at)=='}');edits.add(new Edit(at,at,"","\n    "+BODY+"\n"));
-                }else check(helper[0]);
+                    check(at>0&&raw.charAt(at)=='}'&&!selected.isEmpty());
+                    var body=String.join("\n    ",selected.stream().map(Role::body).toList());
+                    edits.add(new Edit(at,at,"","\n    "+body+"\n"));
+                }else check(helpers.equals(selected));
             }
             check(!sites.isEmpty());
             return new Proof(List.copyOf(edits),List.copyOf(sites),List.copyOf(surrounding));
         }
     }
     private static TreePath child(TreePath p,Tree t){check(t!=null);return new TreePath(p,t);}
-    private static void check(boolean v){if(!v)throw new IllegalArgumentException("Expected a directly qualified block lookup using a canonical namespaced literal inside an ordinary method");}
+    private static void check(boolean v){if(!v)throw new IllegalArgumentException("Expected a directly qualified registry lookup using a canonical namespaced literal inside an ordinary method");}
 }
