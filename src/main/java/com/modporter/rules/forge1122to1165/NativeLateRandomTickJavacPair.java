@@ -17,9 +17,22 @@ final class NativeLateRandomTickJavacPair {
     static final String FLAG = "modporter$lateRandomTick";
     static final String OVERRIDE = "@Override public boolean ticksRandomly(net.minecraft.block.BlockState state) { return this."
         + FLAG + "; }";
+    private static final String SOUND = "net.minecraft.block.SoundType";
+    private static final String SOUND_VALUE = "modporter$lateSoundValue", SOUND_ASSIGNED = "modporter$lateSoundAssigned";
+    private static final String SOUND_SET = "modporter$setLateSound", SOUND_GET = "modporter$getLateSound";
+    private static final String SOUND_SET_BODY = "private void "+SOUND_SET+"("+SOUND+" value) { this."+SOUND_VALUE+
+        " = value; this."+SOUND_ASSIGNED+" = true; }";
+    private static final String SOUND_GET_BODY = "private "+SOUND+" "+SOUND_GET+"() { return this."+SOUND_ASSIGNED+
+        " ? this."+SOUND_VALUE+" : super.getSoundType(null); }";
+    private static final String SOUND_OVERRIDE = "@Override public "+SOUND+" getSoundType("+STATE+
+        " state) { return this."+SOUND_GET+"(); }";
     record Edit(int start, int end, String before, String after) {}
     record Proof(List<Edit> edits, List<String> normal, List<String> sites) {}
     static Proof inspect(Path jar, String filename, String src, boolean legacy) throws Exception {
+        return inspect(jar, filename, src, legacy, true, false);
+    }
+    static Proof inspect(Path jar, String filename, String src, boolean legacy, boolean tick, boolean sound) throws Exception {
+        requires(tick||sound, "No late block update selected");
         var diag = new DiagnosticCollector<JavaFileObject>();
         var javac = Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         try (var files = javac.getStandardFileManager(diag, Locale.ROOT, null)) {
@@ -53,7 +66,7 @@ final class NativeLateRandomTickJavacPair {
                 requires(!task.getTypes().isSubtype(author.asType(), symbols.getTypeElement("java.io.Serializable").asType()),
                     "Serializable author owner cannot have a new compatibility field");
                 var known = Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
-                var counts = new int[4]; // super, native setter, declared late field, override
+                var counts = new int[10]; // super, tick setter/field/override, sound setter/value/assigned/set/get/override
                 class Scope extends TreePathScanner<Void,Void> {
                     int at(Tree t) { return Math.toIntExact(trees.getSourcePositions().getStartPosition(unit,t)); }
                     int end(Tree t) { return Math.toIntExact(trees.getSourcePositions().getEndPosition(unit,t)); }
@@ -74,6 +87,15 @@ final class NativeLateRandomTickJavacPair {
                             &&call.getReturnType().toString().equals(result)
                             &&call.getParameters().stream().map(x->x.asType().toString()).toList().equals(List.of(parms));
                     }
+                    void admittedSound(ExpressionTree argument) {
+                        while(argument instanceof ParenthesizedTree nested)argument=nested.getExpression();
+                        if(argument.getKind()==Tree.Kind.NULL_LITERAL)return;
+                        var e=elt(path(argument));
+                        requires(e!=null&&e.getKind()==ElementKind.FIELD&&e.getEnclosingElement().toString().equals(SOUND)
+                            &&e.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.FINAL,Modifier.STATIC))
+                            &&Set.of("STONE","GROUND","GLASS").contains(e.getSimpleName().toString()),
+                            "Only verified stock sound constants or an explicit null are admitted");
+                    }
                     private boolean ownerMethod(TreePath p) {
                         for(var v=p;v!=null;v=v.getParentPath()){
                             if(v.getLeaf() instanceof MethodTree) return elt(v) instanceof ExecutableElement e
@@ -87,7 +109,18 @@ final class NativeLateRandomTickJavacPair {
                         return super.visitClass(t,v);
                     }
                     @Override public Void visitVariable(VariableTree t,Void v) {
-                        if (!legacy&&t.getName().contentEquals(FLAG)) {
+                        var n=t.getName().toString();
+                        if(!legacy&&sound&&Set.of(SOUND_VALUE,SOUND_ASSIGNED).contains(n)){
+                            var e=elt(getCurrentPath());boolean value=n.equals(SOUND_VALUE);
+                            requires(e.getKind()==ElementKind.FIELD&&author.equals(e.getEnclosingElement())
+                                &&e.getModifiers().equals(Set.of(Modifier.PRIVATE))
+                                &&e.asType().toString().equals(value?SOUND:"boolean")
+                                &&text(t).equals("private "+(value?SOUND:"boolean")+" "+n+";"),
+                                "Wrong generated late-sound field");
+                            counts[value?5:6]++;
+                            return null;
+                        }
+                        if (!legacy&&tick&&t.getName().contentEquals(FLAG)) {
                             requires(elt(getCurrentPath()).getKind()==ElementKind.FIELD &&
                                 t.getModifiers().getFlags().equals(Set.of(Modifier.PRIVATE)) &&
                                 text(t).equals("private boolean "+FLAG+";"),"Unexpected random-tick generated field");
@@ -99,7 +132,31 @@ final class NativeLateRandomTickJavacPair {
                     @Override public Void visitMethod(MethodTree t,Void v) {
                         var f=(ExecutableElement)elt(getCurrentPath());
                         var name=f.getSimpleName().toString();
-                        if(!legacy&&name.equals("ticksRandomly")) {
+                        if(!legacy&&sound&&Set.of(SOUND_SET,SOUND_GET,"getSoundType").contains(name)){
+                            if (name.equals(SOUND_SET)) {
+                                requires(text(t).equals(SOUND_SET_BODY)&&exact(f,author.toString(),SOUND_SET,"void",SOUND),
+                                    "Wrong generated sound setter");
+                                counts[7]++;
+                            } else if (name.equals(SOUND_GET)) {
+                                requires(text(t).equals(SOUND_GET_BODY)&&exact(f,author.toString(),SOUND_GET,SOUND),
+                                    "Wrong generated sound getter");
+                                var ret=(ReturnTree)t.getBody().getStatements().get(0);
+                                var select=(ConditionalExpressionTree)ret.getExpression();
+                                requires(elt(path(select.getFalseExpression())) instanceof ExecutableElement n
+                                    &&exact(n,BLOCK,"getSoundType",SOUND,STATE),"Wrong stock default-sound getter");
+                                counts[8]++;
+                            } else {
+                                var nativeMethod=block.getEnclosedElements().stream().filter(e->e instanceof ExecutableElement x
+                                    &&exact(x,BLOCK,"getSoundType",SOUND,STATE)).map(ExecutableElement.class::cast).findFirst().orElseThrow();
+                                var ret=(ReturnTree)t.getBody().getStatements().get(0);
+                                requires(text(t).equals(SOUND_OVERRIDE)&&symbols.overrides(f,nativeMethod,author)
+                                    &&elt(path(ret.getExpression())) instanceof ExecutableElement n
+                                    &&exact(n,author.toString(),SOUND_GET,SOUND),"Wrong native sound override");
+                                counts[9]++;
+                            }
+                            return null;
+                        }
+                        if(!legacy&&tick&&name.equals("ticksRandomly")) {
                             var nativeMethod=block.getEnclosedElements().stream().filter(e->e instanceof ExecutableElement x
                                 &&exact(x,BLOCK,"ticksRandomly","boolean",STATE)).map(ExecutableElement.class::cast).findFirst().orElseThrow();
                             requires(text(t).equals(OVERRIDE)&&symbols.overrides(f,nativeMethod,author),
@@ -109,6 +166,8 @@ final class NativeLateRandomTickJavacPair {
                         }
                         requires(!Set.of("getTickRandomly","setTickRandomly","ticksRandomly","createBlockState","fillStateContainer").contains(name),
                             "Author-defined random-tick/state constructor hook is not part of this closed recipe");
+                        if(sound)requires(!Set.of("setSoundType","getSoundType",SOUND_SET,SOUND_GET).contains(name),
+                            "Author sound override or generated name conflicts with closed stock role");
                         normal.add("method:"+sig(f));
                         return super.visitMethod(t,v);
                     }
@@ -137,14 +196,35 @@ final class NativeLateRandomTickJavacPair {
                                 arg=factory.getArguments().get(0);
                             }
                             sites.add("super:"+text(arg));
-                        }else if(legacy&&exact(f,BLOCK,"setTickRandomly",BLOCK,"boolean")){
+                        }else if(legacy&&sound&&exact(f,BLOCK,"setSoundType",BLOCK,SOUND)){
+                            requires(ownerMethod(p)&&Set.of("setSoundType","this.setSoundType").contains(sourceName)
+                                &&p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t,
+                                "Only a discarded exact sound self setter is admitted");
+                            var arg=t.getArguments().get(0);admittedSound(arg);counts[4]++;
+                            sites.add("sound-write:"+text(arg));
+                            edit(at(t),end(t),"this."+SOUND_SET+"("+text(arg)+")");
+                        }else if(legacy&&sound&&exact(f,BLOCK,"getSoundType",SOUND)){
+                            requires(ownerMethod(p)&&Set.of("getSoundType","this.getSoundType").contains(sourceName),
+                                "Only a direct stock self sound getter is admitted");
+                            sites.add("sound-read");
+                            edit(at(t),end(t),"this."+SOUND_GET+"()");
+                        }else if(!legacy&&sound&&exact(f,author.toString(),SOUND_SET,"void",SOUND)){
+                            requires(ownerMethod(p)&&sourceName.equals("this."+SOUND_SET)
+                                &&p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t,
+                                "Invalid generated sound update");
+                            admittedSound(t.getArguments().get(0)); counts[4]++;
+                            sites.add("sound-write:"+text(t.getArguments().get(0)));
+                        }else if(!legacy&&sound&&exact(f,author.toString(),SOUND_GET,SOUND)){
+                            requires(ownerMethod(p)&&sourceName.equals("this."+SOUND_GET),"Invalid generated sound read");
+                            sites.add("sound-read");
+                        }else if(legacy&&tick&&exact(f,BLOCK,"setTickRandomly",BLOCK,"boolean")){
                             requires(ownerMethod(p)&&Set.of("setTickRandomly","this.setTickRandomly").contains(sourceName)
                                 &&p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t,
                                 "Only a discarded exact self setter may become an assignment");
                             var arg=t.getArguments().get(0);counts[1]++;
                             sites.add("set:"+text(arg));
                             edit(at(t),end(t),"this."+FLAG+" = "+text(arg));
-                        }else if(legacy&&exact(f,BLOCK,"getTickRandomly","boolean")){
+                        }else if(legacy&&tick&&exact(f,BLOCK,"getTickRandomly","boolean")){
                             requires(ownerMethod(p)&&Set.of("getTickRandomly","this.getTickRandomly").contains(sourceName),
                                 "Borrowed receiver remains unported");
                             sites.add("get");
@@ -160,7 +240,7 @@ final class NativeLateRandomTickJavacPair {
                         return super.visitMethodInvocation(t,v);
                     }
                     @Override public Void visitAssignment(AssignmentTree t,Void v) {
-                        if(!legacy&&t.getVariable().toString().equals("this."+FLAG)){
+                        if(!legacy&&tick&&t.getVariable().toString().equals("this."+FLAG)){
                             var field=elt(path(t.getVariable()));
                             requires(field.getEnclosingElement().equals(author)&&field.asType().getKind()==TypeKind.BOOLEAN
                                 &&getCurrentPath().getParentPath().getLeaf() instanceof ExpressionStatementTree,"Wrong target flag assignment");
@@ -171,7 +251,7 @@ final class NativeLateRandomTickJavacPair {
                     }
                     @Override public Void visitMemberSelect(MemberSelectTree t,Void v) {
                         var e=elt(getCurrentPath());
-                        if(!legacy&&t.getIdentifier().contentEquals(FLAG)&&!known.contains(t)) {
+                        if(!legacy&&tick&&t.getIdentifier().contentEquals(FLAG)&&!known.contains(t)) {
                             requires(e!=null&&e.getEnclosingElement().equals(author)
                                 &&e.asType().getKind()==TypeKind.BOOLEAN&&t.getExpression().toString().equals("this"),
                                 "Wrong generated field read");
@@ -180,6 +260,8 @@ final class NativeLateRandomTickJavacPair {
                         if(e!=null&&e.getKind()==ElementKind.FIELD) {
                             requires(!Set.of("needsRandomTick","ticksRandomly").contains(e.getSimpleName().toString()),
                                 "Direct native random tick field access is held");
+                            if(sound)requires(!Set.of("blockSoundType","soundType").contains(e.getSimpleName().toString()),
+                                "Direct native sound field access is held");
                             if(!e.getSimpleName().contentEquals(FLAG))normal.add("field:"+e.getEnclosingElement()+"."+e.getSimpleName()+":"+e.asType());
                         }
                         return super.visitMemberSelect(t,v);
@@ -189,6 +271,9 @@ final class NativeLateRandomTickJavacPair {
                         requires(e==null || e.getKind()!=ElementKind.FIELD ||
                             !Set.of("needsRandomTick","ticksRandomly").contains(e.getSimpleName().toString()),
                             "Direct native random tick field access is held");
+                        if(sound)requires(e==null||e.getKind()!=ElementKind.FIELD||
+                            !Set.of("blockSoundType","soundType").contains(e.getSimpleName().toString()),
+                            "Direct native sound field access is held");
                         return super.visitIdentifier(t,v);
                     }
                     @Override public Void visitMemberReference(MemberReferenceTree t,Void v) {
@@ -197,12 +282,28 @@ final class NativeLateRandomTickJavacPair {
                 }
                 var scope=new Scope();
                 scope.scan(unit,null);
-                requires(counts[0]>0&&counts[1]>0,"No exact closed random-tick constructor and setter pair");
+                requires(counts[0]>0&&(!tick||counts[1]>0)&&(!sound||counts[4]>0),
+                    "No exact closed block constructor and selected setter pair");
                 if(legacy){
                     int at=scope.end(top)-1;
-                    requires(src.charAt(at)=='}'&&!src.contains(FLAG),"Generated random tick name conflicts");
-                    scope.edit(at,at,"\n    private boolean "+FLAG+";\n    "+OVERRIDE+"\n");
-                }else requires(counts[2]==1&&counts[3]==1,"Target generated state hook not exact");
+                    requires(src.charAt(at)=='}',"Generated block update insertion point not exact");
+                    String emitted="";
+                    if(tick) {
+                        requires(!src.contains(FLAG),"Generated random tick name conflicts");
+                        emitted="\n    private boolean "+FLAG+";\n    "+OVERRIDE+"\n";
+                    }
+                    if(sound) {
+                        for(String id:List.of(SOUND_VALUE,SOUND_ASSIGNED,SOUND_SET,SOUND_GET))
+                            requires(!src.contains(id),"Generated sound name conflicts");
+                        emitted+="\n    private "+SOUND+" "+SOUND_VALUE+";\n    private boolean "+SOUND_ASSIGNED
+                            +";\n    "+SOUND_SET_BODY+"\n    "+SOUND_GET_BODY+"\n    "+SOUND_OVERRIDE+"\n";
+                    }
+                    scope.edit(at,at,emitted);
+                }else {
+                    if(tick)requires(counts[2]==1&&counts[3]==1,"Target generated random-tick state hook not exact");
+                    if(sound)requires(counts[5]==1&&counts[6]==1&&counts[7]==1&&counts[8]==1&&counts[9]==1,
+                        "Target generated sound state hook not exact");
+                }
             }
             return new Proof(List.copyOf(edits), List.copyOf(normal), List.copyOf(sites));
         }

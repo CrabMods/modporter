@@ -82,7 +82,10 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeBoxRayHitPass.TARGET_ENV) != null) add(Forge1122NativeBoxRayHitPass())
                 if (System.getenv(Forge1122NativeDirectionRotatePass.TARGET_ENV) != null) add(Forge1122NativeDirectionRotatePass())
                 if (System.getenv(Forge1122NativeNbtCardinalityPass.TARGET_ENV) != null) add(Forge1122NativeNbtCardinalityPass())
-                if (System.getenv(Forge1122NativeLateRandomTickPass.TARGET_ENV) != null) add(Forge1122NativeLateRandomTickPass())
+                val lateTick=System.getenv(Forge1122NativeLateRandomTickPass.TARGET_ENV)
+                val lateSound=System.getenv(Forge1122NativeLateRandomTickPass.SOUND_TARGET_ENV)
+                if(lateTick!=null||lateSound!=null) add(Forge1122NativeLateRandomTickPass(
+                    targetSetting=lateTick, soundSetting=lateSound))
                 if (System.getenv(Forge1122NativeNamedBlockRegistryPass.TARGET_ENV) != null ||
                     System.getenv(Forge1122NativeNamedBlockRegistryPass.ITEM_TARGET_ENV) != null) add(Forge1122NativeNamedBlockRegistryPass())
                 add(Forge1122NativeFacingPass())
