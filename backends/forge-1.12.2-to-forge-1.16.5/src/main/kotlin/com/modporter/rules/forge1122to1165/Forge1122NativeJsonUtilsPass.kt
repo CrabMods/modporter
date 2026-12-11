@@ -22,7 +22,7 @@ import java.util.HexFormat
 import java.util.jar.Attributes
 import java.util.jar.JarFile
 
-/** Only the three native Class<T> Gson deserializers. No Type/TypeToken conversion, generic JSON replacement, or implicit casts. */
+/** Paired native Class<T> deserializers and, on the canonical ABI, typed Gson value accessors. */
 internal class Forge1122NativeJsonUtilsPass(
     private val sourceAbi: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV),
@@ -74,24 +74,26 @@ internal class Forge1122NativeJsonUtilsPass(
                 val bytes=Files.readAllBytes(file)
                 val raw=bytes.decodeToString(throwOnInvalidSequence=true)
                 val escaped=Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(raw)
-                if(!escaped && (OLD_OWNER !in raw || OLD !in raw)) continue
+                val allowLookup=canonicalJsonTargetAbi!=null
+                val names=if(allowLookup) LOOKUPS+OLD else setOf(OLD)
+                if(!escaped && (OLD_OWNER !in raw || names.none {it in raw})) continue
                 val parsed=if(escaped) escapedParser.parse(raw) else parser.parse(raw)
                 val unit=parsed.result.orElse(null)
                 fun candidate(u: CompilationUnit) = u.imports.any {it.nameAsString==OLD_OWNER || it.nameAsString.startsWith("$OLD_OWNER.")} ||
-                    u.findAll(MethodCallExpr::class.java).any { it.nameAsString==OLD && it.scope.orElse(null)?.toString()==OLD_OWNER }
+                    u.findAll(MethodCallExpr::class.java).any { it.nameAsString in names && it.scope.orElse(null)?.toString()==OLD_OWNER }
                 if(unit==null || !parsed.isSuccessful || !candidate(unit)) continue
                 val match=trace.match(RULE,file,1)
                 if(escaped) { match.refuse("escaped native JsonUtils use has no proved original token positions");continue }
                 val inputs=authorized.value
                 if(inputs==null) {match.refuse("exact old, target and Gson compile inputs were not all supplied");continue}
-                val plan=plan(unit)
+                val plan=plan(unit,names)
                 if(plan==null) {match.refuse("native JsonUtils import/qualifier, Class literal, or complete use scope is unproved");continue}
                 val updated=runCatching {EntityPositionTokenEdits.apply(raw,emptyList(),plan.edits)}.getOrNull()
                 if(updated==null) {match.refuse("native JsonUtils token spelling is not byte-preserving");continue}
                 val two=runCatching {
                     val path=file.fileName.toString()
-                    val before=JsonUtilsJavacPair.prove(listOf(inputs.source,inputs.gson),path,raw,true,plan.count)
-                    val after=JsonUtilsJavacPair.prove(listOf(inputs.target,inputs.gson),path,updated,false,plan.count)
+                    val before=JsonUtilsJavacPair.prove(listOf(inputs.source,inputs.gson),path,raw,true,plan.count,allowLookup)
+                    val after=JsonUtilsJavacPair.prove(listOf(inputs.target,inputs.gson),path,updated,false,plan.count,allowLookup)
                     require(before==after) {"instantiated types or surrounding invocation bindings differ"}
                 }
                 if(two.isFailure) {match.refuse(two.exceptionOrNull()?.message ?: "native paired attribution failed");continue}
@@ -108,7 +110,8 @@ internal class Forge1122NativeJsonUtilsPass(
                     } finally {Files.deleteIfExists(temp)}
                 }
                 match.accept()
-                changes+=Change(file,1,"Native Class Gson deserializer",OLD,NEW,Confidence.HIGH,RULE)
+                changes+=if(plan.lookup) Change(file,1,"Native JSON utility ownership and typed Gson accessors",OLD_OWNER,TARGET_OWNER,Confidence.HIGH,RULE)
+                    else Change(file,1,"Native Class Gson deserializer",OLD,NEW,Confidence.HIGH,RULE)
             }
         } catch(failure:Exception) {
             errors+=failure.message ?: failure.javaClass.simpleName
@@ -116,16 +119,19 @@ internal class Forge1122NativeJsonUtilsPass(
         return trace.recordIn(PassResult(name,changes,errors=errors))
     }
 
-    private data class Plan(val edits: List<Forge1122NativePlayerPositionAlias.Rename>,val count: Int)
+    private data class Plan(val edits: List<Forge1122NativePlayerPositionAlias.Rename>,val count: Int,val lookup:Boolean)
 
-    private fun plan(unit: CompilationUnit): Plan? {
+    private fun plan(unit: CompilationUnit,names:Set<String>): Plan? {
         val imported = unit.imports.singleOrNull {it.nameAsString==OLD_OWNER && !it.isStatic && !it.isAsterisk} ?: return null
         if(unit.imports.any {it!==imported && (it.nameAsString.startsWith("$OLD_OWNER.") || it.nameAsString.endsWith(".JSONUtils") ||
                 it.isStatic && it.nameAsString==OLD_OWNER)})return null
         if(unit.findAll(StringLiteralExpr::class.java).any {it.asString() in setOf(OLD,OLD_OWNER,"JsonUtils")})return null
-        val calls=unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString==OLD &&
+        val calls=unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in names &&
             (it.scope.orElse(null) as? NameExpr)?.nameAsString=="JsonUtils" }
-        if(calls.isEmpty() || calls.any {it.arguments.size !in 3..4 || !it.getArgument(2).isClassExpr})return null
+        if(calls.isEmpty() || calls.any {
+                if(it.nameAsString==OLD) it.arguments.size !in 3..4 || !it.getArgument(2).isClassExpr
+                else it.arguments.size !in 2..3
+            })return null
         val qualifiers=calls.map {(it.scope.orElseThrow() as NameExpr).name}
         val oldUses=unit.findAll(SimpleName::class.java).filter {it.identifier=="JsonUtils"}
         if(oldUses.size!=qualifiers.size || oldUses.any {node -> qualifiers.none {it===node}} ||
@@ -133,15 +139,15 @@ internal class Forge1122NativeJsonUtilsPass(
         val edits=mutableListOf(Forge1122NativePlayerPositionAlias.Rename(imported.name.range.orElseThrow(),OLD_OWNER,TARGET_OWNER))
         for (i in calls.indices) {
             edits+=Forge1122NativePlayerPositionAlias.Rename(qualifiers[i].range.orElseThrow(),"JsonUtils","JSONUtils")
-            edits+=Forge1122NativePlayerPositionAlias.Rename(calls[i].name.range.orElseThrow(),OLD,NEW)
+            if(calls[i].nameAsString==OLD) edits+=Forge1122NativePlayerPositionAlias.Rename(calls[i].name.range.orElseThrow(),OLD,NEW)
         }
-        return Plan(edits,calls.size)
+        return Plan(edits,calls.size,calls.any{it.nameAsString!=OLD})
     }
 
     private fun guard(root: Path) {
         Forge1122NativeOwnerSourceGuard.check(root,mapOf(
             "net.minecraft.util" to setOf("JsonUtils","JSONUtils"),
-            "com.google.gson" to setOf("Gson","TypeAdapter","JsonParseException"),
+            "com.google.gson" to setOf("Gson","TypeAdapter","JsonParseException","JsonElement","JsonObject","JsonArray","JsonPrimitive","JsonNull","JsonSyntaxException"),
             "com.google.gson.stream" to setOf("JsonReader"),
         ))
     }
@@ -163,6 +169,7 @@ internal class Forge1122NativeJsonUtilsPass(
         const val RULE="forge1122-1165.native-jsonutils-class-gson"
         private const val OLD_OWNER="net.minecraft.util.JsonUtils"
         private const val TARGET_OWNER="net.minecraft.util.JSONUtils"
+        private val LOOKUPS=setOf("getString","getInt","getFloat","getBoolean","getJsonArray","getJsonObject")
         private const val OLD="gsonDeserialize"
         private const val NEW="fromJson"
         const val CANONICAL_JSON_TARGET_ABI_ENV="MODPORTER_FORGE1122_JSON_TARGET_ABI"

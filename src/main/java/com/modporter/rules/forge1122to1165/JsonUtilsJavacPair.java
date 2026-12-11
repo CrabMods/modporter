@@ -18,7 +18,14 @@ final class JsonUtilsJavacPair {
       List.of(GSON,"java.lang.String","java.lang.Class","boolean"),
       List.of(GSON,"java.io.Reader","java.lang.Class","boolean"));
 
+  private static final Map<String,String> LOOKUP_RESULTS=Map.of(
+      "getInt","int", "getFloat","float", "getBoolean","boolean", "getString","java.lang.String",
+      "getJsonObject","com.google.gson.JsonObject", "getJsonArray","com.google.gson.JsonArray");
+
   static List<String> prove(List<Path> classpath,String filename,String source,boolean old,int planned) throws Exception {
+    return prove(classpath,filename,source,old,planned,false);
+  }
+  static List<String> prove(List<Path> classpath,String filename,String source,boolean old,int planned,boolean allowLookup) throws Exception {
     var javac=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
     var diagnostics=new DiagnosticCollector<JavaFileObject>();
     var text=new SimpleJavaFileObject(new URI("string",null,"/"+filename,null),JavaFileObject.Kind.SOURCE) {
@@ -51,13 +58,28 @@ final class JsonUtilsJavacPair {
           var path=getCurrentPath();
           var element=trees.getElement(path);
           if(element instanceof ExecutableElement method && method.getEnclosingElement().equals(nativeType)) {
-            require(method.getSimpleName().contentEquals(methodName) && method.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.PUBLIC)));
+            String name=method.getSimpleName().toString();
+            require(method.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.PUBLIC)));
             require(invocation.getMethodSelect() instanceof MemberSelectTree && invocation.getTypeArguments().isEmpty());
             var member=(MemberSelectTree)invocation.getMethodSelect();
             var select=new TreePath(path,member);
             require(nativeType.equals(trees.getElement(new TreePath(select,member.getExpression()))));
             var descriptor=method.getParameters().stream().map(e->types.erasure(e.asType()).toString()).toList();
-            require(SHAPES.contains(descriptor) && invocation.getArguments().size()==descriptor.size());
+            require(invocation.getArguments().size()==descriptor.size());
+            if(!name.equals(methodName)) {
+              var result=LOOKUP_RESULTS.get(name);
+              require(allowLookup&&result!=null&&method.getTypeParameters().isEmpty()&&
+                  method.getReturnType().toString().equals(result));
+              String elementType="com.google.gson.JsonElement", objectType="com.google.gson.JsonObject";
+              require(descriptor.equals(List.of(elementType,"java.lang.String"))||
+                  descriptor.equals(List.of(objectType,"java.lang.String"))||
+                  descriptor.equals(List.of(objectType,"java.lang.String",result)));
+              rows.add("native-json-lookup:"+name+":"+descriptor+":"+trees.getTypeMirror(select)+":"+trees.getTypeMirror(path));
+              for(var arg:invocation.getArguments())rows.add("native-json-lookup-arg:"+trees.getTypeMirror(new TreePath(path,arg)));
+              seen[0]++;
+              return super.visitMethodInvocation(invocation,p);
+            }
+            require(SHAPES.contains(descriptor));
             require(types.erasure(method.getReturnType()).toString().equals("java.lang.Object") &&
                 method.getReturnType().getKind()==TypeKind.TYPEVAR && method.getTypeParameters().size()==1);
             var nativeGson=method.getParameters().get(0).asType();
