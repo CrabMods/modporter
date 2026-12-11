@@ -115,6 +115,15 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
         }
     }
 
+    internal class PackedKeySupport private constructor(val file: Path) {
+        fun revalidate() = verify(file, oldFastutil)
+        companion object {
+            private val oldFastutil = ProducerPin("fastutil-8.2.1.jar", null,
+                "7d336e2b61ddf6e4193a55627b7e606bf42b7e2f652df2fb836fc343dd51ba4a")
+            fun open(path: Path) = PackedKeySupport(path).also { it.revalidate() }
+        }
+    }
+
     private data class ProducerPin(val file: String, val size: Long?, val sha256: String)
 
     companion object {
