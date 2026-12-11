@@ -23,6 +23,11 @@ final class SnowStateJavacPair {
 
     /** External snapshots are reserved for the current compiler observer, not user-provided files or receipts. */
     static Proof inspectObserved(List<Path> classpath, Map<String,String> snapshot, String selected, boolean legacy) throws Exception {
+        return inspectLinked(classpath,snapshot,selected,legacy,null);
+    }
+
+    static Proof inspectLinked(List<Path> classpath, Map<String,String> snapshot, String selected, boolean legacy,
+        ObservedCollectionSelector.LinkedSelector linked) throws Exception {
         require(snapshot.containsKey(selected) && !snapshot.isEmpty());
         String raw=snapshot.get(selected);
         var compiler = Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
@@ -70,6 +75,7 @@ final class SnowStateJavacPair {
             var roots = new IdentityHashMap<Tree, Void>();
             var fields = Collections.newSetFromMap(new IdentityHashMap<Tree, Boolean>());
             var qualifiers = Collections.newSetFromMap(new IdentityHashMap<Tree, Boolean>());
+            var linkedCalls=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
 
             for (var unit : units) if(unit.getSourceFile().toUri().equals(chosen)) new TreePathScanner<Void,Void>() {
                 private void edit(Tree tree, String expected, String replacement) {
@@ -133,7 +139,7 @@ final class SnowStateJavacPair {
                                 if(parent.getLeaf() instanceof BlockTree){seen=parent.getLeaf()==block;break;}
                             }
                             require(seen);
-                            ObservedCollectionSelector.prove(trees,javac.getTypes(),init,material.getLeaf());
+                            certifyChooser(init,material.getLeaf());
                             return true;
                         }
                     }
@@ -154,6 +160,19 @@ final class SnowStateJavacPair {
                     var e=trees.getElement(receiver(p,(MethodInvocationTree)p.getLeaf()));
                     return e instanceof VariableElement && e.getEnclosingElement().equals(keyElem) &&
                         e.getSimpleName().contentEquals("LAYERS");
+                }
+                private void certifyChooser(TreePath source,Tree collection) {
+                    var e=trees.getElement(source);
+                    if(e!=null && trees.getPath(e)!=null && linked==null) {
+                        ObservedCollectionSelector.prove(trees,javac.getTypes(),source,collection);
+                    } else {
+                        try {
+                            ObservedCollectionSelector.proveLinkedCall(trees,javac.getTypes(),fm,source,collection,linked);
+                            linkedCalls.add(source.getLeaf());
+                        } catch(Exception e2) {
+                            throw new IllegalArgumentException("Native caller selector did not bind to the witnessed producer class",e2);
+                        }
+                    }
                 }
                 private boolean nativeOwner(Element e) {
                     return e != null && (e.equals(keyElem) || e.equals(blocksElem));
@@ -180,7 +199,7 @@ final class SnowStateJavacPair {
                             require(varPath.getLeaf() instanceof VariableTree vb && vb.getInitializer()==parent.getLeaf() &&
                                 trees.getElement(varPath) instanceof VariableElement ve && ve.getKind()==ElementKind.LOCAL_VARIABLE &&
                                 ve.getModifiers().contains(Modifier.FINAL) && ve.asType().toString().equals("java.lang.Integer"));
-                            ObservedCollectionSelector.prove(trees,javac.getTypes(),parent,tree);
+                            certifyChooser(parent,tree);
                             sites.add("authored-chooser<Integer>");
                         }
                         key(receiver(path,tree));
@@ -235,7 +254,7 @@ final class SnowStateJavacPair {
                     return super.visitMemberReference(n,v);
                 }
             }.scan(unit,null);
-            require(sites.contains("stock-snow-transition<Integer>"));
+            require(sites.contains("stock-snow-transition<Integer>") && (linked==null || linkedCalls.size()==1));
             return new Proof(List.copyOf(edits),List.copyOf(surrounding),List.copyOf(sites));
         }
     }

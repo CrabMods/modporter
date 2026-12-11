@@ -5,6 +5,10 @@ import com.sun.source.util.*;
 import javax.lang.model.element.*;
 import javax.lang.model.type.*;
 import javax.lang.model.util.Types;
+import javax.tools.*;
+import java.net.URI;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.*;
 
 /**
@@ -21,11 +25,81 @@ final class ObservedCollectionSelector {
         new ObservedCollectionSelector(trees,types).prove(selection,expectedCollection);
     }
 
+    /** Internal certificate populated only after complete producer-source attribution. */
+    static final class LinkedSelector {
+        private final String owner, name;
+        private final byte[] classBytes;
+        private LinkedSelector(String owner,String name,byte[] classBytes) {
+            this.owner=owner; this.name=name; this.classBytes=classBytes.clone();
+        }
+        private void checkBinary(JavaFileManager manager,Trees trees,Types types,ExecutableElement entry) throws Exception {
+            var verifier=new ObservedCollectionSelector(trees,types);
+            require(trees.getPath(entry)==null && entry.getEnclosingElement().toString().equals(owner) &&
+                entry.getSimpleName().contentEquals(name) && entry.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.STATIC)) &&
+                verifier.collectionMethod(entry,1));
+            var selected=manager.getJavaFileForInput(StandardLocation.CLASS_PATH,owner,JavaFileObject.Kind.CLASS);
+            require(selected!=null);
+            try(var bytes=selected.openInputStream()) {
+                require(Arrays.equals(classBytes,bytes.readNBytes(classBytes.length+1)));
+            }
+        }
+    }
+
+    /**
+     * Called by the native compiler observer adapter after it matches the selected program class
+     * to the real producer compile output. No public API accepts the supplied bytes directly.
+     */
+    static LinkedSelector certifyProducer(List<Path> classpath,Map<String,String> producerSources,
+        String owner,String method,byte[] witnessedClassBytes) throws Exception {
+        require(!producerSources.isEmpty() && witnessedClassBytes.length>0 && witnessedClassBytes.length<=4*1024*1024);
+        var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
+        var diagnostics=new DiagnosticCollector<JavaFileObject>();
+        try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)) {
+            fm.setLocationFromPaths(StandardLocation.CLASS_PATH,classpath);
+            fm.setLocationFromPaths(StandardLocation.SOURCE_PATH,List.of());
+            fm.setLocationFromPaths(StandardLocation.ANNOTATION_PROCESSOR_PATH,List.of());
+            var inputs=new ArrayList<JavaFileObject>();
+            for(var item:producerSources.entrySet().stream().sorted(Map.Entry.comparingByKey()).toList()) {
+                String k=item.getKey();
+                var p=Path.of(k);
+                require(!p.isAbsolute() && p.normalize().equals(p) && !p.startsWith("..") && k.endsWith(".java") && !k.contains("\\"));
+                inputs.add(new SimpleJavaFileObject(new URI("string",null,"/"+k,null),JavaFileObject.Kind.SOURCE) {
+                    @Override public CharSequence getCharContent(boolean ignored){return item.getValue();}
+                });
+            }
+            var javac=(JavacTask)compiler.getTask(null,fm,diagnostics,List.of("--release","8","-proc:none","-implicit:none"),null,inputs);
+            var trees=Trees.instance(javac);
+            javac.parse();
+            javac.analyze();
+            require(diagnostics.getDiagnostics().stream().noneMatch(d->d.getKind()==Diagnostic.Kind.ERROR));
+            var clazz=javac.getElements().getTypeElement(owner);
+            require(clazz!=null && trees.getPath(clazz)!=null);
+            var verifier=new ObservedCollectionSelector(trees,javac.getTypes());
+            var selected=clazz.getEnclosedElements().stream().filter(e->e instanceof ExecutableElement)
+                .map(e->(ExecutableElement)e).filter(e->e.getSimpleName().contentEquals(method) &&
+                    e.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.STATIC)) && verifier.collectionMethod(e,1)).toList();
+            require(selected.size()==1);
+            verifier.proveBody(selected.get(0));
+            return new LinkedSelector(owner,method,witnessedClassBytes);
+        }
+    }
+
+    static void proveLinkedCall(Trees trees,Types types,JavaFileManager classpath,TreePath selection,
+        Tree expectedCollection,LinkedSelector linked) throws Exception {
+        var caller=as(selection,MethodInvocationTree.class);
+        require(caller.getArguments().size()==1 && caller.getArguments().get(0)==expectedCollection && linked!=null);
+        linked.checkBinary(classpath,trees,types,new ObservedCollectionSelector(trees,types).executable(selection));
+    }
+
     private void prove(TreePath selection, Tree expectedCollection) {
         MethodInvocationTree caller=as(selection,MethodInvocationTree.class);
         require(caller.getArguments().size()==1 && caller.getArguments().get(0)==expectedCollection);
         ExecutableElement entry=executable(selection);
         require(entry.getModifiers().contains(Modifier.STATIC) && collectionMethod(entry,1));
+        proveBody(entry);
+    }
+
+    private void proveBody(ExecutableElement entry) {
         TreePath entryPath=source(entry);
         List<? extends StatementTree> wrap=body(entryPath);
         require(wrap.size()==1);
