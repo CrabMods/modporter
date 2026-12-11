@@ -30,7 +30,8 @@ internal abstract class ForgeTypedRegistryFieldPass(
     private val targetSdkSha256: String = targetPin,
     private val fields: List<TypedRegistryFieldSchema> = listOf(schema),
     private val previewOnly: Boolean = false,
-    private val construction: TypedConstructionContract? = null
+    private val construction: TypedConstructionContract? = null,
+    private val explicitPlanner: ((ForgeTypedRegistryFieldPlanner, Map<Path, String>, Path, Path, Boolean) -> List<ForgeTypedRegistryFieldPlanner.Prepared>)? = null
 ) : ProjectScopedPass {
     private val label = if (previewOnly) "client field union" else schema.label
     private val planner = ForgeTypedRegistryFieldPlanner(schema)
@@ -92,7 +93,9 @@ internal abstract class ForgeTypedRegistryFieldPass(
                     "Not target-accepted. " + counts.toSortedMap().entries.joinToString { (owner, count) -> "$owner: $count" })
             }
             val prepared = try {
-                if (construction == null) {
+                if (explicitPlanner != null) {
+                    explicitPlanner.invoke(planner, beforeCohort.sources, pins[0], pins[1], commit)
+                } else if (construction == null) {
                     planner.prepareUnion(beforeCohort.sources, compilerInputs.first, compilerInputs.second,
                         commit, fields, onOldMatches)
                 } else {
@@ -127,17 +130,20 @@ internal abstract class ForgeTypedRegistryFieldPass(
             val decisions = RuleExecution()
             val changes = prepared.map { update ->
                 update.lines.forEach { line -> decisions.match(selectedProfile, update.file, line).accept() }
-                val summary = if (construction == null)
-                    "Rename exact typed stock $label fields with verified identical native descriptors"
-                else "Migrate exact typed stock construction and field with verified native signatures"
+                val summary = when {
+                    explicitPlanner != null -> "Port the closed native callback without changing the authored entry body"
+                    construction != null -> "Migrate exact typed stock construction and field with verified native signatures"
+                    else -> "Rename exact typed stock $label fields with verified identical native descriptors"
+                }
                 Change(update.file, 1, summary,
                     beforeCohort.sources.getValue(update.file), update.text, Confidence.HIGH, selectedProfile)
             }
             val scopeNotes = mutableListOf(
-                ReportNote("$label scope", if (construction == null)
-                    "Exact native declaration and every staged output field owner, descriptor and source span were verified in the complete pinned Java cohort."
-                else
-                    "Exact native field and constructor owners, signatures and source spans were verified in the complete pinned Java cohort.")
+                ReportNote("$label scope", when {
+                    explicitPlanner != null -> "Both callback signatures and the preserved authored body were verified in the complete pinned Java cohort."
+                    construction != null -> "Exact native field and constructor owners, signatures and source spans were verified in the complete pinned Java cohort."
+                    else -> "Exact native declaration and every staged output field owner, descriptor and source span were verified in the complete pinned Java cohort."
+                })
             )
             scopeNotes.addAll(notes())
             if (observed == null && beforeCohort.topology.hasGradle) scopeNotes.add(

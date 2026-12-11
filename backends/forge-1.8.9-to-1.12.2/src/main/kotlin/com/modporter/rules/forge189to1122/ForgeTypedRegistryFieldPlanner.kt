@@ -232,8 +232,8 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     }
 
     class AttributionFailure(message: String) : IllegalArgumentException(message)
-    private data class Scope(val file: Path, val unit: CompilationUnitTree, val trees: Trees, val elements: Elements)
-    private fun <R> analyze(sources: Map<Path, String>, classpath: List<Path>, side: String, block: (List<Scope>) -> R): R {
+    internal data class Scope(val file: Path, val unit: CompilationUnitTree, val trees: Trees, val elements: Elements)
+    internal fun <R> analyze(sources: Map<Path, String>, classpath: List<Path>, side: String, block: (List<Scope>) -> R): R {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for $label attribution" }
         val diag = DiagnosticCollector<JavaFileObject>()
         return compiler.getStandardFileManager(diag, null, Charsets.UTF_8).use { f ->

@@ -1,0 +1,7 @@
+# Retained GuiButton callback (Forge 1.8.9 to Forge 1.12.2)
+
+The explicit `forge1122-typed-retained-gui-draw-v1` profile uses the standard three-line selector with the exact old and target **client** named compiler SDKs. It does not change the default route or combined field profiles.
+
+Only a private, static, final member class directly extending the stock GuiButton qualifies. The original public three-argument authored `drawButton(Minecraft,int,int)` remains callable and its body is preserved verbatim. If present, its exact Java source-retention `@Override` is removed because the target stock callback has four parameters. The new four-argument override delegates once to that preserved three-argument author method with the original argument order; the old author method never had a partial-tick argument.
+
+Both sides require the complete attributed source graph and exact native override relationship. Target validation also checks that the new method directly calls the retained author method and that the author's body is unchanged. Open classes, a four-argument or variadic author overload, a `super.drawButton` call, arbitrary annotations, and callback member references anywhere in the attributed cohort are not rewritten. No renderer, partial-tick simulation or native stock superclass behavior is replaced. The existing guarded single-file writer applies. No full client or GUI acceptance is implied, and external reflection or runtime instrumentation is outside the proof.
