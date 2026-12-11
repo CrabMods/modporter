@@ -34,3 +34,19 @@ For source-only revalidation of a fresh stock profile, pass `original`
 or `target`, the matching stock server installation, JDK bin, a new
 directory, and the EULA flag to the separate native script. Reuse prior
 receipts for unchanged executable inputs rather than rerunning them.
+
+## Grouped analysis
+
+Use the separate header
+`profile<TAB>PUBLISHER_1201_TO_FORGE_435_ENTITY_TYPE_TAG_KEY_GROUP`
+for 2–8 changed Java files in one independently pre-staged graph.
+All other files must match the original inventory. One compiler task
+per side verifies all submitted type and method spans together; no
+individual file can report a candidate if another planned file drifts.
+The group supports ordinary Analyze and Port dry-run only. Ordinary
+Apply is refused before the pipeline copies anything. It does not imply
+an atomic multi-file writer or enable any other registry role.
+The single-file profile keeps its existing ordinary write path.
+
+    python3 verify-group-entity-type.py /path/to/java "$MODPORTER_CLASSPATH" \
+      /path/to/modern-entity-type-tag.tsv /path/to/target-entity-type-tag.tsv /path/to/fresh-output

@@ -48,7 +48,7 @@ object MigrationEngine {
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
         if (ReviewedForge1192EntityTypeTagKey.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Entity-type TagKey only consumes reviewed compiler inputs" }
-            return ReviewedForge1192EntityTypeTagKey.load(manifest,source)
+            return ReviewedForge1192EntityTypeTagKey.load(manifest,source,allowAnalysisOnly)
         }
         if (ReviewedForge1192MapColorCopy.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Map color setters only consume reviewed compiler inputs" }

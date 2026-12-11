@@ -23,14 +23,13 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
     private val nativeSource: Map<String,String>,
     private val staged: Path,
     private val nativeStaged: Map<String,String>,
-    private val file: String,
-    private val before: String,
-    private val projected: String,
-    private val line: Int,
+    private val scopedEdits: List<ScopeEdit>,
+    private val analysisGroup: Boolean,
 ) : ReviewedRouteRuleScope {
     override val name = "Reviewed stock entity-type TagKey"
     override val order = Int.MIN_VALUE
-    override val migratesBuildRoot = true
+    override val migratesBuildRoot = !analysisGroup
+    private data class ScopeEdit(val file: String, val before: String, val projected: String, val line: Int)
     override val registeredRuleIds = setOf(RULE_ID)
     private var applied = false
     private fun verifyInputs() {
@@ -40,10 +39,10 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
     }
     private fun accepted(p: Path): PassResult {
         val match = RuleExecution()
-        match.match(RULE_ID,p.resolve(file),line).accept()
-        return match.recordIn(PassResult(name,listOf(Change(p.resolve(file),line,
+        scopedEdits.forEach { match.match(RULE_ID,p.resolve(it.file),it.line).accept() }
+        return match.recordIn(PassResult(name,scopedEdits.map { e -> Change(p.resolve(e.file),e.line,
             "Use the existing native ENTITY_TYPE tag registry anchor",
-            before,projected,Confidence.HIGH,RULE_ID)),notes=listOf(
+            e.before,e.projected,Confidence.HIGH,RULE_ID) },notes=listOf(
             ReportNote("Native entity-type TagKey", "Exact native ResourceKey<Registry<EntityType<?>>> and TagKey.create; no datapack tag membership or other registry role changed.")
         )))
     }
@@ -53,16 +52,18 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
         return accepted(source)
     }
     override fun apply(projectDir: Path): PassResult {
+        require(!analysisGroup) { "Grouped ENTITY_TYPE tag certificates are analysis-only" }
+        val edit=scopedEdits.single()
         val dest=physical(projectDir)
         require(dest!=source&&dest!=staged&&!dest.startsWith(source)&&!dest.startsWith(staged)&&
           !source.startsWith(dest)&&!staged.startsWith(dest)&&inventory(dest)==nativeSource) {
             "Reviewed entity-type TagKey scope requires a fresh matching copied output workspace"
         }
         verifyInputs()
-        val out=dest.resolve(file)
+        val out=dest.resolve(edit.file)
         val replacement=Files.createTempFile(out.parent,".modporter-entity-type-tag-key-",".tmp")
         try {
-            Files.write(replacement,projected.toByteArray(UTF_8))
+            Files.write(replacement,edit.projected.toByteArray(UTF_8))
             Files.move(replacement,out,ATOMIC_MOVE,REPLACE_EXISTING)
         } finally { Files.deleteIfExists(replacement) }
         applied=true
@@ -82,6 +83,7 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
     companion object {
         private const val RULE_ID = "forge1192-reviewed-entity-type-tag-key"
         private const val HEADER = "profile\tPUBLISHER_1201_TO_FORGE_435_ENTITY_TYPE_TAG_KEY"
+        private const val GROUP_HEADER = "profile\tPUBLISHER_1201_TO_FORGE_435_ENTITY_TYPE_TAG_KEY_GROUP"
         private const val MODERN = "f586456bf8723029d237c5b8e40273a4eb6406a4d95f825ad568daf7bfffba0a"
         private const val LEGACY = "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b"
         private const val ROOT = "src/main/java"
@@ -97,12 +99,14 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
         }
 
         fun selects(p: Path, src: Path): Boolean = Files.newBufferedReader(bounded(p,physical(src),16384),UTF_8)
-            .use { it.readLine() == HEADER }
+            .use { it.readLine() in setOf(HEADER,GROUP_HEADER) }
 
-        fun load(p: Path, src: Path): ReviewedForge1192EntityTypeTagKey {
+        fun load(p: Path, src: Path, allowAnalysisOnly: Boolean): ReviewedForge1192EntityTypeTagKey {
             val source = physical(src)
             val lines = Files.readAllLines(bounded(p,source,16384),UTF_8)
-            require(lines.size in 7..23 && lines.firstOrNull() == HEADER) { "Incomplete entity-type tag native proof manifest" }
+            val grouped = lines.firstOrNull() == GROUP_HEADER
+            require(!grouped || allowAnalysisOnly) { "Grouped ENTITY_TYPE tag certificates are analysis-only" }
+            require(lines.size in 7..23 && lines.firstOrNull() in setOf(HEADER,GROUP_HEADER)) { "Incomplete entity-type tag native proof manifest" }
             val verifiedSource = linkedMapOf<String,String>()
             val external = linkedMapOf<String,Path>()
             for (row in lines.drop(1)) {
@@ -137,30 +141,35 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
             }
             val modernCp = libs("modern-classpath", MODERN)
             val targetCp = libs("target-classpath", LEGACY)
-            val selection=srcFiles.filter { (f, a)->!a.contentEquals(targetFiles.getValue(f)) }.entries.singleOrNull()
-            requireNotNull(selection) { "Expected one staged plain Java edit in the reviewed entity-type TagKey scope graph" }
-            val file=selection.key
-            require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Entity-type tag proof cannot change the build envelope" }
-            val before=selection.value.toString(UTF_8)
-            val plan=Forge1192EntityTypeTagKey.stage(file,before)
-            require(targetFiles.getValue(file).contentEquals(plan.target().toByteArray(UTF_8))) {
-                "Staged entity-type TagKey scope bytes differ from the closed plan"
+            val selection=srcFiles.filter { (f, a)->!a.contentEquals(targetFiles.getValue(f)) }.toSortedMap()
+            require(if(grouped) selection.size in 2..8 else selection.size==1) {
+                "Expected a bounded complete staged entity-type TagKey scope graph"
+            }
+            val plans=selection.map { (file,bytes) ->
+                require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Entity-type TagKey proof cannot change the build envelope" }
+                val before=bytes.toString(UTF_8)
+                val plan=Forge1192EntityTypeTagKey.stage(file,before)
+                require(targetFiles.getValue(file).contentEquals(plan.target().toByteArray(UTF_8))) {
+                    "Staged entity-type TagKey scope bytes differ from the closed plan"
+                }
+                ScopeEdit(file,before,plan.target(),plan.firstLine()) to plan
             }
             fun prove(root: Path, cp: List<Artifact>, probes: List<Probe>, isTarget:Boolean)=
                 VerifiedJavaNativeSpans.prove(root,listOf(root.resolve(ROOT)),cp,
                     Forge1192EntityTypeTagKey.owners(cp,isTarget),probes)
-            val a=prove(source,modernCp,plan.original(),false)
-            val b=prove(staged,targetCp,plan.legacy(),true)
-            require(Forge1192EntityTypeTagKey.complete(a.proven(),plan.original()) &&
-                Forge1192EntityTypeTagKey.complete(b.proven(),plan.legacy())) {
+            val original=plans.flatMap { it.second.original() }
+            val legacy=plans.flatMap { it.second.legacy() }
+            val a=prove(source,modernCp,original,false)
+            val b=prove(staged,targetCp,legacy,true)
+            require(Forge1192EntityTypeTagKey.complete(a.proven(),original) &&
+                Forge1192EntityTypeTagKey.complete(b.proven(),legacy)) {
                 "Unsupported exact nominal entity-type TagKey registry role"
             }
             val stagedHashes=targetFiles.mapValues { ReviewedForge1192DimensionKey.sha(it.value) }
             require(inventory(source)==verifiedSource && inventory(staged)==stagedHashes) {
                 "Original or staged entity-type tag graph drifted during paired compile"
             }
-            return ReviewedForge1192EntityTypeTagKey(source,verifiedSource,staged,stagedHashes,file,before,plan.target(),
-                plan.firstLine())
+            return ReviewedForge1192EntityTypeTagKey(source,verifiedSource,staged,stagedHashes,plans.map { it.first },grouped)
         }
     }
 }
