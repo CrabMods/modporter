@@ -20,6 +20,7 @@ import com.modporter.rules.backport.ReviewedForge1192MapColorCopy
 import com.modporter.rules.backport.ReviewedForge1192EntityTypeTagKey
 import com.modporter.rules.backport.ReviewedForge1192NativeSoundLineage
 import com.modporter.rules.backport.ReviewedForge1192BetweenClosedCenter
+import com.modporter.rules.backport.ReviewedForge1192OwnedEyeOffsetCenter
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -48,6 +49,10 @@ object MigrationEngine {
                                    allowAnalysisOnly: Boolean = false, ownerNativeAuthority: Path? = null): ReviewedRouteRuleScope {
         require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
+        if (ReviewedForge1192OwnedEyeOffsetCenter.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native eye-offset centers only consume reviewed compiler inputs" }
+            return ReviewedForge1192OwnedEyeOffsetCenter.load(manifest,source)
+        }
         if (ReviewedForge1192BetweenClosedCenter.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native block centers only consume reviewed compiler inputs" }
             return ReviewedForge1192BetweenClosedCenter.load(manifest,source)
