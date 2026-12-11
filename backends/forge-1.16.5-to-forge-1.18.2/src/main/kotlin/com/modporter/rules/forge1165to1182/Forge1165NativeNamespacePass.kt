@@ -83,7 +83,7 @@ internal class Forge1165NativeNamespacePass private constructor(
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
-    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:Boolean=false)
+    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:List<Long>?=null,val voxelOperand:Boolean=false)
     private data class Snapshot(val path: Path, val raw: String) {
         val uri: URI = path.toUri()
         fun source(): JavaFileObject = object : SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
@@ -319,16 +319,39 @@ internal class Forge1165NativeNamespacePass private constructor(
                                     val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
                                     val decision=execution.match(voxelProfile,f.path,line)
                                     voxelMatches[decision]=null
+                                    val boxPlan=oldShape.plan(t.arguments)
                                     if (!oldShape.exact(method,trees,old=true) || receiver==null ||
                                         !receiver.qualifiedName.contentEquals(oldShape.oldBlock) || trees.getPath(receiver)!=null ||
                                         at==null || text==null || t.typeArguments.isNotEmpty() ||
                                         !(text=="${oldShape.oldBlock}.${oldShape.oldMethod}" ||
                                             (text=="Block.${oldShape.oldMethod}" && oldBlockImport!=null)) ||
                                         replacements[oldShape.oldBlock]!=oldShape.newBlock || replacements[oldShape.oldShape]!=oldShape.newShape ||
-                                        !oldShape.supported(t.arguments)) {
+                                        boxPlan==null) {
                                         unsupportedVoxel=true
-                                        voxelMatches[decision]="Voxel box requires an exact qualified native call with finite ordered, non-thin literal endpoints with matching old/target voxel precision"
-                                    } else edits.add(Edit(at.first,at.second,text,"${oldShape.newBlock}.${oldShape.newMethod}",voxelBox=true))
+                                        voxelMatches[decision]="Voxel box requires an exact qualified native call with finite non-thin literal endpoints with matching old/target voxel precision"
+                                    } else {
+                                        val swaps=mutableListOf<Edit>()
+                                        for ((a,b) in boxPlan.swaps) {
+                                            val left=span(t.arguments[a])
+                                            val right=span(t.arguments[b])
+                                            val leftText=left?.let { f.raw.substring(it.first,it.second) }
+                                            val rightText=right?.let { f.raw.substring(it.first,it.second) }
+                                            if (left==null || right==null || leftText==null || rightText==null ||
+                                                !oldShape.plainOperand(t.arguments[a],leftText) ||
+                                                !oldShape.plainOperand(t.arguments[b],rightText)) {
+                                                unsupportedVoxel=true
+                                                voxelMatches[decision]="Reversed voxel bounds have annotated or non-plain literal tokens; source left intact"
+                                                break
+                                            }
+                                            swaps.add(Edit(left.first,left.second,leftText,rightText,voxelOperand=true))
+                                            swaps.add(Edit(right.first,right.second,rightText,leftText,voxelOperand=true))
+                                        }
+                                        if (voxelMatches[decision]==null) {
+                                            edits.add(Edit(at.first,at.second,text,"${oldShape.newBlock}.${oldShape.newMethod}",
+                                                voxelBox=boxPlan.normalizedBits))
+                                            edits.addAll(swaps)
+                                        }
+                                    }
                                     t.arguments.forEach { scan(it,withinImport) }
                                     return
                                 }
@@ -522,7 +545,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                     }.scan(unit,false)
                     if (voxelMode) {
                         if (voxelMatches.isEmpty()) continue
-                        if (unsupportedVoxel || failed || edits.none { it.voxelBox }) {
+                        if (unsupportedVoxel || failed || edits.none { it.voxelBox!=null }) {
                             voxelMatches.forEach { (match, reason) -> match.refuse(reason ?: "Cannot migrate the complete native voxel-box use in this file") }
                             continue
                         }
@@ -578,7 +601,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             val label=if(cornerMode || mathMode || voxelMode) "Remap ${staged.first.size} exact native Java source spans"
                 else "Remap ${staged.first.size} native Java type source spans"
             Change(f.path,1,label,f.raw,staged.second,Confidence.HIGH,when {
-                staged.first.any { it.voxelBox } -> voxelProfile
+                staged.first.any { it.voxelBox!=null } -> voxelProfile
                 staged.first.any { it.mathSignature!=null } -> requireNotNull(evidenceProfile)
                 staged.first.any { it.constructorFactory } -> cornerProfile
                 else -> profile
@@ -673,7 +696,7 @@ internal class Forge1165NativeNamespacePass private constructor(
         return types.isAssignable(actual,method.parameters.first().asType())
     }
     private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String,val constructorFactory:Boolean=false,
-        val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:Boolean=false)
+        val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:List<Long>?=null)
     private fun targetUnproven(
         compiler: javax.tools.JavaCompiler,
         original: List<Snapshot>,
@@ -685,7 +708,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             stage.first.mapNotNull { op ->
                 val begin=op.from+delta
                 delta+=op.after.length-op.before.length
-                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathSignature,op.voxelBox) }
+                op.after.takeIf { it.isNotEmpty() && !op.voxelOperand }?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathSignature,op.voxelBox) }
             }.toMutableSet()
         }
         val channel=DiagnosticCollector<JavaFileObject>()
@@ -705,11 +728,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                     override fun visitMethodInvocation(call:com.sun.source.tree.MethodInvocationTree,extra:Unit) {
                         val m=binding.getElement(currentPath) as? ExecutableElement
                         val owner=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
-                        if(voxelMode && Forge1165NativeVoxelBoxes.exact(m,binding,old=false) &&
-                            Forge1165NativeVoxelBoxes.supported(call.arguments)) {
-                            val select=call.methodSelect
-                            required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
-                                "${Forge1165NativeVoxelBoxes.newBlock}.${Forge1165NativeVoxelBoxes.newMethod}",voxelBox=true))
+                        if(voxelMode && Forge1165NativeVoxelBoxes.exact(m,binding,old=false)) {
+                            Forge1165NativeVoxelBoxes.orderedBits(call.arguments)?.let { bits ->
+                                val select=call.methodSelect
+                                required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
+                                    "${Forge1165NativeVoxelBoxes.newBlock}.${Forge1165NativeVoxelBoxes.newMethod}",voxelBox=bits))
+                            }
                         }
                         if(mathMode && m!=null) {
                             val k=verifiedMathSignature(m,mathTarget,binding)

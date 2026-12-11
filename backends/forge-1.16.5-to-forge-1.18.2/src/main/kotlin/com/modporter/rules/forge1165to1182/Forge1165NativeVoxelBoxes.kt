@@ -35,21 +35,45 @@ internal object Forge1165NativeVoxelBoxes {
             !method.isVarArgs
     }
 
-    fun supported(arguments: List<ExpressionTree>): Boolean {
-        if (arguments.size != 6) return false
+    internal data class BoxPlan(val swaps: List<Pair<Int,Int>>, val normalizedBits: List<Long>)
+
+    fun orderedBits(arguments: List<ExpressionTree>): List<Long>? {
+        val plan = plan(arguments) ?: return null
+        return plan.normalizedBits.takeIf { plan.swaps.isEmpty() }
+    }
+
+    fun plan(arguments: List<ExpressionTree>): BoxPlan? {
+        if (arguments.size != 6) return null
         val values = arguments.map { operand ->
-            val value = numericLiteral(operand) ?: return false
-            // Keep the first proved geometry slice within ordinary block/model units.
-            if (!value.isFinite() || value !in -4.0..32.0 || value.toRawBits() == Long.MIN_VALUE) return false
-            value / 16.0
+            val value = numericLiteral(operand) ?: return null
+            // Keep the proof within the checked block/model unit range.
+            if (!value.isFinite() || value !in -4.0..32.0 || value.toRawBits() == Long.MIN_VALUE) return null
+            value
+        }.toMutableList()
+        val swaps = buildList {
+            for (axis in 0 until 3) if (values[axis] > values[axis + 3]) {
+                val upper = values[axis]
+                values[axis] = values[axis+3]
+                values[axis+3] = upper
+                add(axis to axis+3)
+            }
         }
+        val normalized = values.map { it / 16.0 }
         // First guard the target's distinct emptiness cutoff, then prove the
         // two stock factories choose the same coordinate representation.
-        if ((0 until 3).any { axis -> values[axis + 3] - values[axis] < 1e-5 }) return false
-        val old = (0 until 3).map { bits(values[it], values[it + 3], target = false) }
-        val target = (0 until 3).map { bits(values[it], values[it + 3], target = true) }
-        return (old.any { it < 0 } && target.any { it < 0 }) || old == target
+        if ((0 until 3).any { axis -> normalized[axis + 3] - normalized[axis] < 1e-5 }) return null
+        val old = (0 until 3).map { bits(normalized[it], normalized[it + 3], target = false) }
+        val target = (0 until 3).map { bits(normalized[it], normalized[it + 3], target = true) }
+        if (!((old.any { it < 0 } && target.any { it < 0 }) || old == target)) return null
+        return BoxPlan(swaps,values.map(Double::toRawBits))
     }
+
+    // A swapped operand has to be one whole plain number. Leave comments in
+    // the operand (e.g. -(/* description */ 2)) for deliberate migration.
+    private val plainNumber = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?[dDfFlL]?""")
+    fun plainOperand(operand: ExpressionTree, text: String): Boolean = plainNumber.matches(text) &&
+        (operand is LiteralTree || (operand is UnaryTree &&
+            operand.kind in setOf(Tree.Kind.UNARY_MINUS,Tree.Kind.UNARY_PLUS) && operand.expression is LiteralTree))
 
     // Forge 36.2.34 getPrecisionBits vs Forge 40.3.0 findBits. The first
     // floors with a fixed epsilon; the second rounds with a scaled epsilon.

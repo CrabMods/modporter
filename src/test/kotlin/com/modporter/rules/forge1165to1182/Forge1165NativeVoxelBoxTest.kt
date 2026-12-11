@@ -41,20 +41,35 @@ class Forge1165NativeVoxelBoxTest {
         assertFalse("import net.minecraft." in after, after)
     }
 
-    @Test fun realInvertedCoordinatesAndAdjacentSafeCallStayIntact() {
+    @Test fun realInvertedLiteralShapesNormalizeAndKeepCommentPositions() {
         val source = """
             import net.minecraft.block.Block;
             import net.minecraft.util.math.shapes.VoxelShape;
             class Example {
-                VoxelShape safe(){ return Block.makeCuboidShape(6.0D, 0.0D, 6.0D, 10.0D, 7.0D, 10.0D); }
-                VoxelShape inverted(){ return Block.makeCuboidShape(10.0D, 0.0D, 10.0D, 6.0D, 7.0D, 6.0D); }
+                VoxelShape palm(){ return Block.makeCuboidShape(10.0D /* west slot */, 0.0D, 10.0D, /* east slot */ 6.0D, 7.0D, 6.0D); }
+                VoxelShape candle(){ return Block.makeCuboidShape(3.2, /* bottom slot */ 3.2, 4.8, 12.8, 0.8 /* top slot */, 16); }
+            }
+        """.trimIndent()
+        val (result, after) = run(source)
+        assertEquals(1, result.changeCount, result.toString())
+        assertEquals(0, result.errorCount, result.toString())
+        assertTrue("Block.box(6.0D /* west slot */, 0.0D, 6.0D, /* east slot */ 10.0D, 7.0D, 10.0D)" in after, after)
+        assertTrue("Block.box(3.2, /* bottom slot */ 0.8, 4.8, 12.8, 3.2 /* top slot */, 16)" in after, after)
+    }
+
+    @Test fun swappedAnnotatedOrAbstractExpressionsAndSignedZeroStayIntact() {
+        val source = """
+            class Example {
+                Object annotated() { return net.minecraft.block.Block.makeCuboidShape(10, 0, 10, (/* geometric origin */ 6), 7, 6); }
+                Object negativeZero() { return net.minecraft.block.Block.makeCuboidShape(0, 0, 0, -0.0, 16, 16); }
+                Object dynamic(double x) { return net.minecraft.block.Block.makeCuboidShape(16, 0, 0, --x, 16, 16); }
             }
         """.trimIndent()
         val (result, after) = run(source)
         assertEquals(0, result.changeCount, result.toString())
         assertTrue(result.errors.isEmpty(), result.toString())
+        assertEquals(3, result.refusals.size, result.toString())
         assertEquals(source, after)
-        assertEquals(2, result.refusals.size, result.toString())
     }
 
     @Test fun thinOrDynamicArgumentsRemainExplicitlyRefused() {
