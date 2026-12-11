@@ -8,12 +8,16 @@ import com.modporter.rules.ProfiledRulePackProvider
 /** Source-only experimental pilot. Never claims a target build or native acceptance. */
 internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge189-forge1122"
-    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile)
+    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
         val sourceOnly = listOf(ForgeWorldGeneratorSignaturePass(), ForgeMathHelperSignaturePass(), ForgeBlocksStaticFieldPass(), ForgeEntityEventGetterPass(), ForgeEntityWorldFieldPass(), ForgeWorldSpawnEntityPass(), ForgeServerHandlerPlayerFieldPass(), ForgeEntityDistancePass(), ForgeDamageSourceAccessorPass(), ForgeWorldProviderDimensionPass(), ForgeItemsStaticFieldPass(), ForgeChatFormattingTextPass(), ForgeSharedAttributeFieldPass(), ForgeMaterialStaticFieldPass(), ForgeSharedAttributeNamePass(), ForgeVec3ScalarLocalPass(), ForgeNativeNavigatorClearPass(), ForgeDamageSourceSingletonFieldPass(), ForgeRenderItemMesherAliasPass(), ForgeBlockExpDropOverridePass(), ForgeCreativeBuildingTabPass(), ForgeModelBakeryVariantsOwnerPass(), ForgeBlockPosSpawnLocalPass(), ForgePlainPlayerChatPass(), ForgeLegacyTranslationFacadePass(), ForgeImmutableMeshVariantLocationsPass(), ForgeConstantNativeMesherRegistrationPass(), ForgeInventoryDisplayNameComponentsPass(), ForgeInventoryUsableCallbackPass(), ForgeNativeMinableClosurePass(), ForgeStepSoundPositionCallbackPass(), ForgeNativeRayOperandVectorsPass())
         val runtimePin = Forge189LegacyRuntimePin.resolve(options.portCandidates, context.target.coordinate)
+        if (options.validatedRouteRuleInputProfile == ForgeLegacyIeepInstancePass.profile) {
+            require(runtimePin == null) { "The IEEP instance profile is not qualified together with another shared runtime profile" }
+            return listOf(ForgeLegacyIeepInstancePass(requireNotNull(options.routeRuleInputs))) + sourceOnly
+        }
         if (options.validatedRouteRuleInputProfile == ForgeFixedIntWatcherPass.profile) {
             require(runtimePin == null) { "The fixed Watcher profile is not qualified with another shared runtime profile" }
             return listOf(ForgeFixedIntWatcherPass(requireNotNull(options.routeRuleInputs))) + sourceOnly
