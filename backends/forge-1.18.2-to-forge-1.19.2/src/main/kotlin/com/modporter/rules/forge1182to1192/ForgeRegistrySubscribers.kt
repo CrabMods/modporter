@@ -35,7 +35,7 @@ internal class ForgeRegistrySubscribers : Pass {
         "BlockEntityType<?>" to ("net.minecraft.world.level.block.entity.BlockEntityType" to "BLOCK_ENTITY_TYPES"),
         "MobEffect" to ("net.minecraft.world.effect.MobEffect" to "MOB_EFFECTS"),
     )
-    private class Refusal : IllegalArgumentException()
+    private class Refusal(val note: String? = null) : IllegalArgumentException(note)
     private fun requireShape(ok: Boolean) { if (!ok) throw Refusal() }
     private data class Edit(val start: Int, val end: Int, val value: String)
 
@@ -62,8 +62,8 @@ internal class ForgeRegistrySubscribers : Pass {
                         source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                     })
                     changes.addAll(receipts)
-                } catch (_: Refusal) {
-                    skipped += "${project.relativize(file)}: unchanged unsupported Forge registry callback"
+                } catch (failure: Refusal) {
+                    skipped += "${project.relativize(file)}: ${failure.note ?: "unchanged unsupported Forge registry callback"}"
                 }
             }
         }
@@ -115,6 +115,8 @@ internal class ForgeRegistrySubscribers : Pass {
             requireShape(importsNative(qualified.substringAfterLast('.'), qualified))
             requireShape(method.isPublic && !method.isSynchronized && method.type.isVoidType && !param.isVarArgs &&
                 method.annotations.any { it.nameAsString == "SubscribeEvent" })
+            if (hasUnprovedInheritedQualifier(method))
+                throw Refusal("unproved inherited namespace for generated Forge registry selector")
             val body = method.body.orElse(null) ?: throw Refusal()
             requireShape(body.findAll(NameExpr::class.java).none { it.nameAsString == event })
             val opening = body.begin.orElseThrow()

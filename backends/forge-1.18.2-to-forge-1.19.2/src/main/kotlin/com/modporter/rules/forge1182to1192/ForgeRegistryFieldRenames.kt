@@ -92,20 +92,21 @@ internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = n
         return PassResult(name, edits, skipped = skipped)
     }
 
-    private fun hasUnprovedInheritedQualifier(field: FieldAccessExpr): Boolean {
-        var enclosing: Node? = field.parentNode.orElse(null)
-        while (enclosing != null) {
-            when (enclosing) {
-                is ClassOrInterfaceDeclaration ->
-                    if (enclosing.extendedTypes.isNotEmpty() || enclosing.implementedTypes.isNotEmpty()) return true
-                is EnumDeclaration -> if (enclosing.implementedTypes.isNotEmpty()) return true
-                is RecordDeclaration -> if (enclosing.implementedTypes.isNotEmpty()) return true
-                is ObjectCreationExpr -> if (enclosing.anonymousClassBody.isPresent) return true
-                is EnumConstantDeclaration -> if (enclosing.classBody.isNotEmpty()) return true
-            }
-            enclosing = enclosing.parentNode.orElse(null)
-        }
-        return false
-    }
 }
 
+/** An inherited value/type may shadow a qualified name used in expression position. */
+internal fun hasUnprovedInheritedQualifier(site: Node): Boolean {
+    var enclosing: Node? = site.parentNode.orElse(null)
+    while (enclosing != null) {
+        when (enclosing) {
+            is ClassOrInterfaceDeclaration ->
+                if (enclosing.extendedTypes.isNotEmpty() || enclosing.implementedTypes.isNotEmpty()) return true
+            is EnumDeclaration -> if (enclosing.implementedTypes.isNotEmpty()) return true
+            is RecordDeclaration -> if (enclosing.implementedTypes.isNotEmpty()) return true
+            is ObjectCreationExpr -> if (enclosing.anonymousClassBody.isPresent) return true
+            is EnumConstantDeclaration -> if (enclosing.classBody.isNotEmpty()) return true
+        }
+        enclosing = enclosing.parentNode.orElse(null)
+    }
+    return false
+}
