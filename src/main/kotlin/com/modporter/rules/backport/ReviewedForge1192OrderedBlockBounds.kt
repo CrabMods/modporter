@@ -164,8 +164,8 @@ internal class ReviewedForge1192OrderedBlockBounds private constructor(
                     if (it.site().ownerBinaryName()==box) it.erasedReturnOrFieldType()=="double"
                     else it.erasedReturnOrFieldType()==pos
                 }) { "Unsupported native AABB fields or BlockPos construction" }
-            VerifyOrderedBoundsJdk.prove(source.resolve(ROOT),source.resolve(file),modernCp,plan.mathOriginal())
-            VerifyOrderedBoundsJdk.prove(staged.resolve(ROOT),staged.resolve(file),targetCp,plan.mathLegacy())
+            VerifyOrderedBoundsJdk.prove(source.resolve(ROOT),source.resolve(file),modernCp,plan.mathOriginal(),plan.offsetOriginal())
+            VerifyOrderedBoundsJdk.prove(staged.resolve(ROOT),staged.resolve(file),targetCp,plan.mathLegacy(),plan.offsetLegacy())
             val stagedHashes=targetFiles.mapValues { ReviewedForge1192DimensionKey.sha(it.value) }
             require(inventory(source)==verifiedSource && inventory(staged)==stagedHashes) {
                 "Original or staged ordered AABB BlockPos graph drifted during paired compile"

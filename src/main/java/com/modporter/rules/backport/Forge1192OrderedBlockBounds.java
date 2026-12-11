@@ -22,10 +22,11 @@ public final class Forge1192OrderedBlockBounds {
     private static final List<String> DU=List.of("double","double","double");
     private static final Set<String> FIELDS=Set.of("minX","minY","minZ","maxX","maxY","maxZ");
     public record MathSite(int start, String text) {}
+    public record OffsetSite(int start, String text, String member) {}
     public record Plan(String target, int firstLine, List<Probe> original, List<Probe> legacy,
-                       List<MathSite> mathOriginal,List<MathSite> mathLegacy) {}
+                       List<MathSite> mathOriginal,List<MathSite> mathLegacy,List<OffsetSite> offsetOriginal,List<OffsetSite> offsetLegacy) {}
     private record Site(int stmt, int call, int select, int end, int line, List<FieldAccessExpr> fields,
-                        String prefix, String ctor, List<Integer> newReads, List<MathSite> math, List<MathSite> newMath) {}
+                        String prefix, String ctor, List<Integer> newReads, List<MathSite> math, List<MathSite> newMath, List<OffsetSite> offsets, List<OffsetSite> newOffsets) {}
     private Forge1192OrderedBlockBounds() {}
 
     private static CompilationUnit parse(String src) {
@@ -90,6 +91,7 @@ public final class Forge1192OrderedBlockBounds {
                 argsText.matches(re.toString()),"Opaque/commented source corner spelling");
             var pre=new StringBuilder(); var temps=new ArrayList<String>(); var newReads=new ArrayList<Integer>();
             var math=new ArrayList<MathSite>(); var newMath=new ArrayList<MathSite>();
+            var offsets=new ArrayList<OffsetSite>(); var newOffsets=new ArrayList<OffsetSite>();
             for(int i=0;i<3;i++){
                 String v="modporterBoundsCoordinate"+siteNo+"_"+i;
                 require(!source.contains(v),"Generated local would overlap an existing source spelling");
@@ -105,10 +107,16 @@ public final class Forge1192OrderedBlockBounds {
                     math.add(new MathSite(q,source.substring(q,r)));
                     newMath.add(new MathSite(outputStart+q-inputStart,source.substring(q,r)));
                 }
+                var offset=operands.get(i).offset();
+                if(offset!=null) {
+                    int q=start(source,offset), r=end(source,offset);
+                    offsets.add(new OffsetSite(q,source.substring(q,r),offset.getNameAsString()));
+                    newOffsets.add(new OffsetSite(outputStart+q-inputStart,source.substring(q,r),offset.getNameAsString()));
+                }
                 pre.append(text).append(";\n").append(indent);
             }
             sites.add(new Site(stmt,start,sel,stop,c.getBegin().orElseThrow().line,f,pre.toString(),
-                "new "+POS+"("+String.join(", ",temps)+")", List.copyOf(newReads), List.copyOf(math), List.copyOf(newMath)));
+                "new "+POS+"("+String.join(", ",temps)+")", List.copyOf(newReads), List.copyOf(math), List.copyOf(newMath), List.copyOf(offsets), List.copyOf(newOffsets)));
             siteNo++;
         }
         sites.sort(Comparator.comparingInt(Site::stmt)); StringBuilder target=new StringBuilder();
@@ -117,12 +125,15 @@ public final class Forge1192OrderedBlockBounds {
         var draftFields=new ArrayList<Integer>();
         var draftCtor=new ArrayList<Integer>();
         var mathOld=new ArrayList<MathSite>(); var mathNew=new ArrayList<MathSite>();
+        var offsetOld=new ArrayList<OffsetSite>(); var offsetNew=new ArrayList<OffsetSite>();
         for(var s:sites){
             require(cur<=s.stmt && s.stmt<=s.call,"Overlapping ordered bounds statements");
             target.append(source,cur,s.stmt);
             for(int i=0;i<3;i++) draftFields.add(target.length()+s.newReads.get(i));
             mathOld.addAll(s.math);
             for(var m:s.newMath) mathNew.add(new MathSite(target.length()+m.start(), m.text()));
+            offsetOld.addAll(s.offsets);
+            for(var o:s.newOffsets) offsetNew.add(new OffsetSite(target.length()+o.start(),o.text(),o.member()));
             target.append(s.prefix).append(source,s.stmt,s.call);
             draftCtor.add(target.length());target.append(s.ctor);
             cur=s.end;
@@ -135,24 +146,29 @@ public final class Forge1192OrderedBlockBounds {
             for(int j=0;j<3;j++) legacy.add(fieldProbe(file,hash,draftFields.get(i*3+j),sites.get(i).fields.get(j)));
             legacy.add(Probe.constructor(file,hash,draftCtor.get(i),sites.get(i).ctor,POS,DU));
         }
-        return new Plan(after, sites.get(0).line, List.copyOf(old), List.copyOf(legacy), List.copyOf(mathOld),List.copyOf(mathNew));
+        return new Plan(after, sites.get(0).line, List.copyOf(old), List.copyOf(legacy), List.copyOf(mathOld),List.copyOf(mathNew),List.copyOf(offsetOld),List.copyOf(offsetNew));
     }
-    private record Operand(FieldAccessExpr field, MethodCallExpr ceil) {}
+    private record Operand(FieldAccessExpr field, MethodCallExpr ceil, FieldAccessExpr offset) {}
     private static Operand arithmetic(Expression expr){
-        if(expr instanceof FieldAccessExpr field) return new Operand(field,null);
-        if(expr instanceof BinaryExpr b && literalOffset(b.getRight())
+        if(expr instanceof FieldAccessExpr field) return new Operand(field,null,null);
+        if(expr instanceof BinaryExpr b && (literalOffset(b.getRight()) || explicitThisField(b.getRight()))
                 && Set.of(BinaryExpr.Operator.PLUS,BinaryExpr.Operator.MINUS).contains(b.getOperator())) {
-            if(b.getLeft() instanceof FieldAccessExpr field) return new Operand(field,null);
+            var offset=explicitThisField(b.getRight())?b.getRight().asFieldAccessExpr():null;
+            if(b.getLeft() instanceof FieldAccessExpr field) return new Operand(field,null,offset);
             if(b.getLeft() instanceof MethodCallExpr c && c.getNameAsString().equals("ceil") &&
                c.getTypeArguments().isEmpty() && c.getArguments().size()==1 &&
                c.getScope().map(Node::toString).filter(x->Set.of("Math","java.lang.Math").contains(x)).isPresent() &&
                c.getArgument(0) instanceof BinaryExpr inner &&
                Set.of(BinaryExpr.Operator.PLUS,BinaryExpr.Operator.MINUS).contains(inner.getOperator()) &&
                literalOffset(inner.getRight()) && inner.getLeft() instanceof FieldAccessExpr field) {
-                return new Operand(field,c);
+                return new Operand(field,c,offset);
             }
         }
-        throw new IllegalArgumentException("Only direct fields, literal offsets and proved java.base ceil are reviewed");
+        throw new IllegalArgumentException("Only direct fields, literal offsets, owned this.int reads and proved java.base ceil are reviewed");
+    }
+    private static boolean explicitThisField(Expression x){
+        return x instanceof FieldAccessExpr field && field.getTypeArguments().isEmpty() &&
+            field.getScope() instanceof ThisExpr self && self.getTypeName().isEmpty();
     }
     private static boolean literalOffset(Expression x){
         return x.isIntegerLiteralExpr() && x.toString().matches("[0-9]{1,6}") &&

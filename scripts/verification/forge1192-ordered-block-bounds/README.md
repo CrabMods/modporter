@@ -14,8 +14,14 @@ native corner field and the form `Math.ceil(field +/− literal) +/− literal`.
 The exact arithmetic expression is copied byte for byte; it is not simplified.
 When ceil is present, an independent two-sided javac oracle additionally
 requires the exact invocation to resolve as static `java.lang.Math.ceil(D)D`
-in `java.base`, with the owner type as qualifier. Foreign Math, computed
-operands, numeric casts, and floating literal offsets are not admitted.
+in `java.base`, with the owner type as qualifier. For an outer addition/subtraction the offset may also be an explicit
+`this.field`, but only if both Java attributions bind to a private
+nonstatic nonvolatile `int` declared in that same source class. Each
+read stays live in the original caller; mutable values are not cached,
+copied across corner computations, or assumed constant. This closure
+does not include implicit fields, inherited fields, other receivers,
+boxed fields, or arbitrary calls. Foreign Math, numeric casts, and
+floating offsets remain outside the profile.
 
 Admission requires a single standalone Java declaration in a block, a
 preceding AABB local or direct method parameter, matching native binary
@@ -27,7 +33,7 @@ arbitrary computations, comments in the replaced call, and unresolved
 additional selected uses are not admitted. This does not normalize other
 coordinate APIs or unrelated overloads and does not claim whole authored
 files compile. The genuine Aerbunny raw lower/upper corners and the integer expansion and
-ceil in AetherBossMob motivated these two shapes; the portable fixture contains no author content.
+ceil in AetherBossMob, and the mutable private offsets in SunSpirit motivated these shapes; the portable fixture contains no author content.
 
 ## Replay
 
@@ -56,3 +62,11 @@ For the separate arithmetic delta, run
 It invokes normal Port for simple and explicitly qualified Java Math and
 verifies refusal before output for an authored shadow Math, a dynamic call,
 a floating constant, and a reordered corner.
+
+
+For live offsets, use `verify-owned-int-bounds.py` with the same launcher,
+ModPorter classpath and ordered SDK manifests. The newly emitted output
+can independently run through `verify-emitted-owned-int-bounds.py`
+using the same arguments as the stock verifier. It exercises three
+mutations of private offsets and the original first-field null read.
+This is not a full boss/content compile or game run.
