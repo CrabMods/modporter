@@ -1,0 +1,68 @@
+package com.modporter.fixture.blockloot;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.storage.loot.LootTable;
+import net.minecraft.world.level.storage.loot.functions.FunctionUserBuilder;
+import net.minecraft.world.level.storage.loot.providers.number.ConstantValue;
+import net.minecraftforge.fml.common.Mod;
+
+@Mod("modporter_block_loot_probe")
+public final class BlockLootProbe {
+    private static class Probe extends @BASE@ {
+        Probe(Set<Item> resistant) { @SUPER@ }
+        @Override protected void generate() { }
+        LootTable.Builder slab() { return @SLAB@(Blocks.OAK_SLAB); }
+        LootTable.Builder single() { return @SINGLE@(Blocks.OAK_SLAB); }
+        LootTable.Builder counted() { return @SINGLE@(Blocks.OAK_SLAB, ConstantValue.exactly(3)); }
+        LootTable.Builder bed() { return @PROPERTY@(Blocks.RED_BED, BedBlock.PART, BedPart.HEAD); }
+    }
+    private static final class Traced extends Probe {
+        private int calls;
+        Traced(Set<Item> resistant) { super(resistant); }
+        @Override protected <T extends FunctionUserBuilder<T>> T @DECAY@(net.minecraft.world.level.ItemLike item,FunctionUserBuilder<T> builder) {
+            if(item!=Blocks.OAK_SLAB)throw new AssertionError("receiver identity");
+            calls++;
+            return super.@DECAY@(item,builder);
+        }
+    }
+    @TARGET_NEGATIVE_CLASS@
+    private static JsonElement json(LootTable.Builder b) {
+        return @SERIALIZER@;
+    }
+    private static void check(boolean b,String why) {
+        if(!b) throw new AssertionError(why);
+    }
+    public static void afterNative() {
+        var resistant=new HashSet<Item>();
+        var provider=new Traced(resistant);
+        var data=new JsonObject();
+        data.add("slab_nonresistant",json(provider.slab()));
+        check(provider.calls==1,"virtual slab dispatch changed");
+        data.add("single_nonresistant",json(provider.single()));
+        data.add("count_nonresistant",json(provider.counted()));
+        data.add("bed_nonresistant",json(provider.bed()));
+        check(provider.calls==2,"virtual count dispatch changed");
+        resistant.add(Blocks.OAK_SLAB.asItem());
+        data.add("slab_resistant",json(provider.slab()));
+        data.add("single_resistant",json(provider.single()));
+        data.add("count_resistant",json(provider.counted()));
+        check(provider.calls==4,"retained resistance/virtual dispatch");
+        check(data.get("slab_nonresistant").toString().contains("explosion_decay") &&
+              !data.get("slab_resistant").toString().contains("explosion_decay"),"provider set did not affect the actual loot codec");
+        check(data.get("single_nonresistant").toString().contains("survives_explosion") &&
+              !data.get("single_resistant").toString().contains("survives_explosion"),"resistance condition lost");
+        @TARGET_NEGATIVE@
+        try { Files.writeString(Path.of("loot-inner.json"),data.toString()); }
+        catch (java.io.IOException e) { throw new AssertionError(e); }
+        System.out.println("NATIVE_SCOPED_BLOCK_LOOT_HELPERS_COMPOSITES_AND_VIRTUAL_DISPATCH");
+    }
+}

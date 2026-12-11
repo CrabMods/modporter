@@ -3,6 +3,7 @@ package com.modporter.core.provenance;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MemberReferenceTree;
 import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.util.JavacTask;
@@ -77,6 +78,14 @@ public final class VerifiedJavaNativeSpans {
                                                  String binaryOwner, String field) {
             return new Probe(file, hash, begin, begin+expression.length(), expression,
                 binaryOwner, field, false, true, List.of(), true);
+        }
+
+        /** Certifies a compiled this::method reference, not absence of runtime overrides. */
+        public static Probe boundThisMethodReference(String file, String hash, int begin,
+                                                      String owner, String method, List<String> erasedParameters) {
+            String text = "this::" + method;
+            return new Probe(file, hash, begin, begin + text.length(), text,
+                owner, method, true, false, erasedParameters, false);
         }
 
         /** Certify the whole explicit new-expression, never an anonymous subclass. */
@@ -273,6 +282,14 @@ public final class VerifiedJavaNativeSpans {
                         long end = trees.getSourcePositions().getEndPosition(unit, node);
                         Probe expected = byRange.get(name + ":" + start + ":" + end);
                         if (expected == null) return;
+                        if (node instanceof MemberReferenceTree reference) {
+                            demand(expected.method() && !expected.requireStatic() && !expected.requireTypeQualifier() &&
+                                reference.getMode() == MemberReferenceTree.ReferenceMode.INVOKE &&
+                                reference.getQualifierExpression() instanceof IdentifierTree qualifier &&
+                                qualifier.getName().contentEquals("this") &&
+                                expected.exactText().equals("this::" + expected.memberName()),
+                                "unsupported or non-this native bound method reference");
+                        }
                         Element e = trees.getElement(getCurrentPath());
                         demand(e != null && e.getSimpleName().contentEquals(expected.memberName()) &&
                             e.getEnclosingElement() instanceof TypeElement &&
@@ -315,6 +332,10 @@ public final class VerifiedJavaNativeSpans {
                     @Override public Void visitNewClass(NewClassTree tree, Void ignored) {
                         proveNode(tree);
                         return super.visitNewClass(tree, ignored);
+                    }
+                    @Override public Void visitMemberReference(MemberReferenceTree tree, Void ignored) {
+                        proveNode(tree);
+                        return super.visitMemberReference(tree, ignored);
                     }
                     @Override public Void visitMemberSelect(MemberSelectTree tree, Void ignored) {
                         proveNode(tree);
