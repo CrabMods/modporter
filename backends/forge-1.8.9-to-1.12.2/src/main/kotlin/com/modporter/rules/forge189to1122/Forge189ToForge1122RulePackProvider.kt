@@ -8,7 +8,7 @@ import com.modporter.rules.ProfiledRulePackProvider
 /** Source-only experimental pilot. Never claims a target build or native acceptance. */
 internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge189-forge1122"
-    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedGuiScreenFontPass.profile, ForgeTypedServerConnectionPass.profile, ForgeTypedExperienceSyncPass.profile, ForgeTypedRetainedGuiDrawPass.profile, ForgeTypedEntityVelocityPass.profile, ForgeTypedClientConnectionPass.profile, ForgeTypedStockSqrtPass.profile, ForgeTypedStockTrigPass.profile, ForgeTypedStockClampPass.profile, ForgeTypedMinecraftFontPass.profile, ForgeTypedTessellatorCpuPass.profile, ForgeTypedMouseHitKindPass.profile, ForgeTypedBlockLayerPass.profile, ForgeTypedBlockStateContainerPass.profile, ForgeTypedBlockConstructorMaterialPass.profile, ForgeTypedBlockMaskBridgePass.profile, ForgeTypedStockRoundingPass.profile, ForgeTypedNbtPredicatePass.profile, ForgeTypedLegacyNbtRuntime.profile, ForgeTypedLegacyHurtRuntime.profile)
+    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedGuiScreenFontPass.profile, ForgeTypedServerConnectionPass.profile, ForgeTypedExperienceSyncPass.profile, ForgeTypedRetainedGuiDrawPass.profile, ForgeTypedEntityVelocityPass.profile, ForgeTypedClientConnectionPass.profile, ForgeTypedStockSqrtPass.profile, ForgeTypedStockTrigPass.profile, ForgeTypedStockClampPass.profile, ForgeTypedMinecraftFontPass.profile, ForgeTypedTessellatorCpuPass.profile, ForgeTypedMouseHitKindPass.profile, ForgeTypedBlockLayerPass.profile, ForgeTypedBlockStateContainerPass.profile, ForgeTypedBlockConstructorMaterialPass.profile, ForgeTypedBlockMaskBridgePass.profile, ForgeTypedStockRoundingPass.profile, ForgeTypedNbtPredicatePass.profile, ForgeTypedLegacyNbtRuntime.profile, ForgeTypedLegacyNbtRuntime.mixedProfile, ForgeTypedLegacyHurtRuntime.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
@@ -20,8 +20,15 @@ internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
             }
             return listOf(ForgeBlockPosNativeDifficultyPass(runtimePin, requireNotNull(options.routeRuleInputs)))
         }
+        if (options.validatedRouteRuleInputProfile == ForgeTypedLegacyNbtRuntime.mixedProfile) {
+            require(runtimePin?.entry?.coordinate == Forge189LegacyRuntimePin.hurtCoordinate) {
+                "The explicit NBT co-install profile requires the audited 1.6.0 shared runtime catalog"
+            }
+            return listOf(ForgeBlockPosNativeDifficultyPass(runtimePin, requireNotNull(options.routeRuleInputs),
+                ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_HURT))
+        }
         require(runtimePin?.entry?.coordinate != Forge189LegacyRuntimePin.hurtCoordinate) {
-            "Select the explicit typed legacy hurt source profile before using the 1.6.0 runtime"
+            "Select the explicit typed legacy hurt or NBT co-install source profile before using the 1.6.0 runtime"
         }
         if (options.validatedRouteRuleInputProfile == ForgeTypedLegacyNbtRuntime.profile) {
             require(runtimePin?.entry?.coordinate == Forge189LegacyRuntimePin.nbtCoordinate) {

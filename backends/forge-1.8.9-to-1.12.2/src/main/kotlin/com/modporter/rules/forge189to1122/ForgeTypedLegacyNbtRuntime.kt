@@ -19,6 +19,7 @@ import javax.lang.model.type.DeclaredType
 /** Use the old virtual NBT policy only behind an exact versioned shared runtime. */
 internal object ForgeTypedLegacyNbtRuntime {
     const val profile = "forge1122-typed-shared-legacy-nbt-v1"
+    const val mixedProfile = "forge1122-typed-shared-legacy-nbt-on-hurt-v1"
     const val abi = "forge1122-legacy-nbt-predicate/1"
     private const val oldPin="0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"
     private const val targetPin="99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
@@ -30,11 +31,12 @@ internal object ForgeTypedLegacyNbtRuntime {
         val namespace: String,val slot: String,val bootstrap: String
     ) {
         NBT(profile,abi,"1.5.0",runtime,stock,"requirePredicate"),
+        NBT_ON_HURT(mixedProfile,abi,"1.6.0",runtime,stock,"requirePredicate"),
         HURT(ForgeTypedLegacyHurtRuntime.profile,ForgeTypedLegacyHurtRuntime.abi,"1.6.0",
             ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount");
 
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
-            NBT -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
+            NBT, NBT_ON_HURT -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             HURT -> when(method) {
                 "read" -> listOf("java.lang.String",slot) to "float"
                 "assign" -> listOf("java.lang.String",slot,"float") to "float"
@@ -113,13 +115,15 @@ internal object ForgeTypedLegacyNbtRuntime {
     }
 
     private val planner=ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
-    fun plan(sources: Map<Path,String>, inputPath: Path, artifact: PinnedPortCandidate): Planned {
-        val inputs=Inputs(inputPath.toAbsolutePath().normalize())
+    fun plan(sources: Map<Path,String>, inputPath: Path, artifact: PinnedPortCandidate,
+             capability: Capability=Capability.NBT): Planned {
+        require(capability==Capability.NBT || capability==Capability.NBT_ON_HURT)
+        val inputs=Inputs(inputPath.toAbsolutePath().normalize(),capability)
         inputs.verify()
         val edits=planner.analyze(sources,listOf(inputs.old),"old") { graph ->
             graph.associate { scope -> scope.file to oldEdits(scope,sources.getValue(scope.file)) }
         }.filterValues { it.isNotEmpty() }
-        return Planned(edits,inputs,artifact)
+        return Planned(edits,inputs,artifact,capability)
     }
 
     private fun oldEdits(scope: ForgeTypedRegistryFieldPlanner.Scope,text: String): List<Edit> = with(scope) {

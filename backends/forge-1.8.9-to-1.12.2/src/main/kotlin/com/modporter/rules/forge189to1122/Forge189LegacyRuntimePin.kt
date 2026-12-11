@@ -25,6 +25,24 @@ internal object Forge189LegacyRuntimePin {
         "nativeHurtWrongCapability" to "4c9175294904069d8554e0015f3f3e415b8ec075e298bfb6da2e1e160d8b390e",
         "nativeOldHurtSlotTrace" to "1b4cb68b50d67ce1f1e2a65b1794b2b9bf80da81aa93005bd8f5556acd6828b9"
     )
+    private const val mixedNative = "f9ff1f671f64093ad50275f65e5f6daed5335111cd1c12d4d6b5a6318dcccb05"
+    private const val mixedWrongVersion = "770eea06dadbd75590181448b8d5115206ade15d19bcf865acb8610b52a0f66f"
+
+    fun verifyMixedNbt(pin: PinnedPortCandidate) {
+        require(pin.entry.coordinate == hurtCoordinate && pin.entry.sha256.equals(frozenV16, ignoreCase = true)) {
+            "The NBT co-install profile requires the exact 1.6.0 runtime artifact"
+        }
+        pin.verify()
+        val receipt = Properties()
+        Files.newInputStream(pin.receipt).use(receipt::load)
+        require(receipt.getProperty("runtimeSha256") == frozenV16 &&
+            receipt.getProperty("nbtAbi") == ForgeTypedLegacyNbtRuntime.abi &&
+            receipt.getProperty("nativeNbtHurtGeneratedNestedLoad") == mixedNative &&
+            receipt.getProperty("nativeNbtHurtConflictingVersion") == mixedWrongVersion) {
+            "Pinned 1.6.0 runtime lacks the exact mixed NBT and hurt co-install receipts"
+        }
+    }
+
     private const val frozenV15 = "9e44e47e41ce75080589947a835d5bb38823751cbd6c5523d4072002f0d9d1a0"
     private val nbtNative = mapOf(
         "nativeNbtDualLoad" to "f89c21c04d027102c235789592bcbd1fc2105a3e9ba394f3eede759699b85a10",
