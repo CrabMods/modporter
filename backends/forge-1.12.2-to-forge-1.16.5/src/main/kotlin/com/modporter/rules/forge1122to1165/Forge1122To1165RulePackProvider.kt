@@ -109,6 +109,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     targetSetting=subtract,chainSetting=subtractChain,triangleSetting=triangleCross))
                 if (System.getenv(Forge1122NativeDirectionCrossPass.TARGET_ENV) != null) add(Forge1122NativeDirectionCrossPass())
                 if (System.getenv(Forge1122NativeHandSidePass.TARGET_ENV) != null) add(Forge1122NativeHandSidePass())
+                if (System.getenv(Forge1122NativeHandIndexPass.TARGET_ENV) != null) add(Forge1122NativeHandIndexPass())
                 if (System.getenv(Forge1122NativeEntityBlockPosPass.TARGET_ENV) != null) add(Forge1122NativeEntityBlockPosPass())
                 if (System.getenv(Forge1122NativeBoxRayHitPass.TARGET_ENV) != null) add(Forge1122NativeBoxRayHitPass())
                 if (System.getenv(Forge1122NativeDirectionRotatePass.TARGET_ENV) != null) add(Forge1122NativeDirectionRotatePass())
