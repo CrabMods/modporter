@@ -13,8 +13,8 @@ final class HistoricRegistryAndTickClasspath {
         "d0a075da714852ec265db7aa18b181be674c6c215455fcb60250cc88fc74fd5f",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/world/item/enchantment/Enchantment"),
         "49c7032332625150685d6d0c2f44b95eb26fcca19c75ba6cf109717c1c56dc28",classes("net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/level/Level"),
         "4993f609d3a36a79be1d097cddd26b70b408110072852c669feaa47e0d4033ab",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "df22490651a6fe07a0996c3cf59a89df0b1e74579418be98aba0ccdc7b16ab7d",classes("net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/event/TickEvent$WorldTickEvent","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent","net/minecraftforge/registries/ForgeRegistryEntry","net/minecraftforge/registries/IForgeRegistryEntry"),
+        "21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be",classes("net/minecraft/world/level/LevelAccessor","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
+        "df22490651a6fe07a0996c3cf59a89df0b1e74579418be98aba0ccdc7b16ab7d",classes("net/minecraftforge/event/world/WorldEvent","net/minecraftforge/event/world/WorldEvent$Load","net/minecraftforge/event/world/WorldEvent$Unload","net/minecraftforge/event/world/WorldEvent$Save","net/minecraftforge/event/world/WorldEvent$CreateSpawnPosition","net/minecraftforge/event/world/WorldEvent$PotentialSpawns","net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/event/TickEvent$WorldTickEvent","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent","net/minecraftforge/registries/ForgeRegistryEntry","net/minecraftforge/registries/IForgeRegistryEntry"),
         "81f34dea30f014aa45ec172370ae712476a6aa7b887428d9a85f9e2bd8eda2f9",classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event","net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus"),
         "7f03c6bf7c0dec61ee9fed43530b9de899f9634a17620be67f25558c8f965905",classes("net/minecraftforge/fml/common/Mod","net/minecraftforge/fml/javafmlmod/FMLJavaModLoadingContext"),
         "45d4462447ea50c19351436fad966618335adabb54a844cfe9bb6602bfc4365c",classes("net/minecraftforge/fml/LogicalSide")));
@@ -23,15 +23,22 @@ final class HistoricRegistryAndTickClasspath {
         "c3e9e6f7a6ef45f593f62a074e26bc3ef07406364bb9792a54c84d3e8a1e1319",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/world/item/enchantment/Enchantment"),
         "0388443f2996fdf35c4fc4845680b1e49a32642e58f0fce5fe8d2f13b9a1b290",classes("net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/level/Level"),
         "6b9bd8f6e6b7e5871d7e35d1d0516a15a76347c2399523826d63551a5d809db2",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "18c6084b06a112d1480dfd6c37d5ed92c9f8feaba3d8159719e0197813fef97a",classes("net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
-        "a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75",classes("net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$LevelTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent"),
+        "18c6084b06a112d1480dfd6c37d5ed92c9f8feaba3d8159719e0197813fef97a",classes("net/minecraft/world/level/LevelAccessor","net/minecraft/core/Registry","net/minecraft/resources/ResourceLocation","net/minecraft/server/level/ServerLevel","net/minecraft/world/item/enchantment/Enchantment","net/minecraft/world/level/Level"),
+        "a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75",classes("net/minecraftforge/event/level/LevelEvent","net/minecraftforge/event/level/LevelEvent$Load","net/minecraftforge/event/level/LevelEvent$Unload","net/minecraftforge/event/level/LevelEvent$Save","net/minecraftforge/event/level/LevelEvent$CreateSpawnPosition","net/minecraftforge/event/level/LevelEvent$PotentialSpawns","net/minecraftforge/common/MinecraftForge","net/minecraftforge/event/ForgeEventFactory","net/minecraftforge/event/TickEvent","net/minecraftforge/event/TickEvent$ClientTickEvent","net/minecraftforge/event/TickEvent$LevelTickEvent","net/minecraftforge/event/TickEvent$Phase","net/minecraftforge/event/TickEvent$PlayerTickEvent","net/minecraftforge/event/TickEvent$RenderTickEvent","net/minecraftforge/event/TickEvent$ServerTickEvent","net/minecraftforge/event/TickEvent$Type","net/minecraftforge/fml/event/lifecycle/FMLCommonSetupEvent","net/minecraftforge/fml/event/lifecycle/ParallelDispatchEvent"),
         "4bc0d5eaa086a4aecc613771fd02ad04373a06e83359185ee87f5caae4f29897",classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event","net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus"),
         "5952204ba4db34b9c0066988a5994f8eb414b32e970e7d2a03fd7dfe7a91877f",classes("net/minecraftforge/fml/common/Mod","net/minecraftforge/fml/javafmlmod/FMLJavaModLoadingContext"),
         "2695a3da2aae8e012a70530ca7e9ba3a537d6dc91f9c9ee97ae1fb8ec4cbb1c2",classes("net/minecraftforge/fml/LogicalSide")));
     private static final Set<String> WATCHED=java.util.stream.Stream.concat(OLD.roles().values().stream(),NEW.roles().values().stream())
         .flatMap(Collection::stream).collect(java.util.stream.Collectors.toUnmodifiableSet());
     static List<Path> admit(Path manifest,String expected,boolean historical,boolean levelTick)throws Exception{
-        var label=levelTick?"private level tick":"enchantment key";
+        return admit(manifest,expected,historical,levelTick,levelTick?"private level tick":"enchantment key");
+    }
+
+    static List<Path> admitLifetime(Path manifest,String expected,boolean historical)throws Exception {
+        return admit(manifest,expected,historical,true,"private level lifetime");
+    }
+
+    private static List<Path> admit(Path manifest,String expected,boolean historical,boolean levelTick,String label)throws Exception {
         var side=historical?OLD:NEW;
         var own=levelTick?side.tick():side.enchantment();
         var companion=levelTick?side.enchantment():side.tick();
@@ -100,7 +107,9 @@ final class HistoricRegistryAndTickClasspath {
         return found;
     }
     private static boolean tickFamily(String path) {
-        return path.startsWith("net/minecraftforge/event/TickEvent$")&&path.endsWith(".class");
+        return (path.startsWith("net/minecraftforge/event/TickEvent$")||
+            path.startsWith("net/minecraftforge/event/world/WorldEvent$")||
+            path.startsWith("net/minecraftforge/event/level/LevelEvent$"))&&path.endsWith(".class");
     }
     static boolean complementary(List<Path> one,List<Path> two) {
         return one.size()==two.size()&&one.size()>5&&one.get(0).equals(two.get(1))&&one.get(1).equals(two.get(0))&&

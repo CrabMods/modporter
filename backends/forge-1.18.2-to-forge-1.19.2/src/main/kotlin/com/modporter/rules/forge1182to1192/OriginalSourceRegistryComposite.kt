@@ -32,6 +32,7 @@ internal class OriginalSourceRegistryComposite(
     private val registrateBlockContextProof: RegistrateBlockContextOptIn? = null,
     private val committedEnchantmentProof: CommittedEnchantmentKeyOptIn? = null,
     private val levelTickProof: TypedEntityJoinCallbackOptIn? = null,
+    private val levelLifetimeProof: TypedEntityJoinCallbackOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -44,6 +45,7 @@ internal class OriginalSourceRegistryComposite(
     private val clientKeyBindingRule = "forge-typed-preserve-client-key-binding-phase"
     private val entityJoinCallbackRule = "forge-typed-private-entity-join-callback"
     private val levelTickRule = "forge-typed-private-native-level-tick"
+    private val levelLifetimeRule = "forge-typed-private-native-level-lifetime"
     private val blockPlaceCallbackRule = "forge-typed-private-block-place-callback"
     private val livingDeathRule = "forge-typed-native-living-death-getter"
     private val livingTargetRule = "forge-typed-native-living-change-target-getter"
@@ -64,6 +66,7 @@ internal class OriginalSourceRegistryComposite(
         if (entityJoinCallbackProof != null) add(entityJoinCallbackRule)
         if (blockPlaceCallbackProof != null) add(blockPlaceCallbackRule)
         if (levelTickProof != null) add(levelTickRule)
+        if (levelLifetimeProof != null) add(levelLifetimeRule)
         if (livingDeathGetterProof != null) add(livingDeathRule)
         if (livingTargetGetterProof != null) add(livingTargetRule)
         if (strictNbtPredicateProof != null) add(strictNbtRule)
@@ -85,7 +88,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -140,6 +143,9 @@ internal class OriginalSourceRegistryComposite(
         val entityJoin = runCatching { entityJoinCallbackProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original private entity join callback not proved: ${it.message}")
         }
+        val levelLifetime = runCatching { levelLifetimeProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original private Forge level lifetime callback not proved: ${it.message}")
+        }
         val levelTick = runCatching { levelTickProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original private Forge server-side level tick callback not proved: ${it.message}")
         }
@@ -149,7 +155,8 @@ internal class OriginalSourceRegistryComposite(
         val nativeCallbacks = listOf(
             Triple(entityJoinCallbackRule, entityJoinCallbackProof, entityJoin),
             Triple(blockPlaceCallbackRule, blockPlaceCallbackProof, blockPlace),
-            Triple(levelTickRule, levelTickProof, levelTick)
+            Triple(levelTickRule, levelTickProof, levelTick),
+            Triple(levelLifetimeRule, levelLifetimeProof, levelLifetime)
         )
         val callbackRefusals = nativeCallbacks.flatMap { (rule, _, plan) ->
             plan?.callbacks.orEmpty().filterNot { it.closed() }.map {
@@ -180,6 +187,15 @@ internal class OriginalSourceRegistryComposite(
         }
         val enchantment = runCatching { committedEnchantmentProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original Forge enchantment registry context not proved: ${it.message}")
+        }
+        if (levelLifetime != null && levelTick != null &&
+            (levelLifetime.original != levelTick.original || levelLifetime.target != levelTick.target)) {
+            return fail("Level lifetime and tick require exactly the same verified physical compiler roles and order")
+        }
+        if (enchantment != null && levelLifetime != null &&
+            (!HistoricRegistryAndTickClasspath.complementary(enchantment.old, levelLifetime.original) ||
+             !HistoricRegistryAndTickClasspath.complementary(enchantment.target, levelLifetime.target))) {
+            return fail("Enchantment and level lifetime require identical verified compiler operands with complementary named-role ordering")
         }
         if (enchantment != null && levelTick != null &&
             (!HistoricRegistryAndTickClasspath.complementary(enchantment.old, levelTick.original) ||
