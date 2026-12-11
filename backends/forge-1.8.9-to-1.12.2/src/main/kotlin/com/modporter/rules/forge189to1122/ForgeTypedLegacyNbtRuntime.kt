@@ -36,6 +36,8 @@ internal object ForgeTypedLegacyNbtRuntime {
             ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
         WORLD_EVENT(ForgeTypedLegacyWorldEventRuntime.profile,ForgeTypedLegacyWorldEventRuntime.abi,"1.7.0",
             ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot"),
+        PLAYER_EVENT(ForgeTypedLegacyPlayerEventRuntime.profile,ForgeTypedLegacyPlayerEventRuntime.abi,"1.9.0",
+            ForgeTypedLegacyPlayerEventRuntime.runtime,ForgeTypedLegacyPlayerEventRuntime.stock,"requirePlayerEventSlot"),
         ENTITY_EVENT(ForgeTypedLegacyEntityEventRuntime.profile,ForgeTypedLegacyEntityEventRuntime.abi,"1.8.0",
             ForgeTypedLegacyEntityEventRuntime.runtime,ForgeTypedLegacyEntityEventRuntime.stock,"requireEntityEventSlots"),
         NBT_ON_V18("forge1122-typed-shared-legacy-nbt-on-v18-v1",abi,"1.8.0",runtime,stock,"requirePredicate"),
@@ -50,6 +52,7 @@ internal object ForgeTypedLegacyNbtRuntime {
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
             NBT, NBT_ON_HURT, NBT_ON_V18 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
+            PLAYER_EVENT -> if(method=="player") listOf("java.lang.String",slot) to ForgeTypedLegacyPlayerEventRuntime.player else null
             ENTITY_EVENT -> when(method) {
                 "entity" -> listOf("java.lang.String",slot) to ForgeTypedLegacyEntityEventRuntime.entity
                 "living" -> listOf("java.lang.String",ForgeTypedLegacyEntityEventRuntime.livingOwner) to

@@ -19,6 +19,13 @@ internal object Forge189LegacyRuntimePin {
     const val hurtCoordinate = "$module:1.6.0"
     const val worldEventCoordinate = "$module:1.7.0"
     const val entityEventCoordinate = "$module:1.8.0"
+    const val playerEventCoordinate = "$module:1.9.0"
+    private const val frozenV19 = "85c635f46a58a945e151efe1adbe532dba1ac786ce5614c7947cedc5699cf402"
+    private val playerEventNative = mapOf(
+        "nativePlayerEventDeclaredSlotTrace" to "fbeda9ead5976efa84be3a0aed71844888e589d5a3d6eca71be275b0dae97349",
+        "nativePlayerEventGeneratedDualLoad" to "72059c0df8b299ac90dce51d238220e58955c6a44ee66c964e5dfa4fadf4ce8a",
+        "nativePlayerEventWrongVersion" to "16663dd54128aa24cf1a779cb3bae347aa487506911252cc2e31239f64ea0e3e"
+    )
     private const val frozenV18 = "5a55d0a4f4307e0bba6d1b3edba26a72553b52a5c04d80492d6e0cbcec6da249"
     private val entityEventNative = mapOf(
         "nativeEntityEventGeneratedDualLoad" to "43556ecfcf8785402e53ea5aa92add91e9c40472ba36c6925360abb69b3885e8",
@@ -116,7 +123,7 @@ internal object Forge189LegacyRuntimePin {
     private val classes = listOf("LegacyRuntimeAbi", "LegacyRuntimeMod", "LegacyWorldDifficulty")
 
     data class Profile(val version: String, val ranged: Boolean, val melee: Boolean = false, val blockRead: Boolean = false,
-                       val ray: Boolean = false, val nbt: Boolean = false, val hurt: Boolean = false, val worldEvent: Boolean = false, val entityEvent: Boolean = false) {
+                       val ray: Boolean = false, val nbt: Boolean = false, val hurt: Boolean = false, val worldEvent: Boolean = false, val entityEvent: Boolean = false, val playerEvent: Boolean = false) {
         val artifactName: String get() = "forge1122-legacy-runtime-$version.jar"
     }
     val difficultyOnly = Profile("1.0.0", false)
@@ -136,6 +143,8 @@ internal object Forge189LegacyRuntimePin {
 
     val legacyEntityEvent = Profile("1.8.0",false,entityEvent=true)
 
+    val legacyPlayerEvent = Profile("1.9.0",false,playerEvent=true)
+
     fun profileFor(gav: String): Profile? = when (gav) {
         coordinate -> difficultyOnly
         rangedCoordinate -> difficultyAndRanged
@@ -146,6 +155,7 @@ internal object Forge189LegacyRuntimePin {
         hurtCoordinate -> legacyHurt
         worldEventCoordinate -> legacyWorldEvent
         entityEventCoordinate -> legacyEntityEvent
+        playerEventCoordinate -> legacyPlayerEvent
         else -> null
     }
 
@@ -157,6 +167,22 @@ internal object Forge189LegacyRuntimePin {
         }
         require(pin.entry.packagePrefixes == listOf(pkg.replace('/', '.'))) {
             "Forge legacy runtime pin has ambiguous source package ownership"
+        }
+        if (profile.playerEvent) {
+            require(pin.entry.sha256.equals(frozenV19, ignoreCase = true)) {
+                "Forge legacy player event runtime artifact is not the audited SHA-256 pin"
+            }
+            pin.verify()
+            JarFile(pin.artifact.toFile()).use { requireCanonicalArchive(it,profile) }
+            val receipt=Properties()
+            Files.newInputStream(pin.receipt).use(receipt::load)
+            require(receipt.getProperty("runtimeSha256")==frozenV19 &&
+                receipt.getProperty("playerEventAbi")==ForgeTypedLegacyPlayerEventRuntime.abi &&
+                receipt.getProperty("inheritedLegacyRuntimeV18Sha256")==frozenV18 &&
+                playerEventNative.all { (key,digest) -> receipt.getProperty(key)==digest }) {
+                "Pinned player event runtime lacks exact native dispatch, slot and refusal receipts"
+            }
+            return pin
         }
         if (profile.entityEvent) {
             require(pin.entry.sha256.equals(frozenV18, ignoreCase = true)) {
@@ -301,16 +327,17 @@ internal object Forge189LegacyRuntimePin {
 
     internal fun requireCanonicalArchive(jar: JarFile, profile: Profile) {
         require(profile == difficultyRangedAndMelee || profile == difficultyRangedMeleeAndBlockRead ||
-            profile == difficultyRangedMeleeBlockReadAndRay || profile == legacyNbt || profile == legacyHurt || profile == legacyWorldEvent || profile == legacyEntityEvent)
+            profile == difficultyRangedMeleeBlockReadAndRay || profile == legacyNbt || profile == legacyHurt || profile == legacyWorldEvent || profile == legacyEntityEvent || profile == legacyPlayerEvent)
         val gav = "$module:${profile.version}"
         val closure = classes + listOf("ai/LegacyRangedAttackMob", "ai/LegacyRangedAttackGoal",
             "LegacyMeleeRuntimeAbi", "ai/LegacyMeleeAttackGoal", "ai/LegacyMeleeSwing", "ai/LegacyMeleeSwing\$1") +
-            (if (profile.blockRead || profile.nbt || profile.hurt || profile.worldEvent || profile.entityEvent) listOf("LegacyWorldBlockState", "LegacyWorldBlockState\$1") else emptyList()) +
-            (if (profile.ray || profile.nbt || profile.hurt || profile.worldEvent || profile.entityEvent) listOf("LegacyWorldRayTrace", "LegacyWorldRayTrace\$1") else emptyList()) +
-            (if (profile.nbt || profile.hurt || profile.worldEvent || profile.entityEvent) listOf("LegacyNbtPredicate") else emptyList()) +
-            (if (profile.hurt || profile.worldEvent || profile.entityEvent) listOf("LegacyHurtAmount") else emptyList()) +
-            (if (profile.worldEvent || profile.entityEvent) listOf("LegacyWorldEventSlot") else emptyList()) +
-            (if (profile.entityEvent) listOf("LegacyEntityEventSlots") else emptyList())
+            (if (profile.blockRead || profile.nbt || profile.hurt || profile.worldEvent || profile.entityEvent || profile.playerEvent) listOf("LegacyWorldBlockState", "LegacyWorldBlockState\$1") else emptyList()) +
+            (if (profile.ray || profile.nbt || profile.hurt || profile.worldEvent || profile.entityEvent || profile.playerEvent) listOf("LegacyWorldRayTrace", "LegacyWorldRayTrace\$1") else emptyList()) +
+            (if (profile.nbt || profile.hurt || profile.worldEvent || profile.entityEvent || profile.playerEvent) listOf("LegacyNbtPredicate") else emptyList()) +
+            (if (profile.hurt || profile.worldEvent || profile.entityEvent || profile.playerEvent) listOf("LegacyHurtAmount") else emptyList()) +
+            (if (profile.worldEvent || profile.entityEvent || profile.playerEvent) listOf("LegacyWorldEventSlot") else emptyList()) +
+            (if (profile.entityEvent || profile.playerEvent) listOf("LegacyEntityEventSlots") else emptyList()) +
+            (if (profile.playerEvent) listOf("LegacyPlayerEventSlot") else emptyList())
         val classEntries = closure.map { "$pkg$it.class" }
         val expected = (classEntries + "META-INF/MANIFEST.MF").toSet()
         val observed = jar.entries().asSequence().map { it.name }.toList()
