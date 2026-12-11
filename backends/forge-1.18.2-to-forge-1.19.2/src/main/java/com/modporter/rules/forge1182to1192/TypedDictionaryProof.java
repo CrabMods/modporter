@@ -108,6 +108,19 @@ public final class TypedDictionaryProof {
         return HexFormat.of().formatHex(d.digest());
     }
     private static final String PUBLISHER_OLD_FORGE="05ec49ef13ee7f586886b7a6af5496ab5c6482d37176773b2ecc37eb51ec454c";
+    // Complete official named output from the separately verified historical ForgeGradle toolchain.
+    private static final String COMPLETE_403_NAMED="3ec96a2c0484fe8b9829c95c2c239cc9ea2a73e4629ee9739dff0bdf2f36d1b5";
+    private static final String COMPLETE_403_OUTER="28e46b6c11a2da8c6879a3df5089de69d454bccaf1344765751086a69fb10df7";
+    private static final String COMPLETE_403_INFO="36c7190a9346483cd81cfe33f32fd8a6f8a3984995bd885991478c060e704390";
+    private static final String COMPLETE_403_TYPE="a745b5a184c7ceb8cfb55d91f4405124f77e82ac6cafcaadc76aca1b4606fd4d";
+    private static String classSha(JarFile jar,String entry)throws Exception{
+        var digest=MessageDigest.getInstance("SHA-256");
+        try(var in=jar.getInputStream(jar.getJarEntry(entry))){
+            var b=new byte[65536];
+            for(int n;(n=in.read(b))>=0;)digest.update(b,0,n);
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
     private static final Set<String> MAPPING=Set.of("getTypes","hasType","getBiomes","addTypes","hasAnyType","areSimilar");
     private static final Set<String> TYPE_API=Set.of("getType","hasType","getAll","getName","toString");
     private static final Set<String> RESOURCE_DOMAIN=Set.of(OLD,OLD_TYPE);
@@ -163,9 +176,22 @@ public final class TypedDictionaryProof {
                 demand(j.size()<100000,"unsupported old dependency format");
                 demand(j.getManifest() == null || j.getManifest().getMainAttributes().getValue(java.util.jar.Attributes.Name.CLASS_PATH) == null,
                     "original dependency has an unauthenticated manifest Class-Path");
-                var files=j.stream().map(java.util.jar.JarEntry::getName).filter(x->x.endsWith(OLD.replace('.','/')+".class")||x.endsWith(OLD.replace('.','/')+"$Type.class")).toList();
+                var family=OLD.replace('.','/');
+                var files=j.stream().map(java.util.jar.JarEntry::getName)
+                    .filter(x->x.endsWith(family+".class")||(x.contains(family+"$")&&x.endsWith(".class"))).toList();
                 if(!files.isEmpty()) {
-                    demand(files.size()==2&&Set.copyOf(files).equals(Set.of(OLD.replace('.','/')+".class",OLD.replace('.','/')+"$Type.class"))&&fields[0].equals(PUBLISHER_OLD_FORGE),"old Forge dictionary owner shadow");
+                    var outer=OLD.replace('.','/')+".class";
+                    var inner=OLD.replace('.','/')+"$Type.class";
+                    var info=family+"$BiomeInfo.class";
+                    demand(files.size()==3&&Set.copyOf(files).equals(Set.of(outer,inner,info)),"old Forge dictionary owner shadow");
+                    if(fields[0].equals(COMPLETE_403_NAMED)){
+                        demand(jars.isEmpty()&&j.getJarEntry("net/minecraft/resources/ResourceKey.class")!=null&&
+                            j.getJarEntry("net/minecraft/world/level/biome/Biome.class")!=null&&
+                            j.getJarEntry(HOLDER_EVENT.replace('.','/')+".class")!=null&&
+                            COMPLETE_403_OUTER.equals(classSha(j,outer))&&COMPLETE_403_TYPE.equals(classSha(j,inner))&&
+                            COMPLETE_403_INFO.equals(classSha(j,info)),
+                            "incomplete or misordered complete named old Forge dictionary role");
+                    } else demand(fields[0].equals(PUBLISHER_OLD_FORGE),"old Forge dictionary owner shadow");
                     oldOwnerCount++;
                 }
             }
@@ -307,3 +333,4 @@ public final class TypedDictionaryProof {
         }
     }
 }
+
