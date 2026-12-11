@@ -51,17 +51,29 @@ internal class Forge1165NativeNamespacePass private constructor(
     private val cornerMode: Boolean,
     private val angleMode: Boolean,
     private val clampMode: Boolean,
+    private val scalarMode: Boolean,
 ) : Pass {
-    override val name = modeName(cornerMode,angleMode,clampMode)
-    private val mathMode = angleMode || clampMode
-    private val mathMethod = if(clampMode) "clamp" else "wrapDegrees"
-    private val mathArity = if(clampMode) 3 else 1
-    private val evidenceProfile = when { cornerMode -> cornerProfile; angleMode -> angleProfile; clampMode -> clampProfile; else -> null }
+    override val name = modeName(cornerMode,angleMode,clampMode,scalarMode)
+    private val mathMode = angleMode || clampMode || scalarMode
+    private val evidenceProfile = when {
+        cornerMode -> cornerProfile
+        angleMode -> angleProfile
+        clampMode -> clampProfile
+        scalarMode -> scalarProfile
+        else -> null
+    }
+    private val mathSignatures=when {
+        scalarMode -> Forge1165NativeStaticMathContracts.scalars
+        angleMode -> Forge1165NativeStaticMathContracts.angles
+        clampMode -> Forge1165NativeStaticMathContracts.clamp
+        else -> emptySet()
+    }
+    private val mathNames=mathSignatures.mapTo(linkedSetOf()) { it.name }
     override val order = 99
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
-    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathKind:TypeKind?=null)
+    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null)
     private data class Snapshot(val path: Path, val raw: String) {
         val uri: URI = path.toUri()
         fun source(): JavaFileObject = object : SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
@@ -236,9 +248,24 @@ internal class Forge1165NativeNamespacePass private constructor(
                                 (trees.getElement(p) as? TypeElement)?.takeIf { trees.getPath(it)==null }?.qualifiedName?.toString()
                             }
                             val m=trees.getElement(currentPath) as? ExecutableElement
-                            val boundOld=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()==mathOld &&
-                                m?.simpleName?.toString()==mathMethod
-                            val unresolvedExactScope=scope==mathOld && select?.identifier?.toString()==mathMethod &&
+                            val authorMethod=m?.simpleName?.toString()
+                            val originalOwner=m?.enclosingElement as? TypeElement
+                            val isOldOwner=originalOwner?.qualifiedName?.toString()==mathOld
+                            val removedDoubleSqrt=scalarMode && authorMethod=="sqrt" && isOldOwner && m!=null &&
+                                trees.getPath(m)==null && originalOwner!=null && trees.getPath(originalOwner)==null &&
+                                Modifier.STATIC in m.modifiers && Modifier.PUBLIC in m.modifiers &&
+                                m.parameters.singleOrNull()?.asType()?.kind==TypeKind.DOUBLE && m.returnType.kind==TypeKind.FLOAT
+                            if(removedDoubleSqrt) {
+                                unsupportedMath=true
+                                val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                                execution.match(scalarProfile,f.path,line).refuse(
+                                    "Native sqrt(double):float has no same-signature target; float narrowing changes results")
+                                t.arguments.forEach { scan(it,withinImport) }
+                                return
+                            }
+                            val boundOld=authorMethod!=null && authorMethod in mathNames && isOldOwner
+                            val methodName=select?.identifier?.toString() ?: authorMethod
+                            val unresolvedExactScope=scope==mathOld && methodName!=null && methodName in mathNames &&
                                 (m==null || m.returnType.kind==TypeKind.ERROR)
                             if (!boundOld && !unresolvedExactScope) {
                                 super.visitMethodInvocation(t,withinImport)
@@ -246,14 +273,14 @@ internal class Forge1165NativeNamespacePass private constructor(
                             }
                             val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
                             mathMatches.add(execution.match(requireNotNull(evidenceProfile),f.path,line))
-                            val shape=m?.let { mathPrimitive(it,mathOld,trees) }
+                            val shape=m?.let { verifiedMathSignature(it,mathOld,trees) }
                             val at=select?.let(::span)
-                            val callBound=mathOperandsProven(t.arguments,currentPath,trees)
+                            val callBound=shape!=null && mathOperandsProven(t.arguments,shape.arguments.size,currentPath,trees)
                             val raw=at?.let { f.raw.substring(it.first,it.second) }
-                            val simpleQualified=raw=="MathHelper.$mathMethod" && mathOldImport!=null
+                            val simpleQualified=raw=="MathHelper.$methodName" && mathOldImport!=null
                             if (scope!=mathOld || !callBound || shape==null || at==null || raw==null || t.typeArguments.isNotEmpty() ||
-                                !(simpleQualified || raw=="$mathOld.$mathMethod")) unsupportedMath=true
-                            else edits.add(Edit(at.first,at.second,raw,"$mathTarget.$mathMethod",mathKind=shape))
+                                !(simpleQualified || raw=="$mathOld.$methodName")) unsupportedMath=true
+                            else edits.add(Edit(at.first,at.second,raw,"$mathTarget.${shape.name}",mathSignature=shape))
                             t.arguments.forEach { scan(it,withinImport) }
                             if(t.typeArguments.isNotEmpty()) t.typeArguments.forEach { scan(it,withinImport) }
                         }
@@ -377,7 +404,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                     }.scan(unit,false)
                     if (mathMode) {
                         if(mathMatches.isEmpty()) continue
-                        if(unsupportedMath || edits.none { it.mathKind!=null }) {
+                        if(unsupportedMath || edits.none { it.mathSignature!=null }) {
                             mathMatches.forEach { it.refuse("Cannot prove every legacy static owner use has a closed native selector") }
                             continue
                         }
@@ -422,7 +449,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             val label=if(cornerMode || mathMode) "Remap ${staged.first.size} exact native Java source spans"
                 else "Remap ${staged.first.size} native Java type source spans"
             Change(f.path,1,label,f.raw,staged.second,Confidence.HIGH,when {
-                staged.first.any { it.mathKind!=null } -> requireNotNull(evidenceProfile)
+                staged.first.any { it.mathSignature!=null } -> requireNotNull(evidenceProfile)
                 staged.first.any { it.constructorFactory } -> cornerProfile
                 else -> profile
             })
@@ -483,26 +510,22 @@ internal class Forge1165NativeNamespacePass private constructor(
             binding.getPath(ctor)==null && binding.getPath(owner)==null && Modifier.PUBLIC in ctor.modifiers &&
             ctor.parameters.map { it.asType().kind }==listOf(TypeKind.INT,TypeKind.INT,TypeKind.INT)
     }
-    private fun mathPrimitive(m:ExecutableElement,owner:String,trees:Trees):TypeKind? {
+    private fun verifiedMathSignature(m:ExecutableElement,owner:String,trees:Trees):Forge1165NativeStaticMathContracts.Signature? {
         val declaring=m.enclosingElement as? TypeElement ?: return null
-        val param=m.parameters.firstOrNull()?.asType()?.kind ?: return null
-        val primitives=if(clampMode) setOf(TypeKind.INT,TypeKind.LONG,TypeKind.FLOAT,TypeKind.DOUBLE)
-            else setOf(TypeKind.INT,TypeKind.FLOAT,TypeKind.DOUBLE)
-        return param.takeIf {
-            it in primitives && m.returnType.kind==param &&
-            m.parameters.size==mathArity && m.parameters.all { it.asType().kind==param } &&
-            m.simpleName.toString()==mathMethod && declaring.qualifiedName.toString()==owner &&
-            trees.getPath(m)==null && trees.getPath(declaring)==null &&
-            Modifier.PUBLIC in m.modifiers && Modifier.STATIC in m.modifiers && Modifier.PUBLIC in declaring.modifiers
-        }
+        if(declaring.qualifiedName.toString()!=owner || trees.getPath(m)!=null ||
+            trees.getPath(declaring)!=null || Modifier.PUBLIC !in m.modifiers ||
+            Modifier.STATIC !in m.modifiers || Modifier.PUBLIC !in declaring.modifiers) return null
+        return Forge1165NativeStaticMathContracts.Signature(m.simpleName.toString(),m.parameters.map { it.asType().kind },m.returnType.kind)
+            .takeIf { it in mathSignatures }
     }
-    private fun mathOperandsProven(operands:List<com.sun.source.tree.ExpressionTree>, path:TreePath, trees:Trees):Boolean =
-        operands.size==mathArity && operands.all {
-            val kind=trees.getTypeMirror(TreePath(path,it))?.kind
-            kind!=null && kind !in setOf(TypeKind.NONE,TypeKind.ERROR,TypeKind.OTHER,TypeKind.VOID)
-        }
+    private fun mathOperandsProven(
+        operands:List<com.sun.source.tree.ExpressionTree>, arity:Int, path:TreePath, trees:Trees,
+    ):Boolean = operands.size==arity && operands.all {
+        val kind=trees.getTypeMirror(TreePath(path,it))?.kind
+        kind!=null && kind !in setOf(TypeKind.NONE,TypeKind.ERROR,TypeKind.OTHER,TypeKind.VOID)
+    }
     private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String,val constructorFactory:Boolean=false,
-        val mathKind:TypeKind?=null)
+        val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null)
     private fun targetUnproven(
         compiler: javax.tools.JavaCompiler,
         original: List<Snapshot>,
@@ -513,7 +536,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             stage.first.mapNotNull { op ->
                 val begin=op.from+delta
                 delta+=op.after.length-op.before.length
-                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathKind) }
+                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathSignature) }
             }.toMutableSet()
         }
         val channel=DiagnosticCollector<JavaFileObject>()
@@ -534,12 +557,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                         val m=binding.getElement(currentPath) as? ExecutableElement
                         val owner=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
                         if(mathMode && m!=null) {
-                            val k=mathPrimitive(m,mathTarget,binding)
-                            val callBound=mathOperandsProven(call.arguments,currentPath,binding)
+                            val k=verifiedMathSignature(m,mathTarget,binding)
+                            val callBound=k!=null && mathOperandsProven(call.arguments,k.arguments.size,currentPath,binding)
                             if(k!=null && callBound) {
                                 val select=call.methodSelect
                                 required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
-                                    "$mathTarget.$mathMethod",mathKind=k))
+                                    "$mathTarget.${k.name}",mathSignature=k))
                             }
                         }
                         if(owner=="net.minecraft.world.level.levelgen.structure.BoundingBox" &&
@@ -597,20 +620,22 @@ internal class Forge1165NativeNamespacePass private constructor(
         const val profile="forge-native-java-namespace"
         const val cornerProfile="forge-native-java-geometry-corners-v1"
         const val angleProfile="forge-native-java-static-angle-v1"
-        private const val mathOld="net.minecraft.util.math.MathHelper"
-        private const val mathTarget="net.minecraft.util.Mth"
+        private const val mathOld=Forge1165NativeStaticMathContracts.sourceOwner
+        private const val mathTarget=Forge1165NativeStaticMathContracts.targetOwner
         const val clampProfile="forge-native-java-static-clamp-v1"
-        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean)=when {
+        const val scalarProfile="forge-native-java-static-scalar-v1"
+        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean,scalars:Boolean)=when {
             corners -> "Forge typed native bounding-box corners"
             angles -> "Forge typed native static angles"
             clamps -> "Forge typed native static clamp"
+            scalars -> "Forge typed native static scalars"
             else -> "Forge typed native Java namespace"
         }
-        fun optIn(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false, selectClamps:Boolean=false):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
+        fun optIn(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false, selectClamps:Boolean=false, selectScalars:Boolean=false):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
             object : Pass {
-                override val name=modeName(selectCorners,selectAngles,selectClamps)
+                override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars)
                 override val order=99
-                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); else -> emptySet() }
+                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); selectScalars -> setOf(scalarProfile); else -> emptySet() }
                 override fun analyze(projectDir:Path)=run(projectDir,false)
                 override fun apply(projectDir:Path)=run(projectDir,true)
                 private fun run(projectDir:Path,write:Boolean):PassResult = try {
@@ -621,12 +646,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                         bytes.decodeToString(throwOnInvalidSequence=true)
                     }
                     val lines=raw.removeSuffix("\n").split('\n')
-                    require(listOf(selectCorners,selectAngles,selectClamps).count { it }<=1) { "Exactly one native profile at a time" }
-                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; else -> profile }
+                    require(listOf(selectCorners,selectAngles,selectClamps,selectScalars).count { it }<=1) { "Exactly one native profile at a time" }
+                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; selectScalars -> scalarProfile; else -> profile }
                     require(lines.size==5 && lines[0]==expected) { "Expected selected native profile and four pinned files" }
                     val a=Path.of(lines[1]); val b=Path.of(lines[2])
                     Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
-                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles,selectClamps).run(projectDir,write)
+                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles,selectClamps,selectScalars).run(projectDir,write)
                 } catch(ex:Exception) {
                     PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
                 }

@@ -40,11 +40,9 @@ internal class Forge1165TypedStaticCallsPass(
         Files.isDirectory(projectDir.resolve("src/main/java"), NOFOLLOW_LINKS)
 
     private data class Edge(val source: String, val method: String, val descriptor: String, val target: String)
-    private val edges = listOf(
-        Edge("net.minecraft.util.math.MathHelper", "clamp", "(FFF)F", "net.minecraft.util.Mth"),
-        Edge("net.minecraft.util.math.MathHelper", "clamp", "(III)I", "net.minecraft.util.Mth"),
-        Edge("net.minecraft.util.math.MathHelper", "clamp", "(DDD)D", "net.minecraft.util.Mth")
-    )
+    private val edges = Forge1165NativeStaticMathContracts.legacyDefault.map {
+        Edge(Forge1165NativeStaticMathContracts.sourceOwner, it.name, it.descriptor(), Forge1165NativeStaticMathContracts.targetOwner)
+    }
 
     // No textual guessing: use exact primitive JVM descriptors after source resolution.
     private fun primitive(name: String): String? = when (name) {
@@ -125,7 +123,7 @@ internal class Forge1165TypedStaticCallsPass(
                     // The explicit authoritative profile owns this method contract only. Keep any
                     // independently unsupported static imports and all other contracts visible.
                     val active = if (exactClampProfileSelected) rules.filterNot {
-                        it.source == "net.minecraft.util.math.MathHelper" && it.method == "clamp"
+                        it.source == Forge1165NativeStaticMathContracts.sourceOwner && it.method == "clamp"
                     } else rules
                     if (active.isEmpty()) continue
                     var blockedDefaultOverload = false
@@ -144,7 +142,7 @@ internal class Forge1165TypedStaticCallsPass(
                             return@mapNotNull null
                         }
                         val edge = active.singleOrNull { matching(resolved, owner, it) } ?: return@mapNotNull null
-                        if (edge.source == "net.minecraft.util.math.MathHelper" && edge.method == "clamp" &&
+                        if (edge.source == Forge1165NativeStaticMathContracts.sourceOwner && edge.method == "clamp" &&
                             edge.descriptor == "(III)I" && call.arguments.none {
                                 runCatching { it.calculateResolvedType().let { t -> t.isPrimitive && t.describe() == "int" } }
                                     .getOrDefault(false)
