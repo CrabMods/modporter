@@ -45,6 +45,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     add(Forge1122NativeObjectHolderPass(jointOwns=injectedRegistry!=null))
                 add(Forge1122NativeItemStackTagReadPass())
                 add(Forge1122NativeMathHelperRandomPass())
+                if (System.getenv(Forge1122NativeCommandWordsPass.TARGET_ENV) != null) add(Forge1122NativeCommandWordsPass())
                 add(Forge1122ActionResultConstructorPass())
                 if (System.getenv("MODPORTER_FORGE1122_GSON_ABI") != null) add(Forge1122NativeJsonUtilsPass())
                 if (System.getenv(Forge1122PrivateStringEnumPass.TARGET_ENV) != null) add(Forge1122PrivateStringEnumPass())
