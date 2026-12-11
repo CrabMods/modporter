@@ -20,6 +20,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 add(Forge1122NativeMathHelperRandomPass())
                 add(Forge1122ActionResultConstructorPass())
                 if (System.getenv("MODPORTER_FORGE1122_GSON_ABI") != null) add(Forge1122NativeJsonUtilsPass())
+                if (System.getenv(Forge1122PrivateStringEnumPass.TARGET_ENV) != null) add(Forge1122PrivateStringEnumPass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
