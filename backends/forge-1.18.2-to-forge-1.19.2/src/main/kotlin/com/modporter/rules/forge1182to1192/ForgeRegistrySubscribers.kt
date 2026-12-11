@@ -51,20 +51,35 @@ internal class ForgeRegistrySubscribers : Pass {
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
-        Files.walk(java).use { files ->
-            for (file in files.sorted().toList()) {
-                if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
-                val text = Files.readString(file)
-                if (old !in text || "RegistryEvent.Register" !in text) continue
-                try {
-                    val (edits, receipts) = plan(text, file, parser)
-                    if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
-                        source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
-                    })
-                    changes.addAll(receipts)
-                } catch (failure: Refusal) {
-                    skipped += "${project.relativize(file)}: ${failure.note ?: "unchanged unsupported Forge registry callback"}"
-                }
+        val ownerParser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setPreprocessUnicodeEscapes(true))
+        val sourceFiles = Files.walk(java).use { files ->
+            files.filter { it.fileName.toString().endsWith(".java") && Files.isRegularFile(it, NOFOLLOW_LINKS) }
+                .sorted().toList()
+        }
+        val authoredOwner by lazy {
+            sourceFiles.any { file ->
+                val declarationSource = Files.readString(file)
+                // A native-looking type name may also be written with a Java Unicode escape.
+                if ("RegistryEvent" !in declarationSource && "\\u" !in declarationSource) return@any false
+                val unit = ownerParser.parse(declarationSource).result.orElse(null) ?: return@any false
+                unit.packageDeclaration.orElse(null)?.nameAsString == "net.minecraftforge.event" &&
+                    unit.types.any { it.nameAsString == "RegistryEvent" }
+            }
+        }
+        for (file in sourceFiles) {
+            val text = Files.readString(file)
+            if (old !in text || "RegistryEvent.Register" !in text) continue
+            try {
+                val (edits, receipts) = plan(text, file, parser)
+                if (edits.isNotEmpty() && authoredOwner)
+                    throw Refusal("authored source declares the historical Forge registry event owner")
+                if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
+                    source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
+                })
+                changes.addAll(receipts)
+            } catch (failure: Refusal) {
+                skipped += "${project.relativize(file)}: ${failure.note ?: "unchanged unsupported Forge registry callback"}"
             }
         }
         return PassResult(name, changes, skipped = skipped)
