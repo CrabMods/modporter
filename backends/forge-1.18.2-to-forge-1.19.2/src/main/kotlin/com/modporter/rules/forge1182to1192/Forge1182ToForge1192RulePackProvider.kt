@@ -198,7 +198,10 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val blockPath = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.blockPathBridgeEvidence")?.let(::TypedBlockPathHookOptIn) else null
-        return listOfNotNull(clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath) +
+        val itemMaximum = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.itemStackLimitBridgeEvidence")?.let(::TypedItemStackLimitHookOptIn) else null
+        return listOfNotNull(clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
@@ -236,7 +239,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                                              entitySerializer: TypedEntitySerializerOptIn?, craftResult: TypedCraftResultGetterOptIn?,
                                              damageActor: TypedCraftResultGetterOptIn?, anvilRepair: TypedCraftResultGetterOptIn?,
                                              finalDamage: TypedCraftResultGetterOptIn?,
-                                             craftRemainder: TypedPrivateCraftRemainderOptIn?, blockPath: TypedBlockPathHookOptIn?): List<Pass> {
+                                             craftRemainder: TypedPrivateCraftRemainderOptIn?, blockPath: TypedBlockPathHookOptIn?, itemMaximum: TypedItemStackLimitHookOptIn?): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
         val dictionaryEnabled = !System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() &&
             SharedLegacyBiomeOwner.check()
@@ -248,7 +251,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
         val menuRegistry = System.getProperty("modporter.forge1182.menuRegistryEvidence")
         val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
-        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null && playerClone == null && effectAdded == null && fluidVolume == null && entitySerializer == null && craftResult == null && damageActor == null && anvilRepair == null && finalDamage == null && craftRemainder == null && blockPath == null)
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null && playerClone == null && effectAdded == null && fluidVolume == null && entitySerializer == null && craftResult == null && damageActor == null && anvilRepair == null && finalDamage == null && craftRemainder == null && blockPath == null && itemMaximum == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -316,7 +319,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             }
         }
         return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof,
-            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath) { oldRoot, graph ->
+            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.

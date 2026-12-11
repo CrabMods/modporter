@@ -143,7 +143,7 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
-    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH }
+    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH, ITEM_MAXIMUM }
 
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
     static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
@@ -168,6 +168,10 @@ final class HistoricRegistryAndTickClasspath {
 
     static List<Path> admitBlockPathBridge(Path manifest,String expected,boolean historical)throws Exception {
         return admitGuardedEventActor(manifest,expected,historical,ActorManifest.BLOCK_PATH);
+    }
+
+    static List<Path> admitItemStackLimitBridge(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.ITEM_MAXIMUM);
     }
 
     private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,ActorManifest mode)throws Exception {
@@ -202,6 +206,11 @@ final class HistoricRegistryAndTickClasspath {
             patchNames=new HashSet<>(patchNames);patchNames.addAll(nativeBlocks);
             baseNames.addAll(nativeBlocks);baseNames.add("net/minecraft/core/BlockPos.class");
             forgeNames.add("net/minecraftforge/common/extensions/IForgeBlock.class");
+        }
+        if(mode==ActorManifest.ITEM_MAXIMUM){
+            patchNames=new HashSet<>(patchNames);patchNames.add("net/minecraft/world/item/Item.class");
+            baseNames.add("net/minecraft/world/item/Item.class");
+            forgeNames.add("net/minecraftforge/common/extensions/IForgeItem.class");
         }
         if(mode==ActorManifest.REMAINDER){
             patchNames=new HashSet<>(patchNames);patchNames.add("net/minecraft/world/item/Item.class");
