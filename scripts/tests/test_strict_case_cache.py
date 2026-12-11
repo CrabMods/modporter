@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from strict_case_cache import ACCEPTANCE, CHECKPOINT, LIBRARY, NATIVE_LANE, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember, run_case
+from strict_case_cache import ACCEPTANCE, CHECKPOINT, LIBRARY, NATIVE_LANE, LANES, NATIVE_EVIDENCE, artifact, digest, fingerprint, lookup, remember, run_case
+from strict_route_cache import effective_scope, lookup_receipt
 
 
 class StrictCaseCacheTests(unittest.TestCase):
@@ -192,6 +193,33 @@ class StrictCaseCacheTests(unittest.TestCase):
             verify.assert_called_with(self.root, "gametest", self.accepted["candidate"]["sha256"], "example")
         self.scope["profile"]["gate"] = "client"
         self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_resolved_native_lane_reuses_older_receipts_across_download_modes(self):
+        self.scope["mode"] = "native"
+        self.scope["profile"].update(gate="server", offline=True)
+        assets = self.root / "assets"
+        (assets / "indexes").mkdir(parents=True)
+        (assets / "indexes" / "test.json").write_text('{"objects": {}}', encoding="utf-8")
+        inputs = self.root / "runtime-classpaths.json"
+        inputs.write_text(json.dumps({"runs": {}, "assetRoot": str(assets), "assetIndex": "test"}), encoding="utf-8")
+        self.scope["runtimeClasspaths"] = str(inputs)
+        accepted = {
+            **self.accepted, "schema": NATIVE_LANE, "lane": "server",
+            "run": self.accepted["lanes"]["server"]["receipt"],
+        }
+        self.receipt.write_text(json.dumps(accepted), encoding="utf-8")
+        historical = fingerprint(self.scope)
+        effective = fingerprint(effective_scope(self.scope))
+        self.scope["profile"] = {**self.scope["profile"], "offline": False}
+        self.assertEqual(effective, fingerprint(effective_scope(self.scope)))
+        self.assertNotEqual(historical, fingerprint(self.scope))
+        self.assertNotIn("offline", effective["profile"])
+        with patch("strict_case_cache.verify_lane", return_value=self.accepted["lanes"]["server"]):
+            remember({**self.scope, "profile": historical["profile"]}, self.receipt,
+                     self.root / (digest(historical) + ".json"), historical)
+            self.assertEqual(lookup_receipt(effective, self.root), artifact(self.receipt))
+            Path(self.scope["files"]["candidate"]).write_bytes(b"different candidate")
+            self.assertIsNone(lookup_receipt(fingerprint(effective_scope(self.scope)), self.root))
 
     def test_verifier_dependency_drift_invalidates_native_reuse(self):
         self.record()
