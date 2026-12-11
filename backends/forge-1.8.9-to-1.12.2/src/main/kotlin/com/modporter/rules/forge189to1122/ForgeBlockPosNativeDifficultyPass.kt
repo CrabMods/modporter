@@ -32,8 +32,9 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             ForgeTypedLegacyNbtRuntime.Capability.HURT else ForgeTypedLegacyNbtRuntime.Capability.NBT) : Pass {
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
-    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK) "Forge shared legacy living attack slots"
-        else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111)) "Forge shared legacy player clone slots"
+    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS) "Forge shared legacy living drops list"
+        else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK, ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112)) "Forge shared legacy living attack slots"
+        else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112)) "Forge shared legacy player clone slots"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_EVENT) "Forge shared legacy player event slot"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.ENTITY_EVENT) "Forge shared legacy entity event slots"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT, ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT_ON_V18)) "Forge shared legacy world event slot"
@@ -92,12 +93,15 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             val cap=requireNotNull(typedCapability)
             val runtime=requireNotNull(sharedRuntime)
             if (cap == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111) Forge189LegacyRuntimePin.verifyCloneOnV111(runtime)
+            if (cap.requiresV112Cohabitation) Forge189LegacyRuntimePin.verifyV112Cohabitation(runtime)
             if (cap.requiresV18Cohabitation) Forge189LegacyRuntimePin.verifyV18Cohabitation(runtime)
             val snapshot=sources.associate { it.path to it.text }
             when(cap) {
-                ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK ->
-                    ForgeTypedLegacyLivingAttackRuntime.plan(snapshot,typedRuntimeInputs,runtime)
-                ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111 ->
+                ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS ->
+                    ForgeTypedLegacyLivingDropsRuntime.plan(snapshot,typedRuntimeInputs,runtime)
+                ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK, ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112 ->
+                    ForgeTypedLegacyLivingAttackRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
+                ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112 ->
                     ForgeTypedLegacyPlayerCloneRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_EVENT ->
                     ForgeTypedLegacyPlayerEventRuntime.plan(snapshot,typedRuntimeInputs,runtime)
@@ -244,6 +248,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         val scaffoldRule = if (nbtPlan == null) rule else optRule
         val bootstrapEdits = Forge189LegacyRuntimeBootstrap.plan(bootstrapSource.unit, bootstrapSource.text,
             when(typedCapability) {
+                ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112 -> selected.copy(playerClone=true,livingDrops=false)
+                ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112 -> selected.copy(livingAttack=true,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111 -> selected.copy(playerClone=true,livingAttack=false)
                 ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_HURT -> selected.copy(nbt=true,hurt=false)
                 ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_V18 -> selected.copy(nbt=true,entityEvent=false)

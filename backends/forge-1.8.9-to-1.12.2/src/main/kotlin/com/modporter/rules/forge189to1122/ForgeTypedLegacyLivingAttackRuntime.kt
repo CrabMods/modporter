@@ -14,23 +14,26 @@ import javax.lang.model.type.TypeKind
 /** Reads the native DamageSource and immutable primitive attack amount without invoking new virtual getters. */
 internal object ForgeTypedLegacyLivingAttackRuntime {
     const val profile = "forge1122-typed-shared-legacy-living-attack-v1"
+    const val onV112Profile = "forge1122-typed-shared-legacy-living-attack-on-v112-v1"
     const val abi = "forge1122-legacy-living-attack-slots/1"
     const val stock = "net.minecraftforge.event.entity.living.LivingAttackEvent"
     const val runtime = "com.modporter.runtime.forge1122.legacy.LegacyLivingAttackSlots"
     const val damageSource = "net.minecraft.util.DamageSource"
     private val planner = ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
 
-    fun plan(sources: Map<Path,String>, path: Path, pin: PinnedPortCandidate): ForgeTypedLegacyNbtRuntime.Planned {
-        val capability = ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK
+    fun plan(sources: Map<Path,String>, path: Path, pin: PinnedPortCandidate,
+        capability: ForgeTypedLegacyNbtRuntime.Capability = ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK): ForgeTypedLegacyNbtRuntime.Planned {
+        require(capability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK ||
+            capability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112)
         val inputs = ForgeTypedLegacyNbtRuntime.Inputs(path.toAbsolutePath().normalize(),capability)
         inputs.verify()
         val edits = planner.analyze(sources,listOf(inputs.old),"old") { graph ->
-            graph.associate { it.file to inspect(it,sources.getValue(it.file)) }
+            graph.associate { it.file to inspect(it,sources.getValue(it.file),capability.selector) }
         }.filterValues { it.isNotEmpty() }
         return ForgeTypedLegacyNbtRuntime.Planned(edits,inputs,pin,capability)
     }
 
-    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
+    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, selectedProfile: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
         require("\\u" !in source) { "Unicode escapes are outside the exact legacy living attack source profile" }
         val edits = mutableListOf<ForgeTypedLegacyNbtRuntime.Edit>()
         fun pos(t: Tree) = trees.sourcePositions.getStartPosition(unit,t).toInt()
@@ -75,7 +78,7 @@ internal object ForgeTypedLegacyLivingAttackRuntime {
                     val receiver=source.substring(a,b)
                     edits+=ForgeTypedLegacyNbtRuntime.Edit(a,Change(file,line(t),
                         "Read the exact native living attack slot exactly once without virtual dispatch",
-                        source.substring(a,c),"$runtime.${slot.second}(\"$abi\", $receiver)",Confidence.HIGH,profile))
+                        source.substring(a,c),"$runtime.${slot.second}(\"$abi\", $receiver)",Confidence.HIGH,selectedProfile))
                 }
                 super.visitMemberSelect(t,u)
             }

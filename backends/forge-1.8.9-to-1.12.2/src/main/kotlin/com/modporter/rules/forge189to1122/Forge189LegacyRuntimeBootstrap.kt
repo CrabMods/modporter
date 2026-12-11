@@ -109,7 +109,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyLivingAttackRuntime.runtime}.requireLivingAttackSlots(\"${ForgeTypedLegacyLivingAttackRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterLivingAttackLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy living attack slots capability failed\", modporterLivingAttackLinkage); }"
+        val livingDropsCheck = "$newline$braceIndent	try { " +
+            "${ForgeTypedLegacyLivingDropsRuntime.runtime}.requireLivingDropsSlot(\"${ForgeTypedLegacyLivingDropsRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterLivingDropsLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy living drops slot capability failed\", modporterLivingDropsLinkage); }"
         val checks = when {
+            profile.livingDrops -> livingDropsCheck
             profile.livingAttack -> livingAttackCheck
             profile.playerClone -> playerCloneCheck
             profile.playerEvent -> playerEventCheck

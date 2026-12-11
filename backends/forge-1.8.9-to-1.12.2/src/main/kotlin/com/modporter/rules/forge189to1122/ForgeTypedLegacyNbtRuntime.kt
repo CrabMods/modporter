@@ -36,6 +36,12 @@ internal object ForgeTypedLegacyNbtRuntime {
             ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
         WORLD_EVENT(ForgeTypedLegacyWorldEventRuntime.profile,ForgeTypedLegacyWorldEventRuntime.abi,"1.7.0",
             ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot"),
+        PLAYER_CLONE_ON_V112(ForgeTypedLegacyPlayerCloneRuntime.onV112Profile,ForgeTypedLegacyPlayerCloneRuntime.abi,"1.12.0",
+            ForgeTypedLegacyPlayerCloneRuntime.runtime,ForgeTypedLegacyPlayerCloneRuntime.stock,"requirePlayerCloneSlot"),
+        LIVING_ATTACK_ON_V112(ForgeTypedLegacyLivingAttackRuntime.onV112Profile,ForgeTypedLegacyLivingAttackRuntime.abi,"1.12.0",
+            ForgeTypedLegacyLivingAttackRuntime.runtime,ForgeTypedLegacyLivingAttackRuntime.stock,"requireLivingAttackSlots"),
+        LIVING_DROPS(ForgeTypedLegacyLivingDropsRuntime.profile,ForgeTypedLegacyLivingDropsRuntime.abi,"1.12.0",
+            ForgeTypedLegacyLivingDropsRuntime.runtime,ForgeTypedLegacyLivingDropsRuntime.stock,"requireLivingDropsSlot"),
         LIVING_ATTACK(ForgeTypedLegacyLivingAttackRuntime.profile,ForgeTypedLegacyLivingAttackRuntime.abi,"1.11.0",
             ForgeTypedLegacyLivingAttackRuntime.runtime,ForgeTypedLegacyLivingAttackRuntime.stock,"requireLivingAttackSlots"),
         PLAYER_CLONE_ON_V111(ForgeTypedLegacyPlayerCloneRuntime.coinstallProfile,ForgeTypedLegacyPlayerCloneRuntime.abi,"1.11.0",
@@ -52,18 +58,22 @@ internal object ForgeTypedLegacyNbtRuntime {
         WORLD_EVENT_ON_V18("forge1122-typed-shared-legacy-world-event-on-v18-v1",ForgeTypedLegacyWorldEventRuntime.abi,"1.8.0",
             ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot");
 
+        val requiresV112Cohabitation: Boolean
+            get() = this == PLAYER_CLONE_ON_V112 || this == LIVING_ATTACK_ON_V112
+
         val requiresV18Cohabitation: Boolean
             get() = this == NBT_ON_V18 || this == HURT_ON_V18 || this == WORLD_EVENT_ON_V18
 
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
             NBT, NBT_ON_HURT, NBT_ON_V18 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
-            LIVING_ATTACK -> when(method) {
+            LIVING_DROPS -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyLivingDropsRuntime.listType else null
+            LIVING_ATTACK, LIVING_ATTACK_ON_V112 -> when(method) {
                 "source" -> listOf("java.lang.String",slot) to ForgeTypedLegacyLivingAttackRuntime.damageSource
                 "amount" -> listOf("java.lang.String",slot) to "float"
                 else -> null
             }
-            PLAYER_CLONE, PLAYER_CLONE_ON_V111 -> if(method=="player" || method=="original")
+            PLAYER_CLONE, PLAYER_CLONE_ON_V111, PLAYER_CLONE_ON_V112 -> if(method=="player" || method=="original")
                 listOf("java.lang.String",ForgeTypedLegacyPlayerCloneRuntime.clone) to ForgeTypedLegacyPlayerCloneRuntime.player else null
             PLAYER_EVENT -> if(method=="player") listOf("java.lang.String",slot) to ForgeTypedLegacyPlayerEventRuntime.player else null
             ENTITY_EVENT -> when(method) {
