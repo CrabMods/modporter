@@ -8,9 +8,10 @@ import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.rules.HistoricalBiomeEventSourceRulePackProvider
+import com.modporter.rules.HistoricalInlineCarrierPreview
+import com.modporter.rules.HistoricalSourcePreview
 import com.modporter.rules.NativeBiomeProjectRulePackProvider
 import com.modporter.rules.RulePacks
-import com.modporter.rules.forge1182to1192.TypedBiomeEventFamilyProof
 import java.nio.file.Path
 
 /** Executes registered semantic rules; planning alone never changes a project. */
@@ -65,7 +66,7 @@ object MigrationEngine {
         sourceRoot: Path,
         originalArtifactManifest: Path,
         operatorManifestSha256: String
-    ): TypedBiomeEventFamilyProof.Family {
+    ): HistoricalSourcePreview.Family {
         require(context.allowExperimental) { "Historical biome event source review requires explicit opt-in" }
         require(context.route.status == RouteStatus.AVAILABLE || context.route.status == RouteStatus.EXPERIMENTAL)
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only a registered route may review original source" }
@@ -78,6 +79,26 @@ object MigrationEngine {
         return providers.single().previewHistoricalBiomeEventSources(
             context, sourceRoot, originalArtifactManifest, operatorManifestSha256
         )
+    }
+
+    /**
+     * Review an explicitly selected provider-supported native envelope. Nothing here can issue an origin receipt, dispatch a
+     * compatibility event, or enable the ordinary migration pipeline. A structural inline result remains HOLD.
+     */
+    fun previewHistoricalInlineCarrier(
+        context: MigrationContext,
+        evidence: HistoricalInlineCarrierPreview.Request
+    ): HistoricalInlineCarrierPreview.Decision {
+        require(context.allowExperimental) { "Historical inline carrier review requires explicit opt-in" }
+        require(context.route.status == RouteStatus.AVAILABLE || context.route.status == RouteStatus.EXPERIMENTAL)
+        require(MigrationRoutes.get(context.route.id) == context.route) { "Only a registered route may review a native carrier" }
+        val providers = context.route.rulePacks.map { id ->
+            val descriptor = RulePacks.descriptor(id)
+            require(descriptor.from == context.source.platform && descriptor.to == context.target.platform)
+            RulePacks.bundledProvider(id)
+        }.filterIsInstance<HistoricalBiomeEventSourceRulePackProvider>()
+        require(providers.size == 1) { "Expected exactly one historical biome carrier-review provider" }
+        return providers.single().previewHistoricalInlineCarrier(context, evidence)
     }
 
 }

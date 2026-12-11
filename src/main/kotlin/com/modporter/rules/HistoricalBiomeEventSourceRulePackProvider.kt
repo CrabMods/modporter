@@ -1,7 +1,6 @@
 package com.modporter.rules
 
 import com.modporter.routes.MigrationContext
-import com.modporter.rules.forge1182to1192.TypedBiomeEventFamilyProof
 import java.nio.file.Path
 
 /** Explicit, read-only backend source review. This is not native event authority or source application. */
@@ -12,5 +11,10 @@ interface HistoricalBiomeEventSourceRulePackProvider : RulePackProvider {
         sourceRoot: Path,
         originalArtifactManifest: Path,
         operatorManifestSha256: String
-    ): TypedBiomeEventFamilyProof.Family
+    ): HistoricalSourcePreview.Family
+    /** Review only: implicit, named and unauthenticated inline payloads never mint a compatibility receipt. */
+    fun previewHistoricalInlineCarrier(
+        context: MigrationContext,
+        evidence: HistoricalInlineCarrierPreview.Request
+    ): HistoricalInlineCarrierPreview.Decision
 }

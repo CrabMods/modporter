@@ -9,6 +9,8 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.HistoricalBiomeEventSourceRulePackProvider
+import com.modporter.rules.HistoricalInlineCarrierPreview
+import com.modporter.rules.HistoricalSourcePreview
 import com.modporter.rules.NativeBiomeProjectRulePackProvider
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -34,12 +36,38 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         sourceRoot: Path,
         originalArtifactManifest: Path,
         operatorManifestSha256: String
-    ): TypedBiomeEventFamilyProof.Family {
+    ): HistoricalSourcePreview.Family {
         require(context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2"
             && context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2"
             && id in context.route.rulePacks) { "Historical biome review is outside the selected route" }
         // Named SDK role admission and the real historical Forge subscriber bus are both checked in the typed proof.
-        return TypedBiomeEventFamilyProof.proveApproved(sourceRoot, originalArtifactManifest, operatorManifestSha256)
+        val proof = TypedBiomeEventFamilyProof.proveApproved(sourceRoot, originalArtifactManifest, operatorManifestSha256)
+        val files = proof.files().map { row ->
+            HistoricalSourcePreview.FilePlan(row.path(), row.sourceSha(), row.edits().map {
+                HistoricalSourcePreview.Edit(it.start(), it.end(), it.original(), it.replacement())
+            })
+        }
+        return HistoricalSourcePreview.Family(files, proof.roots(), proof.methods(), proof.callEdges(),
+            proof.nativeAccessors(), proof.publicAbiHolds())
+    }
+
+    override fun previewHistoricalInlineCarrier(
+        context: MigrationContext,
+        evidence: HistoricalInlineCarrierPreview.Request
+    ): HistoricalInlineCarrierPreview.Decision {
+        require(context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2"
+            && context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2"
+            && id in context.route.rulePacks) { "Historical biome carrier review is outside the selected route" }
+        val findings = TypedFixedBiomeCarrierReview.review(evidence.originalPatchedSdk(), evidence.originalBaseSdk(),
+            evidence.targetSdk(), evidence.exactOriginal(), evidence.exactTarget(),
+            evidence.operatorOriginalSha256(), evidence.operatorTargetSha256())
+        val outcome = when (findings.state()) {
+            TypedFixedBiomeCarrierReview.Verdict.REFERENCED_NATIVE_BIOME_NOT_INLINE -> HistoricalInlineCarrierPreview.Outcome.REGISTRY_REFERENCE
+            TypedFixedBiomeCarrierReview.Verdict.NAMED_INLINE_NOT_ANONYMOUS -> HistoricalInlineCarrierPreview.Outcome.NAMED_INLINE
+            TypedFixedBiomeCarrierReview.Verdict.HOLD_UNAUTHENTICATED_NATIVE_INLINE_OCCURRENCE -> HistoricalInlineCarrierPreview.Outcome.HOLD_UNVERIFIED_NATIVE_ORIGIN
+        }
+        return HistoricalInlineCarrierPreview.Decision(outcome, findings.carrier(), findings.slot(),
+            findings.historicalCategory(), findings.exactOldBytesSha256(), findings.exactTargetBytesSha256())
     }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
