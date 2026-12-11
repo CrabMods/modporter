@@ -9,6 +9,7 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
@@ -43,6 +44,36 @@ internal object Forge1192CustomRecipes : Pass {
         unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == name }
 
     private data class ExternalBinding(val path: Path, val unit: CompilationUnit, val constructor: ObjectCreationExpr)
+
+    /** An additional source constructor call or method reference needs its own migration. */
+    private fun soleConstructorReference(
+        recipeName: String, authorizedPath: Path, authorizedUnit: CompilationUnit,
+        authorizedReference: MethodReferenceExpr, files: Map<Path, String>, parser: JavaParser
+    ): Boolean {
+        for ((path, text) in files) {
+            // Java accepts Unicode escapes before tokenization, so the raw text alone does not bound the scan.
+            if (!text.contains(recipeName) && !text.contains("\\u")) continue
+            if (path == authorizedPath && text.contains("\\u")) return false
+            val candidate = if (path == authorizedPath) authorizedUnit else {
+                val scanParser = if (text.contains("\\u")) JavaParser(
+                    ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setPreprocessUnicodeEscapes(true)
+                ) else parser
+                val parsed = scanParser.parse(text)
+                if (!parsed.isSuccessful || parsed.result.isEmpty) return false
+                parsed.result.get()
+            }
+            if (candidate.findAll(ClassOrInterfaceDeclaration::class.java).any { declaration ->
+                    declaration.extendedTypes.any { it.nameAsString == recipeName }
+                } || candidate.findAll(ObjectCreationExpr::class.java).any { it.type.nameAsString == recipeName } ||
+                candidate.findAll(MethodReferenceExpr::class.java).any {
+                    it.identifier == "new" && it !== authorizedReference && (
+                        (it.scope as? TypeExpr)?.type?.let { type ->
+                            (type as? ClassOrInterfaceType)?.nameAsString
+                        } == recipeName || it.scope.toString().substringAfterLast('.') == recipeName)
+                }) return false
+        }
+        return true
+    }
 
     /** The recipe must itself return exactly the artifact supplied by the sole Forge registration. */
     private fun externalBinding(
@@ -112,19 +143,7 @@ internal object Forge1192CustomRecipes : Pass {
             regUnit.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "SimpleCraftingRecipeSerializer" } != 1)
             return null
 
-        // Reject unreviewed construction or a second constructor reference; don't rewrite its call site.
-        for ((path, text) in files) {
-            if (!text.contains(recipeName)) continue
-            val candidate = if (path == registrarPath) regUnit else {
-                val parsed = parser.parse(text)
-                if (!parsed.isSuccessful || parsed.result.isEmpty) return null
-                parsed.result.get()
-            }
-            if (candidate.findAll(ObjectCreationExpr::class.java).any { it.type.nameAsString == recipeName } ||
-                candidate.findAll(MethodReferenceExpr::class.java).any {
-                    it.identifier == "new" && it.scope.toString().substringAfterLast('.') == recipeName && it !== call
-                }) return null
-        }
+        if (!soleConstructorReference(recipeName, registrarPath, regUnit, call, files, parser)) return null
         return ExternalBinding(registrarPath, regUnit, ctor)
     }
 
@@ -188,6 +207,8 @@ internal object Forge1192CustomRecipes : Pass {
                 if (reference.identifier != "new" || reference.scope.toString() != type.nameAsString ||
                     actualSerializer.type.asString() != "SimpleCraftingRecipeSerializer<${type.nameAsString}>" ||
                     !serializerTypes.any { it === initializer.type }) return fail("serializer bound to same recipe constructor")
+                if (!soleConstructorReference(type.nameAsString, file, unit, reference, files, parser))
+                    return fail("additional source recipe constructor use")
                 LexicalPreservingPrinter.setup(unit)
                 actualSerializer.setType(actualSerializer.type.clone().asClassOrInterfaceType().setName("SimpleRecipeSerializer"))
                 initializer.type.setName("SimpleRecipeSerializer")

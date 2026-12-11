@@ -67,6 +67,37 @@ class Forge1192CustomRecipesTest {
         }
     }
 
+    @Test fun `holds additional local constructor calls and method references across sources`() {
+        val dir = root.resolve("src/main/java/test").createDirectories()
+        val backing = dir.resolve("WandRecipe.java")
+        val caller = dir.resolve("Another.java")
+        for (body in listOf(
+            "return new WandRecipe(id, category);",
+            "return new test.WandRecipe(id, category) {};",
+            "return ((java.util.function.BiFunction<ResourceLocation, CraftingBookCategory, WandRecipe>) WandRecipe::new).apply(id, category);",
+            "return new test.WandRe" + '\\' + "u0063ipe(id, category);"
+        )) {
+            backing.writeText(reviewed)
+            val text = """
+                package test;
+                import net.minecraft.resources.ResourceLocation;
+                import net.minecraft.world.item.crafting.CraftingBookCategory;
+                class Another {
+                    Object make(ResourceLocation id, CraftingBookCategory category) { $body }
+                }
+            """.trimIndent()
+            caller.writeText(text)
+            val preview = Forge1192CustomRecipes.analyze(root)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isNotEmpty(), preview.toString())
+            assertContains(preview.errors.single(), "additional source recipe constructor use")
+            assertEquals(preview, Forge1192CustomRecipes.apply(root))
+            assertEquals(reviewed, backing.readText())
+            assertEquals(text, caller.readText())
+        }
+        caller.writeText("package test; class Another {}")
+        assertEquals(3, Forge1192CustomRecipes.apply(root).changes.size)
+    }
+
     @Test fun `links a unique external Forge registration without rewriting unrelated owners`() {
         val recipe = root.resolve("src/main/java/example/craft").createDirectories().resolve("WandRecipe.java")
         val owner = root.resolve("src/main/java/example/setup").createDirectories().resolve("Serializers.java")
