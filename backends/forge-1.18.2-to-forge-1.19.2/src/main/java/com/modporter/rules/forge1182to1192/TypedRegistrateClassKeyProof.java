@@ -6,8 +6,6 @@ import javax.lang.model.element.*;
 import javax.lang.model.type.*;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
-import javax.tools.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
@@ -41,7 +39,6 @@ public final class TypedRegistrateClassKeyProof {
             "nonphysical classpath operand");
         return p;
     }
-    private static String sha(byte[] b)throws Exception{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));}
     private static String sha(Path p)throws Exception{var d=MessageDigest.getInstance("SHA-256");try(var f=Files.newInputStream(p)){var b=new byte[65536];for(int read;(read=f.read(b))>=0;)d.update(b,0,read);}return HexFormat.of().formatHex(d.digest());}
     private static String q(Element e){return e instanceof TypeElement t?t.getQualifiedName().toString():"";}
     // A package-like prefix in an expression is reclassified as a value or type
@@ -82,20 +79,31 @@ public final class TypedRegistrateClassKeyProof {
             erasure(m,e.getParameters().get(1).asType()).equals("java.lang.Class")&&
             erasure(m,e.getParameters().get(2).asType()).equals(SUPPLIER);
     }
-    private static final class Snapshot extends SimpleJavaFileObject {
-        final Path path; final String text,sha;
-        Snapshot(Path p)throws Exception{super(p.toUri(),Kind.SOURCE);path=p;
-            byte[] raw=Files.readAllBytes(p);text=new String(raw,StandardCharsets.UTF_8);
-            require(Arrays.equals(raw,text.getBytes(StandardCharsets.UTF_8)),"invalid Java encoding");sha=sha(raw);
-        }
-        @Override public CharSequence getCharContent(boolean unused){return text;}
-    }
     public static Plan inspect(Path root, Path verifiedManifest,String operatorManifestSha,Path targetForge,Path targetRegistrate)throws Exception {
         return inspect(root,verifiedManifest,operatorManifestSha,targetForge,targetRegistrate,null);
     }
     static Plan inspect(Path root, Path verifiedManifest,String operatorManifestSha,Path targetForge,
                         Path targetRegistrate,String immutableOriginalGraph)throws Exception {
-        require(root.isAbsolute()&&root.toRealPath().equals(root)&&Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS),"unverified original root");
+        var cp=checkedClasspath(verifiedManifest,operatorManifestSha,targetForge,targetRegistrate);
+        var plan=HistoricJavaAttribution.compile(root,cp,immutableOriginalGraph,false,"original named source attribution did not close",
+            TypedRegistrateClassKeyProof::scan);
+        confirmManifest(verifiedManifest,operatorManifestSha);
+        return plan;
+    }
+
+    static void confirmManifest(Path verifiedManifest,String operatorManifestSha)throws Exception{
+        require(sha(physical(verifiedManifest)).equals(operatorManifestSha),"manifest changed during attribution");
+    }
+
+    static boolean isVersionedOwner(String name,String ownerClass) {
+        String prefix="META-INF/versions/";
+        if(!name.startsWith(prefix))return false;
+        int separatingSlash=name.indexOf('/',prefix.length());
+        return separatingSlash>=0&&name.substring(separatingSlash+1).equals(ownerClass);
+    }
+
+    static List<Path> checkedClasspath(Path verifiedManifest,String operatorManifestSha,
+                                       Path targetForge,Path targetRegistrate)throws Exception{
         require(Files.size(physical(verifiedManifest))<=65_536&&sha(verifiedManifest).equals(operatorManifestSha),"unverified original manifest");
         require(sha(physical(targetForge)).equals(TARGET_FORGE)&&sha(physical(targetRegistrate)).equals(TARGET_REGISTRATE),"unreviewed target native consumer pair");
         var cp=new ArrayList<Path>();
@@ -111,42 +119,26 @@ public final class TypedRegistrateClassKeyProof {
             try(var jar=new JarFile(p.toFile(),false)){
                 require(jar.getManifest()==null||jar.getManifest().getMainAttributes().getValue("Class-Path")==null,
                     "implicit classpath");
-                if(jar.getJarEntry(A.replace('.','/')+".class")!=null){
+                var ownerClass=A.replace('.','/')+".class";
+                require(jar.stream().noneMatch(entry -> isVersionedOwner(entry.getName(), ownerClass)),
+                    "versioned historical Registrate owner is unapproved");
+                var explicitOwnerCount=jar.stream().filter(entry -> entry.getName().equals(ownerClass)).count();
+                require(explicitOwnerCount<=1,"duplicate explicit historical Registrate owner");
+                if(explicitOwnerCount==1){
                     require(fields[0].equals(OLD_REGISTRATE),"unapproved Registrate binary origin");
                     oldOwner++;
                 }
             }
         }
         require(oldOwner==1&&oldForge==1,"exact historic Registrate/Forge origins required");
-        Map<Path,Snapshot> files=new LinkedHashMap<>();long srcBytes=0;
-        try(var paths=Files.walk(root)){
-            for(var p:paths.sorted().limit(12001).toList()){
-                require(!Files.isSymbolicLink(p),"symbolic source path");
-                if(!Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS)||!p.toString().endsWith(".java"))continue;
-                var size=Files.size(p);srcBytes+=size;
-                require(size<=4_000_000&&srcBytes<=32_000_000&&files.size()<2500,"unbounded original sources");
-                files.put(p,new Snapshot(p));
-            }
-        }
-        require(!files.isEmpty(),"missing Java project");
-        if(immutableOriginalGraph!=null){
-            var graph=new LinkedHashMap<Path,String>();
-            files.forEach((file,snapshot)->graph.put(file,snapshot.sha));
-            require(immutableOriginalGraph.equals(OriginalRegistrySourceFingerprint.fromExactSnapshots(root,graph)),
-                "Registrate source graph changed before full compiler attribution");
-        }
-        var d=new DiagnosticCollector<JavaFileObject>();var c=ToolProvider.getSystemJavaCompiler();
-        var edits=new ArrayList<Edit>();var holds=new ArrayList<String>();
-        try(var manager=c.getStandardFileManager(d,Locale.ROOT,StandardCharsets.UTF_8)){
-            manager.setLocationFromPaths(StandardLocation.CLASS_PATH,cp);
-            manager.setLocationFromPaths(StandardLocation.SOURCE_PATH,List.of());
-            var task=(JavacTask)c.getTask(null,manager,d,List.of("--release","17","-proc:none","-implicit:none"),null,files.values());
-            var units=new ArrayList<CompilationUnitTree>();task.parse().forEach(units::add);task.analyze();
-            boolean ok=d.getDiagnostics().stream().noneMatch(x->x.getKind()==Diagnostic.Kind.ERROR);
-            require(ok,"original named source attribution did not close");
-            var t=Trees.instance(task);var model=task.getTypes();var symbols=task.getElements();
-            for(var unit:units){
-                var snapshot=files.get(Path.of(unit.getSourceFile().toUri()));var rel=root.relativize(snapshot.path).toString();
+        return List.copyOf(cp);
+    }
+
+    static Plan scan(List<HistoricJavaAttribution.Unit> units) {
+        var edits=new ArrayList<Edit>();
+        var holds=new ArrayList<String>();
+        for(var input:units){
+            var unit=input.tree();var t=input.trees();var model=input.types();var symbols=input.elements();var rel=input.relativePath();
                 new TreePathScanner<Void,Void>(){
                     @Override public Void visitMethodInvocation(MethodInvocationTree node,Void unused){
                         var here=getCurrentPath();
@@ -167,17 +159,15 @@ public final class TypedRegistrateClassKeyProof {
                             return super.visitMethodInvocation(node,unused);
                         }
                         var pos=t.getSourcePositions();long b=pos.getStartPosition(unit,literal),e=pos.getEndPosition(unit,literal);
-                        require(b>=0&&e>b&&e<=snapshot.text.length(),"registration literal lost authored span");
-                        String old=snapshot.text.substring((int)b,(int)e);
+                        require(b>=0&&e>b&&e<=input.source().length(),"registration literal lost authored span");
+                        String old=input.source().substring((int)b,(int)e);
                         String simple=fqn.substring(fqn.lastIndexOf('.')+1);
                         require(old.equals(simple+".class")||old.equals(fqn+".class"),"preserve noncanonical source literal");
-                        edits.add(new Edit(rel,snapshot.sha,b,e,old,field));
+                        edits.add(new Edit(rel,input.sourceSha(),b,e,old,field));
                         return super.visitMethodInvocation(node,unused);
                     }
                 }.scan(unit,null);
             }
-        }
-        require(sha(verifiedManifest).equals(operatorManifestSha),"manifest changed during attribution");
         return new Plan(edits,holds);
     }
 }

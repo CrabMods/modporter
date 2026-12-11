@@ -1,10 +1,5 @@
 package com.modporter.rules.forge1182to1192;
 
-import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.util.JavacTask;
-import com.sun.source.util.Trees;
-import javax.tools.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
@@ -33,55 +28,25 @@ final class TypedChatSourceProfile {
     }
 
     Plan inspect(Path root,String immutableGraph) throws Exception {
-        require(root.isAbsolute()&&root.toRealPath().equals(root)&&Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS),
-            "Unverified original Java source root");
         var cp=checkedClasspath();
-        var inputs=new LinkedHashMap<Path,Snapshot>();
-        long sourceBytes=0;
-        try(var stream=Files.walk(root)){
-            var paths=stream.limit(12001).sorted().toList();
-            require(paths.size()<12001,"Too many original source entries");
-            for(var p:paths){
-                require(!Files.isSymbolicLink(p),"Symbolic Java source path");
-                if(!Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS)||!p.getFileName().toString().endsWith(".java")) continue;
-                long size=Files.size(p);sourceBytes+=size;
-                require(size<=4_000_000&&sourceBytes<=32_000_000&&inputs.size()<2500,"Too many original Java bytes/files");
-                inputs.put(p,new Snapshot(p));
-            }
-        }
-        require(!inputs.isEmpty(),"No historical Java sources found");
-        var original=new LinkedHashMap<Path,String>();
-        inputs.forEach((p,s)->original.put(p,s.sha));
-        require(immutableGraph.equals(OriginalRegistrySourceFingerprint.fromExactSnapshots(root,original)),
-            "Historical Java inputs changed before chat attribution");
-        var compiler=ToolProvider.getSystemJavaCompiler();
-        require(compiler!=null,"Explicit chat rule requires the JDK Java compiler");
-        var ds=new DiagnosticCollector<JavaFileObject>();
+        var plan=HistoricJavaAttribution.compile(root,cp,immutableGraph,false,"Historical chat source attribution did not close",
+            TypedChatSourceProfile::scan);
+        require(cp.equals(checkedClasspath()),"Pinned historical chat operands changed during attribution");
+        return plan;
+    }
+
+    static Plan scan(List<HistoricJavaAttribution.Unit> units) {
         var edits=new ArrayList<ProofEdit>();
         var holds=new ArrayList<Refusal>();
-        try(var fm=compiler.getStandardFileManager(ds,Locale.ROOT,StandardCharsets.UTF_8)){
-            fm.setLocationFromPaths(StandardLocation.CLASS_PATH,cp);
-            fm.setLocationFromPaths(StandardLocation.SOURCE_PATH,List.of());
-            var task=(JavacTask)compiler.getTask(null,fm,ds,List.of("--release","17","-proc:none","-implicit:none"),null,inputs.values());
-            var units=new ArrayList<CompilationUnitTree>();
-            task.parse().forEach(units::add);
-            task.analyze();
-            require(ds.getDiagnostics().stream().noneMatch(d->d.getKind()==Diagnostic.Kind.ERROR),
-                "Historical chat source attribution did not close");
-            var trees=Trees.instance(task);
-            for(var unit:units){
-                var snapshot=inputs.get(Path.of(unit.getSourceFile().toUri()));
-                var relative=root.relativize(Path.of(unit.getSourceFile().toUri())).toString();
-                var plan=TypedChatListInsertion.inspect(trees,task.getElements(),unit,snapshot.text);
-                for(var e:plan.edits())edits.add(new ProofEdit(relative,snapshot.sha,e.start(),e.end(),e.before(),e.after()));
-                for(var h:plan.holds())holds.add(new Refusal(relative,(int)unit.getLineMap().getLineNumber(h.offset()),h.reason()));
-            }
+        for(var unit:units){
+            var result=TypedChatListInsertion.inspect(unit.trees(),unit.elements(),unit.tree(),unit.source());
+            for(var e:result.edits())edits.add(new ProofEdit(unit.relativePath(),unit.sourceSha(),e.start(),e.end(),e.before(),e.after()));
+            for(var h:result.holds())holds.add(new Refusal(unit.relativePath(),(int)unit.tree().getLineMap().getLineNumber(h.offset()),h.reason()));
         }
-        require(cp.equals(checkedClasspath()),"Pinned historical chat operands changed during attribution");
         return new Plan(edits,holds);
     }
 
-    private List<Path> checkedClasspath() throws Exception {
+    List<Path> checkedClasspath() throws Exception {
         require(manifestSha.matches("[0-9a-f]{64}")&&Files.size(physical(manifest))<=65_536&&
             manifestSha.equals(sha(manifest)),"Unverified historical chat manifest");
         var actualTarget=physical(target);
@@ -137,14 +102,4 @@ final class TypedChatSourceProfile {
         return HexFormat.of().formatHex(digest.digest());
     }
     private static void require(boolean b,String why){if(!b)throw new IllegalArgumentException(why);}
-    private static final class Snapshot extends SimpleJavaFileObject{
-        final String text,sha;
-        Snapshot(Path p)throws Exception{
-            super(p.toUri(),Kind.SOURCE);
-            byte[] raw=Files.readAllBytes(p);text=new String(raw,StandardCharsets.UTF_8);
-            require(Arrays.equals(raw,text.getBytes(StandardCharsets.UTF_8)),"Noncanonical historical Java encoding");
-            sha=TypedDictionaryProof.textSha(text);
-        }
-        @Override public CharSequence getCharContent(boolean ignored){return text;}
-    }
 }

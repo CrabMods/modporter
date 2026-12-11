@@ -22,6 +22,9 @@ final class AtomicOldSourceWrites {
     private AtomicOldSourceWrites() {}
 
     static Outcome commit(Path graphRoot,List<Pending> requested,String originalGraphSha) {
+        return commit(graphRoot,requested,originalGraphSha,false);
+    }
+    static Outcome commit(Path graphRoot,List<Pending> requested,String originalGraphSha,boolean anchoredGraphRecheck) {
         var errors=new ArrayList<String>();
         var completed=new ArrayList<Row>();
         var staged=new ArrayList<Row>();
@@ -72,7 +75,9 @@ final class AtomicOldSourceWrites {
                 }
             }
             try {
-                verify(originalGraphSha.equals(OriginalRegistrySourceFingerprint.capture(graphRoot)),
+                String fresh=anchoredGraphRecheck?HistoricJavaAttribution.freezeAnchored(graphRoot):
+                    OriginalRegistrySourceFingerprint.capture(graphRoot);
+                verify(originalGraphSha.equals(fresh),
                     "whole original Java graph changed while staging");
             } catch(Exception unrestored) { throw new IOException("cannot revalidate staged project's entire source graph",unrestored); }
             for(var row:staged)preimage(row);

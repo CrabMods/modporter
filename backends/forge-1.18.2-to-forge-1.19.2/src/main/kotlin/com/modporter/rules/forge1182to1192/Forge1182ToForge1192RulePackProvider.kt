@@ -113,7 +113,19 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 TypedChatSourceProfile(Path.of(f[1]), f[0], Path.of(f[2])).inspect(oldRoot, graph)
             }
         }
-        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof) { oldRoot, graph ->
+        // Pool compiler attribution only when both independently admitted configurations name the
+        // same exact old manifest, expected digest and target named SDK. Different or malformed
+        // configurations retain their existing independent validation and diagnostics.
+        val regFields = registrate?.split('\t')
+        val chatFields = chat?.split('\t')
+        val pairedProof: ((Path, String) -> SharedChatRegistrateProof.Plans)? =
+            if (regFields?.size == 4 && chatFields?.size == 3 && regFields.take(3) == chatFields &&
+                chatFields[0].matches(Regex("[0-9a-f]{64}")) &&
+                context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2") {
+                { oldRoot, graph -> SharedChatRegistrateProof.inspect(oldRoot, graph, Path.of(chatFields[1]),
+                    chatFields[0], Path.of(chatFields[2]), Path.of(regFields[3])) }
+            } else null
+        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.

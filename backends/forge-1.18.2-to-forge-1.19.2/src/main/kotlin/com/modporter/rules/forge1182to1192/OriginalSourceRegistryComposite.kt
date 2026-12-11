@@ -15,6 +15,7 @@ import java.nio.file.Path
 internal class OriginalSourceRegistryComposite(
     private val dictionary: (String) -> Pass?,
     private val chat: ((Path, String) -> TypedChatSourceProfile.Plan)? = null,
+    private val paired: ((Path, String) -> SharedChatRegistrateProof.Plans)? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -33,15 +34,22 @@ internal class OriginalSourceRegistryComposite(
         if (!Files.isDirectory(root, NOFOLLOW_LINKS) || root.toRealPath() != root) return fail("Unverified original Java root")
         // Both proof calls see exact old inputs; neither writes. Running one historic rule via apply()
         // before the other would invalidate javac binding against the original old SDK.
-        val exactGraph = runCatching { OriginalRegistrySourceFingerprint.capture(root) }
+        val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
+            .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
+        fun frozenGraph() = if (usePaired) HistoricJavaAttribution.freezeAnchored(root)
+            else OriginalRegistrySourceFingerprint.capture(root)
+        val exactGraph = runCatching { frozenGraph() }
             .getOrElse { return fail("Cannot freeze entire original Java input: ${it.message}") }
         val a = runCatching { dictionary(exactGraph)?.analyze(projectDir) ?: PassResult(name, emptyList()) }
             .getOrElse { return fail("Original dictionary source proof failed: ${it.message}") }
         if (a.errors.isNotEmpty()) return fail("Legacy dictionary source proof failed: ${a.errors.joinToString()}")
-        val b = runCatching { registrate(root, exactGraph) }.getOrElse {
+        val pairedPlans = runCatching { if (usePaired) requireNotNull(paired).invoke(root, exactGraph) else null }.getOrElse {
+            return fail("Shared chat and Registrate original source proof failed: ${it.message}")
+        }
+        val b = runCatching { pairedPlans?.registrate() ?: registrate(root, exactGraph) }.getOrElse {
             return fail("Original Registrate source proof failed: ${it.message}")
         }
-        val c = runCatching { chat?.invoke(root, exactGraph) }.getOrElse {
+        val c = runCatching { pairedPlans?.chat() ?: chat?.invoke(root, exactGraph) }.getOrElse {
             return fail("Original chat source proof failed: ${it.message}")
         }
         if (c != null && c.holds().isNotEmpty()) {
@@ -58,7 +66,7 @@ internal class OriginalSourceRegistryComposite(
             return snapshot.getOrPut(p) { Files.readString(p) }
         }
         return try {
-            require(exactGraph == OriginalRegistrySourceFingerprint.capture(root)) {
+            require(exactGraph == frozenGraph()) {
                 "The complete original Java graph changed between compiler proofs"
             }
             for (c in a.changes) {
@@ -118,7 +126,9 @@ internal class OriginalSourceRegistryComposite(
             }
             val notes = a.notes + ReportNote("Original registry proof",
                 "Verified ${a.changes.size} dictionary spans and ${b.edits().size} Registrate spans across ${modifications.size} files.")
-            val allNotes = if (c == null) notes else notes + ReportNote("Original chat proof",
+            val attributionNotes = if (pairedPlans == null) notes else notes + ReportNote("Shared historic compiler attribution",
+                "Chat and Registrate used one attribution over an identical independently admitted original graph.")
+            val allNotes = if (c == null) attributionNotes else attributionNotes + ReportNote("Original chat proof",
                 "Verified ${c.edits().size} native Component-list insertion spans against the same historical Java graph.")
             val holds = a.skipped + b.unsupported()
             val chatAccepted = c?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
@@ -127,12 +137,12 @@ internal class OriginalSourceRegistryComposite(
             if (!write || modifications.isEmpty()) {
                 PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualChatMatches(chatAccepted.keys))
             } else {
-                require(exactGraph == OriginalRegistrySourceFingerprint.capture(root)) {
+                require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"
                 }
                 val result = AtomicOldSourceWrites.commit(root, modifications.map { c ->
                     AtomicOldSourceWrites.Pending(root.relativize(c.file), c.before, c.after)
-                }, exactGraph)
+                }, exactGraph, usePaired)
                 val retained = result.installed().toSet()
                 PassResult(name, modifications.filter { root.relativize(it.file) in retained },
                     errors = result.failures(), skipped = holds, notes = allNotes, acceptedMatches = actualChatMatches(retained))
