@@ -21,6 +21,13 @@ final class NativeLootLiveHost {
     @FunctionalInterface interface CurrentPlan {
         NativeLootCompilerPlan.Result verifyAndPlan(Path oldSdk,Path sourceRoot,Path source)throws Exception;
     }
+    record SourceBinding(Path sourceRoot,Path file,String sha256) {
+        void verify()throws Exception{
+            must(sourceRoot.isAbsolute()&&sourceRoot.equals(sourceRoot.toRealPath())&&
+                Files.isDirectory(sourceRoot,NOFOLLOW_LINKS)&&file.startsWith(sourceRoot)&&
+                sha256.matches("[0-9a-f]{64}")&&sha256.equals(sha(file)));
+        }
+    }
     @FunctionalInterface interface Consumer {void use(CurrentPlan plan)throws Exception;}
     private static final String RESOURCE="/modporter/native-gradle/gradle681-live-loot-compiler.gradle";
     private static final String PROOF_SOURCE="""
@@ -44,12 +51,27 @@ final class NativeLootLiveHost {
     // Host and observer are in the same trusted build; a nonce is not a claim of sandboxing project Groovy.
     static void run(Path root,Path approvedScratchParent,Map<Path,String> approvedBuildInputs,Map<Path,String> approvedProjection,
                     long timeoutMillis,ManagedLauncher launcher,Consumer consumer)throws Exception{
+        runImpl(root,approvedScratchParent,approvedBuildInputs,approvedProjection,null,timeoutMillis,launcher,consumer);
+    }
+
+    static void runBound(Path root,Path approvedScratchParent,Map<Path,String> approvedBuildInputs,Map<Path,String> approvedProjection,
+                         SourceBinding source,long timeoutMillis,ManagedLauncher launcher,Consumer consumer)throws Exception{
+        runImpl(root,approvedScratchParent,approvedBuildInputs,approvedProjection,
+                Objects.requireNonNull(source),timeoutMillis,launcher,consumer);
+    }
+
+    private static void runImpl(Path root,Path approvedScratchParent,Map<Path,String> approvedBuildInputs,Map<Path,String> approvedProjection,
+                                SourceBinding binding,long timeoutMillis,ManagedLauncher launcher,Consumer consumer)throws Exception{
         must(root.equals(root.toRealPath())&&Files.isDirectory(root,NOFOLLOW_LINKS)&&
              approvedScratchParent.equals(approvedScratchParent.toRealPath())&&Files.isDirectory(approvedScratchParent,NOFOLLOW_LINKS)&&
              !approvedScratchParent.startsWith(root)&&timeoutMillis>=1000&&timeoutMillis<=120000);
         var inputs=Collections.unmodifiableMap(new LinkedHashMap<>(approvedBuildInputs));
         var classpath=Collections.unmodifiableMap(new LinkedHashMap<>(approvedProjection));
         verifyApproved(root,inputs,classpath);
+        if(binding!=null)binding.verify();
+        String proofText=binding==null?PROOF_SOURCE:PROOF_SOURCE.replace("public final class NativeLootScopeWitness {",
+            "public final class NativeLootScopeWitness {\n    private static final String LEGACY_SOURCE_SHA256 = \""+
+                binding.sha256()+"\";");
         var run=Files.createTempDirectory(approvedScratchParent,"native-loot-");
         var init=run.resolve("observer.gradle");var proof=run.resolve("NativeLootScopeWitness.java");
         var raw=run.resolve("gradle.raw");
@@ -58,7 +80,7 @@ final class NativeLootLiveHost {
         try(var stream=Objects.requireNonNull(NativeLootLiveHost.class.getResourceAsStream(RESOURCE))){
             Files.copy(stream,init);
         }
-        Files.writeString(proof,PROOF_SOURCE,StandardOpenOption.CREATE_NEW);
+        Files.writeString(proof,proofText,StandardOpenOption.CREATE_NEW);
         var task=List.of(
             "-I",init.toString(),"-Dmodporter.owned.loot.run="+run,"-Dmodporter.owned.loot.nonce="+nonce,
             "-x","compileJava","-x","processResources","modporterObserveNativeLootCompiler");
@@ -84,7 +106,7 @@ final class NativeLootLiveHost {
         must(selected.size()==1&&classpath.size()==1&&selected.get(0).digest().equals(classpath.get(selected.get(0).path())));
         requireUniqueOwners(receipt);
         receipt.plugin().verify();receipt.at().verify();receipt.packaged().verify();receipt.source().verify();receipt.output().verify();
-        must(receipt.source().path().equals(proof)&&receipt.source().digest().equals(sha(proof))&&Files.readString(proof).equals(PROOF_SOURCE));
+        must(receipt.source().path().equals(proof)&&receipt.source().digest().equals(sha(proof))&&Files.readString(proof).equals(proofText));
         must(receipt.output().path().equals(run.resolve("compile/com/modporter/witness/NativeLootScopeWitness.class")));
         must(receipt.at().path().equals(root.resolve(ForgeLootAtEffectiveModel.AT_PATH)));
         var version=receipt.target();
@@ -99,6 +121,10 @@ final class NativeLootLiveHost {
         try {
             consumer.use((old,srcRoot,src)->{
                 must(active.get());
+                if(binding!=null){
+                    must(binding.sourceRoot().equals(srcRoot)&&binding.file().equals(src));
+                    binding.verify();
+                }
                 verifyApproved(root,inputs,classpath);
                 return NativeLootCompilerPlan.plan(scope,old,srcRoot,src);
             });
