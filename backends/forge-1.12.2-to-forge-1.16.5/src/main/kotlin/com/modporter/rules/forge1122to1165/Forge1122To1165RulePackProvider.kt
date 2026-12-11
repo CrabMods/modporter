@@ -49,6 +49,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     variant=NativeServerTickPhaseJavacPair.Variant.RENDER))
                 if (System.getenv(Forge1122NativeServerTickPhasePass.TARGET_ENV) != null) add(Forge1122NativeServerTickPhasePass())
                 if (System.getenv(Forge1122NativeActionbarPass.TARGET_ENV) != null) add(Forge1122NativeActionbarPass())
+                if (System.getenv(Forge1122NativePackedPositionPass.TARGET_ENV) != null) add(Forge1122NativePackedPositionPass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
