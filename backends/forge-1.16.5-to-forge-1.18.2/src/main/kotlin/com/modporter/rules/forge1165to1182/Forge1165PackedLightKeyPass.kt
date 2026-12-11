@@ -29,34 +29,51 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Static packed-coordinate keys and closed private final-enum axes; no world dispatch is inferred. */
-internal class Forge1165PackedLightKeyPass private constructor(private val marker: Path, private val direction: Boolean) : Pass {
-    override val name = if (direction) "Forge native final Direction step axes opt-in" else "Forge native packed light-cache keys opt-in"
+internal class Forge1165PackedLightKeyPass private constructor(private val marker: Path, private val family: Family) : Pass {
+    private enum class Family { PACKED, DIRECTION, FLUID }
+    private val direction get() = family == Family.DIRECTION
+    private val fluid get() = family == Family.FLUID
+    override val name = when (family) {
+        Family.PACKED -> "Forge native packed light-cache keys opt-in"
+        Family.DIRECTION -> "Forge native final Direction step axes opt-in"
+        Family.FLUID -> "Forge native EMPTY FluidState identity opt-in"
+    }
     // Attribute the untouched original before other Java passes introduce target-only types.
     override val order = 0
     override fun analyze(projectDir: Path) = process(projectDir, false)
     override fun apply(projectDir: Path) = process(projectDir, true)
 
     private data class Edit(val start: Int, val end: Int, val from: String, val to: String)
-    private data class Output(val source: Path, val before: String, val after: String, val count: Int)
+    private data class Output(val source: Path, val before: String, val after: String, val count: Int,
+        val fluidComparisons: List<Pair<com.sun.source.tree.Tree.Kind, Boolean>> = emptyList())
     private class Input(val path: Path, val raw: String) : SimpleJavaFileObject(path.toUri(), JavaFileObject.Kind.SOURCE) {
         override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence = raw
     }
 
     private fun process(projectDir: Path, apply: Boolean): PassResult = try {
         val manifest = read(marker, 16384)
-        val selectedProfile = if (direction) directionProfile else profile
+        val selectedProfile = when (family) {
+            Family.PACKED -> profile
+            Family.DIRECTION -> directionProfile
+            Family.FLUID -> fluidProfile
+        }
         val lines = manifest.removeSuffix("\n").split('\n')
         require(lines.size in 3..4 && lines[0] == selectedProfile) { "Packed-key profile requires physical old/new named SDK paths" }
         val old = Path.of(lines[1])
         val pair = Forge1165To1182PinnedSdkPair.open(old, Path.of(lines[2]))
         val support = lines.getOrNull(3)?.let { Forge1165To1182PinnedSdkPair.PackedKeySupport.open(Path.of(it)) }
-        val target = pair.targetSolver().solveType(if (direction) targetDirection else targetOwner)
+        val target = pair.targetSolver().solveType(if (direction) targetDirection else if (fluid) newFluid.owner else targetOwner)
         if (direction) {
             require(target.isEnum && target.asEnum().enumConstants.map { it.name }.toSet() == nativeDirections &&
                 directionAxes.values.all { axis -> target.declaredMethods.count {
                     it.name == axis && !it.isStatic && !it.isAbstract && it.accessSpecifier() == AccessSpecifier.PUBLIC &&
                         it.toAst().isEmpty && it.toDescriptor() == "()I"
                 } == 1 }) { "Missing exact target native Direction axes" }
+        } else if (fluid) {
+            require(target.declaredMethods.count {
+                it.name == newFluid.getter && !it.isStatic && it.accessSpecifier() == AccessSpecifier.PUBLIC &&
+                    it.toAst().isEmpty && it.toDescriptor() == "()Lnet/minecraft/world/level/material/FluidState;"
+            } == 1) { "Missing target native default FluidState ABI" }
         } else {
             require(target.declaredMethods.count {
                 it.name == "asLong" && it.isStatic && it.accessSpecifier() == AccessSpecifier.PUBLIC &&
@@ -65,21 +82,26 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
         }
         val src = projectDir.toAbsolutePath().normalize().resolve("src/main/java")
         val all = snapshot(src)
-        val plan = if (direction) {
+        val plan = if (fluid) {
+            if (all.values.any { it.contains(oldFluid.fluids) && it.contains(oldFluid.getter) })
+                inspect(all, listOfNotNull(old, support?.file)) else null
+        } else if (direction) {
             if (all.values.any { it.contains(oldDirection) && Regex("\\b(?:getXOffset|getYOffset|getZOffset)\\s*[(]").containsMatchIn(it) })
                 inspect(all, listOfNotNull(old, support?.file)) else null
         } else if (all.values.none { Regex("\\bpack\\s*[(]").containsMatchIn(it) && it.contains(oldOwner) }) null else
             inspect(all, listOfNotNull(old, support?.file))
         if (direction && plan != null) verifyDirectionTarget(plan, listOfNotNull(Path.of(lines[2]), support?.file))
+        if (fluid && plan != null) verifyFluidTarget(plan, listOfNotNull(Path.of(lines[2]), support?.file))
         pair.revalidate()
         support?.revalidate()
         require(manifest == read(marker, 16384) && all == snapshot(src)) { "Packed-key attribution preimage drift" }
         if (plan == null) PassResult(name, emptyList()) else {
             if (apply) replace(plan.source, plan.before, plan.after)
             PassResult(name, listOf(Change(plan.source, 1,
-                if (direction) "Migrate ${plan.count} exact final Direction axis reads" else
+                if (fluid) "Preserve ${plan.count} private native EMPTY FluidState reference comparisons" else
+                    if (direction) "Migrate ${plan.count} exact final Direction axis reads" else
                     "Migrate ${plan.count} exact type-qualified static packed-coordinate calls",
-                plan.before, plan.after, Confidence.HIGH, if (direction) "forge-native-direction-axes-v1" else "forge-packed-light-key-v1")))
+                plan.before, plan.after, Confidence.HIGH, if (fluid) "forge-empty-fluid-identity-v1" else if (direction) "forge-native-direction-axes-v1" else "forge-packed-light-key-v1")))
         }
     } catch (e: IOException) {
         hold("Packed-key evidence unreadable: ${e.javaClass.simpleName}")
@@ -121,6 +143,7 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
                 "Cannot prove complete original javac attribution; packed-key writes withheld"
             }
             val trees = Trees.instance(task)
+            if (fluid) return inspectFluid(files, units, task, trees)
             if (direction) return inspectDirection(files, units, task, trees)
             val pos = trees.sourcePositions
             val sourceOwner = requireNotNull(task.elements.getTypeElement(oldOwner))
@@ -351,6 +374,174 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
         }
     }
 
+    private data class FluidNames(val fluids: String, val owner: String, val state: String, val getter: String)
+    private data class FluidShape(val fluidImport: com.sun.source.tree.Tree, val stateImport: com.sun.source.tree.Tree,
+        val selector: MemberSelectTree, val comparisons: List<Pair<com.sun.source.tree.Tree.Kind, Boolean>>)
+
+    private fun proveFluidUnit(
+        unit: com.sun.source.tree.CompilationUnitTree, task: JavacTask, trees: Trees, names: FluidNames,
+    ): FluidShape {
+        val pos = trees.sourcePositions
+        val fluids = requireNotNull(task.elements.getTypeElement(names.fluids))
+        val owner = requireNotNull(task.elements.getTypeElement(names.owner))
+        val state = requireNotNull(task.elements.getTypeElement(names.state))
+        require(listOf("net.minecraft", "net.minecraftforge").none { prefix ->
+            unit.packageName?.toString().orEmpty().let { it == prefix || it.startsWith("$prefix.") }
+        }) { "Authored package shadows the native Fluid types" }
+        val fi = requireNotNull(unit.imports.singleOrNull { !it.isStatic && it.qualifiedIdentifier.toString() == names.fluids })
+        val si = requireNotNull(unit.imports.singleOrNull { !it.isStatic && it.qualifiedIdentifier.toString() == names.state })
+        require(unit.imports.none { it.isStatic && it.qualifiedIdentifier.toString().startsWith("${names.fluids}.") }) {
+            "Unported static Fluids import would change binding"
+        }
+        val fields = mutableListOf<Pair<javax.lang.model.element.VariableElement, MemberSelectTree>>()
+        val approvedTypes = mutableSetOf<Long>()
+        val permittedFluidQualifiers = mutableSetOf<Long>()
+        val methodParams = mutableSetOf<javax.lang.model.element.VariableElement>()
+        object : TreePathScanner<Unit, Unit>() {
+            override fun visitVariable(v: com.sun.source.tree.VariableTree, unused: Unit?) {
+                val f = trees.getElement(currentPath) as? javax.lang.model.element.VariableElement
+                val init = v.initializer as? MethodInvocationTree
+                val sel = init?.methodSelect as? MemberSelectTree
+                if (f != null && f.kind == javax.lang.model.element.ElementKind.FIELD && sel != null &&
+                    sel.identifier.contentEquals(names.getter)) {
+                    val ip = TreePath(currentPath, init)
+                    val sp = TreePath(ip, sel)
+                    val call = trees.getElement(sp) as? ExecutableElement
+                    val recv = sel.expression as? MemberSelectTree
+                    val head = recv?.expression as? IdentifierTree
+                    val fp = if (recv == null) null else TreePath(sp, recv)
+                    val empty = fp?.let { trees.getElement(it) } as? javax.lang.model.element.VariableElement
+                    if (call?.enclosingElement == owner && empty?.enclosingElement == fluids) {
+                        require(recv!!.identifier.contentEquals("EMPTY") && head != null &&
+                            trees.getElement(TreePath(fp!!, head)) == fluids &&
+                            empty.modifiers.containsAll(setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)) &&
+                            task.types.isSameType(empty.asType(), owner.asType()) &&
+                            call.modifiers.containsAll(setOf(Modifier.PUBLIC, Modifier.FINAL)) && Modifier.STATIC !in call.modifiers &&
+                            call.parameters.isEmpty() && init!!.arguments.isEmpty() && init.typeArguments.isEmpty() &&
+                            task.types.isSameType(call.returnType, state.asType()) && task.types.isSameType(f.asType(), state.asType())) {
+                            "EMPTY field or default-state getter lacks the exact native identity contract"
+                        }
+                        require(f.modifiers.containsAll(setOf(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL))) {
+                            "Read-only Fluid identity finding: native EMPTY default-state sentinel is externally visible; source unchanged"
+                        }
+                        require(v.type is IdentifierTree) { "Unsupported FluidState declaration shape" }
+                        approvedTypes += pos.getStartPosition(unit, v.type)
+                        permittedFluidQualifiers += pos.getStartPosition(unit, head)
+                        fields += f to sel
+                    }
+                }
+                super.visitVariable(v, unused)
+            }
+
+            override fun visitMethod(m: com.sun.source.tree.MethodTree, unused: Unit?) {
+                val method = trees.getElement(currentPath) as? ExecutableElement
+                if (method != null) for ((i, p) in method.parameters.withIndex()) if (task.types.isSameType(p.asType(), state.asType())) {
+                    require(Modifier.PRIVATE in method.modifiers && method.returnType.kind == TypeKind.BOOLEAN &&
+                        method.annotationMirrors.isEmpty() && !method.isVarArgs && m.body != null &&
+                        p.enclosingElement == method && m.parameters[i].type is IdentifierTree) {
+                        "FluidState parameter is outside the private boolean identity closure"
+                    }
+                    methodParams += p
+                    approvedTypes += pos.getStartPosition(unit, m.parameters[i].type)
+                }
+                super.visitMethod(m, unused)
+            }
+        }.scan(unit, Unit)
+        val (field, getter) = fields.singleOrNull() ?: error("No unique exact native EMPTY sentinel")
+        require(methodParams.isNotEmpty()) { "No private FluidState identity comparison" }
+
+        val comparisons = mutableListOf<Pair<com.sun.source.tree.Tree.Kind, Boolean>>()
+        val permittedUses = mutableSetOf<Long>()
+        val actualUses = mutableSetOf<Long>()
+        val actualTypeUses = mutableSetOf<Long>()
+        val actualFluidsQualifiers = mutableSetOf<Long>()
+        object : TreePathScanner<Unit, Unit>() {
+            override fun visitBinary(node: com.sun.source.tree.BinaryTree, unused: Unit?) {
+                val k = node.kind
+                if (k == com.sun.source.tree.Tree.Kind.EQUAL_TO || k == com.sun.source.tree.Tree.Kind.NOT_EQUAL_TO) {
+                    val a = node.leftOperand
+                    val b = node.rightOperand
+                    if (a is IdentifierTree && b is IdentifierTree) {
+                        val ea = trees.getElement(TreePath(currentPath, a))
+                        val eb = trees.getElement(TreePath(currentPath, b))
+                        if ((ea == field && eb in methodParams) || (eb == field && ea in methodParams)) {
+                            permittedUses += pos.getStartPosition(unit, a)
+                            permittedUses += pos.getStartPosition(unit, b)
+                            comparisons += k to (ea == field)
+                        }
+                    }
+                }
+                super.visitBinary(node, unused)
+            }
+
+            override fun visitIdentifier(node: IdentifierTree, unused: Unit?) {
+                val element = trees.getElement(currentPath)
+                if (element == field || element in methodParams) actualUses += pos.getStartPosition(unit, node)
+                if (element == state) actualTypeUses += pos.getStartPosition(unit, node)
+                if (element == fluids) actualFluidsQualifiers += pos.getStartPosition(unit, node)
+                super.visitIdentifier(node, unused)
+            }
+
+            override fun visitMemberSelect(node: MemberSelectTree, unused: Unit?) {
+                require(trees.getElement(currentPath) != field) { "Unported qualified use of the private EMPTY sentinel" }
+                super.visitMemberSelect(node, unused)
+            }
+        }.scan(unit, Unit)
+        require(comparisons.isNotEmpty() && actualUses == permittedUses && actualTypeUses == approvedTypes &&
+            actualFluidsQualifiers == permittedFluidQualifiers) {
+            "FluidState or Fluids has another use; only closed ==/!= reference identity is supported"
+        }
+        return FluidShape(fi.qualifiedIdentifier, si.qualifiedIdentifier, getter, comparisons)
+    }
+
+    private fun inspectFluid(files: Map<Path, String>, units: List<com.sun.source.tree.CompilationUnitTree>,
+                             task: JavacTask, trees: Trees): Output? {
+        require(units.none { u ->
+            val pkg = u.packageName?.toString().orEmpty()
+            listOf("net.minecraft", "net.minecraftforge").any { pkg == it || pkg.startsWith("$it.") }
+        }) { "Authored source shadows the native Fluid types" }
+        val candidates = units.filter {
+            it.imports.any { imp -> !imp.isStatic && imp.qualifiedIdentifier.toString() == oldFluid.fluids } &&
+            files.getValue(Path.of(it.sourceFile.toUri())).contains("getDefaultState")
+        }
+        require(candidates.size <= 1) { "Fluid identity edits in multiple Java units require a transactional source writer" }
+        val u = candidates.singleOrNull() ?: return null
+        val f = Path.of(u.sourceFile.toUri())
+        val raw = files.getValue(f)
+        val pos = trees.sourcePositions
+        val shape = proveFluidUnit(u, task, trees, oldFluid)
+        val end = pos.getEndPosition(u, shape.selector).toInt()
+        val edits = listOf(
+            edit(raw, pos.getStartPosition(u, shape.fluidImport).toInt(), pos.getEndPosition(u, shape.fluidImport).toInt(),
+                 oldFluid.fluids, newFluid.fluids),
+            edit(raw, pos.getStartPosition(u, shape.stateImport).toInt(), pos.getEndPosition(u, shape.stateImport).toInt(),
+                 oldFluid.state, newFluid.state),
+            edit(raw, end - oldFluid.getter.length, end, oldFluid.getter, newFluid.getter)
+        ).sortedByDescending { it.start }
+        val changed = StringBuilder(raw)
+        for (e in edits) changed.replace(e.start, e.end, e.to)
+        return Output(f, raw, changed.toString(), shape.comparisons.size, shape.comparisons)
+    }
+
+    private fun verifyFluidTarget(plan: Output, classpath: List<Path>) {
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+        val diagnostics = DiagnosticCollector<JavaFileObject>()
+        compiler.getStandardFileManager(diagnostics, null, Charsets.UTF_8).use { manager ->
+            manager.setLocationFromPaths(StandardLocation.CLASS_PATH, classpath)
+            manager.setLocationFromPaths(StandardLocation.SOURCE_PATH, emptyList())
+            val task = compiler.getTask(null, manager, diagnostics, listOf("-proc:none", "--release", "17"),
+                null, listOf(Input(plan.source, plan.after))) as JavacTask
+            val unit = task.parse().single()
+            task.analyze().toList()
+            require(diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR }) {
+                "Complete staged target Fluid identity unit does not attribute; source unchanged"
+            }
+            require(proveFluidUnit(unit, task, Trees.instance(task), newFluid).comparisons == plan.fluidComparisons) {
+                "Target Fluid identity operands or comparison operator drift; source unchanged"
+            }
+        }
+    }
+
     private fun edit(s: String, a: Int, b: Int, before: String, after: String): Edit {
         require(a >= 0 && b > a && b <= s.length && s.substring(a,b) == before) { "Packed-key source spelling or preimage differs" }
         return Edit(a,b,before,after)
@@ -386,7 +577,13 @@ internal class Forge1165PackedLightKeyPass private constructor(private val marke
         private val directionAxes = mapOf("getXOffset" to "getStepX", "getYOffset" to "getStepY", "getZOffset" to "getStepZ")
         private val nativeDirections = setOf("DOWN", "UP", "NORTH", "SOUTH", "WEST", "EAST")
         const val directionProfile = "native-direction-step-v1"
-        fun optIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let { Forge1165PackedLightKeyPass(it, false) }
-        fun directionOptIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let { Forge1165PackedLightKeyPass(it, true) }
+        private val oldFluid = FluidNames("net.minecraft.fluid.Fluids", "net.minecraft.fluid.Fluid",
+            "net.minecraft.fluid.FluidState", "getDefaultState")
+        private val newFluid = FluidNames("net.minecraft.world.level.material.Fluids", "net.minecraft.world.level.material.Fluid",
+            "net.minecraft.world.level.material.FluidState", "defaultFluidState")
+        const val fluidProfile = "native-empty-fluid-identity-v1"
+        fun optIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let { Forge1165PackedLightKeyPass(it, Family.PACKED) }
+        fun directionOptIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let { Forge1165PackedLightKeyPass(it, Family.DIRECTION) }
+        fun fluidOptIn(marker: Path?) = marker?.toAbsolutePath()?.normalize()?.let { Forge1165PackedLightKeyPass(it, Family.FLUID) }
     }
 }

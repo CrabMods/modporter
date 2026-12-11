@@ -18,7 +18,8 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
     override val id = "forge1165-forge1182"
     override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile, Forge1182ExistingNativeMaterialPass.profile,
         Forge1182LegacyRgbPass.profile, Forge1165NativeRawLightAuditPass.profile,
-        Forge1165PackedLightKeyPass.profile, Forge1165PackedLightKeyPass.directionProfile)
+        Forge1165PackedLightKeyPass.profile, Forge1165PackedLightKeyPass.directionProfile,
+        Forge1165PackedLightKeyPass.fluidProfile)
 
     override val analyzeOnlyRouteRuleInputProfiles = setOf(Forge1165NativeRawLightAuditPass.profile)
 
@@ -46,6 +47,7 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
             Forge1165NativeRawLightAuditPass.profile -> Forge1165NativeRawLightAuditPass.optIn(options.routeRuleInputs)
             Forge1165PackedLightKeyPass.profile -> Forge1165PackedLightKeyPass.optIn(options.routeRuleInputs)
             Forge1165PackedLightKeyPass.directionProfile -> Forge1165PackedLightKeyPass.directionOptIn(options.routeRuleInputs)
+            Forge1165PackedLightKeyPass.fluidProfile -> Forge1165PackedLightKeyPass.fluidOptIn(options.routeRuleInputs)
             else -> null
         })
 }
