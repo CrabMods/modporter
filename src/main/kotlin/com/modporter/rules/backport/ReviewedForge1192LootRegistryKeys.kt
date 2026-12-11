@@ -44,7 +44,8 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         return match.recordIn(PassResult(name,listOf(Change(p.resolve(file),line,
             "Resolve the same native ${profile.label}",
             before,projected,Confidence.HIGH,profile.ruleId)),notes=listOf(
-            ReportNote("Native ${profile.label}", "Preserves DeferredRegister overload, namespace expression and suppliers. No lifecycle or codec conversion.")
+            ReportNote("Native ${profile.label}", if (profile == Profile.FEATURE_RESOURCE) "Preserves the native ResourceKey.create overload and original identifier expression. No feature bootstrap or placement conversion."
+                else "Preserves DeferredRegister overload, namespace expression and suppliers. No lifecycle or codec conversion.")
         )))
     }
     override fun analyze(projectDir: Path): PassResult {
@@ -94,7 +95,11 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         STRUCTURE("profile\tPUBLISHER_1201_TO_FORGE_435_STRUCTURE_REGISTRY_KEYS",
             "forge1192-reviewed-structure-registry-keys", "structure factory registry key",
             "44a19d4c0386b0d8af5111770b3418fb251800eb4cb4be900a4c5c685b3365f9",
-            Forge1192ReviewedLootRegistryKeys.Kind.STRUCTURE);
+            Forge1192ReviewedLootRegistryKeys.Kind.STRUCTURE),
+        FEATURE_RESOURCE("profile\tPUBLISHER_1201_TO_FORGE_435_FEATURE_RESOURCE_KEYS",
+            "forge1192-reviewed-feature-resource-keys", "configured or placed feature resource key",
+            "265e1c36a3dc75a7cac9afba568c07ae5417ce95607e0d7503476425c9434646",
+            Forge1192ReviewedLootRegistryKeys.Kind.FEATURE_RESOURCE);
         companion object {
             fun identify(header: String?) = entries.singleOrNull { it.header==header }
         }
@@ -164,7 +169,8 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
             require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Loot serializer registry key proof cannot change the build envelope" }
             val before=selection.value.toString(UTF_8)
             val plan=Forge1192ReviewedLootRegistryKeys.analyze(file,before,profile.kind).orElseThrow {
-                IllegalArgumentException("Expected an exact direct native ${profile.label} DeferredRegister site")
+                IllegalArgumentException("Expected an exact direct native ${profile.label} " +
+                    if (profile == Profile.FEATURE_RESOURCE) "ResourceKey.create site" else "DeferredRegister site")
             }
             require(targetFiles.getValue(file).contentEquals(plan.forTargetCompilerOnly().toByteArray(UTF_8))) {
                 "Staged native ${profile.label} scope bytes differ from the closed plan"

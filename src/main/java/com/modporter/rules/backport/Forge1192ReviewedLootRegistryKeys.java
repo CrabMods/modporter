@@ -29,10 +29,17 @@ public final class Forge1192ReviewedLootRegistryKeys {
                 "STRUCTURE_PIECE","net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType",
                 "TRUNK_PLACER_TYPE","net.minecraft.world.level.levelgen.feature.trunkplacers.TrunkPlacerType"),
             Map.of("STRUCTURE_TYPE","STRUCTURE_TYPE_REGISTRY","STRUCTURE_PROCESSOR","STRUCTURE_PROCESSOR_REGISTRY",
-                "STRUCTURE_PIECE","STRUCTURE_PIECE_REGISTRY","TRUNK_PLACER_TYPE","TRUNK_PLACER_TYPE_REGISTRY"));
+                "STRUCTURE_PIECE","STRUCTURE_PIECE_REGISTRY","TRUNK_PLACER_TYPE","TRUNK_PLACER_TYPE_REGISTRY")),
+        FEATURE_RESOURCE(
+            Map.of("CONFIGURED_FEATURE","net.minecraft.world.level.levelgen.feature.ConfiguredFeature",
+                "PLACED_FEATURE","net.minecraft.world.level.levelgen.placement.PlacedFeature"),
+            Map.of("CONFIGURED_FEATURE","CONFIGURED_FEATURE_REGISTRY","PLACED_FEATURE","PLACED_FEATURE_REGISTRY"));
 
         private final Map<String,String> roles;
         private final Map<String,String> legacy;
+        private String factoryOwner(){return this==FEATURE_RESOURCE?RK:DR;}
+        private String factorySimple(){return this==FEATURE_RESOURCE?"ResourceKey":"DeferredRegister";}
+        private List<String> parameters(){return List.of(RK,this==FEATURE_RESOURCE?"net.minecraft.resources.ResourceLocation":"java.lang.String");}
         Kind(Map<String,String> roles,Map<String,String> legacy) {
             this.roles=roles;this.legacy=legacy;
         }
@@ -95,7 +102,7 @@ public final class Forge1192ReviewedLootRegistryKeys {
                     if(n.getMethodSelect() instanceof MemberSelectTree call&&call.getIdentifier().contentEquals("create")&&
                        n.getTypeArguments().isEmpty()&&n.getArguments().size()==2&&n.getArguments().get(0) instanceof MemberSelectTree f){
                         Span m=span(call), a=span(f);String r=f.getIdentifier().toString();
-                        if(kind.roles.containsKey(r)&&(text(m).equals(DR+".create")||text(m).equals("DeferredRegister.create"))&&
+                        if(kind.roles.containsKey(r)&&(text(m).equals(kind.factoryOwner()+".create")||text(m).equals(kind.factorySimple()+".create"))&&
                             (text(a).equals(RS+"."+r)||!edits.isEmpty()&&text(a).equals("Registries."+r)))sites.add(new Site(r,m,a));
                     }
                     return super.visitMethodInvocation(n,v);
@@ -111,9 +118,9 @@ public final class Forge1192ReviewedLootRegistryKeys {
         List<Probe> from=new ArrayList<>(),to=new ArrayList<>();
         for(var s:sites){
             String factory=before.substring(s.factory.a,s.factory.b),field=before.substring(s.field.a,s.field.b);
-            from.add(Probe.qualifiedStatic(path,sha(before),s.factory.a,factory,DR,"create",List.of(RK,"java.lang.String")));
+            from.add(Probe.qualifiedStatic(path,sha(before),s.factory.a,factory,kind.factoryOwner(),"create",kind.parameters()));
             from.add(Probe.qualifiedStaticField(path,sha(before),s.field.a,field,RS,s.role));
-            to.add(Probe.qualifiedStatic(path,sha(after),mapped(s.factory.a,edits),factory,DR,"create",List.of(RK,"java.lang.String")));
+            to.add(Probe.qualifiedStatic(path,sha(after),mapped(s.factory.a,edits),factory,kind.factoryOwner(),"create",kind.parameters()));
             to.add(Probe.qualifiedStaticField(path,sha(after),mapped(s.field.a,edits),REG+"."+kind.legacy.get(s.role),REG,kind.legacy.get(s.role)));
         }
         return Optional.of(new Draft(path,before,after,sites,from,to,kind));
@@ -123,11 +130,12 @@ public final class Forge1192ReviewedLootRegistryKeys {
     }
     public static List<Owner> owners(String sdk,String binaryRoles,boolean modern,Kind kind) {
         var from=new ArrayList<Owner>();
-        for(var n:List.of(REG,RK,DR))from.add(new Owner(n,sdk));
+        for(var n:List.of(REG,RK))from.add(new Owner(n,sdk));
+        from.add(new Owner(kind==Kind.FEATURE_RESOURCE?"net.minecraft.resources.ResourceLocation":DR,sdk));
         if(modern)from.add(new Owner(RS,sdk));
         for(var n:kind.roles.values()){
             boolean existingStructure = kind==Kind.STRUCTURE && n.equals(kind.roles.get("STRUCTURE_TYPE"));
-            from.add(new Owner(n,existingStructure?sdk:binaryRoles));
+            from.add(new Owner(n,(existingStructure||kind==Kind.FEATURE_RESOURCE)?sdk:binaryRoles));
         }
         return List.copyOf(from);
     }
@@ -141,9 +149,10 @@ public final class Forge1192ReviewedLootRegistryKeys {
             var role=d.sites.get(i/2).role;
             var element=d.kind.roles.get(role);
             if(d.kind==Kind.STRUCTURE&&!role.equals("STRUCTURE_PIECE"))element+="<?>";
+            if(d.kind==Kind.FEATURE_RESOURCE&&role.equals("CONFIGURED_FEATURE"))element+="<?,?>";
             final String nominal=RK+"<"+REG+"<"+element+">>";
             if(proof.proven().stream().noneMatch(p->p.site().equals(q)&&
-               p.erasedReturnOrFieldType().equals(q.method()?DR:RK)
+               p.erasedReturnOrFieldType().equals(q.method()?d.kind.factoryOwner():RK)
                &&(q.method()||p.fullyPinnedNominalType().filter(nominal::equals).isPresent())))return false;
         }
         return true;
