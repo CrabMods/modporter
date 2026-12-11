@@ -44,6 +44,7 @@
             "manualInterventionRequired" to
                 (unresolvedReviewSignalCount() + (result?.totalSkipped ?: 0) + (result?.totalErrors ?: 0) > 0),
             "strictReviewValidation" to strictReviewValidation.toTelemetryMap(),
+            "reusedRuntimeReceiptSha256" to reusedRuntimeReceiptSha256,
             "nativeCapabilityValidation" to nativeCapabilityValidation.toTelemetryMap(),
             "allowedRuntimeIssueClasses" to allowedRuntimeIssueClasses(),
             "passes" to passRows,
@@ -315,6 +316,7 @@
         val runGameTestServer: CheckResult = CheckResult.notRun("not requested"),
         val runClient: CheckResult = CheckResult.notRun("not requested"),
         val runClientWorld: CheckResult = CheckResult.notRun("not requested"),
+        val reusedRuntimeReceiptSha256: String? = null,
         val strictReviewValidation: StrictReviewValidationSummary =
             StrictReviewValidationSummary(
                 rawMediumCount = 0,
@@ -338,6 +340,7 @@
         }
     }
 
+    @kotlinx.serialization.Serializable
     data class CheckResult(
         val status: CheckStatus,
         val note: String
@@ -607,6 +610,7 @@
     )
 
     enum class Status { PASS, FAIL, SKIP }
+    @kotlinx.serialization.Serializable
     enum class CheckStatus { PASS, FAIL, NOT_RUN }
 
     companion object {

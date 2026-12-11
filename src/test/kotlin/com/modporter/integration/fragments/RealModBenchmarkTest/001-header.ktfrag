@@ -108,7 +108,12 @@ class RealModBenchmarkTest {
             "private" -> BenchmarkSourceManifests.privateCases(checkNotNull(privateManifest), repoRoot.toRealPath())
             else -> error("Unknown benchmark scope: $scope")
         }
-        val options = if (scope == "public-regression") environmentOptions else {
+        val options = if (scope == "public-regression") {
+            if (environmentOptions.runId == null && (environmentOptions.runServer || environmentOptions.runGameTestServer ||
+                    environmentOptions.runClient || environmentOptions.runClientWorld)) {
+                environmentOptions.copy(runId = "runtime-${java.util.UUID.randomUUID()}")
+            } else environmentOptions
+        } else {
             val configuredCases = System.getProperty("modporter.benchmark.cases")?.split(',')?.map { it.trim() }
             if (scope == "public-tracking" && configuredCases != null) {
                 require(configuredCases.all { it in trackingBranches }) {
@@ -154,7 +159,7 @@ class RealModBenchmarkTest {
                 case.id to prepareSource(case, repoRoot, sourceRoot, reportsDir, options)
             }
             val clientSmokeWorldFixture = if (options.runClientWorld) {
-                prepareClientSmokeWorldFixture(tempRoot, reportsDir, options)
+                prepareClientSmokeWorldFixture(repoRoot, tempRoot, reportsDir, options)
             } else {
                 ClientSmokeWorldFixture(null, CheckResult.notRun("MODPORTER_BENCHMARK_RUNCLIENTWORLD=false"))
             }
