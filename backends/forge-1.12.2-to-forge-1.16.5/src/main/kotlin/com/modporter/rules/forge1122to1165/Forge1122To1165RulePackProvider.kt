@@ -28,6 +28,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
                 add(Forge1122PacketTextWireGuard())
+                add(Forge1122PacketItemWireGuard())
                 if (System.getenv(Forge1122NativeClosedVectorDistancePass.TARGET_ENV) != null)
                     add(Forge1122NativeClosedVectorDistancePass())
                 if (System.getenv(Forge1122NativeYawCoordinatePass.TARGET_ENV) != null)
