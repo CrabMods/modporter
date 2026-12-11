@@ -12,7 +12,7 @@ class ForgeWorldProviderDimensionPassTest {
     private val rule = ForgeWorldProviderDimensionPass()
 
     @Test
-    fun `native World parameter changes only the provider call despite CRLF and comments`() {
+    fun `native World parameter produces a span refusal without touching CRLF or comments`() {
         val pre = """
             package pine.cavern;
             import net.minecraft.world.World;
@@ -26,17 +26,18 @@ class ForgeWorldProviderDimensionPassTest {
         """.trimIndent().replace("\n", "\r\n")
         val f = put(temp, "Hook.java", pre)
         val dry = rule.analyze(temp)
-        assertTrue(dry.errors.isEmpty() && dry.skipped.isEmpty(), dry.toString())
-        assertEquals(1, dry.changeCount)
+        assertTrue(dry.skipped.isEmpty(), dry.toString())
+        assertEquals(0, dry.changeCount)
+        assertTrue(dry.refusals.single().toString().contains("external provider override"))
         assertEquals(pre, Files.readString(f))
-        assertEquals(1, rule.apply(temp).changeCount)
-        assertEquals(pre.replace("return level.provider.getDimensionId();", "return level.provider.getDimension();"),
-            Files.readString(f))
-        assertEquals(0, rule.apply(temp).changeCount)
+        val applied = rule.apply(temp)
+        assertEquals(0, applied.changeCount)
+        assertEquals(dry.refusals, applied.refusals)
+        assertEquals(pre, Files.readString(f))
     }
 
     @Test
-    fun `private native world field and exact provider formal do not rename authored facade`() {
+    fun `private native world field and exact provider formal are held without renaming the authored facade`() {
         val pre = """
             package soil.ridges;
             import net.minecraft.world.World;
@@ -49,9 +50,10 @@ class ForgeWorldProviderDimensionPassTest {
             }
         """.trimIndent()
         val f = put(temp, "Facade.java", pre)
-        assertEquals(2, rule.apply(temp).changeCount)
-        assertEquals(pre.replace("this.world.provider.getDimensionId()", "this.world.provider.getDimension()")
-            .replace("p.getDimensionId()", "p.getDimension()"), Files.readString(f))
+        val applied = rule.apply(temp)
+        assertEquals(0, applied.changeCount)
+        assertEquals(2, applied.refusals.size)
+        assertEquals(pre, Files.readString(f))
     }
 
     @Test

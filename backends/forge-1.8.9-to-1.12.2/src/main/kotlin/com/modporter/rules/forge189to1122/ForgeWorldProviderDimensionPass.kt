@@ -19,20 +19,20 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
-import com.modporter.core.pipeline.Change
-import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Reads the actual WorldProvider dimension assigned by Forge, not the registry ID of its type. */
+/** The old and target public virtual methods have different Forge linkage names. */
 internal class ForgeWorldProviderDimensionPass : Pass {
     override val name = "Forge WorldProvider dimension accessor"
     override val order = 2
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, true)
+    override val registeredRuleIds = setOf(ruleId)
+    override fun analyze(projectDir: Path): PassResult = run(projectDir)
+    override fun apply(projectDir: Path): PassResult = run(projectDir)
 
     private data class Source(val path: Path, val text: String, val unit: CompilationUnit) {
         val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -43,12 +43,9 @@ internal class ForgeWorldProviderDimensionPass : Pass {
             return i.takeIf { it >= 0 && text.startsWith(old, it) }
         }
     }
-    private data class Edit(val offset: Int, val change: Change)
-
-    private fun run(project: Path, write: Boolean): PassResult {
+    private fun run(project: Path): PassResult {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setTabSize(1))
         val sources = mutableListOf<Source>()
-        val errors = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         try {
             Files.walk(project).use { stream ->
@@ -82,12 +79,11 @@ internal class ForgeWorldProviderDimensionPass : Pass {
                 }
             } }) return PassResult(name, emptyList(), skipped = listOf("Project may override native dimension accessor"))
 
-        val changes = mutableListOf<Change>()
+        val outcomes = RuleExecution()
         for (source in sources) {
             val unit = source.unit
             val shadows = top.getValue(source.pkg) + unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
                 unit.findAll(TypeParameter::class.java).map { it.nameAsString }
-            val edits = mutableListOf<Edit>()
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString != old || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
                 val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
@@ -127,26 +123,13 @@ internal class ForgeWorldProviderDimensionPass : Pass {
                 if (!bound) continue
 
                 val range = call.name.range.orElse(null) ?: continue
-                val offset = source.offset(range) ?: continue
-                edits += Edit(offset, Change(source.path, range.begin.line,
-                    "Read the same assigned runtime WorldProvider dimension through Forge getDimension()I",
-                    old, target, Confidence.HIGH, "forge189-world-provider-dimension"))
+                if (source.offset(range) == null) continue
+                outcomes.match(ruleId, source.path, range.begin.line).refuse(
+                    "The old WorldProvider.getDimensionId virtual slot differs from target getDimension; " +
+                        "an external provider override can be bypassed. No unchanged receiver dispatch is proven.")
             }
-            if (write && edits.isNotEmpty()) {
-                try {
-                    var next = source.text
-                    for ((offset, change) in edits.sortedByDescending { it.offset }) {
-                        next = next.replaceRange(offset, offset + change.before.length, change.after)
-                    }
-                    Files.writeString(source.path, next)
-                } catch (failure: Exception) {
-                    errors += "Could not update ${source.path}: ${failure.message}"
-                    continue
-                }
-            }
-            changes += edits.map { it.change }
         }
-        return PassResult(name, changes, errors, skipped)
+        return outcomes.recordIn(PassResult(name, emptyList(), skipped = skipped))
     }
 
     private fun isExact(type: Type, owner: String, unit: CompilationUnit, shadows: Set<String>): Boolean {
@@ -163,6 +146,7 @@ internal class ForgeWorldProviderDimensionPass : Pass {
     private fun unparen(expr: Expression): Expression = if (expr is EnclosedExpr) unparen(expr.inner) else expr
 
     private companion object {
+        const val ruleId = "forge189-world-provider-dimension"
         const val old = "getDimensionId"
         const val target = "getDimension"
         const val world = "net.minecraft.world.World"
