@@ -85,4 +85,33 @@ class Forge1192RegistryOwnersTest {
         val second = Forge1192RegistryOwners.apply(dir)
         assertTrue(second.errors.isEmpty() && second.changes.isEmpty(), second.toString())
     }
+    @Test
+    fun `holds whole registry traversal and leaves every file in this pass byte-identical`() {
+        val setup = dir.resolve("src/main/java/example")
+        setup.createDirectories()
+        val safe = setup.resolve("ALeaf.java")
+        safe.writeText("""
+            package example;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            class ALeaf { Object run() { return BuiltInRegistries.SOUND_EVENT; } }
+        """.trimIndent())
+        val leafBefore = safe.readText()
+        val scope = setup.resolve("ZRoot.java")
+        for ((prefix, expression) in listOf(
+            "import net.minecraft.core.registries.BuiltInRegistries;" to "BuiltInRegistries.REGISTRY.keySet()",
+            "" to "net.minecraft.core.registries.BuiltInRegistries.REGISTRY",
+            "import static net.minecraft.core.registries.BuiltInRegistries.REGISTRY;" to "REGISTRY.keySet()",
+        )) {
+            scope.writeText("package example;\n$prefix\nclass ZRoot { Object run() { return $expression; } }")
+            val before = scope.readText()
+            val analyzed = Forge1192RegistryOwners.analyze(dir)
+            val applied = Forge1192RegistryOwners.apply(dir)
+            assertTrue(applied.changes.isEmpty())
+            assertEquals(analyzed.errors, applied.errors)
+            assertContains(applied.errors.single(), "native root membership differs")
+            assertEquals(before, scope.readText())
+            assertEquals(leafBefore, safe.readText())
+        }
+    }
+
 }

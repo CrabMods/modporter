@@ -37,8 +37,7 @@ internal object Forge1192RegistryOwners : Pass {
     // and SOUND_EVENT remain Registry, all keep the exact original element type.
     private val supported = mapOf("CUSTOM_STAT" to "CUSTOM_STAT", "FLUID" to "FLUID", "ITEM" to "ITEM",
         "MOB_EFFECT" to "MOB_EFFECT", "SOUND_EVENT" to "SOUND_EVENT", "BLOCK" to "BLOCK",
-        "PLACEMENT_MODIFIER_TYPE" to "PLACEMENT_MODIFIERS", "POS_RULE_TEST" to "POS_RULE_TEST",
-        "REGISTRY" to "REGISTRY")
+        "PLACEMENT_MODIFIER_TYPE" to "PLACEMENT_MODIFIERS", "POS_RULE_TEST" to "POS_RULE_TEST")
     private val oldPattern = Regex("""\bBuiltInRegistries\b""")
 
     private const val sourceKeys = "net.minecraft.core.registries.Registries"
@@ -128,6 +127,14 @@ internal object Forge1192RegistryOwners : Pass {
                 }
                 if (imported.isEmpty() && oldAccesses.isEmpty() && unit.imports.none { it.nameAsString.startsWith("$old.") }) continue
                 fun fail() = PassResult(name, emptyList(), errors = listOf("Unproved built-in registry owner in $file"))
+                // Equal root registry descriptors do not imply equal members. In particular the
+                // native 1.20.1 root includes creative, decorated-pot and rule-modifier keys absent in 1.19.2.
+                val usesWholeRoot = oldAccesses.any {
+                    it.nameAsString == "REGISTRY" && (it.scope.toString() == old || imported.isNotEmpty())
+                } || unit.imports.any { it.isStatic && it.nameAsString == "$old.REGISTRY" }
+                if (usesWholeRoot) return PassResult(name, emptyList(), errors = listOf(
+                    "Unproved whole built-in registry graph in $file: native root membership differs between Forge 1.20.1 and 1.19.2; cannot substitute Registry.REGISTRY"
+                ))
                 val simpleAccesses = oldAccesses.filter { it.scope.toString() == oldSimple }
                 val qualifiedAccesses = oldAccesses.size != simpleAccesses.size
                 if (imported.size > 1 || oldAccesses.isEmpty() || oldAccesses.any { it.nameAsString !in supported } ||
