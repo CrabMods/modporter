@@ -1,0 +1,231 @@
+package com.modporter.rules.forge1122to1165;
+
+import com.sun.source.tree.*;
+import com.sun.source.util.*;
+import javax.lang.model.element.*;
+import javax.lang.model.type.*;
+import javax.tools.*;
+import java.net.URI;
+import java.nio.file.Path;
+import java.util.*;
+
+/** Closed native Vec3d addition, preserving both legacy zero-normalizing allocations. */
+final class NativeVectorAddJavacPair {
+    private static final String OLD="net.minecraft.util.math.Vec3d", TARGET="net.minecraft.util.math.vector.Vector3d",
+        CREATE="modporter$legacyAddVectorCreate", ADD="modporter$legacyAddVector";
+    private static final String CREATE_BODY="private static "+TARGET+" "+CREATE+"(double x, double y, double z) {\n"
+        +"        return new "+TARGET+"(x == 0.0D ? 0.0D : x, y == 0.0D ? 0.0D : y, z == 0.0D ? 0.0D : z);\n    }";
+    private static final String ADD_BODY="private static "+TARGET+" "+ADD+"("+TARGET+" a, double x, double y, double z) {\n"
+        +"        return "+CREATE+"(a.x + x, a.y + y, a.z + z);\n    }";
+    private static final Set<String> AXES=Set.of("x","y","z");
+    record Edit(int start,int end,String expected,String replacement) {}
+    record Proof(List<Edit> edits,List<String> sites,List<String> surrounding) {}
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception {
+        String owner=legacy?OLD:TARGET;
+        check(!legacy||!raw.contains(CREATE)&&!raw.contains(ADD));
+        var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
+        var diagnostics=new DiagnosticCollector<JavaFileObject>();
+        try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)) {
+            fm.setLocationFromPaths(StandardLocation.CLASS_PATH,libs);
+            fm.setLocationFromPaths(StandardLocation.SOURCE_PATH,List.of());
+            fm.setLocationFromPaths(StandardLocation.ANNOTATION_PROCESSOR_PATH,List.of());
+            var input=new SimpleJavaFileObject(new URI("string",null,"/"+filename,null),JavaFileObject.Kind.SOURCE) {
+                @Override public CharSequence getCharContent(boolean ignored){return raw;}
+            };
+            var task=(JavacTask)compiler.getTask(null,fm,diagnostics,List.of("--release","8","-proc:none","-implicit:none"),null,List.of(input));
+            var units=task.parse();task.analyze();
+            for(var d:diagnostics.getDiagnostics())if(d.getKind()==Diagnostic.Kind.ERROR)
+                throw new IllegalArgumentException("Native vector add attribution failed: "+d.getMessage(Locale.ROOT));
+            var trees=Trees.instance(task);
+            var vec=Objects.requireNonNull(task.getElements().getTypeElement(owner));
+            check(trees.getPath(vec)==null);
+            var sites=new ArrayList<String>();var surrounding=new ArrayList<String>();var edits=new ArrayList<Edit>();
+            for(var unit:units){
+                check(unit.getTypeDecls().size()==1&&unit.getTypeDecls().get(0) instanceof ClassTree top&&top.getKind()==Tree.Kind.CLASS);
+                var top=(ClassTree)unit.getTypeDecls().get(0);
+                var author=trees.getElement(TreePath.getPath(unit,top));
+                var types=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
+                var receivers=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
+                var constructions=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
+                var additions=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
+                var locals=new HashMap<Element,Element>();var used=new HashSet<Element>();var helpers=new HashSet<String>();
+                class Scope extends TreePathScanner<Void,Void>{
+                    int start(Tree t){return Math.toIntExact(trees.getSourcePositions().getStartPosition(unit,t));}
+                    int end(Tree t){return Math.toIntExact(trees.getSourcePositions().getEndPosition(unit,t));}
+                    String span(Tree t){int a=start(t),b=end(t);check(a>=0&&b>a&&b<=raw.length());return raw.substring(a,b);}
+                    void edit(Tree t,String replacement){if(legacy)edits.add(new Edit(start(t),end(t),span(t),replacement));}
+                    boolean exact(TypeMirror t){return t instanceof DeclaredType a&&vec.equals(a.asElement());}
+                    Element symbol(TreePath p){return trees.getElement(p);}
+                    Element method(TreePath p){
+                        for(var q=p;q!=null;q=q.getParentPath()){
+                            if(q.getLeaf() instanceof MethodTree)return symbol(q);
+                            if(q.getLeaf() instanceof LambdaExpressionTree||q.getLeaf() instanceof ClassTree)return null;
+                        }
+                        return null;
+                    }
+                    ExecutableElement exec(TreePath p){var e=symbol(p);check(e instanceof ExecutableElement);return (ExecutableElement)e;}
+                    void type(TreePath p){
+                        var t=p.getLeaf();check(vec.equals(symbol(p))&&types.add(t));
+                        if(legacy){check(Set.of(OLD,"Vec3d").contains(span(t)));edit(t,TARGET);}
+                    }
+                    boolean doubles(List<? extends VariableElement> p,int from){
+                        return p.size()==from+3&&p.subList(from,p.size()).stream().allMatch(x->x.asType().getKind()==TypeKind.DOUBLE);
+                    }
+                    boolean targetHelper(ExecutableElement f,String n,int lead) {
+                        return author.equals(f.getEnclosingElement())&&f.getSimpleName().contentEquals(n)
+                            &&f.getModifiers().containsAll(Set.of(Modifier.PRIVATE,Modifier.STATIC))&&exact(f.getReturnType())
+                            &&doubles(f.getParameters(),lead)&&(lead==0||exact(f.getParameters().get(0).asType()));
+                    }
+                    boolean nativeCtor(TreePath p){
+                        var f=exec(p);
+                        return p.getLeaf() instanceof NewClassTree n&&vec.equals(f.getEnclosingElement())
+                            &&f.getKind()==ElementKind.CONSTRUCTOR&&f.getModifiers().contains(Modifier.PUBLIC)
+                            &&doubles(f.getParameters(),0)&&n.getClassBody()==null&&n.getEnclosingExpression()==null
+                            &&n.getTypeArguments().isEmpty()&&n.getArguments().size()==3;
+                    }
+                    String args(List<? extends ExpressionTree> exprs){return String.join(", ",exprs.stream().map(this::span).toList());}
+                    void owns(TreePath p){
+                        var e=symbol(p);var m=method(p);
+                        check(p.getLeaf() instanceof IdentifierTree&&m!=null&&m.equals(locals.get(e)));
+                        receivers.add(p.getLeaf()); used.add(e);
+                    }
+                    void make(TreePath p) {
+                        if(!constructions.add(p.getLeaf()))return;
+                        List<? extends ExpressionTree> args;
+                        if(legacy){
+                            check(nativeCtor(p));
+                            var n=(NewClassTree)p.getLeaf();var id=n.getIdentifier();
+                            check(vec.equals(symbol(child(p,id)))&&Set.of(OLD,"Vec3d").contains(span(id)));
+                            types.add(id);args=n.getArguments();
+                            var prefix=raw.substring(start(n),end(id));check(!prefix.contains("/*")&&!prefix.contains("//"));
+                            edits.add(new Edit(start(n),end(id),prefix,CREATE));
+                        }else{
+                            check(p.getLeaf() instanceof MethodInvocationTree);
+                            var n=(MethodInvocationTree)p.getLeaf();
+                            check(targetHelper(exec(p),CREATE,0)&&n.getMethodSelect() instanceof IdentifierTree&&n.getTypeArguments().isEmpty());
+                            args=n.getArguments();check(args.size()==3);
+                        }
+                        sites.add("create:"+args);
+                    }
+                    void add(TreePath p) {
+                        if(!additions.add(p.getLeaf()))return;
+                        check(p.getLeaf() instanceof MethodInvocationTree);
+                        var n=(MethodInvocationTree)p.getLeaf();var f=exec(p);var q=n.getMethodSelect();
+                        List<? extends ExpressionTree> offsets;TreePath receiver;
+                        if(legacy){
+                            check(vec.equals(f.getEnclosingElement())&&f.getSimpleName().contentEquals("addVector")
+                                &&f.getModifiers().contains(Modifier.PUBLIC)&&!f.getModifiers().contains(Modifier.STATIC)
+                                &&doubles(f.getParameters(),0)&&exact(f.getReturnType())&&q instanceof MemberSelectTree
+                                &&n.getArguments().size()==3&&n.getTypeArguments().isEmpty());
+                            var select=(MemberSelectTree)q;receiver=child(child(p,select),select.getExpression());offsets=n.getArguments();
+                        }else {
+                            check(targetHelper(f,ADD,1)&&q instanceof IdentifierTree&&n.getTypeArguments().isEmpty()&&n.getArguments().size()==4);
+                            receiver=child(p,n.getArguments().get(0));offsets=n.getArguments().subList(1,4);
+                        }
+                        owns(receiver);
+                        sites.add("add:"+span(receiver.getLeaf())+":"+args(offsets));
+                        if(legacy){
+                            String rawCall=span(n);
+                            check(!rawCall.contains("/*")&&!rawCall.contains("//"));
+                            edit(n,ADD+"("+span(receiver.getLeaf())+", "+args(offsets)+")");
+                        }
+                    }
+                    @Override public Void visitImport(ImportTree t,Void v){
+                        if(t.getQualifiedIdentifier().toString().equals(owner)){
+                            check(!t.isStatic()); type(child(getCurrentPath(),t.getQualifiedIdentifier()));
+                            return null;
+                        }
+                        check(!t.getQualifiedIdentifier().toString().contains(owner));
+                        return super.visitImport(t,v);
+                    }
+                    @Override public Void visitVariable(VariableTree t,Void v){
+                        var p=getCurrentPath();var e=symbol(p);
+                        if(e!=null&&exact(e.asType())){
+                            var outer=method(p);check(outer!=null&&author.equals(outer.getEnclosingElement())
+                                &&p.getParentPath().getLeaf() instanceof BlockTree&&e.getKind()==ElementKind.LOCAL_VARIABLE
+                                &&t.getInitializer()!=null&&t.getModifiers().getAnnotations().isEmpty());
+                            var init=child(p,t.getInitializer());type(child(p,t.getType()));
+                            if(legacy?t.getInitializer() instanceof NewClassTree:targetHelper(exec(init),CREATE,0))make(init);
+                            else add(init);
+                            locals.put(e,outer); sites.add("local:"+t.getName());
+                        }
+                        return super.visitVariable(t,v);
+                    }
+                    boolean axis(Element e){return e!=null&&vec.equals(e.getEnclosingElement())&&e.getKind()==ElementKind.FIELD
+                        &&AXES.contains(e.getSimpleName().toString())&&e.asType().getKind()==TypeKind.DOUBLE
+                        &&e.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.FINAL))&&!e.getModifiers().contains(Modifier.STATIC);}
+                    @Override public Void visitMemberSelect(MemberSelectTree t,Void v){
+                        var p=getCurrentPath();var e=symbol(p);
+                        if(e!=null&&vec.equals(e.getEnclosingElement())&&e.getKind()==ElementKind.FIELD){
+                            check(axis(e));var recv=child(p,t.getExpression());
+                            if(recv.getLeaf() instanceof MethodInvocationTree)add(recv);else owns(recv);
+                            sites.add("axis:"+t.getIdentifier());
+                        }
+                        return super.visitMemberSelect(t,v);
+                    }
+                    @Override public Void visitNewClass(NewClassTree t,Void v){
+                        var e=exec(getCurrentPath());
+                        if(vec.equals(e.getEnclosingElement()))check(constructions.contains(t));
+                        else surrounding.add("new:"+signature(e));
+                        return super.visitNewClass(t,v);
+                    }
+                    @Override public Void visitMethodInvocation(MethodInvocationTree t,Void v){
+                        var e=exec(getCurrentPath());
+                        if(!additions.contains(t)&&!constructions.contains(t)){
+                            closedCall(e);
+                            surrounding.add("call:"+signature(e)+":"+trees.getTypeMirror(getCurrentPath()));
+                        }
+                        return super.visitMethodInvocation(t,v);
+                    }
+                    void closedCall(ExecutableElement e){
+                        var decl=e.getEnclosingElement().toString();
+                        check(!vec.equals(e.getEnclosingElement())&&!decl.equals("java.lang.Class")&&!decl.startsWith("java.lang.reflect.")
+                            &&!decl.startsWith("java.lang.invoke.")&&(!decl.equals("java.lang.Object")||!e.getSimpleName().contentEquals("getClass")));
+                    }
+                    @Override public Void visitMemberReference(MemberReferenceTree t,Void v){
+                        var e=exec(getCurrentPath());closedCall(e);
+                        surrounding.add("ref:"+signature(e));return super.visitMemberReference(t,v);
+                    }
+                    @Override public Void visitMethod(MethodTree t,Void v){
+                        var p=getCurrentPath();var e=exec(p);
+                        if(!legacy&&author.equals(e.getEnclosingElement())&&Set.of(ADD,CREATE).contains(e.getSimpleName().toString())){
+                            var n=e.getSimpleName().toString();var create=n.equals(CREATE);
+                            check(helpers.add(n)&&span(t).equals(create?CREATE_BODY:ADD_BODY)&&targetHelper(e,n,create?0:1));
+                            var proof=new ArrayList<String>();
+                            new TreePathScanner<Void,Void>(){
+                                @Override public Void visitNewClass(NewClassTree x,Void z){check(nativeCtor(getCurrentPath()));proof.add("ctor");return super.visitNewClass(x,z);}
+                                @Override public Void visitMethodInvocation(MethodInvocationTree x,Void z){check(targetHelper(exec(getCurrentPath()),CREATE,0));proof.add("create");return super.visitMethodInvocation(x,z);}
+                                @Override public Void visitMemberSelect(MemberSelectTree x,Void z){
+                                    var s=symbol(getCurrentPath());if(s!=null&&s.getKind()==ElementKind.FIELD){check(axis(s));proof.add(s.getSimpleName().toString());}
+                                    return super.visitMemberSelect(x,z);
+                                }
+                            }.scan(child(p,t.getBody()),null);
+                            check(proof.equals(create?List.of("ctor"):List.of("create","x","y","z")));
+                            return null;
+                        }
+                        surrounding.add("method:"+signature(e));return super.visitMethod(t,v);
+                    }
+                    @Override public Void scan(Tree t,Void v){
+                        if(t instanceof IdentifierTree||t instanceof MemberSelectTree){
+                            var p=child(getCurrentPath(),t);var e=symbol(p);
+                            if(vec.equals(e))check(types.contains(t));
+                            else if(e!=null&&exact(e.asType()))check(receivers.contains(t));
+                        }
+                        return super.scan(t,v);
+                    }
+                }
+                new Scope().scan(unit,null);
+                check(!constructions.isEmpty()&&!additions.isEmpty()&&used.equals(locals.keySet()));
+                if(legacy){
+                    int at=Math.toIntExact(trees.getSourcePositions().getEndPosition(unit,top))-1;
+                    check(at>=0&&raw.charAt(at)=='}');
+                    edits.add(new Edit(at,at,"","\n    "+CREATE_BODY+"\n    "+ADD_BODY+"\n"));
+                }else check(helpers.equals(Set.of(CREATE,ADD)));
+            }
+            return new Proof(List.copyOf(edits),List.copyOf(sites),List.copyOf(surrounding));
+        }
+    }
+    private static String signature(Element e){return e.getEnclosingElement()+":"+e.asType()+":"+e.getSimpleName();}
+    private static TreePath child(TreePath p,Tree t){return new TreePath(p,Objects.requireNonNull(t));}
+    private static void check(boolean v){if(!v)throw new IllegalArgumentException("Expected exact fresh local stock Vec3d offsets observed only through scalar coordinates");}
+}
