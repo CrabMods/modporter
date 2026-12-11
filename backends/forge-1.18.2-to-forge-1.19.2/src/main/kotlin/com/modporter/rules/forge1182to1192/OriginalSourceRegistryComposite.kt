@@ -21,6 +21,7 @@ internal class OriginalSourceRegistryComposite(
     private val professionField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val entityRegistryField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val missingMappingsProof: TypedMissingMappingsOptIn? = null,
+    private val preparedSoundProof: TypedPreparedSoundOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -30,6 +31,7 @@ internal class OriginalSourceRegistryComposite(
     private val menuRule = "forge-typed-menu-registry-field"
     private val professionRule = "forge-typed-villager-profession-registry-field"
     private val entityRegistryRule = "forge-typed-entity-registry-field"
+    private val preparedSoundRule = "forge-typed-prepared-sound-registration"
     private val missingRule = "forge-typed-keyed-missing-mappings"
     override val registeredRuleIds: Set<String> = buildSet {
         if (chat != null) add(chatRule)
@@ -38,6 +40,7 @@ internal class OriginalSourceRegistryComposite(
         if (professionField != null) add(professionRule)
         if (entityRegistryField != null) add(entityRegistryRule)
         if (missingMappingsProof != null) add(missingRule)
+        if (preparedSoundProof != null) add(preparedSoundRule)
     }
     override fun finishProject(projectDir: Path) {}
 
@@ -53,7 +56,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -98,6 +101,9 @@ internal class OriginalSourceRegistryComposite(
         if (aliasRefusals.isNotEmpty()) return PassResult(name, emptyList(), refusals = aliasRefusals)
         val missing = runCatching { missingMappingsProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original native missing mappings not proved: ${it.message}")
+        }
+        val prepared = runCatching { preparedSoundProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original prepared sound registration not proved: ${it.message}")
         }
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
@@ -179,6 +185,17 @@ internal class OriginalSourceRegistryComposite(
                         edit.start, edit.end, text.substring(edit.start, edit.end), edit.replacement, missingRule)
                 }
             }
+            for (draft in prepared?.files.orEmpty()) {
+                val p = root.resolve(draft.file())
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == draft.sourceSha())
+                for (edit in draft.spans()) {
+                    require(edit.start() >= 0 && edit.end() > edit.start() && edit.end() <= text.length &&
+                        text.substring(edit.start(), edit.end()) == edit.before())
+                    changesByFile.getOrPut(p) { mutableListOf() } += Segment(
+                        edit.start(), edit.end(), edit.before(), edit.after(), preparedSoundRule)
+                }
+            }
             val modifications = changesByFile.map { (p, pieces) ->
                 val pre = snapshot.getValue(p)
                 val post = StringBuilder(pre)
@@ -194,6 +211,10 @@ internal class OriginalSourceRegistryComposite(
                     "Commit the checked original registry source edits on this file",
                     pre, post.toString(), Confidence.HIGH, pieces.map { it.rule }.distinct().sorted().joinToString("+"))
             }
+            fun targetPostimages() = modifications.associate { change ->
+                root.relativize(change.file).toString() to HistoricJavaAttribution.Postimage(
+                    TypedDictionaryProof.textSha(change.before), change.after)
+            }
             if (missing != null && missing.files.isNotEmpty()) {
                 val sites = missing.files.flatMap { (relative, draft) ->
                     val pieces = changesByFile.getValue(root.resolve(relative))
@@ -203,11 +224,10 @@ internal class OriginalSourceRegistryComposite(
                         TypedMissingMappingsTargetBinding.Site(relative, offset, key)
                     }
                 }
-                val overlay = modifications.associate { change ->
-                    root.relativize(change.file).toString() to HistoricJavaAttribution.Postimage(
-                        TypedDictionaryProof.textSha(change.before), change.after)
-                }
-                requireNotNull(missingMappingsProof).verify(root, exactGraph, missing, overlay, sites)
+                requireNotNull(missingMappingsProof).verify(root, exactGraph, missing, targetPostimages(), sites)
+            }
+            if (prepared != null && prepared.files.isNotEmpty()) {
+                requireNotNull(preparedSoundProof).verify(root, exactGraph, prepared, targetPostimages())
             }
             val notes = a.notes + ReportNote("Original registry proof",
                 "Verified ${a.changes.size} dictionary spans and ${b.edits().size} Registrate spans across ${modifications.size} files.")
@@ -223,12 +243,14 @@ internal class OriginalSourceRegistryComposite(
             }
             val missingAccepted = missing?.files.orEmpty().mapKeys { Path.of(it.key) }
                 .mapValues { it.value.plan.iterableKeys.size }
+            val preparedAccepted = prepared?.files.orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             fun actualMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { chatRule } } + soundAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { soundRule } } + aliasAccepted.filter { (file, _) -> file in retained }
-                .map { it.second } + missingAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { missingRule } }
+                .map { it.second } + missingAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { missingRule } } +
+                preparedAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { preparedSoundRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys))
+                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"

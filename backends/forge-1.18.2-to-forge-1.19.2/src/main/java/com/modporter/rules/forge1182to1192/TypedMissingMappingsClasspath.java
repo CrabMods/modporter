@@ -9,6 +9,7 @@ import java.util.jar.JarFile;
 /** Independent old/target compiler closures for the missing-mappings producer. */
 final class TypedMissingMappingsClasspath {
     enum Side { OLD, TARGET }
+    enum Scope { MISSING_MAPPINGS, PREPARED_SOUND_REGISTRATION }
     private static final String[] OLD = {
         "fa72f90519ebefdce203837301e71c2f4401a740fc0d1425ba7fafb458256180",
         "21e577a279080a511f8349e9293b05ddcbbf4c06c0d4392f313c0404ff5a67be",
@@ -37,7 +38,20 @@ final class TypedMissingMappingsClasspath {
         "net/minecraftforge/registries/ForgeRegistries$Keys.class","net/minecraftforge/registries/MissingMappingsEvent.class",
         "net/minecraftforge/registries/MissingMappingsEvent$Mapping.class");
 
+    private static final String OLD_SOUND_PROJECTION="0a64678cd620f5c1811beca6c107861af669c7d39622f38858869f5f070fd5b6";
+    private static final String TARGET_SOUND_PROJECTION="a07c72fb76372d521054de2ef8a03b9fa99a794c26590d3d8e9338ba7f7b1328";
+    private static final Set<String> SOUND_MC=Set.of("net/minecraft/sounds/SoundEvent.class","net/minecraft/sounds/SoundEvents.class");
+    private static final Set<String> SOUND_OLD_FORGE=Set.of("net/minecraftforge/registries/ForgeRegistryEntry.class",
+        "net/minecraftforge/registries/IForgeRegistry.class","net/minecraftforge/event/RegistryEvent$Register.class");
+    private static final Set<String> SOUND_TARGET_FORGE=Set.of("net/minecraftforge/registries/IForgeRegistry.class",
+        "net/minecraftforge/registries/RegisterEvent.class");
+
     static List<Path> admit(Path manifest,String manifestSha,Side side)throws Exception {
+        return admit(manifest,manifestSha,side,Scope.MISSING_MAPPINGS);
+    }
+
+    static List<Path> admit(Path manifest,String manifestSha,Side side,Scope scope)throws Exception {
+        boolean prepared=scope==Scope.PREPARED_SOUND_REGISTRATION;
         require(manifestSha.matches("[a-f0-9]{64}")&&Files.size(physical(manifest))<=65_536,"Invalid missing-mappings classpath manifest");
         byte[] raw;
         try(var in=Files.newInputStream(manifest,LinkOption.NOFOLLOW_LINKS)){raw=in.readNBytes(65_537);}
@@ -48,11 +62,19 @@ final class TypedMissingMappingsClasspath {
         var seen=new HashSet<String>();
         var order=side==Side.OLD?OLD:TARGET;
         var roles=new HashMap<String,Set<String>>();
-        roles.put(order[2],side==Side.OLD?OLD_FORGE:TARGET_FORGE);
+        var projection=side==Side.OLD?OLD_SOUND_PROJECTION:TARGET_SOUND_PROJECTION;
+        var ordered=prepared?List.of(projection,order[0],order[1],order[2]):List.of(order[0],order[1],order[2]);
+        roles.put(order[2],prepared
+            ? union(side==Side.OLD?OLD_FORGE:TARGET_FORGE,side==Side.OLD?SOUND_OLD_FORGE:SOUND_TARGET_FORGE)
+            : (side==Side.OLD?OLD_FORGE:TARGET_FORGE));
         roles.put(order[3],EVENT_BUS);
         roles.put(order[4],FML);
         var watched=new HashSet<String>(MC);
         watched.addAll(EVENT_BUS);watched.addAll(FML);watched.addAll(OLD_FORGE);watched.addAll(TARGET_FORGE);
+        if(prepared){
+            watched.addAll(SOUND_MC); watched.addAll(SOUND_OLD_FORGE); watched.addAll(SOUND_TARGET_FORGE);
+            roles.put(projection,union(SOUND_MC,Set.of("net/minecraft/resources/ResourceLocation.class")));
+        }
         long bytes=0;
         for(var row:rows.lines().toList()){
             var pair=row.split("\\t",-1);
@@ -60,18 +82,23 @@ final class TypedMissingMappingsClasspath {
             var p=physical(Path.of(pair[1]));
             require(cp.size()<100&&(bytes+=Files.size(p))<450_000_000&&pair[0].equals(sha(p))&&seen.add(pair[0]),
                 "Invalid, excessive, or duplicate missing-mappings classpath jar");
-            if(cp.size()<3) require(order[cp.size()].equals(pair[0]),"Wrong missing-mappings patched/base/Forge order");
+            if(cp.size()<ordered.size()) require(ordered.get(cp.size()).equals(pair[0]),"Wrong missing-mappings patched/base/Forge order");
             for(var prior:cp) require(!Files.isSameFile(prior,p),"Repeated missing-mappings classpath jar");
             var expected=roles.getOrDefault(pair[0],Set.of());
             var found=new HashSet<>(entries(p,watched));
             if(pair[0].equals(order[0])||pair[0].equals(order[1])){
                 // The exact authenticated patched/base server archives legitimately overlap.
-                require(found.equals(MC),"Wrong vanilla class role for missing mappings");
+                var vanillaExpected=prepared && (side==Side.OLD || pair[0].equals(order[1]))?union(MC,SOUND_MC):MC;
+                require(found.equals(vanillaExpected),"Wrong vanilla class role for verified Forge attribution");
             }else require(found.equals(expected),"Unexpected or incomplete Forge missing-mappings class role");
             cp.add(p);
         }
-        require(cp.size()>=5&&seen.containsAll(List.of(order)),"Incomplete missing-mappings compiler closure");
+        require(cp.size()>=(prepared?6:5)&&seen.containsAll(List.of(order))&&(!prepared||seen.contains(projection)),"Incomplete missing-mappings compiler closure");
         return List.copyOf(cp);
+    }
+
+    private static Set<String> union(Set<String> a,Set<String> b){
+        var together=new HashSet<String>(a); together.addAll(b); return Set.copyOf(together);
     }
 
     private static Set<String> entries(Path p,Set<String> watched)throws Exception {

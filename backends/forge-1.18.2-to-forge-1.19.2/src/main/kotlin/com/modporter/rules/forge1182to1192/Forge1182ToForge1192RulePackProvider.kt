@@ -96,7 +96,10 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             System.getProperty("modporter.forge1182.missingMappingsEvidence")?.let(::TypedMissingMappingsOptIn) else null
         // An explicitly selected proof (even malformed or refusing) owns the former lexical range.
         val legacyMissingMappings = if (missingMappings == null) NativeMissingMappings() else null
-        return selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings) +
+        val preparedSound = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.preparedSoundRegistrationEvidence")?.let(::TypedPreparedSoundOptIn) else null
+        return selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
@@ -111,7 +114,8 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
     }
 
     private fun selectedOriginalRegistryPass(context: MigrationContext, entityRegistry: String?,
-                                             missingMappings: TypedMissingMappingsOptIn?): List<Pass> {
+                                             missingMappings: TypedMissingMappingsOptIn?,
+                                             preparedSound: TypedPreparedSoundOptIn?): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
         val dictionaryEnabled = !System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() &&
             SharedLegacyBiomeOwner.check()
@@ -123,7 +127,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
         val menuRegistry = System.getProperty("modporter.forge1182.menuRegistryEvidence")
         val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
-        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null)
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -191,7 +195,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             }
         }
         return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof,
-            professionProof, entityRegistryProof, missingMappings) { oldRoot, graph ->
+            professionProof, entityRegistryProof, missingMappings, preparedSound) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.
