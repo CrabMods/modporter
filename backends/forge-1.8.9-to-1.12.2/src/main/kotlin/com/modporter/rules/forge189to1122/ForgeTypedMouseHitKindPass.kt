@@ -5,6 +5,7 @@ import com.sun.source.tree.BlockTree
 import com.sun.source.tree.IdentifierTree
 import com.sun.source.tree.IfTree
 import com.sun.source.tree.ImportTree
+import com.sun.source.tree.InstanceOfTree
 import com.sun.source.tree.LiteralTree
 import com.sun.source.tree.MemberSelectTree
 import com.sun.source.tree.ParenthesizedTree
@@ -23,8 +24,11 @@ import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 import javax.lang.model.type.DeclaredType
 
-/** Preserve one original field snapshot and a short-circuit stock BLOCK reference comparison. */
+/** Preserve one original native field snapshot and its closed block-kind or entity predicate. */
 internal object ForgeTypedMouseHitKind {
+    enum class Predicate { BLOCK, ENTITY }
+    private const val entity = "net.minecraft.entity.Entity"
+    private val testedEntitySubtypes = setOf("net.minecraft.entity.EntityLivingBase", "net.minecraft.entity.player.EntityPlayerMP")
     private const val client = "net.minecraft.client.Minecraft"
     private const val oldHit = "net.minecraft.util.MovingObjectPosition"
     private const val newHit = "net.minecraft.util.math.RayTraceResult"
@@ -36,12 +40,13 @@ internal object ForgeTypedMouseHitKind {
     private data class Plan(val edits: List<Edit>, val sites: List<Site>)
 
     fun prepare(
-        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path,String>, oldSdk: Path, newSdk: Path, writing: Boolean
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path,String>, oldSdk: Path, newSdk: Path, writing: Boolean,
+        predicate: Predicate = Predicate.BLOCK
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> {
         require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact mouse-hit profile" }
         val old = try {
             planner.analyze(sources,listOf(oldSdk),"old") { graph ->
-                graph.associate { scope -> scope.file to qualify(scope,sources.getValue(scope.file),false) }
+                graph.associate { scope -> scope.file to qualify(scope,sources.getValue(scope.file),false,predicate) }
             }.filterValues { it.sites.isNotEmpty() }
         } catch (failure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
             try { planner.analyze(sources,listOf(newSdk),"target") { } }
@@ -66,9 +71,9 @@ internal object ForgeTypedMouseHitKind {
         }
         planner.analyze(staged,listOf(newSdk),"target") { graph ->
             graph.filter { it.file in expected }.forEach { scope ->
-                val current = qualify(scope,staged.getValue(scope.file),true)
+                val current = qualify(scope,staged.getValue(scope.file),true,predicate)
                 require(current.sites.mapTo(mutableSetOf(),Site::start) == expected.getValue(scope.file)) {
-                    "Guarded mouse-hit target no longer proves the exact two field reads and BLOCK comparison"
+                    "Guarded mouse-hit target no longer proves the exact two field reads and ${predicate.name} predicate"
                 }
             }
         }
@@ -103,7 +108,7 @@ internal object ForgeTypedMouseHitKind {
         return p
     }
 
-    private fun qualify(scope: ForgeTypedRegistryFieldPlanner.Scope,text: String,staged: Boolean): Plan = with(scope) {
+    private fun qualify(scope: ForgeTypedRegistryFieldPlanner.Scope,text: String,staged: Boolean,predicate: Predicate): Plan = with(scope) {
         val hit = if (staged) newHit else oldHit
         val kind = if (staged) newKind else oldKind
         val locals=linkedMapOf<VariableElement,Local>()
@@ -170,23 +175,53 @@ internal object ForgeTypedMouseHitKind {
                 if (operand(leftPath,left.rightOperand).leaf.kind!=Tree.Kind.NULL_LITERAL)
                     hold(node,text,"Mouse-hit comparison must begin with the original local != null guard")
                 val rightPath=operand(p,node.rightOperand)
-                val right=rightPath.leaf as? BinaryTree
-                    ?: hold(node,text,"Mouse-hit comparison needs a qualified stock BLOCK reference")
-                if (right.kind!=Tree.Kind.EQUAL_TO) hold(right,text,"Mouse-hit comparison needs direct reference equality with BLOCK")
-                val kindFieldPath=operand(rightPath,right.leftOperand)
-                val kindField=kindFieldPath.leaf as? MemberSelectTree
-                    ?: hold(right,text,"Mouse-hit comparison must read the same native hit kind")
-                val kindReceiver=kindField.expression as? IdentifierTree
-                    ?: hold(kindField,text,"Mouse-hit kind must read the same exact snapshot local")
-                if (trees.getElement(TreePath(kindFieldPath,kindReceiver))!=local.id || !field(kindFieldPath,hit,"typeOfHit",kind))
-                    hold(kindField,text,"Mouse-hit kind must read the same exact native snapshot field")
-                val value=operand(rightPath,right.rightOperand)
-                val constant=value.leaf as? MemberSelectTree
-                    ?: hold(right,text,"Mouse-hit comparison needs a qualified stock BLOCK reference")
-                val block=trees.getElement(value) as? VariableElement
-                if (block==null || block.kind!=ElementKind.ENUM_CONSTANT || !stock(block.enclosingElement,kind) ||
-                    !block.simpleName.contentEquals("BLOCK") || !stock(trees.getElement(TreePath(value,constant.expression)),kind))
-                    hold(constant,text,"Mouse-hit comparison needs the exact stock BLOCK enum constant")
+                val fieldPath: TreePath
+                val enumQualifier: Tree?
+                if (predicate == Predicate.BLOCK) {
+                    val right=rightPath.leaf as? BinaryTree
+                        ?: hold(node,text,"Mouse-hit comparison needs a qualified stock BLOCK reference")
+                    if (right.kind!=Tree.Kind.EQUAL_TO) hold(right,text,"Mouse-hit comparison needs direct reference equality with BLOCK")
+                    fieldPath=operand(rightPath,right.leftOperand)
+                    val value=operand(rightPath,right.rightOperand)
+                    val constant=value.leaf as? MemberSelectTree
+                        ?: hold(right,text,"Mouse-hit comparison needs a qualified stock BLOCK reference")
+                    val block=trees.getElement(value) as? VariableElement
+                    if (block==null || block.kind!=ElementKind.ENUM_CONSTANT || !stock(block.enclosingElement,kind) ||
+                        !block.simpleName.contentEquals("BLOCK") || !stock(trees.getElement(TreePath(value,constant.expression)),kind))
+                        hold(constant,text,"Mouse-hit comparison needs the exact stock BLOCK enum constant")
+                    enumQualifier=constant.expression
+                } else {
+                    fieldPath=when(val right=rightPath.leaf) {
+                        is BinaryTree -> {
+                            val other=operand(rightPath,right.rightOperand)
+                            val parameter=trees.getElement(other) as? VariableElement
+                            val closed=other.leaf.kind==Tree.Kind.NULL_LITERAL ||
+                                (other.leaf is IdentifierTree && parameter?.kind==ElementKind.PARAMETER && type(other,entity))
+                            if(right.kind !in setOf(Tree.Kind.EQUAL_TO,Tree.Kind.NOT_EQUAL_TO) || !closed)
+                                hold(right,text,"Mouse-hit entity read requires null or a declared native Entity parameter identity comparison")
+                            operand(rightPath,right.leftOperand)
+                        }
+                        is InstanceOfTree -> {
+                            val type=right.type ?: hold(right,text,"Mouse-hit entity read requires an explicit stock entity type")
+                            val owner=trees.getElement(TreePath(rightPath,type))
+                            if(testedEntitySubtypes.none { stock(owner,it) })
+                                hold(right,text,"Only the checked stock mouse-hit entity instanceof targets are supported")
+                            operand(rightPath,right.expression)
+                        }
+                        else -> hold(right,text,"Mouse-hit entity read requires a direct null or checked instanceof predicate")
+                    }
+                    enumQualifier=null
+                }
+                val hitField=fieldPath.leaf as? MemberSelectTree
+                    ?: hold(fieldPath.leaf,text,"Mouse-hit predicate must read the same native snapshot field")
+                val fieldReceiver=hitField.expression as? IdentifierTree
+                    ?: hold(hitField,text,"Mouse-hit predicate must read the same exact snapshot local")
+                val exactSlot=when(predicate) {
+                    Predicate.BLOCK -> field(fieldPath,hit,"typeOfHit",kind)
+                    Predicate.ENTITY -> field(fieldPath,hit,"entityHit",entity)
+                }
+                if(trees.getElement(TreePath(fieldPath,fieldReceiver))!=local.id || !exactSlot)
+                    hold(hitField,text,"Mouse-hit predicate must read the same exact native snapshot field")
                 var expr = p
                 while (expr.parentPath?.leaf is ParenthesizedTree) expr=expr.parentPath
                 val consumer=expr.parentPath ?: hold(node,text,"Mouse-hit expression requires a boolean return or direct conditional")
@@ -210,13 +245,13 @@ internal object ForgeTypedMouseHitKind {
                     hold(node,text,"Mouse-hit snapshot must precede the predicate with no intervening effects")
                 if (!matched.add(local.id)) hold(node,text,"A mouse-hit snapshot must have one closed predicate only")
                 allowedIds.add(id)
-                allowedIds.add(kindReceiver)
-                allowedFieldReads.add(kindField)
+                allowedIds.add(fieldReceiver)
+                allowedFieldReads.add(hitField)
                 val short=hit.substringAfterLast('.')
                 val shortKind="$short."+kind.substringAfterLast('.')
                 val newShort=if (imports.isNotEmpty()) "RayTraceResult" else newHit
                 update(local.tree.type,mapOf(hit to newHit,short to newShort))
-                update(constant.expression,mapOf(kind to newKind,shortKind to "$newShort.Type"))
+                if(enumQualifier!=null) update(enumQualifier,mapOf(kind to newKind,shortKind to "$newShort.Type"))
                 val start=range(node,text).first
                 sites.add(Site(start,unit.lineMap.getLineNumber(start.toLong()).toInt()))
             }
@@ -234,7 +269,8 @@ internal object ForgeTypedMouseHitKind {
 
             override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
                 findNominal(node)
-                if (field(currentPath,client,"objectMouseOver",hit) || field(currentPath,hit,"typeOfHit",kind))
+                if (field(currentPath,client,"objectMouseOver",hit) || field(currentPath,hit,"typeOfHit",kind) ||
+                    (predicate == Predicate.ENTITY && field(currentPath,hit,"entityHit",entity)))
                     nativeFieldUses.add(node)
                 super.visitMemberSelect(node,ignored)
             }
@@ -242,17 +278,17 @@ internal object ForgeTypedMouseHitKind {
 
         for (imp in imports) update(imp.qualifiedIdentifier,mapOf(hit to newHit))
         everyReference.firstOrNull { it !in allowedIds }?.let {
-            hold(it,text,"Mouse-hit snapshot is aliased, reassigned, exposed, or used outside the closed BLOCK predicate")
+            hold(it,text,"Mouse-hit snapshot is aliased, reassigned, exposed, or used outside the closed ${predicate.name} predicate")
         }
         nativeFieldUses.firstOrNull { it !in allowedFieldReads }?.let {
             hold(it,text,"Mouse-hit native field write or extra read is outside the guarded snapshot")
         }
         nominalSeen.firstOrNull { it !in allowedTypes }?.let {
-            hold(it,text,"Mouse-hit result or enum nominal type escapes the closed BLOCK predicate")
+            hold(it,text,"Mouse-hit result or enum nominal type escapes the closed ${predicate.name} predicate")
         }
         if (sites.isEmpty()) {
             val pending=locals.values.firstOrNull()?.tree ?: imports.firstOrNull()
-            if (pending!=null) hold(pending,text,"No closed stock BLOCK predicate for this mouse-hit declaration")
+            if (pending!=null) hold(pending,text,"No closed stock ${predicate.name} predicate for this mouse-hit declaration")
         }
         return Plan(edits,sites)
     }
@@ -267,4 +303,17 @@ internal class ForgeTypedMouseHitKindPass(inputs: Path) :
         private const val targetAuthority = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
         private val schema = TypedRegistryFieldSchema("net.minecraft.client.Minecraft","",emptyList())
     }
+}
+
+internal class ForgeTypedMouseHitEntityPass(inputs: Path) :
+    ForgeTypedRegistryFieldPass(inputs,TypedRegistryFieldSchema("net.minecraft.client.Minecraft","mouse-hit entity",emptyList()),
+        profile,"99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1",
+        explicitPlanner={ planner,sources,old,target,writing ->
+            ForgeTypedMouseHitKind.prepare(planner,sources,old,target,writing,ForgeTypedMouseHitKind.Predicate.ENTITY)
+        },
+        explicitDescription="Preserve the same mutable entity field read from the closed native mouse-hit snapshot" to
+            "The native short-circuit null guard and bound entity field are unchanged. No ray is recomputed and no entity value escapes."
+    ) {
+    override val name="Forge compiler-bound mouse-hit entity predicate (opt-in)"
+    companion object { const val profile="forge1122-typed-mouse-hit-entity-snapshot-v1" }
 }
