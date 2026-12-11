@@ -10,6 +10,7 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleExecution
+import com.modporter.dependencies.PinnedPortCandidate
 import com.sun.source.tree.*
 import com.sun.source.util.JavacTask
 import com.sun.source.util.TreePath
@@ -30,9 +31,11 @@ import javax.lang.model.util.Elements
 import javax.tools.*
 
 /** Closed primitive stock methods, verified independently of unresolved target calls elsewhere. */
-internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false, private val registry: Boolean = false, private val screenFont: Boolean = false, private val armorIndex: Boolean = false) : Pass {
+internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false, private val registry: Boolean = false, private val screenFont: Boolean = false, private val armorIndex: Boolean = false, private val eventPreview: Boolean = false,
+    private val previewRuntime: PinnedPortCandidate? = null) : Pass {
     override val order = Int.MIN_VALUE
     override val name = when {
+        eventPreview -> "Forge v1.15 nonvirtual entity event source observation"
         armorIndex -> "Forge independently verified fields and legacy armor index (scoped)"
         screenFont -> "Forge independently verified fields, registry, XP and screen font (scoped)"
         registry -> "Forge independently verified fields, stock registry constants and XP (scoped)"
@@ -42,7 +45,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         slots -> "Forge pinned primitive math and slot coordinates (scoped)"
         else -> "Forge pinned primitive math cohort (scoped)"
     }
-    private val selected = when { armorIndex -> armorIndexProfile; screenFont -> screenFontProfile; registry -> registryProfile; experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
+    private val selected = when { eventPreview -> eventPreviewProfile; armorIndex -> armorIndexProfile; screenFont -> screenFontProfile; registry -> registryProfile; experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
     private val includesScreenFont = screenFont || armorIndex
     private val includesRegistry = registry || includesScreenFont
     private val includesExperience = experience || includesRegistry
@@ -55,7 +58,10 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         (if (includesScreenFont) listOf(screenFontGroup) else emptyList())
     override val registeredRuleIds = setOf(selected)
     override fun analyze(projectDir: Path) = run(projectDir, false)
-    override fun apply(projectDir: Path) = run(projectDir, true)
+    override fun apply(projectDir: Path) = if (eventPreview)
+        PassResult(name, emptyList(), errors = listOf(
+            "Entity event source observation is Analyze-only. No source, dependency or runtime is published."))
+        else run(projectDir, true)
 
     private data class Range(val from: Int, val to: Int)
     private data class Edit(val at: Range, val after: String)
@@ -69,9 +75,12 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
     private fun run(raw: Path, write: Boolean): PassResult {
         val decisions = RuleExecution()
         val changes = mutableListOf<Change>()
-        val details = "Exact selected stock sites only. Per-file atomic replacement, not a project transaction or target compile acceptance. Other rules and existing gates still run."
+        val details = if (eventPreview)
+            "Read-only exact old receiver/field attribution. Target compilation and runtime installation are unverified; no source, Gradle or launcher is changed."
+            else "Exact selected stock sites only. Per-file atomic replacement, not a project transaction or target compile acceptance. Other rules and existing gates still run."
+        val notes = mutableListOf(ReportNote(if (eventPreview) "Entity event observation" else "Primitive math scope", details))
         fun result(errors: List<String> = emptyList()) = decisions.recordIn(
-            PassResult(name, changes, errors = errors, notes = listOf(ReportNote("Primitive math scope", details))))
+            PassResult(name, changes, errors = errors, notes = notes))
         return try {
             val root = raw.toAbsolutePath().normalize()
             val profilePath = profileFile.toAbsolutePath().normalize()
@@ -80,6 +89,45 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             val inputs = verify(specification)
             val first = inventory(root)
             val originals = first.first
+            if (eventPreview) {
+                if (originals.isEmpty()) return result()
+                val artifact = previewRuntime
+                if (artifact != null) {
+                    require(artifact.entry.coordinate == eventRuntime &&
+                        artifact.entry.sha256.equals(eventV115Digest, ignoreCase = true)) {
+                        "Entity event observation only recognizes the exact immutable 1.15.0 runtime"
+                    }
+                    artifact.verify()
+                    pin(artifact.artifact,eventV115Digest)
+                    JarFile(artifact.artifact.toFile(),false).use { jar ->
+                        val entry = requireNotNull(jar.getJarEntry(
+                            ForgeTypedLegacyEntityEventRuntime.runtime.replace('.','/')+".class")) {
+                            "Pinned runtime lacks the audited entity slots class"
+                        }
+                        val bytes = jar.getInputStream(entry).use { it.readNBytes(65537) }
+                        require(bytes.size <= 65536 && ForgeObservedJavaInventory.sha256(bytes) == eventClassDigest) {
+                            "Pinned runtime entity slots class digest mismatch"
+                        }
+                    }
+                }
+                val graph = scan(originals, inputs.old, true)
+                require(graph.errors.isEmpty()) { "Old Forge compiler did not attribute the complete physical cohort (${graph.errors.size} errors)" }
+                require(Forge189SourcePreimage.capture(profilePath).text == specification &&
+                    inventory(root) == first) { "Entity event observation inputs changed" }
+                verify(specification)
+                artifact?.verify()
+                val requiredAfter = "required-after:modporter_legacy_runtime_1122@[1.15.0]"
+                val reason = if (artifact == null)
+                    "Verified old native read; no exact $eventRuntime was supplied, and installation is unverified"
+                else "Verified old native read; exact 1.15.0 artifact verified, but installation and target staged binding are unverified"
+                graph.proof.forEach { (file, proof) ->
+                    proof.uses.forEach { use -> decisions.match(selected,file,use.line).refuse("$reason; ${use.method}") }
+                }
+                notes += ReportNote("Runtime needed, no installation asserted",
+                    "Requires exact $eventRuntime ($eventV115Digest), $requiredAfter and native preInit ABI ${ForgeTypedLegacyEntityEventRuntime.abi}. " +
+                      if (artifact == null) "No authorized matching artifact supplied." else "The candidate bytes match but are not an installation receipt.")
+                return result()
+            }
             if (originals.values.none { oldOwner in it || includesExperience && xp.oldOwner.substringAfterLast('.') in it } &&
                 (fieldGroups.isEmpty() || !hasFieldCue(originals.values)) &&
                 (!armorIndex || originals.values.none { "armorType" in it })) return result()
@@ -324,6 +372,20 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
     }
 
     private fun inspectUnit(file:Path, unit:CompilationUnitTree, trees:Trees,elements:Elements,text:String, old:Boolean, staged:List<Use>):UnitProof {
+        if (eventPreview) {
+            val scope=ForgeTypedRegistryFieldPlanner.Scope(file,unit,trees,elements)
+            val matches = try { ForgeTypedLegacyEntityEventRuntime.inspect(scope,text) }
+            catch (e:ForgeTypedRegistryFieldPlanner.HeldField) {
+                throw Held(e.file,e.line,requireNotNull(e.message))
+            }
+            return UnitProof(emptyList(),matches.map { edit ->
+                val n=edit.change.before.substringAfterLast('.')
+                val a=edit.offset+edit.change.before.length-1-n.length
+                val r=Range(a,a+n.length+1)
+                Use(r,r,"stock $n",emptyList(),edit.change.line)
+            })
+        }
+
         val owner = if (old) oldOwner else newOwner
         val uses = mutableListOf<Use>()
         val imports = mutableListOf<Edit>()
@@ -563,6 +625,10 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
 
     companion object {
         const val slotProfile="forge1122-typed-primitive-math-slot-cohort-v1"
+        const val eventPreviewProfile="forge1122-typed-v115-entity-event-preview-v1"
+        private const val eventRuntime="com.modporter:forge1122-legacy-runtime:1.15.0"
+        private const val eventV115Digest="a4baef375c3f2cb1e15df41a9e000fd87cde5526b188d23c0d8a1f32e631a40e"
+        private const val eventClassDigest="299d3329a6c67bb1577d926e048a0aae966251bc0bf4d0e016202a6c26f98f98"
         const val armorIndexProfile="forge1122-typed-incremental-armor-index-v1"
         private const val armorRole="armor|index"
         const val screenFontProfile="forge1122-typed-incremental-screen-font-v1"
