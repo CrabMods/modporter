@@ -2,6 +2,40 @@
   "target": "neoforge@26.1.2",
   "pins": [
     {
+      "module": "dev.emi:emi-neoforge",
+      "coordinate": "maven.modrinth:TfSvU3a3:N2tHzL14",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/N2tHzL14",
+      "note": "EMI Port Forward declares mod ID emi and publishes the dev.emi.emi.api classes in its main NeoForge 26.1.2 JAR. SHA-256 51a247848482658f9442ab036fc9e1ff91c4c5ac2dc360114dedde28cb1e9e0e.",
+      "apiInMainArtifact": true
+    },
+    {
+      "module": "squeek.appleskin:appleskin-neoforge",
+      "coordinate": "squeek.appleskin:appleskin-neoforge:mc26.1-3.0.9",
+      "repository": "https://maven.ryanliptak.com/",
+      "evidence": "https://api.modrinth.com/v2/version/i8MiVItH",
+      "note": "The publisher lists NeoForge 26.1.2. The Maven main JAR matches all 40 class bytes of the published Modrinth JAR. The Maven api classifier matches nine of those classes."
+    },
+    {
+      "module": "vazkii.patchouli:Patchouli",
+      "coordinate": "maven.modrinth:nU0bVIaL:2CsnFLom",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/2CsnFLom",
+      "stability": "beta"
+    },
+    {
+      "module": "curse.maven:paraglider-289240",
+      "coordinate": "maven.modrinth:esqWA0aQ:1JGdKj7O",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/1JGdKj7O"
+    },
+    {
+      "module": "curse.maven:ShoulderSurfing-243190",
+      "coordinate": "maven.modrinth:kepjj2sy:v4OrD6wT",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/v4OrD6wT"
+    },
+    {
       "module": "mezz.jei:jei-1.21.1-common-api",
       "coordinate": "mezz.jei:jei-26.1.2-common-api:29.53.0.115",
       "repository": "https://maven.blamejared.com",

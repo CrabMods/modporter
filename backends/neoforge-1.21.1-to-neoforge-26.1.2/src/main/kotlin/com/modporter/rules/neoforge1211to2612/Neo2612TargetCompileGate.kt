@@ -264,7 +264,7 @@ internal object Neo2612TargetCompileInputs {
         command += listOf("--init-script", init.toAbsolutePath().toString(), TASK,
             "-Dmodporter.targetCompileProject=${module.toAbsolutePath().normalize()}",
             "-Dmodporter.targetCompileOutput=${output.toAbsolutePath()}", "-Dmodporter.targetCompileNonce=$nonce",
-            "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon")
+            "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon", "--no-build-cache")
         if (offline) command += "--offline"
         return root to command
     }

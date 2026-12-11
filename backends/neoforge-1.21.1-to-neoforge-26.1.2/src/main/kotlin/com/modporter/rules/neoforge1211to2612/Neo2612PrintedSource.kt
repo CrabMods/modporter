@@ -50,12 +50,13 @@ internal object Neo2612PrintedSource {
     }
 
     /** Prefer the lexical layout. The canonical printer must pass the same AST and comment checks. */
-    fun printVerified(unit: CompilationUnit, parser: JavaParser, lexical: () -> String): VerifiedPrint {
+    fun printVerified(unit: CompilationUnit, parser: JavaParser, preferCanonical: Boolean = false, lexical: () -> String): VerifiedPrint {
         fun checked(source: String, canonical: Boolean): VerifiedPrint {
             val (restored, moved) = restoreLostComments(unit, source, parser)
             verify(unit, restored, parser)
             return VerifiedPrint(restored, moved, canonical)
         }
+        if (preferCanonical) return checked(canonicalSource(unit), true)
         return try {
             checked(lexical(), false)
         } catch (lexicalFailure: RuntimeException) {

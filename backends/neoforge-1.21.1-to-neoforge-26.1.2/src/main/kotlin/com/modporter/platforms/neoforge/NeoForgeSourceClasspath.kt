@@ -75,7 +75,7 @@ class NeoForgeSourceClasspath(
                 else mutableListOf("sh", projectDir.resolve("gradlew").toAbsolutePath().toString())
             val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), "${taskPrefix}modporterSourceClasspath",
                 "-Dmodporter.sourceClasspathOutput=${manifest.toAbsolutePath()}", "-Dorg.gradle.java.home=$javaHome",
-                "--console=plain", "--no-daemon", "--no-configuration-cache")
+                "--console=plain", "--no-daemon", "--no-configuration-cache", "--no-build-cache")
             if (offline) arguments += "--offline"
             if (!usePowerShellEntry) command += arguments
             val log = Files.createFile(scratch.resolve("resolve-current.log"))

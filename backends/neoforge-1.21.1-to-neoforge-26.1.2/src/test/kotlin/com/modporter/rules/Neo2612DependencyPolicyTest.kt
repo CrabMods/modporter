@@ -55,6 +55,19 @@ class Neo2612DependencyPolicyTest {
         Neo2612BuildPass(context(), sourceModules = { modules.toList() }).apply(root)
     private fun notes(result: PassResult, section: String) = result.notes.filter { it.section == section }.joinToString("\n") { it.text }
 
+    @Test fun `a verified main artifact replaces the compile-only API classifier`() {
+        val root = project("emi-main-api", """
+            |    compileOnly("dev.emi:emi-neoforge:1.1.22+1.21.1:api")
+            |    runtimeOnly("dev.emi:emi-neoforge:1.1.22+1.21.1")
+        """.trimMargin())
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val build = root.resolve("build.gradle").readText()
+        assertContains(build, "compileOnly(\"maven.modrinth:TfSvU3a3:N2tHzL14\")")
+        assertContains(build, "runtimeOnly(\"maven.modrinth:TfSvU3a3:N2tHzL14\")")
+        assertEquals(build, repeatDependencies(root))
+    }
+
     /** Reapply only the dependency rule; a second whole build pass has independent generated-script guards. */
     private fun repeatDependencies(root: Path, kotlinDsl: Boolean = false): String {
         fun blocks(source: String): List<IntRange> {

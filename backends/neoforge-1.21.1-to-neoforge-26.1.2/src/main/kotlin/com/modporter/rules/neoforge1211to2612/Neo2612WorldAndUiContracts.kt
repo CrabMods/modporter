@@ -985,6 +985,7 @@ internal object Neo2612WorldAndUiContracts {
         for (access in unit.findAll(FieldAccessExpr::class.java)) {
             if (access in skipped) continue
             val name = access.nameAsString
+            if (name !in dispatchers && name !in methodFields) continue
             val resolved = runCatching { access.resolve() }.getOrNull() ?: continue
             if (!resolved.isField || resolved.asField().declaringType().qualifiedName != CAULDRON_INTERACTION) continue
             when {

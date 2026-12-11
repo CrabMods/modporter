@@ -48,6 +48,30 @@
           "installedMods": [
             "patchouli"
           ]
+        },
+        {
+          "id": "paraglider",
+          "installedMods": [
+            "paraglider"
+          ]
+        },
+        {
+          "id": "shouldersurfing",
+          "installedMods": [
+            "shouldersurfing"
+          ]
+        },
+        {
+          "id": "betterthirdperson",
+          "installedMods": [
+            "betterthirdperson"
+          ]
+        },
+        {
+          "id": "epicfight",
+          "installedMods": [
+            "epicfight"
+          ]
         }
       ],
       "source": {

@@ -164,7 +164,6 @@ class Neo2612ApiTypesPass(
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
     override val registeredRuleIds = setOf(Neo2612LegacyScreenInput.CHARACTER_RULE_ID)
-    private val fluidStorage = Neo2612FluidStorage()
     init { general.bindMixins(mixins) }
     private val delta = loadDelta().also {
         require(it.from == context.source.platform && it.to == context.target.platform && it.targetLoaderVersion == context.target.loaderVersion)
@@ -297,6 +296,7 @@ class Neo2612ApiTypesPass(
         val commentNotes = mutableListOf<ReportNote>()
         val occlusionNotes = mutableListOf<ReportNote>()
         val sourceUnits = linkedMapOf<Path, Pair<String, com.github.javaparser.ast.CompilationUnit>>()
+        val canonicalPrintUnits = mutableSetOf<Path>()
         val boundUnits = mutableListOf<BoundJavaUnit>()
         val patternRenames = IdentityHashMap<com.github.javaparser.ast.expr.Expression, MutableList<TypeRename>>()
         val patternOperandGetters = IdentityHashMap<InstanceOfExpr, String>()
@@ -338,7 +338,12 @@ class Neo2612ApiTypesPass(
                 val result = parser.parse(before)
                 require(result.isSuccessful) { "Cannot bind source syntax: ${result.problems}" }
                 // Hash-bound generated-source families need the exact file whose unchanged bytes were parsed here.
-                sourceUnits[file] = before to LexicalPreservingPrinter.setup(result.result.orElseThrow().setStorage(file))
+                val unit = result.result.orElseThrow().setStorage(file)
+                // The lexical range index repeatedly scans large ASTs, such as embedded data corpora.
+                // Those units keep their original bytes if untouched and use the same verified printer if changed.
+                if (before.length >= 1024 * 1024) canonicalPrintUnits.add(file)
+                else LexicalPreservingPrinter.setup(unit)
+                sourceUnits[file] = before to unit
                 unitRoots[file] = root
             } catch (failure: Exception) {
                 errors += "Cannot bind source syntax in $file: ${failure.message}"
@@ -485,6 +490,7 @@ class Neo2612ApiTypesPass(
         // Project call sites for constant-argument proofs; a method reference hides its arguments.
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
+        val fluidStorage = Neo2612FluidStorage(projectUnits)
         val projectDeclaredTypes by lazy { Neo2612LibraryApiSurfaces.projectDeclaredTypes(projectUnits) }
         val clientReflection by lazy { Neo2612ClientBoundaries.ReflectionSites(projectUnits) }
         val methodReferences by lazy { sourceUnits.values.flatMap { it.second.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java) }.map { it.identifier }.toSet() }
@@ -1376,7 +1382,7 @@ class Neo2612ApiTypesPass(
                     actions += nbt.plan(project, unit, types(), projectUnits)
                     actions += transfers.plan(project, unit)
                     actions += Neo2612Resolution.memoized {
-                        fluidStorage.plan(project, unit, types(), reprintExpressions, projectUnits)
+                        fluidStorage.plan(project, unit, types(), reprintExpressions)
                     }
                     actions += storage.plan(project, unit, reprintExpressions, types())
                     actions += outlines.plan(project, unit)
@@ -1546,7 +1552,9 @@ class Neo2612ApiTypesPass(
                     if (damageOverrides.plan(unit).isNotEmpty() || bound.actions.isNotEmpty() || bound.reprints.isNotEmpty() || fieldsToReprint.isNotEmpty() || constructorIds.actions(unit).isNotEmpty() || itemRecipes.lateActions(unit).isNotEmpty() ||
                         blockTooltips.lateActions(unit).isNotEmpty() || entityLootQueries.lateActions(unit).isNotEmpty() || entityPhysical.lateActions(unit).isNotEmpty() || entityReferences.lateActions(unit).isNotEmpty() || ownership.lateActions(unit).isNotEmpty() || projectileConstructors.lateActions(unit).isNotEmpty() || itemInterfaces.lateActions(unit).isNotEmpty() || entityAi.lateActions(unit).isNotEmpty() || modFilePacks.lateActions(unit).isNotEmpty() || lifecycle.lateActions(unit).isNotEmpty()) {
                         // The lexical printer can drop a comment next to a rewritten node; restore it before the statement.
-                        val rendered = Neo2612PrintedSource.printVerified(unit, targetParser) {
+                        val canonical = bound.file in canonicalPrintUnits
+                        if (canonical && runCatching { Neo2612PrintedSource.verify(unit, bound.before, targetParser) }.isSuccess) continue
+                        val rendered = Neo2612PrintedSource.printVerified(unit, targetParser, canonical) {
                             entityLootQueries.printed(unit, blockClones.printed(unit, itemRecipes.printed(unit, clientDamageAmount.printed(unit,
                                 modFilePacks.printed(unit, ownership.printed(unit, actualHurt.printed(unit, bookEnchanting.printed(unit,
                                     inventoryTicks.printed(unit, livingRenderHeads.printed(unit, LexicalPreservingPrinter.print(unit)))))))))))
@@ -1554,7 +1562,8 @@ class Neo2612ApiTypesPass(
                         val printed = rendered.source
                         rendered.movedComments.forEach { commentNotes += ReportNote("Moved source comments", "${bound.file}: $it") }
                         if (rendered.canonicalFormatting) commentNotes += ReportNote("Canonical Java formatting",
-                            "${bound.file}: lexical output differed; verified the rewritten structure and comments after canonical formatting")
+                            if (canonical) "${bound.file}: verified structure and comments after canonical formatting of a large source file"
+                            else "${bound.file}: lexical output differed; verified the rewritten structure and comments after canonical formatting")
                         if (printed != bound.before) {
                             updates[bound.file] = printed
                             changes += Change(bound.file, 1, "Migrate source-resolved Java contracts", bound.before, printed,
