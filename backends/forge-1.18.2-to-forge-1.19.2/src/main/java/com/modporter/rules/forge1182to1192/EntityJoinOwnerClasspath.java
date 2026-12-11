@@ -23,12 +23,24 @@ final class EntityJoinOwnerClasspath {
     private static final Map<String,Set<String>> HISTORICAL=Map.of(
         OLD_NAMED,STOCK,OLD_PATCHED,STOCK,OLD_BASE,STOCK,OLD_FORGE,classes(OLD,ENTITY_EVENT,FORGE),OLD_BUS,BUS);
     private static final Map<String,Set<String>> TARGET=Map.of(NEW_SDK,classes(NEW,ENTITY_EVENT,FORGE,ENTITY,LEVEL),NEW_BUS,BUS);
+    private static final String PLACE_OLD="net/minecraftforge/event/world/BlockEvent";
+    private static final String PLACE_NEW="net/minecraftforge/event/level/BlockEvent";
+    private static final String STATE="net/minecraft/world/level/block/state/BlockState";
+    private static final String ACCESSOR="net/minecraft/world/level/LevelAccessor";
+    private static final String POS="net/minecraft/core/BlockPos";
+    private static final String SNAPSHOT="net/minecraftforge/common/util/BlockSnapshot";
+    private static final Set<String> PLACE_FIELDS=classes(STATE,ACCESSOR,POS,SNAPSHOT);
     private static final Set<String> WATCHED;
     static {
         var s=new HashSet<String>();
         HISTORICAL.values().forEach(s::addAll);TARGET.values().forEach(s::addAll);WATCHED=Set.copyOf(s);
     }
     static List<Path> admit(Path manifest,String expected,boolean historical)throws Exception{
+        return admit(manifest,expected,historical,TypedEntityJoinCallbackReview.Scope.ENTITY_JOIN);
+    }
+
+    static List<Path> admit(Path manifest,String expected,boolean historical,TypedEntityJoinCallbackReview.Scope scope)throws Exception{
+        boolean place=scope==TypedEntityJoinCallbackReview.Scope.BLOCK_PLACE;
         var file=physical(manifest);
         require(expected.matches("[0-9a-f]{64}")&&Files.size(file)<=65_536,"Invalid entity join compile manifest");
         byte[] raw;
@@ -48,8 +60,9 @@ final class EntityJoinOwnerClasspath {
             require((bytes+=Files.size(binary))<450_000_000&&parts[0].equals(sha(binary)),"Unverified entity join compile operand");
             for(var prior:out)require(!Files.isSameFile(prior,binary),"Duplicate entity join compile operand");
             if(out.size()<first.size())require(parts[0].equals(first.get(out.size())),"Entity join class role precedence changed");
-            var exp=roles.getOrDefault(parts[0],Set.of());
-            require(jarRoles(binary,WATCHED).equals(exp),"Foreign or incomplete entity join compile role");
+            var exp=new HashSet<>(roles.getOrDefault(parts[0],Set.of()));
+            if(place)exp.addAll(placeRoles(parts[0]));
+            require(jarRoles(binary,WATCHED,place).equals(exp),"Foreign or incomplete entity join compile role");
             if(!exp.isEmpty())require(seen.add(parts[0]),"Duplicate entity join compile role");
             out.add(binary);
         }
@@ -61,7 +74,34 @@ final class EntityJoinOwnerClasspath {
         for(var n:names)out.add(n+".class");
         return Set.copyOf(out);
     }
-    private static Set<String> jarRoles(Path artifact,Set<String> watched)throws Exception {
+    private static Set<String> placeRoles(String artifact){
+        return switch(artifact) {
+            case OLD_PATCHED -> classes(STATE);
+            case OLD_BASE -> classes(STATE,ACCESSOR,POS);
+            case OLD_FORGE -> placeFamily(PLACE_OLD,true);
+            case NEW_SDK -> placeFamily(PLACE_NEW,false);
+            default -> Set.of();
+        };
+    }
+    private static Set<String> placeFamily(String umbrella,boolean old){
+        var n=new HashSet<String>();
+        var variants=List.of("BlockToolModificationEvent","BreakEvent","CreateFluidSourceEvent","CropGrowEvent",
+            "CropGrowEvent$Post","CropGrowEvent$Pre","EntityMultiPlaceEvent","EntityPlaceEvent",
+            "FarmlandTrampleEvent","FluidPlaceBlockEvent","NeighborNotifyEvent","PortalSpawnEvent");
+        n.add(umbrella+".class");
+        for(var variant:variants)n.add(umbrella+"$"+variant+".class");
+        if(old) {
+            n.add(umbrella+"$BlockToolInteractEvent.class");
+            n.addAll(classes(SNAPSHOT));
+        } else n.addAll(PLACE_FIELDS);
+        return n;
+    }
+    private static boolean watched(Set<String> owned,String name,boolean placement){
+        return owned.contains(name)||placement&&(PLACE_FIELDS.contains(name)||
+            name.equals(PLACE_OLD+".class")||name.equals(PLACE_NEW+".class")||
+            name.endsWith(".class")&&(name.startsWith(PLACE_OLD+"$")||name.startsWith(PLACE_NEW+"$")));
+    }
+    private static Set<String> jarRoles(Path artifact,Set<String> watched,boolean placement)throws Exception {
         var found=new HashSet<String>();
         try(var jar=new JarFile(artifact.toFile(),false)) {
             var manifest=jar.getManifest();
@@ -70,11 +110,11 @@ final class EntityJoinOwnerClasspath {
             var entries=jar.entries();
             while(entries.hasMoreElements()) {
                 var key=entries.nextElement().getName();
-                if(watched.contains(key))require(found.add(key),"Duplicate entity join class entry");
+                if(watched(watched,key,placement))require(found.add(key),"Duplicate entity join class entry");
                 var mr="META-INF/versions/";
                 if(key.startsWith(mr)){
                     int end=key.indexOf('/',mr.length());
-                    require(end<0||!watched.contains(key.substring(end+1)),"Versioned entity join class shadow");
+                    require(end<0||!watched(watched,key.substring(end+1),placement),"Versioned entity join class shadow");
                 }
             }
         }

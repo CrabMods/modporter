@@ -26,11 +26,17 @@ import java.nio.file.Path
 internal class ForgeEventAccessors private constructor(
     private val supported: Set<String>?,
     entityJoinOwnedByTypedProfile: Boolean,
+    private val placementOwnedByTypedProfile: Boolean,
+    private val placeDryReceipt: TypedBlockPlaceDryReceipt?,
 ) : Pass {
-    constructor(supported: Set<String>? = null) : this(supported, false)
-    constructor() : this(null, false)
+    constructor(supported: Set<String>? = null) : this(supported, false, false, null)
+    constructor() : this(null, false, false, null)
     companion object {
-        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true)
+        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true, false, null)
+        fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean) =
+            withPrivateCallbackProfiles(entityJoin, placement, null)
+        fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?) =
+            ForgeEventAccessors(null, entityJoin, placement, receipt)
     }
     override val name = "Forge typed event accessors"
     override val order = 14
@@ -60,6 +66,11 @@ internal class ForgeEventAccessors private constructor(
             setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity")),
     ).filter { (supported == null || it.source in supported) &&
         (!entityJoinOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.EntityJoinWorldEvent") }
+        .map { api ->
+            if (placementOwnedByTypedProfile && api.source == "net.minecraftforge.event.world.BlockEvent")
+                api.copy(parameterTypes = api.parameterTypes - "BlockEvent.EntityPlaceEvent")
+            else api
+        }
 
     private data class Edit(val start: Int, val end: Int, val value: String)
     private class Refusal : IllegalArgumentException()
@@ -107,6 +118,15 @@ internal class ForgeEventAccessors private constructor(
                 val fileEdits = mutableListOf<Edit>()
                 for (api in apis) {
                     val imp = imports[api.old]?.singleOrNull()?.takeIf { it.nameAsString == api.source } ?: continue
+                    // A dry run still exposes old source to later passes. Suppress only the obsolete
+                    // diagnostic for this exact preimage after the typed postimage was attributed.
+                    // Never mask a remaining true legacy Break binding or an unproved Place source.
+                    if (!apply && placementOwnedByTypedProfile && api.source == "net.minecraftforge.event.world.BlockEvent" &&
+                        placeDryReceipt?.matches(project, file, text) == true &&
+                        methods.none { method -> method.parameters.any {
+                            val type = it.type as? ClassOrInterfaceType
+                            type != null && type.nameWithScope in api.parameterTypes
+                        } }) continue
                     val boundEdits = mutableListOf<Edit>()
                     val boundChanges = mutableListOf<Change>()
                     try {
@@ -170,4 +190,18 @@ internal class ForgeEventAccessors private constructor(
         }
         return PassResult(name, changes, skipped = skipped)
     }
+}
+
+/** A route-local diagnostic receipt, not a write or classpath authorization. */
+internal class TypedBlockPlaceDryReceipt {
+    private val verified = mutableMapOf<Path, Map<Path, String>>()
+    private fun key(path: Path) = path.toAbsolutePath().normalize()
+    @Synchronized fun clear(project: Path) {
+        verified.remove(key(project))
+    }
+    @Synchronized fun mark(project: Path, before: Map<Path, String>) {
+        verified[key(project)] = before.mapKeys { key(it.key) }.mapValues { TypedDictionaryProof.textSha(it.value) }
+    }
+    @Synchronized fun matches(project: Path, path: Path, text: String): Boolean =
+        verified[key(project)]?.get(key(path)) == TypedDictionaryProof.textSha(text)
 }

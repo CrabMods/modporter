@@ -18,6 +18,24 @@ final class TypedEntityJoinCallbackReview {
     private static final String ENTITY_EVENT="net.minecraftforge.event.entity.EntityEvent";
     private static final String ENTITY="net.minecraft.world.entity.Entity";
     private static final String LEVEL="net.minecraft.world.level.Level";
+    private static final String OLD_BLOCK="net.minecraftforge.event.world.BlockEvent";
+    private static final String TARGET_BLOCK="net.minecraftforge.event.level.BlockEvent";
+    private static final String STATE="net.minecraft.world.level.block.state.BlockState";
+    private static final String ACCESSOR="net.minecraft.world.level.LevelAccessor";
+    private static final String POSITION="net.minecraft.core.BlockPos";
+    private static final String SNAPSHOT="net.minecraftforge.common.util.BlockSnapshot";
+
+    /** Exact, independently tested callback contracts; this is not a general FQN migration switch. */
+    enum Scope {
+        ENTITY_JOIN(OLD,TARGET,"EntityJoinWorldEvent","EntityJoinLevelEvent",null,null),
+        BLOCK_PLACE(OLD_BLOCK+".EntityPlaceEvent",TARGET_BLOCK+".EntityPlaceEvent",
+            "EntityPlaceEvent","EntityPlaceEvent",OLD_BLOCK,TARGET_BLOCK);
+        final String oldOwner,targetOwner,oldSimple,targetSimple,oldUmbrella,targetUmbrella;
+        Scope(String oldOwner,String targetOwner,String oldSimple,String targetSimple,String oldUmbrella,String targetUmbrella){
+            this.oldOwner=oldOwner;this.targetOwner=targetOwner;this.oldSimple=oldSimple;
+            this.targetSimple=targetSimple;this.oldUmbrella=oldUmbrella;this.targetUmbrella=targetUmbrella;
+        }
+    }
     record Span(String path,String digest,int start,int end,String before,String after) {}
     record Callback(String path,long line,String identity,boolean closed,String reason,List<Span> shapeSpans) {}
     private record Method(HistoricJavaAttribution.Unit u,TreePath path,MethodTree syntax,ExecutableElement symbol,VariableElement param){}
@@ -26,7 +44,12 @@ final class TypedEntityJoinCallbackReview {
     private static final class Hold extends RuntimeException {Hold(String why){super(why);}}
 
     static List<Callback> review(List<HistoricJavaAttribution.Unit> units,boolean target) {
-        String owner=target?TARGET:OLD;
+        return review(units,target,Scope.ENTITY_JOIN);
+    }
+
+    static List<Callback> review(List<HistoricJavaAttribution.Unit> units,boolean target,Scope scope) {
+        String owner=target?scope.targetOwner:scope.oldOwner;
+        String umbrella=target?scope.targetUmbrella:scope.oldUmbrella;
         String getter=target?"getLevel":"getWorld";
         var methods=new ArrayList<Method>();
         var uses=new HashMap<Element,List<Use>>();
@@ -60,7 +83,8 @@ final class TypedEntityJoinCallbackReview {
                     uses.computeIfAbsent(e,ignored->new ArrayList<>()).add(usage);
                     if(observesPrivateSignature(u,x))nominalObservers.add(usage);
                 }
-                if(e instanceof TypeElement eType&&type(u,eType.asType(),owner))typeUses.add(new Use(u,path));
+                if(e instanceof TypeElement eType&&(type(u,eType.asType(),owner)||
+                    umbrella!=null&&type(u,eType.asType(),umbrella)))typeUses.add(new Use(u,path));
             }
         }.scan(u.tree(),null);
 
@@ -89,11 +113,12 @@ final class TypedEntityJoinCallbackReview {
                 var edge=edge(method,candidates.get(0),owner);
                 var paramType=method.syntax.getParameters().get(0).getType();
                 require(paramType instanceof IdentifierTree||paramType instanceof MemberSelectTree,"unsupported nominal callback type syntax");
-                authorizedUses.add(paramType);authorizedUses.add(edge.tokenType.getLeaf());
+                authorizeType(u,new TreePath(new TreePath(method.path,method.syntax.getParameters().get(0)),paramType),umbrella,authorizedUses);
+                authorizeType(edge.use.u,edge.tokenType,umbrella,authorizedUses);
                 var spans=new ArrayList<Span>();
                 if(!target){
-                    replacementType(u,paramType,spans);
-                    replacementType(edge.use.u,edge.tokenType.getLeaf(),spans);
+                    replacementType(u,paramType,scope,spans);
+                    replacementType(edge.use.u,edge.tokenType.getLeaf(),scope,spans);
                 }
                 var scanRoot=new TreePath(method.path,method.syntax.getBody());
                 new TreePathScanner<Void,Void>(){
@@ -114,7 +139,7 @@ final class TypedEntityJoinCallbackReview {
                         require(e instanceof ExecutableElement,"unattributed event accessor");
                         var x=(ExecutableElement)e;
                         var name=x.getSimpleName().toString();
-                        require(s.getIdentifier().contentEquals(name)&&sameAccessor(u,x,owner,getter,invoke.getArguments().size()),
+                        require(s.getIdentifier().contentEquals(name)&&sameAccessor(u,x,owner,umbrella,scope,getter,invoke.getArguments().size()),
                             "event accessor or cancellation operation outside proved native contract");
                         if(!target&&name.equals(getter)){
                             int end=Math.toIntExact(u.trees().getSourcePositions().getEndPosition(u.tree(),s));
@@ -135,7 +160,12 @@ final class TypedEntityJoinCallbackReview {
         for(var spot:typeUses) {
             var parent=spot.path.getParentPath();
             if(parent.getLeaf() instanceof ImportTree i && !i.isStatic()&&i.getQualifiedIdentifier()==spot.path.getLeaf()){
-                if(!target)proof.add(span(spot.u,spot.path.getLeaf(),OLD,TARGET));
+                var symbol=spot.u.trees().getElement(spot.path);
+                if(!target && symbol instanceof TypeElement t) {
+                    if(type(spot.u,t.asType(),owner))proof.add(span(spot.u,spot.path.getLeaf(),scope.oldOwner,scope.targetOwner));
+                    else proof.add(span(spot.u,spot.path.getLeaf(),scope.oldUmbrella,scope.targetUmbrella));
+                }
+                authorizeType(spot.u,spot.path,umbrella,authorizedUses);
             } else if(!authorizedUses.contains(spot.path.getLeaf())) {
                 allClosed=false;
             }
@@ -192,13 +222,22 @@ final class TypedEntityJoinCallbackReview {
             Set.of("findStatic","findSpecial","unreflect","unreflectSpecial","revealDirect").contains(name);
     }
 
-    private static boolean sameAccessor(HistoricJavaAttribution.Unit u,ExecutableElement x,String owner,String getter,int argc){
+    private static boolean sameAccessor(HistoricJavaAttribution.Unit u,ExecutableElement x,String owner,
+                                        String umbrella,Scope scope,String getter,int argc){
         var name=x.getSimpleName().toString();
         var ret=x.getReturnType();
         if(x.getModifiers().contains(Modifier.STATIC)||x.getParameters().size()!=argc)return false;
-        if(owns(u,x,owner)&&argc==0)
-            return name.equals(getter)&&type(u,ret,LEVEL)||name.equals("loadedFromDisk")&&ret.getKind()==TypeKind.BOOLEAN;
-        if(owns(u,x,ENTITY_EVENT)&&argc==0)return name.equals("getEntity")&&type(u,ret,ENTITY);
+        if(scope==Scope.ENTITY_JOIN){
+            if(owns(u,x,owner)&&argc==0)
+                return name.equals(getter)&&type(u,ret,LEVEL)||name.equals("loadedFromDisk")&&ret.getKind()==TypeKind.BOOLEAN;
+            if(owns(u,x,ENTITY_EVENT)&&argc==0)return name.equals("getEntity")&&type(u,ret,ENTITY);
+        }else if(argc==0){
+            if(owns(u,x,umbrella)) return name.equals(getter)&&type(u,ret,ACCESSOR)||
+                name.equals("getState")&&type(u,ret,STATE)||name.equals("getPos")&&type(u,ret,POSITION);
+            if(owns(u,x,owner)) return name.equals("getEntity")&&type(u,ret,ENTITY)||
+                name.equals("getBlockSnapshot")&&type(u,ret,SNAPSHOT)||
+                (name.equals("getPlacedBlock")||name.equals("getPlacedAgainst"))&&type(u,ret,STATE);
+        }
         if(!owns(u,x,EVENT))return false;
         return name.equals("isCanceled")&&argc==0&&ret.getKind()==TypeKind.BOOLEAN||
            name.equals("setCanceled")&&argc==1&&ret.getKind()==TypeKind.VOID&&x.getParameters().get(0).asType().getKind()==TypeKind.BOOLEAN;
@@ -209,9 +248,26 @@ final class TypedEntityJoinCallbackReview {
     private static boolean owns(HistoricJavaAttribution.Unit u,Element e,String owner){
         return e.getEnclosingElement() instanceof TypeElement p&&p.getQualifiedName().contentEquals(owner)&&u.trees().getPath(p)==null;
     }
-    private static void replacementType(HistoricJavaAttribution.Unit u,Tree t,List<Span> out){
-        out.add(t instanceof IdentifierTree?
-            span(u,t,"EntityJoinWorldEvent","EntityJoinLevelEvent"):span(u,t,OLD,TARGET));
+    private static void authorizeType(HistoricJavaAttribution.Unit u,TreePath path,String umbrella,Set<Tree> admitted){
+        admitted.add(path.getLeaf());
+        if(umbrella!=null&&path.getLeaf() instanceof MemberSelectTree s){
+            var qualifier=new TreePath(path,s.getExpression());
+            if(u.trees().getElement(qualifier) instanceof TypeElement q&&type(u,q.asType(),umbrella))
+                admitted.add(qualifier.getLeaf());
+        }
+    }
+    private static void replacementType(HistoricJavaAttribution.Unit u,Tree t,Scope scope,List<Span> out){
+        if(t instanceof IdentifierTree){
+            sameOrChange(u,t,scope.oldSimple,scope.targetSimple,out);
+        } else if (scope==Scope.BLOCK_PLACE && t instanceof MemberSelectTree s && s.getExpression() instanceof IdentifierTree) {
+            sameOrChange(u,t,"BlockEvent.EntityPlaceEvent","BlockEvent.EntityPlaceEvent",out);
+        } else {
+            sameOrChange(u,t,scope.oldOwner,scope.targetOwner,out);
+        }
+    }
+    private static void sameOrChange(HistoricJavaAttribution.Unit u,Tree t,String before,String after,List<Span> out){
+        var s=span(u,t,before,after);
+        if(!before.equals(after))out.add(s);
     }
     private static Span span(HistoricJavaAttribution.Unit u,Tree tr,String before,String after){
         var pos=u.trees().getSourcePositions();
