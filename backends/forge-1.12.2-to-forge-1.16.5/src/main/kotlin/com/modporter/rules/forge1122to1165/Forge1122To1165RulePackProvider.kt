@@ -35,6 +35,8 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     add(Forge1122NativeBooleanStateHookPass())
                 if (System.getenv(Forge1122NativeRegistrationBusPass.TARGET_ENV) != null)
                     add(Forge1122NativeRegistrationBusPass())
+                if (System.getenv(Forge1122NativeObjectHolderPass.TARGET_ENV) != null)
+                    add(Forge1122NativeObjectHolderPass())
                 add(Forge1122NativeItemStackTagReadPass())
                 add(Forge1122NativeMathHelperRandomPass())
                 add(Forge1122ActionResultConstructorPass())
