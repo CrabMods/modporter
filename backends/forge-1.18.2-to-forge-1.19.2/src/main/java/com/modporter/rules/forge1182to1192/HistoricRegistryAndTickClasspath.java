@@ -143,7 +143,7 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
-    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH, ITEM_MAXIMUM, FRESH_MODEL_DATA }
+    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH, ITEM_MAXIMUM, FRESH_MODEL_DATA, SHARED_LEGACY_TOOL }
 
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
     static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
@@ -176,6 +176,10 @@ final class HistoricRegistryAndTickClasspath {
 
     static List<Path> admitFreshModelData(Path manifest,String expected,boolean historical)throws Exception {
         return admitGuardedEventActor(manifest,expected,historical,ActorManifest.FRESH_MODEL_DATA);
+    }
+
+    static List<Path> admitSharedLegacyTool(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.SHARED_LEGACY_TOOL);
     }
 
     private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,ActorManifest mode)throws Exception {
@@ -238,9 +242,24 @@ final class HistoricRegistryAndTickClasspath {
             forgeNames.add("net/minecraftforge/event/entity/living/LivingAttackEvent.class");
             forgeNames.add("net/minecraftforge/event/entity/living/LivingHurtEvent.class");
         }
-        var roles=Map.of(patch,patchNames,base,baseNames,forge,forgeNames,bus,busNames);
-        var order=List.of(patch,base,forge,bus);
+        var toolRuntime="b21ba9d0fe1f33b8abe9861dcb4cc4da100ec38d568aa1ddf167228e2690b36a";
+        var toolPackage="com/modporter/compat/forge1192/toolaction";
+        var toolClasses=classes(toolPackage+"/LegacyToolHooks",toolPackage+"/LegacyToolHooks$OriginalHook");
+        if(mode==ActorManifest.SHARED_LEGACY_TOOL){
+            patchNames=new HashSet<>(patchNames);
+            patchNames.addAll(classes("net/minecraft/world/level/Level","net/minecraft/world/level/block/state/BlockState"));
+            baseNames.addAll(patchNames);
+            baseNames.addAll(classes("net/minecraft/world/level/block/RotatedPillarBlock","net/minecraft/core/BlockPos",
+                "net/minecraft/world/item/context/UseOnContext"));
+            forgeNames.addAll(classes("net/minecraftforge/common/extensions/IForgeBlock","net/minecraftforge/common/ToolAction"));
+        }
+        var roles=new HashMap<>(Map.of(patch,patchNames,base,baseNames,forge,forgeNames,bus,busNames));
+        var order=new ArrayList<>(List.of(patch,base,forge,bus));
+        if(mode==ActorManifest.SHARED_LEGACY_TOOL&&!historical){
+            roles.put(toolRuntime,toolClasses);order.add(toolRuntime);
+        }
         var watched=new HashSet<String>();roles.values().forEach(watched::addAll);
+        if(mode==ActorManifest.SHARED_LEGACY_TOOL)watched.addAll(toolClasses);
         var seen=new HashSet<String>();var out=new ArrayList<Path>();long total=0;
         for(String line:body.lines().toList()){
             var fields=line.split("\\t",-1);

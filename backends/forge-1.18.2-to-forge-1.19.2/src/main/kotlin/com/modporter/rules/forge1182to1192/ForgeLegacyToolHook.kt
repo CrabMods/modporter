@@ -24,11 +24,11 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Adapts only exact native ancestry, restoring old override-first and hoe-fallback behavior. */
-internal class ForgeLegacyToolHook : Pass {
+internal class ForgeLegacyToolHook(private val separatelyProved: Boolean = false) : Pass {
     override val name = "Forge legacy tool-action context hook"
     override val order = 25
     override val registeredRuleIds = setOf("forge-legacy-tool-action-context")
-    private val replacement = "com.modporter.compat.forge1192.LegacyToolHooks"
+    private val replacement = "com.modporter.compat.forge1192.toolaction.LegacyToolHooks"
     private val methodName = "getToolModifiedState"
     private val parameterTypes = linkedMapOf(
         "BlockState" to "net.minecraft.world.level.block.state.BlockState",
@@ -40,16 +40,29 @@ internal class ForgeLegacyToolHook : Pass {
     )
     private val nativeParent = "net.minecraft.world.level.block.RotatedPillarBlock"
     private data class Edit(val start: Int, val end: Int, val value: String)
-    private data class Plan(val file: Path, val text: String, val changes: List<Change>)
+    data class Plan(val file: Path, val before: String, val text: String, val changes: List<Change>)
 
     override fun analyze(projectDir: Path) = inspect(projectDir)
     override fun apply(projectDir: Path) = inspect(projectDir)
 
     private fun inspect(project: Path): PassResult {
+        if (separatelyProved) return PassResult(name, emptyList())
+        val plans = runCatching { candidates(project) }.getOrElse {
+            return unmodified(it.message ?: "Unverified legacy-tool source layout")
+        }
+        // Do not embed a per-project copy: two ordinary Forge modules containing
+        // this package fail during JPMS resolution, even when its classes match.
+        return PassResult(name, emptyList(), refusals = plans.map { candidate ->
+            RuleRefusal("forge-legacy-tool-action-context", candidate.file, candidate.changes.first().line,
+                "Legacy tool context requires one verified shared Forge runtime; no per-mod helper was emitted")
+        })
+    }
+
+    fun candidates(project: Path): List<Plan> {
         val roots = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val root = roots.last()
-        if (roots.any(Files::isSymbolicLink)) return unmodified("Java source root is linked")
-        if (!Files.isDirectory(root, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        require(roots.none(Files::isSymbolicLink)) { "Java source root is linked" }
+        if (!Files.isDirectory(root, NOFOLLOW_LINKS)) return emptyList()
         val helper = root.resolve(replacement.replace('.', '/') + ".java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val plans = mutableListOf<Plan>()
@@ -113,7 +126,7 @@ internal class ForgeLegacyToolHook : Pass {
                 if (indent.any { it != ' ' && it != '\t' }) continue
                 val eol = if ("\r\n" in text) "\r\n" else "\n"
                 val modern = listOf(
-                    "@Override",
+                    "@java.lang.Override",
                     "public BlockState $methodName(BlockState state, net.minecraft.world.item.context.UseOnContext context, ToolAction action, boolean simulate) {",
                     "  return $replacement.invoke(state, context, action, simulate, this::$methodName);",
                     "}",
@@ -131,7 +144,7 @@ internal class ForgeLegacyToolHook : Pass {
                 val after = plan.sortedWith(compareByDescending<Edit> { it.start }.thenByDescending { it.end }).fold(text) { before, edit ->
                     before.replaceRange(edit.start, edit.end, edit.value)
                 }
-                plans += Plan(file, after, listOf(
+                plans += Plan(file, text, after, listOf(
                     Change(file, beginning.line, "Bridge the new context to the original virtual override",
                         methodName, "$methodName with old context and fallback", Confidence.MEDIUM, "forge-legacy-tool-action-context"),
                     Change(file, base.begin.orElseThrow().line, "Retain the old superclass action before the hoe fallback",
@@ -139,77 +152,9 @@ internal class ForgeLegacyToolHook : Pass {
                 ))
             }
         }
-        if (plans.isEmpty()) return PassResult(name, emptyList())
-        // Do not embed a per-project copy: two ordinary Forge modules containing
-        // this package fail during JPMS resolution, even when its classes match.
-        return PassResult(name, emptyList(), refusals = plans.map { candidate ->
-            RuleRefusal("forge-legacy-tool-action-context", candidate.file, candidate.changes.first().line,
-                "Legacy tool context requires one verified shared Forge runtime; no per-mod helper was emitted")
-        })
+        return plans
     }
 
     private fun unmodified(reason: String) = PassResult(name, emptyList(), skipped = listOf(reason))
 
-    private val source = """
-        package com.modporter.compat.forge1192;
-
-        import net.minecraft.core.BlockPos;
-        import net.minecraft.world.entity.player.Player;
-        import net.minecraft.world.item.AxeItem;
-        import net.minecraft.world.item.HoneycombItem;
-        import net.minecraft.world.item.ItemStack;
-        import net.minecraft.world.item.Items;
-        import net.minecraft.world.item.ShovelItem;
-        import net.minecraft.world.item.context.UseOnContext;
-        import net.minecraft.world.level.Level;
-        import net.minecraft.world.level.block.Block;
-        import net.minecraft.world.level.block.Blocks;
-        import net.minecraft.world.level.block.WeatheringCopper;
-        import net.minecraft.world.level.block.state.BlockState;
-        import net.minecraftforge.common.ToolAction;
-        import net.minecraftforge.common.ToolActions;
-
-        public final class LegacyToolHooks {
-            private LegacyToolHooks() {}
-
-            @FunctionalInterface
-            public interface OriginalHook {
-                BlockState apply(BlockState state, Level level, BlockPos pos, Player player, ItemStack stack, ToolAction action);
-            }
-
-            public static BlockState invoke(BlockState state, UseOnContext context, ToolAction action,
-                                            boolean simulate, OriginalHook original) {
-                BlockState result = original.apply(state, context.getLevel(), context.getClickedPos(),
-                                                   context.getPlayer(), context.getItemInHand(), action);
-                if (result != null || action != ToolActions.HOE_TILL ||
-                    !context.getItemInHand().canPerformAction(ToolActions.HOE_TILL)) return result;
-                Block block = state.getBlock();
-                if (block == Blocks.ROOTED_DIRT) {
-                    if (!simulate && !context.getLevel().isClientSide) {
-                        Block.popResourceFromFace(context.getLevel(), context.getClickedPos(), context.getClickedFace(),
-                                                  new ItemStack(Items.HANGING_ROOTS));
-                    }
-                    return Blocks.DIRT.defaultBlockState();
-                }
-                boolean tillable = block == Blocks.GRASS_BLOCK || block == Blocks.DIRT_PATH ||
-                                   block == Blocks.DIRT || block == Blocks.COARSE_DIRT;
-                if (tillable && context.getLevel().getBlockState(context.getClickedPos().above()).isAir()) {
-                    return (block == Blocks.COARSE_DIRT ? Blocks.DIRT : Blocks.FARMLAND).defaultBlockState();
-                }
-                return null;
-            }
-
-            public static BlockState defaultAction(BlockState state, ItemStack stack, ToolAction action) {
-                if (!stack.canPerformAction(action)) return null;
-                if (action == ToolActions.AXE_STRIP) return AxeItem.getAxeStrippingState(state);
-                if (action == ToolActions.AXE_SCRAPE) return WeatheringCopper.getPrevious(state).orElse(null);
-                if (action == ToolActions.AXE_WAX_OFF) {
-                    Block uncoated = HoneycombItem.WAX_OFF_BY_BLOCK.get().get(state.getBlock());
-                    return uncoated == null ? null : uncoated.withPropertiesOf(state);
-                }
-                if (action == ToolActions.SHOVEL_FLATTEN) return ShovelItem.getShovelPathingState(state);
-                return null;
-            }
-        }
-    """.trimIndent() + "\n"
 }
