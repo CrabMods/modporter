@@ -10,6 +10,7 @@ parser.add_argument('--vanilla-inputs',type=Path,help='verified same Minecraft 1
 parser.add_argument('--fart',required=True,type=Path)
 parser.add_argument('--srgutils',required=True,type=Path)
 parser.add_argument('--java',required=True,type=Path)
+parser.add_argument('--projection',choices=['level-tick','entity-leave'],default='level-tick')
 parser.add_argument('--out',required=True,type=Path,help='nonexistent output directory')
 a=parser.parse_args()
 old=a.side=='old'
@@ -61,6 +62,10 @@ surface={
  'net/minecraft/server/level/ServerLevel.class',
  'net/minecraft/resources/ResourceLocation.class',
 }
+if a.projection=='entity-leave':
+ surface={'net/minecraft/world/entity/Entity.class','net/minecraft/world/entity/Entity$RemovalReason.class'}
+named_file=('tick' if a.projection=='level-tick' else 'entity-leave')+'-named-server-compile.jar'
+
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}
  zips={'patch':p,'universal':u,'srg':b}
@@ -99,19 +104,25 @@ for name in indexed:
  new=classmap.get(name,name)
  assert new not in reverse,(name,reverse.get(new))
  reverse[new]=name
-with zipfile.ZipFile(r/'named-raw.jar') as raw,zipfile.ZipFile(r/'tick-named-server-compile.jar','x') as out:
+with zipfile.ZipFile(r/'named-raw.jar') as raw,zipfile.ZipFile(r/named_file,'x') as out:
  names=zipclasses(raw)
  assert set(names)==set(reverse),(len(names),len(reverse),list(sorted(set(names)^set(reverse)))[:12])
  for n in names:
   data=raw.read(n)
   indexed[reverse[n]].update({'namedPath':n,'named':bsha(data)})
   writezip(out,n,data)
-named=r/'tick-named-server-compile.jar'
+named=r/named_file
 with zipfile.ZipFile(named) as z:assert z.testzip() is None
-run('canary',j.with_name('javap'),'-p','-classpath',named,
-      'net.minecraft.world.level.Level','net.minecraft.server.level.ServerLevel','net.minecraft.resources.ResourceLocation')
-proof=(r/'canary.raw').read_text()
-assert ' isClientSide;' in proof and 'extends net.minecraft.world.level.Level' in proof and 'getNamespace();' in proof and 'getPath();' in proof
+if a.projection=='level-tick':
+ run('canary',j.with_name('javap'),'-p','-classpath',named,
+     'net.minecraft.world.level.Level','net.minecraft.server.level.ServerLevel','net.minecraft.resources.ResourceLocation')
+ proof=(r/'canary.raw').read_text()
+ assert ' isClientSide;' in proof and 'extends net.minecraft.world.level.Level' in proof and 'getNamespace();' in proof and 'getPath();' in proof
+else:
+ run('canary',j.with_name('javap'),'-p','-classpath',named,
+     'net.minecraft.world.entity.Entity','net.minecraft.world.entity.Entity$RemovalReason')
+ proof=(r/'canary.raw').read_text()
+ assert ' getRemovalReason();' in proof and ' getUUID();' in proof and ' CHANGED_DIMENSION;' in proof and ' DISCARDED;' in proof
 manifest={k:[str(p),sha(p)] for k,(p,*_) in cans.items()}
 receipt={'route':a.side,'scope':'server-only attribution ABI; no full client ABI, no source remap of installed runtime; not previous named profile',
  'inputs':manifest,'unixArgs':[str(args),sha(args)],'classOverlap':collision,'classes':indexed,

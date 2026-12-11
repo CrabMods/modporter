@@ -24,6 +24,8 @@ final class TypedEntityJoinCallbackReview {
     private static final String ACCESSOR="net.minecraft.world.level.LevelAccessor";
     private static final String POSITION="net.minecraft.core.BlockPos";
     private static final String TICK="net.minecraftforge.event.TickEvent";
+    private static final String OLD_LEAVE="net.minecraftforge.event.entity.EntityLeaveWorldEvent";
+    private static final String TARGET_LEAVE="net.minecraftforge.event.entity.EntityLeaveLevelEvent";
     private static final String WORLD_EVENT="net.minecraftforge.event.world.WorldEvent";
     private static final String LEVEL_EVENT="net.minecraftforge.event.level.LevelEvent";
     private static final String SERVER_LEVEL="net.minecraft.server.level.ServerLevel";
@@ -35,7 +37,8 @@ final class TypedEntityJoinCallbackReview {
         BLOCK_PLACE(OLD_BLOCK+".EntityPlaceEvent",TARGET_BLOCK+".EntityPlaceEvent",
             "EntityPlaceEvent","EntityPlaceEvent",OLD_BLOCK,TARGET_BLOCK),
         LEVEL_TICK(TICK+".WorldTickEvent",TICK+".LevelTickEvent","WorldTickEvent","LevelTickEvent",TICK,TICK),
-        LEVEL_LIFETIME(WORLD_EVENT,LEVEL_EVENT,"WorldEvent","LevelEvent",WORLD_EVENT,LEVEL_EVENT);
+        LEVEL_LIFETIME(WORLD_EVENT,LEVEL_EVENT,"WorldEvent","LevelEvent",WORLD_EVENT,LEVEL_EVENT),
+        ENTITY_LEAVE(OLD_LEAVE,TARGET_LEAVE,"EntityLeaveWorldEvent","EntityLeaveLevelEvent",null,null);
         final String oldOwner,targetOwner,oldSimple,targetSimple,oldUmbrella,targetUmbrella;
         Scope(String oldOwner,String targetOwner,String oldSimple,String targetSimple,String oldUmbrella,String targetUmbrella){
             this.oldOwner=oldOwner;this.targetOwner=targetOwner;this.oldSimple=oldSimple;
@@ -47,7 +50,7 @@ final class TypedEntityJoinCallbackReview {
     private record Method(HistoricJavaAttribution.Unit u,TreePath path,MethodTree syntax,ExecutableElement symbol,VariableElement param){}
     private record Use(HistoricJavaAttribution.Unit u,TreePath path) {}
     private record Edge(Use use,TreePath tokenType) {}
-    private record LifetimeGuard(TreePath exactClass, Tree classGetter) {}
+    private record ExactServerGuard(TreePath exactClass, Tree classGetter) {}
     private static final class Hold extends RuntimeException {Hold(String why){super(why);}}
 
     static List<Callback> review(List<HistoricJavaAttribution.Unit> units,boolean target) {
@@ -114,13 +117,14 @@ final class TypedEntityJoinCallbackReview {
                     "externally callable or annotated listener signature; no nominal ABI rewrite");
                 var eventType=((DeclaredType)method.param.asType()).asElement();
                 boolean canceled=eventType.getAnnotationMirrors().stream().anyMatch(a->type(u,a.getAnnotationType(),CANCELABLE));
-                if(scope!=Scope.LEVEL_TICK&&scope!=Scope.LEVEL_LIFETIME)
+                if(scope!=Scope.LEVEL_TICK&&scope!=Scope.LEVEL_LIFETIME&&scope!=Scope.ENTITY_LEAVE)
                     require(canceled,"native event no longer promises cancellation");
                 if(scope==Scope.LEVEL_TICK)require(serverDominated(method,owner,target?"level":"world"),
                     "no side-effect-free initial ServerLevel or !isClientSide guard for the entire callback");
                 String leaf=scope==Scope.LEVEL_LIFETIME?((TypeElement)eventType).getQualifiedName().toString():owner;
-                LifetimeGuard lifetime=scope==Scope.LEVEL_LIFETIME?existingLifetimeGuard(method,leaf,owner,getter):null;
-                require(scope!=Scope.LEVEL_LIFETIME||lifetime!=null,
+                boolean exactServer=scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE;
+                ExactServerGuard guarded=exactServer?existingExactServerGuard(method,leaf,owner,getter):null;
+                require(!exactServer||guarded!=null,
                     "existing exact stock class check and ensuing ServerLevel gate are required before any author effects");
                 var candidates=uses.getOrDefault(method.symbol,List.of());
                 require(candidates.size()==1,"callback must have exactly one static, attributed registration edge");
@@ -130,15 +134,16 @@ final class TypedEntityJoinCallbackReview {
                 authorizeType(u,new TreePath(new TreePath(method.path,method.syntax.getParameters().get(0)),paramType),umbrella,authorizedUses);
                 authorizeType(edge.use.u,edge.tokenType,umbrella,authorizedUses);
                 var spans=new ArrayList<Span>();
-                if(lifetime!=null)authorizeType(u,lifetime.exactClass,umbrella,authorizedUses);
+                if(guarded!=null)authorizeType(u,guarded.exactClass,umbrella,authorizedUses);
                 if(!target){
-                    if(lifetime==null){
-                        replacementType(u,paramType,scope,spans);
-                        replacementType(edge.use.u,edge.tokenType.getLeaf(),scope,spans);
-                    } else {
+                    if(scope==Scope.LEVEL_LIFETIME){
                         lifetimeType(u,paramType,leaf,spans);
                         lifetimeType(edge.use.u,edge.tokenType.getLeaf(),leaf,spans);
-                        lifetimeType(u,lifetime.exactClass.getLeaf(),leaf,spans);
+                        lifetimeType(u,guarded.exactClass.getLeaf(),leaf,spans);
+                    } else {
+                        replacementType(u,paramType,scope,spans);
+                        replacementType(edge.use.u,edge.tokenType.getLeaf(),scope,spans);
+                        if(guarded!=null)replacementType(u,guarded.exactClass.getLeaf(),scope,spans);
                     }
                 }
                 var scanRoot=new TreePath(method.path,method.syntax.getBody());
@@ -174,7 +179,7 @@ final class TypedEntityJoinCallbackReview {
                         var e=u.trees().getElement(selected);
                         require(e instanceof ExecutableElement,"unattributed event accessor");
                         var x=(ExecutableElement)e;
-                        if(lifetime!=null&&invoke==lifetime.classGetter&&owns(u,x,"java.lang.Object")&&
+                        if(guarded!=null&&invoke==guarded.classGetter&&owns(u,x,"java.lang.Object")&&
                             x.getSimpleName().contentEquals("getClass")&&invoke.getArguments().isEmpty())
                             return super.visitIdentifier(tree,unused);
                         var name=x.getSimpleName().toString();
@@ -259,7 +264,7 @@ final class TypedEntityJoinCallbackReview {
         return type(u,t,owner);
     }
 
-    private static LifetimeGuard existingLifetimeGuard(Method m,String leaf,String owner,String getter) {
+    private static ExactServerGuard existingExactServerGuard(Method m,String leaf,String owner,String getter) {
         var u=m.u;
         var body=m.syntax.getBody();
         if(body.getStatements().size()!=1||!(body.getStatements().get(0) instanceof IfTree guard)||guard.getElseStatement()!=null)
@@ -280,7 +285,7 @@ final class TypedEntityJoinCallbackReview {
         var st=filter.getType();
         if(st==null&&filter.getPattern() instanceof BindingPatternTree b)st=b.getVariable().getType();
         if(st==null||!type(u,u.trees().getTypeMirror(TreePath.getPath(u.tree(),st)),SERVER_LEVEL))return null;
-        return new LifetimeGuard(nominal,clazz);
+        return new ExactServerGuard(nominal,clazz);
     }
 
     private static boolean directAccessor(Method m,MethodInvocationTree invocation,String owner,String name) {
@@ -328,7 +333,7 @@ final class TypedEntityJoinCallbackReview {
         require(inv.getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect() instanceof MemberSelectTree&&
             call.getArguments().size()==4&&call.getArguments().get(3)==ref,"expected explicit Forge callback class token");
         var call=(MethodInvocationTree)inv.getLeaf();
-        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME)
+        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE)
             require(call.getArguments().get(1) instanceof LiteralTree b&&Boolean.TRUE.equals(b.getValue()),
                 "target event cancelability differs; only an existing literal receiveCanceled=true keeps delivery");
         var select=(MemberSelectTree)call.getMethodSelect();
@@ -371,6 +376,9 @@ final class TypedEntityJoinCallbackReview {
             return owns(u,x,owner)&&argc==0&&name.equals("haveTime")&&ret.getKind()==TypeKind.BOOLEAN;
         }else if(scope==Scope.LEVEL_LIFETIME) {
             return owns(u,x,owner)&&argc==0&&name.equals(getter)&&type(u,ret,ACCESSOR);
+        }else if(scope==Scope.ENTITY_LEAVE) {
+            return argc==0&&(owns(u,x,owner)&&name.equals(getter)&&type(u,ret,LEVEL)||
+                owns(u,x,ENTITY_EVENT)&&name.equals("getEntity")&&type(u,ret,ENTITY));
         }else if(argc==0){
             if(owns(u,x,umbrella)) return name.equals(getter)&&type(u,ret,ACCESSOR)||
                 name.equals("getState")&&type(u,ret,STATE)||name.equals("getPos")&&type(u,ret,POSITION);
