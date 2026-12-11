@@ -5,6 +5,8 @@ import zipfile
 from pathlib import Path
 
 SIDES = {
+    "modern-criterion": "d8f01327ac28d1f74fa48c2b4531204cf57e7ec69a0d6f93913eaeeb2a9f4758",
+    "target-criterion": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-dye": "66b288aff9fc6e9bc77d646f6fea2a8d3856d3882cbd106e93d7343ac8d250bb",
     "target-dye": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-audio": "6071fe0812df83264b62d8c300be4a9b35b9cdedaefeafb1c08dbe75e274b3aa",
@@ -36,7 +38,7 @@ def main():
         "net/minecraft/world/level/biome/Biome$BiomeBuilder.class",
         "net/minecraft/world/level/biome/Biome$Precipitation.class",
     }
-    if side.endswith(("-audio","-dye")):
+    if side.endswith(("-audio","-dye","-criterion")):
         defined=defined | {s+".class" for s in (
             "net/minecraftforge/registries/DeferredRegister",
             "net/minecraftforge/registries/RegistryObject",
@@ -46,11 +48,19 @@ def main():
             "net/minecraft/sounds/Musics",
             "net/minecraft/core/Holder",
         )}
-    if side.endswith("-dye"):
+    if side.endswith(("-dye","-criterion")):
         defined=defined | {s+".class" for s in (
             "net/minecraft/world/item/DyeColor",
             "net/minecraft/world/level/material/MapColor",
             "net/minecraft/world/level/material/MaterialColor",
+        )}
+    if side.endswith("-criterion"):
+        defined=defined | {s+".class" for s in (
+            "net/minecraft/advancements/critereon/" + ("ContextAwarePredicate" if side.startswith("modern") else "EntityPredicate$Composite"),
+            "net/minecraft/advancements/critereon/EntityPredicate",
+            "net/minecraft/advancements/critereon/SerializationContext",
+            "net/minecraft/world/level/storage/loot/LootContext",
+            "net/minecraft/world/level/storage/loot/predicates/LootItemCondition",
         )}
     candidates = [named, *sorted((stock / "libraries").rglob("*.jar"))]
     seen = set()
@@ -62,7 +72,7 @@ def main():
             with zipfile.ZipFile(item) as archive:
                 overlap = defined.intersection(archive.namelist())
             if i and overlap:
-                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith(("-audio","-dye")) else ("-server.jar","-srg.jar")
+                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith(("-audio","-dye","-criterion")) else ("-server.jar","-srg.jar")
                 if not item.name.endswith(allowed):
                     raise ValueError(f"Competing native owner in {item.name}")
                 continue
