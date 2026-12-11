@@ -8,6 +8,7 @@ import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.rules.RulePacks
 import com.modporter.rules.backport.ReviewedForge1192DimensionKey
+import com.modporter.rules.backport.ReviewedForge1192BiomeKeys
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -36,6 +37,10 @@ object MigrationEngine {
                                    allowAnalysisOnly: Boolean = false, ownerNativeAuthority: Path? = null): ReviewedRouteRuleScope {
         require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
+        if (ReviewedForge1192BiomeKeys.selects(manifest, source)) {
+            require(ownerNativeAuthority == null) { "Biome key analysis does not consume a signing authority" }
+            return ReviewedForge1192BiomeKeys.load(manifest, source, allowAnalysisOnly)
+        }
         if (ReviewedForge1192NamedChest.selects(manifest, source)) {
             require(ownerNativeAuthority == null) { "Named chest analysis does not consume an owner authority" }
             return ReviewedForge1192NamedChest.load(manifest, source, allowAnalysisOnly)
