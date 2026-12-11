@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.body.CallableDeclaration
@@ -187,12 +188,34 @@ internal class BlockTickRandomSource : Pass {
                     changes += Change(file, range.begin.line, label,
                         "Random", target, Confidence.MEDIUM, rule)
                 }
+                fun positiveJavaIntBound(expr: Expression): Boolean {
+                    var value = expr
+                    while (value is EnclosedExpr) value = value.inner
+                    val literal = value as? IntegerLiteralExpr ?: return false
+                    val number = runCatching { literal.asNumber() }.getOrNull()
+                    return number is Int && number > 0
+                }
+                fun unsupportedPositiveBound(call: MethodCallExpr) =
+                    call.nameAsString == "nextInt" && call.arguments.size == 1 &&
+                        !positiveJavaIntBound(call.arguments.single())
+                fun hasUnprovedBound(body: BlockStmt, rnd: String) =
+                    body.findAll(NameExpr::class.java).any { use ->
+                        if (use.nameAsString != rnd) false
+                        else (use.parentNode.orElse(null) as? MethodCallExpr)?.let {
+                            it.scope.orElse(null) === use && unsupportedPositiveBound(it)
+                        } == true
+                    }
+                fun reportBound(line: Int) {
+                    val reason = "${project.relativize(file)}:$line: " +
+                        "native nextInt bound not proved positive; preserve historical exception behavior"
+                    if (reason !in skipped) skipped += reason
+                }
                 fun stableDraws(body: BlockStmt, rnd: String) =
                     body.findAll(Parameter::class.java).none { it.nameAsString == rnd } &&
                         body.findAll(NameExpr::class.java).filter { it.nameAsString == rnd }.all { use ->
                             val call = use.parentNode.orElse(null) as? MethodCallExpr
                             call != null && call.scope.orElse(null) === use &&
-                                call.arguments.size in supportedCalls[call.nameAsString].orEmpty()
+                                call.arguments.size in supportedCalls[call.nameAsString].orEmpty() && !unsupportedPositiveBound(call)
                         }
                 val wildcardPackages = unit.imports.filter { !it.isStatic && it.isAsterisk }.map { it.nameAsString }
                 val noGetRandomShadows = unit.findAll(MethodDeclaration::class.java).none { it.nameAsString == "getRandom" } &&
@@ -267,6 +290,10 @@ internal class BlockTickRandomSource : Pass {
                                 call.scope.isPresent || call.typeArguments.isPresent ||
                                 arg?.nameAsString != "random" || self == null || self.typeName.isPresent
                         }) return null
+                    if (hasUnprovedBound(body, parameter.nameAsString)) {
+                        reportBound(parameter.begin.orElseThrow().line)
+                        return null
+                    }
                     if (!stableDraws(body, parameter.nameAsString) ||
                         body.findAll(VariableDeclarator::class.java).any { it.nameAsString == parameter.nameAsString }) return null
                     return parameter
@@ -301,6 +328,10 @@ internal class BlockTickRandomSource : Pass {
                             continue
                         }
                         val rnd = local.nameAsString
+                        if (hasUnprovedBound(body, rnd)) {
+                            reportBound(local.begin.orElseThrow().line)
+                            continue
+                        }
                         if (locals.count { it.nameAsString == rnd } != 1 ||
                             method.parameters.any { it.nameAsString == rnd } || !stableDraws(body, rnd)) {
                             skipped += "${project.relativize(file)}: unsupported native getRandom result usage"
@@ -328,6 +359,10 @@ internal class BlockTickRandomSource : Pass {
                     if (!animation && !filter && !ruleTest) continue
                     val parameter = method.parameters[if (filter || ruleTest) 1 else 3]
                     val rnd = parameter.nameAsString
+                    if (!ruleTest && hasUnprovedBound(body, rnd)) {
+                        reportBound(parameter.begin.orElseThrow().line)
+                        continue
+                    }
                     val forwarding = if (ruleTest) {
                         val returned = (body.statements.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr
                         val receiver = returned?.scope?.orElse(null) as? SuperExpr
