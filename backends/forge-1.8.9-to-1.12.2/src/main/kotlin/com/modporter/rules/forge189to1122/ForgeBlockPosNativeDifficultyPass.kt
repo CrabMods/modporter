@@ -32,7 +32,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             ForgeTypedLegacyNbtRuntime.Capability.HURT else ForgeTypedLegacyNbtRuntime.Capability.NBT) : Pass {
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
-    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.HURT) "Forge shared legacy hurt amount slot"
+    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT) "Forge shared legacy world event slot"
+        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.HURT) "Forge shared legacy hurt amount slot"
         else if (typedRuntimeInputs != null) "Forge shared legacy virtual NBT comparison"
         else if (profile?.ranged == true) "Forge shared native legacy runtime compatibility"
         else "Forge shared native world difficulty compatibility"
@@ -85,7 +86,9 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_HURT)
                 Forge189LegacyRuntimePin.verifyMixedNbt(requireNotNull(sharedRuntime))
             val snapshot=sources.associate { it.path to it.text }
-            if(typedCapability==ForgeTypedLegacyNbtRuntime.Capability.HURT) ForgeTypedLegacyHurtRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
+            if(typedCapability==ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT)
+                ForgeTypedLegacyWorldEventRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
+            else if(typedCapability==ForgeTypedLegacyNbtRuntime.Capability.HURT) ForgeTypedLegacyHurtRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime))
             else ForgeTypedLegacyNbtRuntime.plan(snapshot,typedRuntimeInputs,requireNotNull(sharedRuntime),requireNotNull(typedCapability))
         } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
             val decisions=RuleExecution()

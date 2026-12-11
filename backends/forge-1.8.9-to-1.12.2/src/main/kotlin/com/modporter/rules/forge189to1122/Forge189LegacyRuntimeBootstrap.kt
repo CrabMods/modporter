@@ -89,7 +89,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyHurtRuntime.runtime}.requireHurtAmount(\"${ForgeTypedLegacyHurtRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterHurtLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy hurt amount capability failed\", modporterHurtLinkage); }"
+        val worldEventCheck = "$newline$braceIndent\ttry { " +
+            "${ForgeTypedLegacyWorldEventRuntime.runtime}.requireWorldEventSlot(\"${ForgeTypedLegacyWorldEventRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterWorldEventLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy world event slot capability failed\", modporterWorldEventLinkage); }"
         val checks = when {
+            profile.worldEvent -> worldEventCheck
             profile.nbt -> nbtCheck
             profile.hurt -> hurtCheck
             else -> "$worldCheck$rangedCheck$meleeCheck$blockCheck$rayCheck"

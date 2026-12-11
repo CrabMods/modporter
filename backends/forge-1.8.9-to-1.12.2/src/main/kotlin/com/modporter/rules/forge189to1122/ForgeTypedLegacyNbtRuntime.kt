@@ -33,10 +33,13 @@ internal object ForgeTypedLegacyNbtRuntime {
         NBT(profile,abi,"1.5.0",runtime,stock,"requirePredicate"),
         NBT_ON_HURT(mixedProfile,abi,"1.6.0",runtime,stock,"requirePredicate"),
         HURT(ForgeTypedLegacyHurtRuntime.profile,ForgeTypedLegacyHurtRuntime.abi,"1.6.0",
-            ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount");
+            ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
+        WORLD_EVENT(ForgeTypedLegacyWorldEventRuntime.profile,ForgeTypedLegacyWorldEventRuntime.abi,"1.7.0",
+            ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot");
 
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
             NBT, NBT_ON_HURT -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
+            WORLD_EVENT -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
             HURT -> when(method) {
                 "read" -> listOf("java.lang.String",slot) to "float"
                 "assign" -> listOf("java.lang.String",slot,"float") to "float"
