@@ -53,6 +53,13 @@ internal object ForgeTypedStockSqrt {
         oldSdk: Path, targetSdk: Path, writing: Boolean
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> = prepare(planner, sources, oldSdk, targetSdk, writing, trigonometric)
 
+    fun prepareIntClampAndFloatCeil(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
+        prepare(planner, sources, oldSdk, targetSdk, writing,
+            intClamp + ("ceiling_float_int" to rounded.getValue("ceiling_float_int")), "int clamp and float ceil")
+
     fun prepareIntClamp(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
@@ -275,6 +282,18 @@ internal class ForgeTypedStockIntClampPass(inputs: Path) :
             "Both pinned compilers verify the (III)I descriptor and original argument types and order.") {
     companion object {
         const val profile = "forge1122-typed-native-math-int-clamp-v1"
+        private val schema = TypedRegistryFieldSchema("net.minecraft.util.MathHelper", "", emptyList())
+    }
+}
+
+internal class ForgeTypedStockIntClampAndCeilPass(inputs: Path) :
+    ForgeTypedRegistryFieldPass(inputs, schema, profile, "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1",
+        explicitPlanner = ForgeTypedStockSqrt::prepareIntClampAndFloatCeil,
+        stagedOwner = "net.minecraft.util.math.MathHelper",
+        explicitDescription = "Relocate the exact stock int clamp and float ceil in one attributed edit" to
+            "Both compiler bindings and the enclosing arithmetic are retained without inserted casts.") {
+    companion object {
+        const val profile = "forge1122-typed-native-math-int-clamp-float-ceil-v1"
         private val schema = TypedRegistryFieldSchema("net.minecraft.util.MathHelper", "", emptyList())
     }
 }
