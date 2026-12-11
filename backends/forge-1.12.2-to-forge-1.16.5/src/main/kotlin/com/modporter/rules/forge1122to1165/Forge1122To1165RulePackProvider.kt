@@ -99,6 +99,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 val triangleCross = System.getenv(Forge1122NativeVectorSubtractPass.TRIANGLE_ENV)
                 if (subtractChain != null || subtract != null || triangleCross != null) add(Forge1122NativeVectorSubtractPass(
                     targetSetting=subtract,chainSetting=subtractChain,triangleSetting=triangleCross))
+                if (System.getenv(Forge1122NativeDirectionCrossPass.TARGET_ENV) != null) add(Forge1122NativeDirectionCrossPass())
                 if (System.getenv(Forge1122NativeHandSidePass.TARGET_ENV) != null) add(Forge1122NativeHandSidePass())
                 if (System.getenv(Forge1122NativeEntityBlockPosPass.TARGET_ENV) != null) add(Forge1122NativeEntityBlockPosPass())
                 if (System.getenv(Forge1122NativeBoxRayHitPass.TARGET_ENV) != null) add(Forge1122NativeBoxRayHitPass())
