@@ -25,7 +25,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Only exact legacy Forge subscriber event-parameter field reads whose target getter returns the same field. */
+/** Lexical Forge subscriber field moves, with explicit holds for known unsafe virtual getter aliases. */
 internal class ForgeEntityEventGetterPass : Pass {
     override val name = "Forge entity event field access"
     override val order = 2
@@ -109,6 +109,13 @@ internal class ForgeEntityEventGetterPass : Pass {
                 if (type.typeArguments.isPresent) continue
                 val fq = resolve(type.nameWithScope, unit, shadowed, events.keys) ?: continue
                 val get = events.getValue(fq)[field.nameAsString] ?: continue
+                // A Clone subclass provided by another mod can override either new getter.
+                if (fq == cloneEvent && field.nameAsString in cloneNonVirtualReads) {
+                    val line = field.begin.map { it.line }.orElse(0)
+                    skipped += "Legacy Clone." + field.nameAsString + " at ${source.file}:$line requires a non-virtual field read; " +
+                        "select ${ForgeTypedLegacyPlayerCloneRuntime.profile} with its verified runtime"
+                    continue
+                }
                 if (get.name in getterConflicts) {
                     skipped += "Project event subtype already defines ${get.name}(); kept original field access in ${source.file}"
                     continue
@@ -201,6 +208,8 @@ internal class ForgeEntityEventGetterPass : Pass {
 
     private companion object {
         const val prefix = "net.minecraftforge.event.entity."
+        const val cloneEvent = prefix + "player.PlayerEvent.Clone"
+        val cloneNonVirtualReads = setOf("original", "entityPlayer")
         const val subscribe = "net.minecraftforge.fml.common.eventhandler.SubscribeEvent"
         val ignored = setOf(".git", ".gradle", "build")
         val increments = setOf(UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,

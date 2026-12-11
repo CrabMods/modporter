@@ -29,14 +29,21 @@ class ForgeEntityEventGetterPassTest {
     }
 
     @Test
-    fun `nested event type and FQN annotation use exact inherited and own getters`() {
+    fun `nested Clone type and FQN annotation hold both nonvirtual roles`() {
         val pre = handler("ritual.state", "PlayerEvent.Clone", "net.minecraftforge.event.entity.player.PlayerEvent",
             "Object old = evt.original; Object now = evt.entityPlayer;",
             annotation = "@net.minecraftforge.fml.common.eventhandler.SubscribeEvent")
         val file = put(temp, "Handlers.java", pre)
-        assertEquals(2, pass.apply(temp).changeCount)
-        assertEquals(pre.replace("evt.original", "evt.getOriginal()")
-            .replace("evt.entityPlayer", "evt.getEntityPlayer()"), Files.readString(file))
+        val analyzed = pass.analyze(temp)
+        assertEquals(0, analyzed.changeCount)
+        assertEquals(2, analyzed.skipped.size)
+        assertEquals(pre, Files.readString(file))
+        val result = pass.apply(temp)
+        assertEquals(0, result.changeCount)
+        assertEquals(2, result.skipped.size)
+        assertTrue(result.skipped.any { "Clone.original" in it && ForgeTypedLegacyPlayerCloneRuntime.profile in it })
+        assertTrue(result.skipped.any { "Clone.entityPlayer" in it && ForgeTypedLegacyPlayerCloneRuntime.profile in it })
+        assertEquals(pre, Files.readString(file))
     }
 
     @Test
@@ -47,11 +54,14 @@ class ForgeEntityEventGetterPassTest {
             "if (evt.wasDeath) copy(evt.original, evt.entityPlayer);")
         val a = put(temp.resolve("first"), "Handlers.java", create)
         val b = put(temp.resolve("second"), "Handlers.java", clone)
-        assertEquals(4, pass.analyze(temp).changeCount)
-        assertEquals(4, pass.apply(temp).changeCount)
+        val analyzed = pass.analyze(temp)
+        assertEquals(2, analyzed.changeCount)
+        assertEquals(2, analyzed.skipped.size)
+        val result = pass.apply(temp)
+        assertEquals(2, result.changeCount)
+        assertEquals(2, result.skipped.size)
         assertEquals(create.replace("evt.entity;", "evt.getEntity();"), Files.readString(a))
-        assertEquals(clone.replace("evt.wasDeath", "evt.isWasDeath()").replace("evt.original", "evt.getOriginal()")
-            .replace("evt.entityPlayer", "evt.getEntityPlayer()"), Files.readString(b))
+        assertEquals(clone.replace("evt.wasDeath", "evt.isWasDeath()"), Files.readString(b))
         assertEquals(0, pass.apply(temp).changeCount)
     }
 
