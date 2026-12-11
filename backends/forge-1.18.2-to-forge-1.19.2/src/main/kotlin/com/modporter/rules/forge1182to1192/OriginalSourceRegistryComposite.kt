@@ -38,6 +38,7 @@ internal class OriginalSourceRegistryComposite(
     private val chunkLifetimeProof: TypedEntityJoinCallbackOptIn? = null,
     private val playerCloneProof: TypedEntityJoinCallbackOptIn? = null,
     private val effectAddedProof: TypedEntityJoinCallbackOptIn? = null,
+    private val fluidVolumeProof: TypedFluidVolumeOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -52,6 +53,7 @@ internal class OriginalSourceRegistryComposite(
     private val levelTickRule = "forge-typed-private-native-level-tick"
     private val levelLifetimeRule = "forge-typed-private-native-level-lifetime"
     private val entityLeaveRule = "forge-typed-private-native-entity-leave"
+    private val fluidVolumeRule = "forge-typed-native-fluid-bucket-volume"
     private val effectAddedRule = "forge-typed-private-native-effect-added-scalar"
     private val playerCloneRule = "forge-typed-private-native-clone-int-persistence"
     private val chunkLifetimeRule = "forge-typed-private-native-chunk-lifetime"
@@ -82,6 +84,7 @@ internal class OriginalSourceRegistryComposite(
         if (chunkLifetimeProof != null) add(chunkLifetimeRule)
         if (playerCloneProof != null) add(playerCloneRule)
         if (effectAddedProof != null) add(effectAddedRule)
+        if (fluidVolumeProof != null) add(fluidVolumeRule)
         if (livingDeathGetterProof != null) add(livingDeathRule)
         if (livingTargetGetterProof != null) add(livingTargetRule)
         if (strictNbtPredicateProof != null) add(strictNbtRule)
@@ -103,7 +106,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || effectAddedProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || effectAddedProof != null || fluidVolumeProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -154,6 +157,12 @@ internal class OriginalSourceRegistryComposite(
         }
         val clientKeys = runCatching { clientKeyBindingProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original client key binding phase not proved: ${it.message}")
+        }
+        val fluidVolume = runCatching { fluidVolumeProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original native fluid bucket volume not proved: ${it.message}")
+        }
+        val fluidRefusals = fluidVolume?.review?.holds().orEmpty().map {
+            RuleRefusal(fluidVolumeRule, root.resolve(it.path()), Math.toIntExact(it.line()), it.reason())
         }
         fun callbackRequest(rule: String, label: String, profile: TypedEntityJoinCallbackOptIn?) =
             profile?.let { TypedEntityJoinCallbackOptIn.Request(rule, label, it) }
@@ -293,8 +302,8 @@ internal class OriginalSourceRegistryComposite(
         val registrateBlockRefusals = registrateBlockContext?.findings.orEmpty().filterNot { it.stockBuilder() }.map {
             RuleRefusal(registrateBlockContextRule, root.resolve(it.file()), it.line(), it.reason())
         }
-        if (callbackRefusals.isNotEmpty() || getterRefusals.isNotEmpty() || strictNbtRefusals.isNotEmpty() || registrateBlockRefusals.isNotEmpty() || enchantmentRefusals.isNotEmpty())
-            return PassResult(name, emptyList(), refusals = callbackRefusals + getterRefusals + strictNbtRefusals + registrateBlockRefusals + enchantmentRefusals)
+        if (fluidRefusals.isNotEmpty() || callbackRefusals.isNotEmpty() || getterRefusals.isNotEmpty() || strictNbtRefusals.isNotEmpty() || registrateBlockRefusals.isNotEmpty() || enchantmentRefusals.isNotEmpty())
+            return PassResult(name, emptyList(), refusals = fluidRefusals + callbackRefusals + getterRefusals + strictNbtRefusals + registrateBlockRefusals + enchantmentRefusals)
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
         fun bound(p: Path): String {
@@ -396,6 +405,18 @@ internal class OriginalSourceRegistryComposite(
                     changesByFile.getOrPut(p) { mutableListOf() } += Segment(
                         edit.start(), edit.end(), edit.before(), edit.after(), clientKeyBindingRule)
                 }
+            }
+            for (e in fluidVolume?.review?.edits().orEmpty()) {
+                val rel = Path.of(e.path())
+                require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
+                    rel.none { it.toString() == ".." || it.toString() == "." })
+                val p = root.resolve(rel)
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == e.digest() &&
+                    e.start() >= 0 && e.end() > e.start() && e.end() <= text.length &&
+                    text.substring(e.start(), e.end()) == e.before())
+                changesByFile.getOrPut(p) { mutableListOf() } +=
+                    Segment(e.start(), e.end(), e.before(), e.after(), fluidVolumeRule)
             }
             for ((rule, _, plan) in nativeCallbacks) for (e in plan?.callbacks.orEmpty().flatMap { it.shapeSpans() }) {
                 val rel = Path.of(e.path())
@@ -508,6 +529,15 @@ internal class OriginalSourceRegistryComposite(
                 }
                 requireNotNull(clientKeyBindingProof).verify(root, exactGraph, clientKeys, targetPostimages(), sites)
             }
+            if (fluidVolume != null && fluidVolume.review.edits().isNotEmpty()) {
+                val sites = fluidVolume.review.sites().map { original ->
+                    val before = changesByFile[root.resolve(original.path())].orEmpty()
+                    val translated = original.start() + before.filter { it.end <= original.start() }
+                        .sumOf { it.after.length.toLong() - it.before.length }
+                    TypedFluidVolumeReview.Site(original.path(), translated)
+                }
+                requireNotNull(fluidVolumeProof).verify(root, exactGraph, fluidVolume, targetPostimages(), sites)
+            }
             val callbackTargetCompilations = if (callbackPlans.values.none { it.callbacks.isNotEmpty() }) 0 else
                 TypedEntityJoinCallbackOptIn.verifyPeers(root, exactGraph, callbackRequests, callbackPlans, targetPostimages())
             for ((_, proof, plan) in livingGetters) if (plan != null && plan.reads.isNotEmpty())
@@ -547,6 +577,7 @@ internal class OriginalSourceRegistryComposite(
                 .mapValues { it.value.plan.iterableKeys.size }
             val preparedAccepted = prepared?.files.orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             val clientAccepted = clientKeys?.files.orEmpty().associate { Path.of(it.path()) to it.originalInvocationStarts().size }
+            val fluidAccepted = fluidVolume?.review?.sites().orEmpty().groupingBy { Path.of(it.path()) }.eachCount()
             val callbackAccepted = nativeCallbacks.flatMap { (rule, _, plan) ->
                 plan?.callbacks.orEmpty().map { Path.of(it.path()) to rule }
             }
@@ -566,9 +597,10 @@ internal class OriginalSourceRegistryComposite(
                 getterAccepted.filter { (file, _) -> file in retained }.map { it.second } +
                 strictNbtAccepted.filterKeys { it in retained }.values.flatMap { List(it) { strictNbtRule } } +
                 registrateBlockAccepted.filterKeys { it in retained }.values.flatMap { List(it) { registrateBlockContextRule } } +
-                enchantmentAccepted.filterKeys { it in retained }.values.flatMap { List(it) { committedEnchantmentRule } }
+                enchantmentAccepted.filterKeys { it in retained }.values.flatMap { List(it) { committedEnchantmentRule } } +
+                fluidAccepted.filterKeys { it in retained }.values.flatMap { List(it) { fluidVolumeRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first } + strictNbtAccepted.keys + registrateBlockAccepted.keys + enchantmentAccepted.keys))
+                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first } + strictNbtAccepted.keys + registrateBlockAccepted.keys + enchantmentAccepted.keys + fluidAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"
