@@ -1,0 +1,327 @@
+package com.modporter.rules.forge1165to1182
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
+import com.sun.source.tree.*
+import com.sun.source.util.JavacTask
+import com.sun.source.util.TreePath
+import com.sun.source.util.TreePathScanner
+import com.sun.source.util.Trees
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import javax.lang.model.element.ElementKind
+import javax.lang.model.element.ExecutableElement
+import javax.lang.model.element.Modifier
+import javax.lang.model.element.TypeElement
+import javax.lang.model.element.VariableElement
+import javax.lang.model.type.TypeKind
+import javax.tools.Diagnostic
+import javax.tools.DiagnosticCollector
+import javax.tools.JavaFileObject
+import javax.tools.SimpleJavaFileObject
+import javax.tools.StandardLocation
+import javax.tools.ToolProvider
+
+/** Stock ItemStack quantity transfer on a closed fresh graph; no inventories, item data or hooks are rewritten. */
+internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
+    override val name="Forge typed owned stock stack transfer"
+    override val order=99
+    override val registeredRuleIds=setOf(profile)
+    override fun analyze(projectDir:Path)=run(projectDir,false)
+    override fun apply(projectDir:Path)=run(projectDir,true)
+
+    private data class Snapshot(val file:Path,val text:String) {
+        fun asInput()=object:SimpleJavaFileObject(file.toUri(),JavaFileObject.Kind.SOURCE) {
+            override fun getCharContent(ignoreEncodingErrors:Boolean)=text
+        }
+    }
+    private data class Edit(val a:Int,val b:Int,val value:String)
+    private data class Checked(val source:Snapshot,val edits:List<Edit>,val hits:List<RuleExecution.Match>,
+                               val signatures:List<String>,val blocked:Boolean)
+
+    private fun check(sources:List<Snapshot>,sdk:Path,old:Boolean,execution:RuleExecution):Pair<List<Checked>,Boolean> {
+        val compiler=requireNotNull(ToolProvider.getSystemJavaCompiler())
+        val diagnostics=DiagnosticCollector<JavaFileObject>()
+        compiler.getStandardFileManager(diagnostics,null,Charsets.UTF_8).use { fm ->
+            fm.setLocationFromPaths(StandardLocation.CLASS_PATH,listOf(sdk))
+            val task=compiler.getTask(null,fm,diagnostics,listOf("-proc:none","--release",if(old)"8" else "17"),null,
+                sources.map { it.asInput() }) as JavacTask
+            val units=task.parse().toList()
+            task.analyze()
+            val byUri=sources.associateBy { it.file.toUri() }
+            require(units.map { it.sourceFile.toUri() }.toSet()==byUri.keys)
+            val tr=Trees.instance(task)
+            val packageName=if(old)"net.minecraft.item" else "net.minecraft.world.item"
+            val names=mapOf("stack" to packageName+".ItemStack","items" to packageName+".Items",
+                "item" to packageName+".Item")
+            val itemProvider=if(old)"net.minecraft.util.IItemProvider" else "net.minecraft.world.level.ItemLike"
+            val native=names.mapValues { requireNotNull(task.elements.getTypeElement(it.value)) }
+            require(native.values.all { tr.getPath(it)==null })
+            val replacements=mapOf("stack" to "net.minecraft.world.item.ItemStack","items" to "net.minecraft.world.item.Items")
+            val result=units.map { u ->
+                val source=byUri.getValue(u.sourceFile.toUri())
+                val pos=tr.sourcePositions
+                val edits=mutableListOf<Edit>()
+                val hits=mutableListOf<RuleExecution.Match>()
+                val signatures=mutableListOf<String>()
+                val scanned=mutableListOf<TreePath>()
+                val supported=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
+                val ownedVars=mutableSetOf<VariableElement>()
+                val approvedRefs=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
+                val checkedMethods=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
+                var blocked=u.packageName?.toString()?.let { it=="net" || it.startsWith("net.") }==true
+                fun span(t:Tree):IntRange? {
+                    val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
+                    return if(a<0 || b<=a || b>source.text.length)null else a.toInt() until b.toInt()
+                }
+                fun allowType(t:Tree,role:String):Boolean {
+                    val r=span(t) ?:return false
+                    val f=names.getValue(role)
+                    if(source.text.substring(r) !in setOf(f,f.substringAfterLast('.')))return false
+                    supported.add(t)
+                    if(old)edits.add(Edit(r.first,r.last+1,replacements.getValue(role)))
+                    return true
+                }
+                fun mark(t:Tree)=execution.match(profile,source.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun bind(e:ExecutableElement?,owner:String,static:Boolean,params:List<String>,returns:String):Boolean =
+                    e!=null && e.enclosingElement==native[owner] && tr.getPath(e)==null &&
+                        !e.isVarArgs && e.typeParameters.isEmpty() && Modifier.PUBLIC in e.modifiers &&
+                        (Modifier.STATIC in e.modifiers)==static && e.parameters.map { it.asType().toString() }==params &&
+                        e.returnType.toString()==returns
+                val stack=names.getValue("stack")
+                fun isStockItem(p:TreePath):Boolean {
+                    val t=p.leaf as? MemberSelectTree?:return false
+                    val e=tr.getElement(p) as? VariableElement?:return false
+                    val q=TreePath(p,t.expression)
+                    return e.enclosingElement==native["items"] && tr.getElement(q)==native["items"] &&
+                        e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)) && tr.getPath(e)==null &&
+                        e.asType().toString()==names.getValue("item") &&
+                        t.identifier.toString() in setOf("PAPER","BUCKET","IRON_SWORD") && allowType(q.leaf,"items")
+                }
+                fun selector(path:TreePath,name:String,owner:String,params:List<String>,returns:String,static:Boolean=false):Pair<MethodInvocationTree,TreePath>? {
+                    val t=path.leaf as? MethodInvocationTree ?:return null
+                    val s=t.methodSelect as? MemberSelectTree ?:return null
+                    val sp=TreePath(path,s)
+                    val e=tr.getElement(sp) as? ExecutableElement
+                    if(t.typeArguments.isNotEmpty() || s.identifier.toString()!=name || !bind(e,owner,static,params,returns))return null
+                    return t to TreePath(sp,s.expression)
+                }
+                fun marker(path:TreePath):Boolean {
+                    val t=path.leaf as? MethodInvocationTree ?:return false
+                    val s=t.methodSelect as? MemberSelectTree ?:return false
+                    val e=tr.getElement(TreePath(path,s)) as? ExecutableElement
+                    return e!=null && e.enclosingElement==native["stack"] && e.simpleName.toString() in setOf("grow","shrink","split")
+                }
+                fun method(path:TreePath):Boolean {
+                    val m=path.leaf as? MethodTree ?:return false
+                    val block=m.body ?:return false
+                    val methodBody=TreePath(path,block)
+                    val locals=mutableSetOf<VariableElement>()
+                    // Native split from an empty source may return ItemStack.EMPTY.
+                    // The returned stack can be observed but is never mutated or split again.
+                    val created=mutableSetOf<VariableElement>()
+                    val pristinePositive=mutableSetOf<VariableElement>()
+                    fun known(p:TreePath):Boolean =
+                        p.leaf is IdentifierTree && tr.getElement(p) in locals && approvedRefs.add(p.leaf)
+                    fun count(p:TreePath):Boolean {
+                        val (_,q)=selector(p,"getCount","stack",emptyList(),"int")?:return false
+                        return known(q)
+                    }
+                    fun appendExpr(p:TreePath):Boolean {
+                        val t=p.leaf
+                        if(t is BinaryTree && t.kind in setOf(Tree.Kind.PLUS,Tree.Kind.MINUS)) {
+                            return appendExpr(TreePath(p,t.leftOperand)) && appendExpr(TreePath(p,t.rightOperand))
+                        }
+                        return count(p)
+                    }
+                    fun dialedAmount(p:TreePath):Boolean {
+                        if (tr.getTypeMirror(p)?.kind!=TypeKind.INT) return false
+                        // A count observation from a known stack is explicitly owned; other int
+                        // expressions must not mention any stack (verified by the whole-file use scan).
+                        val t=p.leaf as? MethodInvocationTree
+                        if ((t?.methodSelect as? MemberSelectTree)?.identifier?.toString()=="getCount")
+                            return count(p)
+                        return true
+                    }
+                    fun fresh(p:TreePath):Boolean {
+                        val t=p.leaf as? NewClassTree?:return false
+                        val e=tr.getElement(p) as? ExecutableElement?:return false
+                        if(e.kind!=ElementKind.CONSTRUCTOR || t.classBody!=null || t.enclosingExpression!=null ||
+                            t.typeArguments.isNotEmpty() || !bind(e,"stack",false,listOf(itemProvider,"int"),"void"))return false
+                        return t.arguments.size==2 && allowType(t.identifier,"stack") &&
+                            isStockItem(TreePath(p,t.arguments[0])) && dialedAmount(TreePath(p,t.arguments[1]))
+                    }
+                    fun step(p:TreePath,name:String,result:String):Boolean {
+                        val (t,q)=selector(p,name,"stack",listOf("int"),result)?:return false
+                        val owner=tr.getElement(q) as? VariableElement?:return false
+                        if(owner !in created || (name=="split" && owner !in pristinePositive) ||
+                            !known(q) || !dialedAmount(TreePath(p,t.arguments.single())))return false
+                        pristinePositive.remove(owner)
+                        signatures.add(name)
+                        hits.add(mark(t))
+                        return true
+                    }
+                    for((index,statement) in block.statements.withIndex()) {
+                        val sp=TreePath(methodBody,statement)
+                        when(statement) {
+                            is VariableTree -> {
+                                val v=tr.getElement(sp) as? VariableElement?:return false
+                                val p=TreePath(sp,statement.initializer?:return false)
+                                if(v.asType().toString()!=stack || !allowType(statement.type,"stack"))return false
+                                if(fresh(p)) {
+                                    created.add(v)
+                                    val initial=((p.leaf as NewClassTree).arguments[1] as? LiteralTree)?.value
+                                    if(initial is Int && initial>0)pristinePositive.add(v)
+                                } else if(!step(p,"split",stack))return false
+                                locals.add(v)
+                                ownedVars.add(v)
+                            }
+                            is ExpressionStatementTree -> {
+                                val p=TreePath(sp,statement.expression)
+                                if(!step(p,"grow","void") && !step(p,"shrink","void"))return false
+                            }
+                            is ReturnTree -> {
+                                if(index!=block.statements.lastIndex)return false
+                                val p=TreePath(sp,statement.expression?:return false)
+                                if(!appendExpr(p)) {
+                                    val (_,q)=selector(p,"isEmpty","stack",emptyList(),"boolean")?:return false
+                                    if(!known(q))return false
+                                }
+                            }
+                            else -> return false
+                        }
+                    }
+                    return block.statements.lastOrNull() is ReturnTree
+                }
+                object:TreePathScanner<Unit,Unit>() {
+                    override fun visitClass(t:ClassTree,x:Unit) {
+                        if(t.simpleName.contentEquals("net"))blocked=true
+                        super.visitClass(t,x)
+                    }
+                    override fun visitVariable(t:VariableTree,x:Unit) {
+                        if(t.name.contentEquals("net"))blocked=true
+                        super.visitVariable(t,x)
+                    }
+                    override fun visitTypeParameter(t:TypeParameterTree,x:Unit) {
+                        if(t.name.contentEquals("net"))blocked=true
+                        super.visitTypeParameter(t,x)
+                    }
+                    override fun visitImport(t:ImportTree,x:Unit) {
+                        val n=t.qualifiedIdentifier.toString()
+                        if(!t.isStatic && n.substringAfterLast('.')=="net")blocked=true
+                        if(t.isStatic && (n.startsWith(names.getValue("stack")+".") || n.startsWith(names.getValue("items")+"."))) {
+                            blocked=true; hits.add(mark(t))
+                        }
+                        if(old && !t.isStatic && n in names.filterKeys { it in replacements }.values) {
+                            val r=span(t)
+                            if(r==null || !source.text.substring(r).matches(Regex("import[ \t]+"+Regex.escape(n)+"[ \t]*;")))blocked=true
+                            else edits.add(Edit(r.first,r.last+1,""))
+                        }
+                    }
+                    override fun visitMethodInvocation(t:MethodInvocationTree,x:Unit) {
+                        if(marker(currentPath)) {
+                            val member=generateSequence(currentPath) { it.parentPath }.firstOrNull { it.leaf is MethodTree }
+                            if(member==null || (checkedMethods.add(member.leaf) && !method(member))) {
+                                blocked=true
+                                hits.add(mark(t))
+                            }
+                        }
+                        super.visitMethodInvocation(t,x)
+                    }
+                    override fun visitIdentifier(t:IdentifierTree,x:Unit) {scanned.add(currentPath);super.visitIdentifier(t,x)}
+                    override fun visitMemberSelect(t:MemberSelectTree,x:Unit) {scanned.add(currentPath);super.visitMemberSelect(t,x)}
+                }.scan(u,Unit)
+                val editedTypes=names.filterKeys { it in replacements }.keys.map { native.getValue(it) }
+                for(p in scanned) {
+                    val resolved=tr.getElement(p)
+                    if((resolved in editedTypes && p.leaf !in supported) ||
+                        (resolved in ownedVars && p.leaf !in approvedRefs)) {
+                        blocked=true; hits.add(mark(p.leaf))
+                    }
+                }
+                Checked(source,if(hits.isEmpty())emptyList() else edits,hits,signatures,blocked)
+            }
+            return result to diagnostics.diagnostics.none { it.kind==Diagnostic.Kind.ERROR }
+        }
+    }
+
+    private fun cohort(root: Path): List<Snapshot> {
+        require(root.toRealPath() == root)
+        val src = root.resolve("src")
+        val java = src.resolve("main/java")
+        if (!Files.exists(src, NOFOLLOW_LINKS)) return emptyList()
+        require(src.toRealPath() == src)
+        var bytes = 0L
+        return Files.walk(src).use { p ->
+            p.sorted().filter { !it.startsWith(src.resolve("test")) }.map { f ->
+                require(!Files.isSymbolicLink(f)) { "Redirected production stack-transfer source: $f" }
+                if (!Files.isRegularFile(f, NOFOLLOW_LINKS)) return@map null
+                val name = f.fileName.toString()
+                require(name != "module-info.java" && !name.endsWith(".kt") && (!name.endsWith(".java") || f.startsWith(java))) {
+                    "Unmodeled production stack-transfer source: $f"
+                }
+                if (!name.endsWith(".java")) return@map null
+                bytes += Files.size(f)
+                require(bytes <= 12_582_912) { "Stack-transfer cohort exceeds inventory limit" }
+                Snapshot(f, Forge1165TranslatableConstructorPass.readNativeInput(f, 2_097_152))
+            }.filter { it != null }.map { requireNotNull(it) }.toList()
+        }
+    }
+
+
+
+
+    private fun run(projectDir: Path, write: Boolean): PassResult {
+        return try {
+            val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
+            val parts=markerText.removeSuffix("\n").split('\n')
+            require(parts.size==3 && parts[0]==profile) { "Expected stack-transfer profile and two independently pinned stock SDKs" }
+            val old=Path.of(parts[1]); val new=Path.of(parts[2])
+            val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
+            val root=projectDir.toAbsolutePath().normalize()
+            val before=cohort(root)
+            if (before.isEmpty()) return PassResult(name,emptyList())
+            val execution=RuleExecution()
+            val (beforeChecks,oldValid)=check(before,old,true,execution)
+            val hits=beforeChecks.flatMap { it.hits }
+            fun held(message:String):PassResult {
+                hits.forEach { it.refuse(message) }
+                return execution.recordIn(PassResult(name,emptyList(),skipped=listOf(message)))
+            }
+            if(hits.isEmpty())return PassResult(name,emptyList())
+            if(!oldValid || beforeChecks.any { it.blocked })
+                return held("Stock stack transfer requires fresh declared stock stacks with closed mutation and scalar observation; split requires an unmodified strictly positive literal source")
+            val after=beforeChecks.map { r ->
+                val edits=r.edits.distinct().sortedBy { it.a }
+                require(edits.zipWithNext().all { (x,y) -> x.b<=y.a && x.a<y.a }) { "Overlapping position NBT edits" }
+                r.source.copy(text=edits.asReversed().fold(r.source.text) { t,e -> t.replaceRange(e.a,e.b,e.value) })
+            }
+            val (targetResults,newValid)=check(after,new,false,RuleExecution())
+            if(!newValid || targetResults.any { it.blocked } || targetResults.map { it.signatures }!=beforeChecks.map { it.signatures })
+                return held("Stock stack transfer output failed exact target ownership or native signature replay")
+            val plans=before.zip(after).filter { (x,y) -> x.text!=y.text }
+                .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
+            fun verify() {
+                verifySdk()
+                require(Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)==markerText && cohort(root)==before) {
+                    "Stock stack transfer proof input drift"
+                }
+            }
+            verify()
+            val io=if(write)Forge1165NamespaceWriteback().publish(plans,::verify)
+                else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
+            beforeChecks.filter { it.source.file in io.written }.flatMap { it.hits }.forEach { it.accept() }
+            execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
+                Change(it.path,1,"Preserve stock stack transfer, source mutation and count observations",it.before,it.after,Confidence.HIGH,profile)
+            },errors=io.errors))
+        } catch(e:Exception) { PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed position NBT proof failed")) }
+    }
+
+    companion object {
+        const val profile="forge-native-java-owned-stock-stack-transfer-v1"
+    }
+}
