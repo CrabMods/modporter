@@ -83,6 +83,20 @@ class Forge1122NativeMutableBlockPosPassTest {
         assertEquals(forbidden,Files.readString(file))
     }
 
+    @Test fun `mutable vector copy only admits a second owned receiver`() {
+        assumeTrue(source!=null&&target!=null&&guava!=null)
+        val copy=base.replace("p.setPos(x,y,z);",
+            "MutableBlockPos q=new MutableBlockPos(x,y,z);p.setPos(q);q.setPos(q);")
+        val file=put(tmp,copy)
+        val pass=Forge1122NativeMutableBlockPosPass(source,target,guava,null)
+        assertEquals(1,pass.apply(tmp).changes.size)
+        assertEquals(copy.replace("MutableBlockPos","Mutable"),Files.readString(file))
+        val forbidden=copy.replace("p.setPos(q);","p.setPos((BlockPos) null);")
+        Files.writeString(file,forbidden)
+        assertTrue(pass.apply(tmp).changes.isEmpty())
+        assertEquals(forbidden,Files.readString(file))
+    }
+
     @Test fun `default and incorrect source pin do not write`() {
         val file=put(tmp,base)
         assertTrue(Forge1122NativeMutableBlockPosPass(null,null,null,null).apply(tmp).changes.isEmpty())

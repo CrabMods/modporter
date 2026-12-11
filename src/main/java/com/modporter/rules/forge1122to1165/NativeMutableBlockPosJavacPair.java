@@ -39,6 +39,7 @@ final class NativeMutableBlockPosJavacPair {
             var edits=new ArrayList<Edit>();var ops=new ArrayList<String>();var binding=new ArrayList<String>();
             var local=new IdentityHashMap<Element,Tree>();
             var admitted=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
+            var copySources=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
             for(var unit:units)new TreePathScanner<Void,Void>() {
                 private Tree enclosing(TreePath p) {
                     for(var q=p.getParentPath();q!=null;q=q.getParentPath()){
@@ -92,6 +93,7 @@ final class NativeMutableBlockPosJavacPair {
                     if(module.equals(e))check(admitted.contains(leaf));
                     if(e!=null&&local.containsKey(e)){
                         if(!(leaf instanceof IdentifierTree)||local.get(e)!=enclosing(p))throw reject();
+                        if(copySources.contains(leaf))return;
                         var select=p.getParentPath();
                         var callPath=select.getParentPath();
                         check(select.getLeaf() instanceof MemberSelectTree s&&s.getExpression()==leaf&&callPath!=null&&
@@ -135,9 +137,15 @@ final class NativeMutableBlockPosJavacPair {
                                 boolean integral=ints(method,3);
                                 boolean floating=method.getParameters().size()==3&&method.getParameters().stream()
                                     .allMatch(arg->arg.asType().getKind()==TypeKind.DOUBLE);
-                                check(owner.equals(module)&&(integral||floating)&&result.toString().equals(legacy?OLD:NEW)&&
+                                boolean copy=method.getParameters().size()==1&&
+                                    task.getTypes().isSameType(method.getParameters().get(0).asType(),vector.asType())&&
+                                    t.getArguments().size()==1&&t.getArguments().get(0) instanceof IdentifierTree src&&
+                                    local.get(trees.getElement(child(p,src)))!=null&&
+                                    local.get(trees.getElement(child(p,src)))==enclosing(p);
+                                check(owner.equals(module)&&(integral||floating||copy)&&result.toString().equals(legacy?OLD:NEW)&&
                                     p.getParentPath().getLeaf() instanceof ExpressionStatementTree es&&es.getExpression()==t);
-                                n+=integral?"(III)":"(DDD)";
+                                if(copy)copySources.add(t.getArguments().get(0));
+                                n+=integral?"(III)":floating?"(DDD)":"(local vector)";
                             }else if(Set.of("getX","getY","getZ").contains(n)) {
                                 check(method.getParameters().isEmpty()&&result.getKind()==TypeKind.INT&&
                                     (owner.equals(module)||owner.equals(block)||owner.equals(vector)));
@@ -161,6 +169,6 @@ final class NativeMutableBlockPosJavacPair {
     private static TreePath child(TreePath p,Tree t){return new TreePath(p,t);}
     private static void check(boolean valid){if(!valid)throw reject();}
     private static IllegalArgumentException reject(){
-        return new IllegalArgumentException("mutable position is not a closed exact local with exact int/double updates or native read/snapshot consumers");
+        return new IllegalArgumentException("mutable position is not a closed exact local with exact int/double updates or owned vector copies or native read/snapshot consumers");
     }
 }
