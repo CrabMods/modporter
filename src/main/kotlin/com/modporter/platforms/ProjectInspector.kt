@@ -68,6 +68,7 @@ object ProjectInspector {
         val loaders = linkedSetOf<String>()
         val versions = linkedSetOf<String>()
         val evidence = mutableListOf<String>()
+        var libraryManifest: Path? = null
         fun loader(value: String, file: Path) {
             loaders += value
             evidence += "${root.relativize(file)}: loader=$value"
@@ -86,6 +87,9 @@ object ProjectInspector {
         }
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
             val active = SourceMask.mask(file.readText(), literals = false)
+            if (Regex("""(?m)^\s*["']FMLModType["']\s*:\s*["']LIBRARY["']\s*,?\s*$""").containsMatchIn(active)) {
+                libraryManifest = file
+            }
             Regex("""net\.(?:minecraftforge|neoforged):forge:([0-9.]+)-[0-9]""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""com\.mojang:minecraft:([0-9][A-Za-z0-9.+_-]*)""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""(?:minecraft_version|minecraftVersion|mc_version)\s*=\s*["']([0-9][A-Za-z0-9.+_-]*)["']""")
@@ -103,6 +107,16 @@ object ProjectInspector {
             // build still conflicts with a Forge/NeoForge build in this module.
             if (active.contains("fabric-loom") ||
                 (loaders.isEmpty() && active.contains("net.fabricmc:fabric-loader:"))) loader("fabric", file)
+        }
+        // An archive declared as an FML library may import loader or Gradle APIs without being a second mod.
+        val modDescriptors = listOf("resources", "templates").flatMap { sourceSet ->
+            listOf("META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json").map { descriptor ->
+                dir.resolve("src/main/$sourceSet/$descriptor")
+            }
+        }
+        if (libraryManifest != null && modDescriptors.none { it.isRegularFile() }) {
+            return ModuleFacts(dir, emptySet(), versions, evidence.filterNot { ": loader=" in it } +
+                "${root.relativize(libraryManifest)}: FML library archive")
         }
         val java = dir.resolve("src/main/java")
         val buildLoaders = loaders.toSet()

@@ -136,6 +136,32 @@ class VersionedMigrationTest {
         assertEquals(neo, ProjectInspector.inspect(second).resolve())
     }
 
+    @Test fun `included FML library using loader classes does not count as a second mod`() {
+        val source = mod("with-transformer-library", "neoforge")
+        source.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.140' }")
+        source.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        source.resolve("settings.gradle").writeText("include ':transformers'")
+        val library = source.resolve("transformers").createDirectories()
+        library.resolve("build.gradle").writeText("""
+            import net.neoforged.moddevgradle.internal.IntelliJOutputDirectoryValueSource
+            plugins { id 'java-library' }
+            jar {
+                manifest {
+                    attributes(
+                        'FMLModType': "LIBRARY",
+                        'Specification-Title': "transformers"
+                    )
+                }
+            }
+        """.trimIndent())
+        library.resolve("src/main/java/example").createDirectories().resolve("Transformer.java")
+            .writeText("import net.neoforged.neoforgespi.locating.IModFile; class Transformer {}")
+        assertEquals(neo, ProjectInspector.inspect(source).resolve(neo))
+        library.resolve("src/main/resources/META-INF").createDirectories().resolve("neoforge.mods.toml")
+            .writeText("modLoader=\"javafml\"\n[[mods]]\nmodId=\"second\"\n")
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve(neo) }
+    }
+
     @Test fun `neoforge optional fabric API dependency does not invent a second loader`() {
         val source = mod("neo-with-fabric-api", "neoforge")
         source.resolve("build.gradle").writeText("""
