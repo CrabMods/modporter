@@ -101,7 +101,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyPlayerEventRuntime.runtime}.requirePlayerEventSlot(\"${ForgeTypedLegacyPlayerEventRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterPlayerEventLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy player event slot capability failed\", modporterPlayerEventLinkage); }"
+        val playerCloneCheck = "$newline$braceIndent	try { " +
+            "${ForgeTypedLegacyPlayerCloneRuntime.runtime}.requirePlayerCloneSlot(\"${ForgeTypedLegacyPlayerCloneRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterPlayerCloneLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy player clone slot capability failed\", modporterPlayerCloneLinkage); }"
         val checks = when {
+            profile.playerClone -> playerCloneCheck
             profile.playerEvent -> playerEventCheck
             profile.entityEvent -> entityEventCheck
             profile.worldEvent -> worldEventCheck
