@@ -7,6 +7,8 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -15,6 +17,8 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -44,6 +48,21 @@ internal class ForgeDataProviders : Pass {
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val authoredGenerator by lazy {
+            val ownerParser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+                .setPreprocessUnicodeEscapes(true))
+            Files.walk(java).use { files ->
+                files.anyMatch { candidate ->
+                    if (!candidate.fileName.toString().endsWith(".java") ||
+                        !Files.isRegularFile(candidate, NOFOLLOW_LINKS)) return@anyMatch false
+                    val source = Files.readString(candidate)
+                    if ("DataGenerator" !in source && "\\u" !in source) return@anyMatch false
+                    val unit = ownerParser.parse(source).result.orElse(null) ?: return@anyMatch false
+                    unit.packageDeclaration.orElse(null)?.nameAsString == "net.minecraft.data" &&
+                        unit.types.any { it.nameAsString == "DataGenerator" }
+                }
+            }
+        }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -113,6 +132,24 @@ internal class ForgeDataProviders : Pass {
                         local.nameAsString to (local.end.orElseThrow() to owner)
                     }.toMap()
                     if (generators.isEmpty() && events.isEmpty() && localAliases.isEmpty()) continue
+                    fun explicitlyExactGenerator(call: MethodCallExpr, alias: String): Boolean {
+                        val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+                        val parent = statement.parentNode.orElse(null)
+                        val entry = when (parent) {
+                            is BlockStmt -> if (parent.statements.firstOrNull() === statement) parent else return false
+                            else -> statement
+                        }
+                        val guard = entry.parentNode.orElse(null) as? IfStmt ?: return false
+                        if (guard.thenStmt !== entry) return false
+                        val condition = guard.condition as? BinaryExpr ?: return false
+                        if (condition.operator != BinaryExpr.Operator.EQUALS) return false
+                        val type = condition.right as? ClassExpr ?: return false
+                        val instance = condition.left as? MethodCallExpr ?: return false
+                        return type.type.asString() == "DataGenerator" &&
+                            importsNative("DataGenerator", setOf(generator)) &&
+                            instance.nameAsString == "getClass" && instance.typeArguments.isEmpty &&
+                            instance.arguments.isEmpty() && (instance.scope.orElse(null) as? NameExpr)?.nameAsString == alias
+                    }
                     for (call in body.findAll(MethodCallExpr::class.java)) {
                         if (call.nameAsString != "addProvider" || call.arguments.size != 1 || call.typeArguments.isPresent ||
                             call.parentNode.orElse(null) !is ExpressionStmt ||
@@ -135,6 +172,11 @@ internal class ForgeDataProviders : Pass {
                         }
                         if (unstable) {
                             skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: data-generator receiver reassigned before a stock binding can be established"
+                            continue
+                        }
+                        // Even a real GatherDataEvent may contain a caller-supplied DataGenerator subclass.
+                        if (alias == null || localName == null || !explicitlyExactGenerator(call, localName) || authoredGenerator) {
+                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: open GatherDataEvent generator may override historical addProvider"
                             continue
                         }
                         val position = call.arguments.single().begin.orElseThrow()
