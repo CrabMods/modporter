@@ -70,6 +70,25 @@ internal object Forge189LegacyRuntimePin {
         "nativeV18V17MixedRejection" to "c22f5dde76b353abb3dad09ac2db9b3c81bcf2f2b1d13043d45da0ecb9255414"
     )
 
+    private val attackCloneMixedNative = mapOf(
+        "nativeLivingAttackCloneMixedLoad" to "8f4a052f655b8b4696ee5a2b0e54fdcd75e41e9f576c13a9398168dc26444bc9",
+        "nativeLivingAttackCloneConflictingVersion" to "d652e63057934f47c36799150fdac325e96eb046cdba20735af85da8121fbaca"
+    )
+
+    fun verifyCloneOnV111(pin: PinnedPortCandidate) {
+        require(pin.entry.coordinate == livingAttackCoordinate && pin.entry.sha256.equals(frozenV111, ignoreCase = true)) {
+            "The Clone co-install route requires the exact 1.11.0 runtime artifact"
+        }
+        pin.verify()
+        val receipt=Properties()
+        Files.newInputStream(pin.receipt).use(receipt::load)
+        require(receipt.getProperty("runtimeSha256")==frozenV111 &&
+            receipt.getProperty("playerCloneAbi")==ForgeTypedLegacyPlayerCloneRuntime.abi &&
+            attackCloneMixedNative.all { (key,digest) -> receipt.getProperty(key)==digest }) {
+            "Pinned 1.11.0 runtime lacks the exact living attack and player clone mixed load and conflicting-version receipts"
+        }
+    }
+
     fun verifyV18Cohabitation(pin: PinnedPortCandidate) {
         require(pin.entry.coordinate == entityEventCoordinate && pin.entry.sha256.equals(frozenV18, ignoreCase = true)) {
             "The v1.8 co-install route requires the exact 1.8.0 runtime artifact"

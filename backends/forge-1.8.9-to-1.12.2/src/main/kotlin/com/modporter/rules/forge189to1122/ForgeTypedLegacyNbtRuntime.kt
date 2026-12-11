@@ -38,6 +38,8 @@ internal object ForgeTypedLegacyNbtRuntime {
             ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot"),
         LIVING_ATTACK(ForgeTypedLegacyLivingAttackRuntime.profile,ForgeTypedLegacyLivingAttackRuntime.abi,"1.11.0",
             ForgeTypedLegacyLivingAttackRuntime.runtime,ForgeTypedLegacyLivingAttackRuntime.stock,"requireLivingAttackSlots"),
+        PLAYER_CLONE_ON_V111(ForgeTypedLegacyPlayerCloneRuntime.coinstallProfile,ForgeTypedLegacyPlayerCloneRuntime.abi,"1.11.0",
+            ForgeTypedLegacyPlayerCloneRuntime.runtime,ForgeTypedLegacyPlayerCloneRuntime.stock,"requirePlayerCloneSlot"),
         PLAYER_CLONE(ForgeTypedLegacyPlayerCloneRuntime.profile,ForgeTypedLegacyPlayerCloneRuntime.abi,"1.10.0",
             ForgeTypedLegacyPlayerCloneRuntime.runtime,ForgeTypedLegacyPlayerCloneRuntime.stock,"requirePlayerCloneSlot"),
         PLAYER_EVENT(ForgeTypedLegacyPlayerEventRuntime.profile,ForgeTypedLegacyPlayerEventRuntime.abi,"1.9.0",
@@ -61,7 +63,7 @@ internal object ForgeTypedLegacyNbtRuntime {
                 "amount" -> listOf("java.lang.String",slot) to "float"
                 else -> null
             }
-            PLAYER_CLONE -> if(method=="player" || method=="original")
+            PLAYER_CLONE, PLAYER_CLONE_ON_V111 -> if(method=="player" || method=="original")
                 listOf("java.lang.String",ForgeTypedLegacyPlayerCloneRuntime.clone) to ForgeTypedLegacyPlayerCloneRuntime.player else null
             PLAYER_EVENT -> if(method=="player") listOf("java.lang.String",slot) to ForgeTypedLegacyPlayerEventRuntime.player else null
             ENTITY_EVENT -> when(method) {

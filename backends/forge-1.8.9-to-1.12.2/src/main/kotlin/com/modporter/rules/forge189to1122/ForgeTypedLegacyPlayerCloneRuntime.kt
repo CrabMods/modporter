@@ -13,6 +13,7 @@ import javax.lang.model.type.DeclaredType
 /** Reads both declared source and replacement roles in one exact Forge PlayerEvent.Clone cohort. */
 internal object ForgeTypedLegacyPlayerCloneRuntime {
     const val profile = "forge1122-typed-shared-legacy-player-clone-v1"
+    const val coinstallProfile = "forge1122-typed-shared-legacy-player-clone-on-v111-v1"
     const val abi = "forge1122-legacy-player-clone-slot/1"
     const val stock = "net.minecraftforge.event.entity.player.PlayerEvent"
     const val clone = "$stock.Clone"
@@ -20,17 +21,19 @@ internal object ForgeTypedLegacyPlayerCloneRuntime {
     const val player = "net.minecraft.entity.player.EntityPlayer"
     private val planner = ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
 
-    fun plan(sources: Map<Path,String>, path: Path, pin: PinnedPortCandidate): ForgeTypedLegacyNbtRuntime.Planned {
-        val capability = ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE
+    fun plan(sources: Map<Path,String>, path: Path, pin: PinnedPortCandidate,
+        capability: ForgeTypedLegacyNbtRuntime.Capability = ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE): ForgeTypedLegacyNbtRuntime.Planned {
+        require(capability == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE ||
+            capability == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111)
         val inputs = ForgeTypedLegacyNbtRuntime.Inputs(path.toAbsolutePath().normalize(),capability)
         inputs.verify()
         val edits = planner.analyze(sources,listOf(inputs.old),"old") { graph ->
-            graph.associate { it.file to inspect(it,sources.getValue(it.file)) }
+            graph.associate { it.file to inspect(it,sources.getValue(it.file),capability.selector) }
         }.filterValues { it.isNotEmpty() }
         return ForgeTypedLegacyNbtRuntime.Planned(edits,inputs,pin,capability)
     }
 
-    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
+    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, selectedProfile: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
         require("\\u" !in source) { "Unicode escapes are outside the exact legacy player clone source profile" }
         val edits = mutableListOf<ForgeTypedLegacyNbtRuntime.Edit>()
         fun pos(t: Tree) = trees.sourcePositions.getStartPosition(unit,t).toInt()
@@ -75,7 +78,7 @@ internal object ForgeTypedLegacyPlayerCloneRuntime {
                     val receiver=source.substring(a,b)
                     edits+=ForgeTypedLegacyNbtRuntime.Edit(a,Change(file,line(t),
                         "Read the exact native player clone slot exactly once without virtual dispatch",
-                        source.substring(a,c),"$runtime.${slot.second}(\"$abi\", $receiver)",Confidence.HIGH,profile))
+                        source.substring(a,c),"$runtime.${slot.second}(\"$abi\", $receiver)",Confidence.HIGH,selectedProfile))
                 }
                 super.visitMemberSelect(t,u)
             }

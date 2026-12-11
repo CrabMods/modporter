@@ -32,3 +32,23 @@ one native class and anchor and rejected a wrong token. A separate true
 non-version class entries are byte-identical; no historical profile is
 automatically switched to the new artifact. This is a scoped native
 test, not a full combat, mod, or strict acceptance claim.
+
+## Co-installing clone and living-attack consumers
+
+If a separately migrated clone consumer will be installed with a
+living-attack consumer, select
+`forge1122-typed-shared-legacy-player-clone-on-v111-v1` for that clone
+consumer. Use the same exact 1.11.0 artifact and a catalog receipt
+including the mixed-load and conflicting-version evidence. Its generated
+loader requirement is exact 1.11.0 and its pre-initialization check still
+asserts the clone capability, not the attack capability. The original
+clone selector continues to require 1.10.0 exactly. Neither the runtime
+JAR nor the existing attack selector changes.
+
+In one Forge 2859 world, two separately generated consumers saw both
+genuine `EntityPlayerMP.copyFrom` clone contexts and the native
+`ForgeHooks.onLivingAttack` event. Each capability had the same class
+and anchor when resolved through either host, and both capabilities
+came from one loaded 1.11.0 artifact. The historical 1.10.0 clone
+consumer installed alongside the 1.11.0 attack consumer fails before
+readiness; it is not automatically upgraded or partially loaded.

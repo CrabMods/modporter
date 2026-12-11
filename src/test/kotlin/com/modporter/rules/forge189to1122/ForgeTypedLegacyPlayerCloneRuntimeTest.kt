@@ -69,6 +69,44 @@ class ForgeTypedLegacyPlayerCloneRuntimeTest {
         assertFalse(Files.exists(root.resolve("build.gradle")))
     }
 
+    @Test fun coinstallUsesV111WithItsOwnCloneCapability() {
+        val old=System.getenv("MODPORTER_FORGE189_NAMED_SDK")
+        val target=System.getenv("MODPORTER_FORGE1122_STAGED_MCP_SDK")
+        val jar=System.getenv("MODPORTER_FORGE1122_LEGACY_V111_RUNTIME")
+        val receiptEnv=System.getenv("MODPORTER_FORGE1122_LEGACY_V111_MIXED_RECEIPT")
+        assumeTrue(listOf(old,target,jar,receiptEnv).none { it.isNullOrBlank() },"exact mixed runtime evidence needed")
+        val root=temp.resolve("mixed-project")
+        Files.createDirectories(root.resolve("java"))
+        Files.createDirectories(root.resolve("resources"))
+        Files.writeString(root.resolve("resources/mcmod.info"),"[]")
+        val selector=temp.resolve("mixed-selector")
+        val cap=ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111
+        Files.writeString(selector,"${cap.selector}\n$old\n$target\n")
+        val source=source(root,program())
+        val approved=Path.of(receiptEnv)
+        val wrong=temp.resolve("wrong-receipt")
+        Files.writeString(wrong, Files.readString(approved).replace("nativeLivingAttackCloneMixedLoad=", "wrong="))
+        fun candidate(receipt: Path): PinnedPortCandidate {
+            val digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(receipt)))
+            val pin=PortCandidate(Forge189LegacyRuntimePin.module,"forge@1.12.2",Forge189LegacyRuntimePin.livingAttackCoordinate,temp.toString(),
+                "518ca9c15854ede92388f4b8c1e428e6286465feb6476abcf3d51cdf492fe840","https://github.com/CrabMods/modporter",
+                "781777373efa8e2c61cbda94d2ffae1f24fe1546","Apache-2.0",
+                listOf("com.modporter.runtime.forge1122.legacy."),receipt.toString(),digest)
+            return PinnedPortCandidate(pin,temp,Path.of(jar),receipt)
+        }
+        val refused=ForgeBlockPosNativeDifficultyPass(candidate(wrong),selector,cap).apply(root)
+        assertTrue(refused.errors.any { "mixed load and conflicting-version receipts" in it },refused.toString())
+        assertEquals(program(),Files.readString(source))
+        assertFalse(Files.exists(root.resolve("modporter-runtime")))
+        val positive=ForgeBlockPosNativeDifficultyPass(candidate(approved),selector,cap).apply(root)
+        assertEquals(2,positive.acceptedMatches.size,positive.toString())
+        val text=Files.readString(source)
+        assertTrue("required-after:modporter_legacy_runtime_1122@[1.11.0]" in text)
+        assertTrue("LegacyPlayerCloneSlot.requirePlayerCloneSlot" in text)
+        assertFalse("LegacyLivingAttackSlots.requireLivingAttackSlots" in text)
+        assertTrue(Files.mismatch(Path.of(jar),root.resolve("modporter-runtime/forge1122-legacy-runtime-1.11.0.jar")) < 0)
+    }
+
     private fun program()="""
         package verify;
         import net.minecraft.entity.player.EntityPlayer;
