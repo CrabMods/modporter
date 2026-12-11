@@ -362,6 +362,13 @@ class Neo2612ApiTypesPass(
             dimensionTypes.legacyClocks(project, levelScan.legacyClock.clocks(project).associateBy { it.type })
             dimensionTypes.customEffects(project, Neo2612DimensionTypes.scanCustomEffects(sourceUnits.values.map { it.second }))
         }
+        val geckoMovement = if (geckoLib) Neo2612GeckoLibMovement.registeredRenderers(sourceUnits.values.map { it.second }) else emptyMap()
+        val geckoMovementActors = geckoMovement.values.toSet()
+        val geckoPoses = try {
+            if (geckoLib) Neo2612GeckoLibPoses(project, sourceUnits.values.map { it.second }) else null
+        } catch (failure: IllegalArgumentException) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot bind GeckoLib procedural animation: ${failure.message}"))
+        }
         val constructorIds = Neo2612ConstructorIdentities(sourceUnits.values.map { it.second }, "com.modporter.generated.${datagen.modId(project)}.v2612.items",
             delta.methods.filter { it.appendArguments.isEmpty() && it.targetScope == null && it.bundleType == null && !it.variadic && it.targetArguments.isEmpty() &&
                 it.literalArguments.isEmpty() && it.targetSource == null && it.orderedHelper == null && !it.overrides && it.resultOffset == 0 }
@@ -793,8 +800,8 @@ class Neo2612ApiTypesPass(
                     val earlyRenderActions = renderContracts.plan(unit, reprintExpressions)
                     actions += earlyRenderActions
                     // Bind the 1.21.1 predicate before changing any GeckoLib type.
-                    val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit) +
-                        Neo2612GeckoLibRenderers.plan(unit) else emptyList()
+                    val geckoLibActions = if (geckoLib) Neo2612GeckoLibControllers.plan(unit, geckoMovementActors) +
+                        Neo2612GeckoLibRenderers.plan(unit, geckoMovement) else emptyList()
                     actions += recipeBook.plan(unit, types())
                     // Plan the whole-expression families while every source node is still bound, before type deltas claim patterns.
                     val generalActions = general.plan(project, unit, types(), { itemRecipes.replaces(it) || emptyIngredients.ownsCall(it) },
@@ -843,7 +850,7 @@ class Neo2612ApiTypesPass(
                             return existing.isSolved && existing.correspondingDeclaration.qualifiedName != rule.to
                         }
                         unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == simple }.forEach typeLoop@{ node ->
-                            if (node === tagAppenderBase || libraryClaims.any { it === node }) return@typeLoop
+                            if (node === tagAppenderBase || libraryClaims.any { it === node } || geckoPoses?.ownsType(node) == true) return@typeLoop
                             val referenceScope = (node.parentNode.orElse(null) as? com.github.javaparser.ast.expr.TypeExpr)?.let { expression ->
                                 (expression.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodReferenceExpr)?.takeIf { it.scope === expression }
                             }
@@ -1261,6 +1268,7 @@ class Neo2612ApiTypesPass(
                     } }
                     val apiActionCount = actions.size
                     actions += geckoLibActions
+                    actions += geckoPoses?.plan(unit).orEmpty()
                     reprintExpressions += bakedModels.reprints(unit)
                     actions += generalActions
                     actions += Neo2612PropertyContracts.plan(unit, types())
@@ -1333,7 +1341,7 @@ class Neo2612ApiTypesPass(
                     actions += attributeComputations.plan(unit,types())
                     actions += damageDefaults.plan(unit)
                     actions += entityPhysical.plan(unit)
-                    actions += entityQueries.plan(unit)
+                    actions += entityQueries.plan(unit) { geckoPoses?.ownsEntityRead(it) == true }
                     actions += entityLootQueries.plan(unit)
                     actions += toolDropQueries.plan(unit)
                     actions += brushableBlocks.plan(unit)
@@ -1617,7 +1625,7 @@ class Neo2612ApiTypesPass(
             recordGeneratedFiles(
             project,
             legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
-                legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
+                geckoPoses?.generated().orEmpty() + legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
                 legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) +

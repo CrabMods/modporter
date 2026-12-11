@@ -74,6 +74,7 @@ internal class Neo2612EntityPhysicalContracts(
     init {
         planFluidHook()
         planExperienceSignatures()
+        planWaterAirSupply()
         planCollisionSignatures()
         planNoPhysicsEmptyChecks()
         planInsideBlockEffects()
@@ -191,6 +192,50 @@ internal class Neo2612EntityPhysicalContracts(
                 plan.superCalls.forEach { it.addArgument(NameExpr(plan.levelName)) }
             }
             used += "Added the collision-safe fully-qualified 26.1.2 ServerLevel parameter to source `$EXPERIENCE` overrides and threaded exact super calls through the retained call nodes."
+        }
+    }
+
+    private fun planWaterAirSupply() {
+        val originalParameters = listOf("int")
+        fun sourceHook(method: ResolvedMethodDeclaration): Boolean =
+            method.name == AIR_SUPPLY && parameters(method) == originalParameters &&
+                method.returnType.isVoid && isA(method.declaringType(), WATER_ANIMAL)
+
+        val levels = IdentityHashMap<MethodDeclaration, String>()
+        for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
+            if (method.nameAsString != AIR_SUPPLY || method.isStatic ||
+                method.parameters.map { it.typeAsString } != originalParameters) continue
+            val resolved = resolve(method, "air supply override")
+            if (!sourceHook(resolved)) continue
+            require(!Neo2612EntityRendering.isMixinUnit(unit) &&
+                inheritedMethods(resolved.declaringType(), AIR_SUPPLY, originalParameters, "void")
+                    .any { it.declaringType().qualifiedName == WATER_ANIMAL }) {
+                "Cannot bind the project override to 1.21.1 WaterAnimal#$AIR_SUPPLY: ${method.declarationAsString}"
+            }
+            require(sourceMethods(resolved.declaringType(), AIR_SUPPLY, listOf(SERVER_LEVEL, "int")).isEmpty()) {
+                "Project method would collide with the target WaterAnimal#$AIR_SUPPLY descriptor: ${method.declarationAsString}"
+            }
+            val level = freshName(method, "serverLevel")
+            levels[method] = level
+            add(unit) { method.parameters.add(0, Parameter(StaticJavaParser.parseType(SERVER_LEVEL), level)) }
+            used += "Retained the source WaterAnimal air supply override on the 26.1.2 server callback, which receives its ServerLevel from baseTick."
+        }
+        for (unit in units) {
+            for (reference in unit.findAll(MethodReferenceExpr::class.java).filter { it.identifier == AIR_SUPPLY }) {
+                require(!sourceHook(resolve(reference, "air supply method reference"))) {
+                    "Air supply method reference needs a captured ServerLevel: $reference"
+                }
+            }
+            for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == AIR_SUPPLY && it.arguments.size == 1 }) {
+                if (!sourceHook(resolve(call, "air supply call"))) continue
+                val owner = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val scope = call.scope.orElse(null)
+                val level = levels[owner]
+                require(owner != null && level != null && owned(call, owner) && scope is SuperExpr && scope.typeName.isEmpty) {
+                    "Air supply call needs the ServerLevel of its migrated override: $call"
+                }
+                add(unit) { call.arguments.add(0, NameExpr(level)) }
+            }
         }
     }
 
@@ -805,6 +850,8 @@ internal class Neo2612EntityPhysicalContracts(
         const val OLD_FLUID = "updateInWaterStateAndDoFluidPushing"
         const val NEW_FLUID = "updateFluidInteraction"
         const val EXPERIENCE = "getBaseExperienceReward"
+        const val AIR_SUPPLY = "handleAirSupply"
+        const val WATER_ANIMAL = "net.minecraft.world.entity.animal.WaterAnimal"
         const val COLLISION = "canBeCollidedWith"
         const val INSIDE_BLOCKS = "checkInsideBlocks"
         const val APPLY_BLOCK_EFFECTS = "applyEffectsFromBlocks"

@@ -173,18 +173,23 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
             val stored = supplier?.let { registeredHolder(it, 0) }
             require(stored != null) { "Custom serializer construction needs a directly registered source factory: $site" }
             val variable = stored.variable
-            val holder = variable.type as? ClassOrInterfaceType
-            require(holder != null && holder.resolve().asReferenceType().qualifiedName == "net.neoforged.neoforge.registries.DeferredHolder" && holder.typeArguments.orElseThrow().size == 2) {
+            val holderType = variable.type as? ClassOrInterfaceType
+            val holderName = holderType?.resolve()?.asReferenceType()?.qualifiedName
+            val holderArguments = holderType?.typeArguments?.orElse(null)
+            val supplierView = holderName == "java.util.function.Supplier"
+            val deferredHolder = holderName == "net.neoforged.neoforge.registries.DeferredHolder"
+            require(holderType != null && holderArguments != null &&
+                (supplierView && holderArguments.size == 1 || deferredHolder && holderArguments.size == 2)) {
                 "Custom serializer holder needs an explicit source result type: $variable"
             }
-            val holderType = requireNotNull(holder)
-            val resultType = holderType.typeArguments.orElseThrow()[1] as? ClassOrInterfaceType
+            val resultType = holderArguments.last() as? ClassOrInterfaceType
             // The holder may name the constructed class or any hierarchy class it extends (a source or legacy base), or
             // the SDK type itself, which the native record already is.
             val resolvedResult = resultType?.resolve()?.asReferenceType()
             val sdkResult = resolvedResult?.qualifiedName == sdk
-            require(resolvedResult != null && (sdkResult || resolvedResult.qualifiedName in chain(member)) &&
-                holderType.typeArguments.orElseThrow()[0].resolve().asReferenceType().qualifiedName == sdk) {
+            require(resolvedResult != null && if (supplierView) sdkResult else
+                (sdkResult || resolvedResult.qualifiedName in chain(member)) &&
+                    holderArguments[0].resolve().asReferenceType().qualifiedName == sdk) {
                 "Custom serializer holder does not preserve the source registry bound: $variable"
             }
             // A parameter's declared supplier type fixes the holder's result type; only the SDK type needs no change there.

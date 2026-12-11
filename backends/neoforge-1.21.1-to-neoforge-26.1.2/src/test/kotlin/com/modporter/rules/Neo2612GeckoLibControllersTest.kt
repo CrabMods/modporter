@@ -9,6 +9,8 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.rules.neoforge1211to2612.Neo2612GeckoLibControllers
+import com.modporter.rules.neoforge1211to2612.Neo2612GeckoLibMovement
+import com.modporter.rules.neoforge1211to2612.Neo2612GeckoLibRenderers
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -21,10 +23,10 @@ import kotlin.test.assertTrue
 class Neo2612GeckoLibControllersTest {
     @TempDir lateinit var root: Path
 
-    private fun source(predicate: String, extraMember: String = ""): CompilationUnit {
+    private fun source(predicate: String, extraMember: String = "", extraClass: String = ""): CompilationUnit {
         val gecko = root.resolve("software/bernie/geckolib/animation").createDirectories()
         for ((name, declaration) in mapOf(
-            "AnimationState" to "public class AnimationState<T> {}",
+            "AnimationState" to "public class AnimationState<T> { public boolean isMoving() { return false; } }",
             "AnimationController" to "public class AnimationController<T> {}",
             "PlayState" to "public enum PlayState { CONTINUE, STOP }"
         )) {
@@ -47,6 +49,7 @@ class Neo2612GeckoLibControllersTest {
                 }
                 $extraMember
             }
+            $extraClass
         """.trimIndent()).result.orElseThrow()
     }
 
@@ -62,6 +65,56 @@ class Neo2612GeckoLibControllersTest {
         assertContains(printed, "com.geckolib.animation.state.AnimationTest<Actor> state")
         assertContains(printed, "state.controller().setAnimation(walking ? WALK : IDLE)")
         assertTrue("import software.bernie.geckolib.animation.AnimationState;" !in printed)
+    }
+
+    @Test
+    fun `direct entity renderer registrations transport source motion reads on the same render state`() {
+        fun api(path: String, text: String) {
+            val file = root.resolve(path)
+            file.parent.createDirectories()
+            file.writeText(text.trimIndent())
+        }
+        api("net/minecraft/world/entity/EntityType.java", """
+            package net.minecraft.world.entity;
+            public class EntityType<T> {}
+        """)
+        api("software/bernie/geckolib/renderer/GeoEntityRenderer.java", """
+            package software.bernie.geckolib.renderer;
+            public class GeoEntityRenderer<T> {}
+        """)
+        api("net/minecraft/client/renderer/entity/EntityRenderers.java", """
+            package net.minecraft.client.renderer.entity;
+            import net.minecraft.world.entity.EntityType;
+            import java.util.function.Supplier;
+            import software.bernie.geckolib.renderer.GeoEntityRenderer;
+            public class EntityRenderers {
+                public static <T> void register(EntityType<T> type, Supplier<GeoEntityRenderer<T>> renderer) {}
+            }
+        """)
+        val renderer = """
+            class Renderer extends software.bernie.geckolib.renderer.GeoEntityRenderer<Actor> {}
+        """
+        val unit = source(
+            "if (state.isMoving()) state.getController().setAnimation(WALK);",
+            """
+                void client(net.minecraft.world.entity.EntityType<Actor> actor) {
+                    net.minecraft.client.renderer.entity.EntityRenderers.register(actor, Renderer::new);
+                }
+            """,
+            renderer
+        )
+        LexicalPreservingPrinter.setup(unit)
+        val bindings = Neo2612GeckoLibMovement.registeredRenderers(listOf(unit))
+        assertEquals(mapOf("example.Renderer" to "example.Actor"), bindings)
+        (Neo2612GeckoLibControllers.plan(unit, bindings.values.toSet()) +
+            Neo2612GeckoLibRenderers.plan(unit, bindings)).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(unit)
+        val key = "modporter:example.Actor.legacy_moving"
+        assertEquals(1, Regex(Regex.escape(key)).findAll(printed).count())
+        assertContains(printed, "state.getData(example.Actor.MODPORTER_LEGACY_MOVING)")
+        assertContains(printed, "walkAnimation.speed(partialTick)")
+        assertContains(printed, "horizontalMotion >= 0.015F && walkSpeed != 0.0F")
+        assertContains(printed, "super.captureDefaultRenderState(entity, context, state, partialTick)")
     }
 
     @Test

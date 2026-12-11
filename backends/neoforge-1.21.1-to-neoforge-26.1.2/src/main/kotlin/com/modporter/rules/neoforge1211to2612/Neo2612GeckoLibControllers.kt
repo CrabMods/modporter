@@ -20,7 +20,14 @@ internal object Neo2612GeckoLibControllers {
     private const val SOURCE_PLAY_STATE = "software.bernie.geckolib.animation.PlayState"
     private const val TARGET_STATE = "com.geckolib.animation.state.AnimationTest"
 
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    private data class Predicate(
+        val method: MethodDeclaration,
+        val actor: ClassOrInterfaceDeclaration,
+        val creations: List<ObjectCreationExpr>,
+        val reads: List<MethodCallExpr>
+    )
+
+    private fun predicates(unit: CompilationUnit): List<Predicate> {
         val registrations = IdentityHashMap<MethodDeclaration, MutableList<ObjectCreationExpr>>()
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             // The old four-argument constructor binds the animatable. The new controller gets it from AnimationTest.
@@ -42,29 +49,51 @@ internal object Neo2612GeckoLibControllers {
 
         val calls = unit.findAll(MethodCallExpr::class.java)
         val references = unit.findAll(MethodReferenceExpr::class.java)
-        val edits = unit.findAll(MethodDeclaration::class.java).mapNotNull { method ->
+        return unit.findAll(MethodDeclaration::class.java).mapNotNull { method ->
             val creations = registrations[method] ?: return@mapNotNull null
             if (calls.any { it.nameAsString == method.nameAsString } ||
                 references.any { ref -> ref.identifier == method.nameAsString && creations.none { it.getArgument(3) === ref } }) {
                 return@mapNotNull null
             }
             val reads = stateReads(method) ?: return@mapNotNull null
-            val param = method.getParameter(0)
+            val actor = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return@mapNotNull null
+            Predicate(method, actor, creations, reads)
+        }
+    }
+
+    fun movementActors(unit: CompilationUnit): Set<String> = predicates(unit).mapNotNullTo(linkedSetOf()) {
+        if (it.reads.any { read -> read.nameAsString == "isMoving" }) it.actor.fullyQualifiedName.orElse(null) else null
+    }
+
+    fun plan(unit: CompilationUnit, movementActors: Set<String> = emptySet()): List<() -> Unit> {
+        val owners = linkedMapOf<String, ClassOrInterfaceDeclaration>()
+        val edits = predicates(unit).mapNotNull { predicate ->
+            val actor = predicate.actor.fullyQualifiedName.orElse(null)
+            if (predicate.reads.any { it.nameAsString == "isMoving" }) {
+                if (actor == null || actor !in movementActors) return@mapNotNull null
+                owners[actor] = predicate.actor
+            }
+            val param = predicate.method.getParameter(0)
             val edit: () -> Unit = {
                 val animatable = param.type.asClassOrInterfaceType().typeArguments.orElseThrow().single()
                 param.setType(StaticJavaParser.parseClassOrInterfaceType("$TARGET_STATE<$animatable>"))
-                reads.forEach { read ->
+                predicate.reads.forEach { read ->
                     when (read.nameAsString) {
                         "getController" -> read.setName("controller")
                         "getAnimatable" -> read.setName("animatable")
+                        "isMoving" -> {
+                            read.setName("getData")
+                            read.addArgument(Neo2612GeckoLibMovement.ticketExpr(requireNotNull(actor)))
+                        }
                     }
                 }
-                creations.forEach { it.arguments.removeAt(0) }
+                predicate.creations.forEach { it.arguments.removeAt(0) }
             }
             edit
         }
         if (edits.isEmpty()) return emptyList()
         return edits + {
+            owners.forEach { (name, actor) -> Neo2612GeckoLibMovement.declareTicket(actor, name) }
             if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "AnimationState" }) {
                 unit.imports.removeIf { !it.isStatic && !it.isAsterisk && it.nameAsString == SOURCE_STATE }
             }
@@ -88,7 +117,8 @@ internal object Neo2612GeckoLibControllers {
                 "getAnimatable" -> if (call.arguments.isNotEmpty()) return null
                 "setAnimation", "setAndContinue", "isCurrentAnimation", "isCurrentAnimationStage", "setControllerSpeed" ->
                     if (call.arguments.size != 1) return null
-                // Movement has different inputs in the old and new renderer. A name match cannot prove that contract.
+                "isMoving" -> if (call.arguments.isNotEmpty() ||
+                    runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() != SOURCE_STATE) return null
                 else -> return null
             }
             reads += call
