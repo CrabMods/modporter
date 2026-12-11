@@ -18,6 +18,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.RuleExecution
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -28,9 +29,12 @@ import java.util.jar.JarFile
 internal class Forge1122StatePropertiesPass(
     private val sourceAbiPath: String? = System.getenv(SOURCE_ABI_ENV),
     private val sourceDependencyManifest: String? = System.getenv(SOURCE_DEPENDENCIES_ENV),
+    private val snowTarget: String? = null,
+    private val snowGuava: String? = System.getenv(Forge1122ClosedSnowStateStage.GUAVA_ENV),
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 BlockState property API"
     override val order = 85
+    override val registeredRuleIds = if (snowTarget != null) setOf(Forge1122ClosedSnowStateStage.RULE) else emptySet()
 
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
@@ -41,6 +45,7 @@ internal class Forge1122StatePropertiesPass(
         val errors = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         val outputs = mutableListOf<Pair<Path, String>>()
+        val snowMatches = RuleExecution()
         try {
             val abi = verifyAbi(sourceAbiPath)
             val project = projectDir.toRealPath()
@@ -56,6 +61,7 @@ internal class Forge1122StatePropertiesPass(
             solver.add(JavaParserTypeSolver(source))
             dependencyRoots.forEach { solver.add(JavaParserTypeSolver(it.root)) }
             solver.add(ReflectionTypeSolver())
+            val snow = snowTarget?.let { Forge1122ClosedSnowStateStage(sourceAbiPath,it,snowGuava,sourceDependencyManifest,source) }
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
             val files = Files.walk(source).use { entries ->
@@ -64,6 +70,27 @@ internal class Forge1122StatePropertiesPass(
             }
             for (file in files) {
                 require(file.toRealPath().startsWith(project)) { "Java source outside selected project: $file" }
+                if (snow != null) {
+                    val bytes=Files.readAllBytes(file)
+                    val raw=bytes.decodeToString(throwOnInvalidSequence=true)
+                    if (Forge1122ClosedSnowStateStage.candidate(raw)) {
+                        val hit=snowMatches.match(Forge1122ClosedSnowStateStage.RULE,file,1)
+                        val proposed=runCatching { snow.plan(file,bytes,raw) }
+                        val plan=proposed.getOrNull()
+                        if (plan==null) {
+                            hit.refuse(proposed.exceptionOrNull()?.message ?: "closed native Snow state proof failed")
+                        } else {
+                            val installed=runCatching { if(apply) snow.install(plan) }
+                            if(installed.isSuccess) {
+                                hit.accept()
+                                changes += Change(file,1,"Closed native Snow property and state readback",
+                                    "BlockSnow.LAYERS+withProperty/getValue","SnowBlock.LAYERS+with/get",
+                                    Confidence.HIGH,Forge1122ClosedSnowStateStage.RULE)
+                            } else hit.refuse(installed.exceptionOrNull()?.message ?: "Snow state source install failed")
+                        }
+                        continue
+                    }
+                }
                 val parsed = parser.parse(file)
                 if (!parsed.isSuccessful || parsed.result.isEmpty) {
                     errors += "$file: ${parsed.problems.joinToString("; ")}"
@@ -178,7 +205,8 @@ internal class Forge1122StatePropertiesPass(
         } catch (e: Exception) {
             errors += (e.message ?: e.javaClass.name)
         }
-        return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors, skipped)
+        return snowMatches.recordIn(PassResult(name, if (errors.isEmpty()) changes
+            else changes.filter { it.ruleId == Forge1122ClosedSnowStateStage.RULE }, errors, skipped))
     }
 
     companion object {

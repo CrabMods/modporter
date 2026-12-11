@@ -12,7 +12,9 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental)
         return buildList {
-            addAll(listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(),
+            val stockSnow = if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
+                System.getenv(Forge1122ClosedSnowStateStage.TARGET_ENV) else null
+            addAll(listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(snowTarget = stockSnow),
                 Forge1122NbtCompoundPass(), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
