@@ -30,21 +30,24 @@ import javax.lang.model.util.Elements
 import javax.tools.*
 
 /** Closed primitive stock methods, verified independently of unresolved target calls elsewhere. */
-internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false) : Pass {
+internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false, private val registry: Boolean = false) : Pass {
     override val order = Int.MIN_VALUE
     override val name = when {
+        registry -> "Forge independently verified fields, stock registry constants and XP (scoped)"
         experience -> "Forge independently verified primitive fields and direct XP packet (scoped)"
         buttons -> "Forge pinned primitive math, slot, world and button coordinates (scoped)"
         worlds -> "Forge pinned primitive math, slot and world references (scoped)"
         slots -> "Forge pinned primitive math and slot coordinates (scoped)"
         else -> "Forge pinned primitive math cohort (scoped)"
     }
-    private val selected = when { experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
-    private val includesButtons = buttons || experience
+    private val selected = when { registry -> registryProfile; experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
+    private val includesExperience = experience || registry
+    private val includesButtons = buttons || includesExperience
     private val includesWorlds = worlds || includesButtons
     private val fieldGroups = (if (slots || includesWorlds) listOf(slotGroup) else emptyList()) +
         (if (includesWorlds) listOf(clientGroup,entityGroup) else emptyList()) +
-        (if (includesButtons) listOf(buttonGroup) else emptyList())
+        (if (includesButtons) listOf(buttonGroup) else emptyList()) +
+        (if (registry) listOf(itemsGroup,blocksGroup) else emptyList())
     override val registeredRuleIds = setOf(selected)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
@@ -72,7 +75,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             val inputs = verify(specification)
             val first = inventory(root)
             val originals = first.first
-            if (originals.values.none { oldOwner in it || experience && xp.oldOwner.substringAfterLast('.') in it } &&
+            if (originals.values.none { oldOwner in it || includesExperience && xp.oldOwner.substringAfterLast('.') in it } &&
                 (fieldGroups.isEmpty() || !hasFieldCue(originals.values))) return result()
             require(originals.values.none { "\\u" in it }) { "Escaped Java is outside partial stock attribution" }
             val old = scan(originals, inputs.old, true)
@@ -303,30 +306,42 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         fun hold(t:Tree,why:String):Nothing = throw Held(file,line(t),why)
         fun stock(e:Element?) = e is TypeElement && e.qualifiedName.contentEquals(owner) && trees.getPath(e) == null
         fun literal(r:Range) = text.substring(r.from,r.to)
-        fun nativeField(e:Element?):Pair<FieldGroup,NativeRegistryField>? {
+        fun owningGroup(e:Element?):FieldGroup? {
             if (e !is VariableElement || e.kind != ElementKind.FIELD ||
                 e.enclosingElement !is TypeElement || trees.getPath(e.enclosingElement) != null) return null
-            val group=fieldGroups.singleOrNull { it.owner == e.enclosingElement.toString() } ?: return null
-            val native=group.fields.singleOrNull { (if(old) it.old else it.target) == e.simpleName.toString() } ?: return null
+            return fieldGroups.singleOrNull { it.owner == e.enclosingElement.toString() }
+        }
+        fun nativeField(e:Element?, site:Tree):Pair<FieldGroup,NativeRegistryField>? {
+            val group=owningGroup(e) ?: return null
+            val member=requireNotNull(e).simpleName.toString()
+            if (old && member in group.held) hold(site,group.held.getValue(member))
+            val native=group.fields.singleOrNull { (if(old) it.old else it.target) == member } ?: return null
             return group to native
         }
         object:TreePathScanner<Unit,Unit>() {
             override fun visitIdentifier(t:IdentifierTree, v:Unit?) {
-                if (nativeField(trees.getElement(currentPath)) != null) hold(t,"Unqualified inherited selected stock field")
+                if (nativeField(trees.getElement(currentPath), t) != null) hold(t,"Unqualified inherited selected stock field")
                 super.visitIdentifier(t,v)
             }
             override fun visitMemberSelect(t:MemberSelectTree,v:Unit?) {
                 val e=trees.getElement(currentPath)
-                nativeField(e)?.let { (group,spec) ->
+                nativeField(e,t)?.let { (group,spec) ->
                     val field=e as VariableElement
                     val raw=span(t)
                     val member=field.simpleName.toString()
                     val receiver=trees.getTypeMirror(TreePath(currentPath,t.expression)) as? DeclaredType
                     val receiverType=receiver?.asElement() as? TypeElement
                     val receiverName=receiverType?.qualifiedName?.toString()
-                    val admittedReceiver=if (!group.inherited) receiverName==group.owner else
-                        receiverName?.startsWith("net.minecraft.entity.")==true &&
-                            trees.getPath(receiverType)==null
+                    val admittedReceiver=when {
+                        group.static -> {
+                            val memberOwner=trees.getElement(TreePath(currentPath,t.expression))
+                            memberOwner is TypeElement && memberOwner.qualifiedName.contentEquals(group.owner) &&
+                                trees.getPath(memberOwner)==null &&
+                                t.expression.toString() in setOf(group.owner,group.owner.substringAfterLast('.'))
+                        }
+                        !group.inherited -> receiverName==group.owner
+                        else -> receiverName?.startsWith("net.minecraft.entity.")==true && trees.getPath(receiverType)==null
+                    }
                     // A third-party subclass could hide the target field and is not an admitted receiver.
                     val unchangedReceiver=receiver?.toString()==receiverName
                     var operand:Tree=t
@@ -350,7 +365,9 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                         else -> "read"
                     }
                     val from=raw.to-member.length
-                    if (field.modifiers != setOf(Modifier.PUBLIC) || field.asType().toString() != spec.descriptorType ||
+                    val access=if (group.static) setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)
+                        else setOf(Modifier.PUBLIC)
+                    if (field.modifiers != access || field.asType().toString() != group.descriptorRoot+spec.descriptorType ||
                         !admittedReceiver || !unchangedReceiver || from <= raw.from ||
                         text.substring(from-1,raw.to)!=".$member")
                         hold(t,"Selected stock accessor must retain its exact typed receiver and field")
@@ -426,7 +443,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                 }
             }.scan(unit,null)
         }
-        if (experience) {
+        if (includesExperience) {
             val liveXp = try { xp.selectWithConnection(file,unit,trees,text,!old,true) }
             catch (blocked:ForgeTypedRegistryFieldPlanner.HeldField) {
                 throw Held(blocked.file,blocked.line,requireNotNull(blocked.message))
@@ -479,10 +496,19 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         return p
     }
 
-    private data class FieldGroup(val name:String,val owner:String,val fields:List<NativeRegistryField>,val inherited:Boolean = false)
+    private data class FieldGroup(val name:String,val owner:String,val fields:List<NativeRegistryField>,
+                                  val inherited:Boolean = false,val static:Boolean = false,
+                                  val descriptorRoot:String = "",val held:Map<String,String> = emptyMap())
 
     companion object {
         const val slotProfile="forge1122-typed-primitive-math-slot-cohort-v1"
+        const val registryProfile="forge1122-typed-incremental-primitive-registry-experience-v1"
+        private val itemsGroup=ForgeVanillaItemsFields.schema.let {
+            FieldGroup("items",it.owner,it.fields,static=true,descriptorRoot=it.descriptorRoot,held=it.held)
+        }
+        private val blocksGroup=ForgeTypedItemsBlocksFieldUnionPass.blockSchema.let {
+            FieldGroup("blocks",it.owner,it.fields,static=true,descriptorRoot=it.descriptorRoot,held=it.held)
+        }
         const val experienceProfile="forge1122-typed-incremental-primitive-fields-experience-v1"
         private val xp get()=ForgeTypedExperienceSyncPass.experience
         const val buttonProfile="forge1122-typed-primitive-math-slot-world-button-cohort-v1"
