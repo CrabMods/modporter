@@ -1,0 +1,38 @@
+import com.mojang.serialization.JsonOps;
+import io.netty.buffer.Unpooled;
+import io.netty.buffer.ByteBufUtil;
+import java.util.Random;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.network.FriendlyByteBuf;
+
+public final class DustTrace {
+    static String bits(float x) { return Integer.toHexString(Float.floatToRawIntBits(x)); }
+    static String encode(DustParticleOptions x) {
+        var buffer=new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            x.NET(buffer);
+            if (buffer.readableBytes()!=16) throw new AssertionError("wrong payload size");
+            return ByteBufUtil.hexDump(buffer);
+        } finally { buffer.release(); }
+    }
+    static void row(float a,float b,float c,float scale) {
+        var x=new DustParticleOptions(new VECTOR(a,b,c),scale);
+        var vector=x.COLOR();
+        var encoded=DustParticleOptions.CODEC_FIELD.encodeStart(JsonOps.INSTANCE,x).result().orElseThrow();
+        var decoded=DustParticleOptions.CODEC_FIELD.parse(JsonOps.INSTANCE,encoded).result().orElseThrow();
+        String wire=encode(x);
+        if (!wire.equals(encode(decoded))) throw new AssertionError("codec roundtrip changes float payload");
+        System.out.println(bits(vector.x())+"|"+bits(vector.y())+"|"+bits(vector.z())+"|"+bits(x.SCALE())+"|"+wire+"|"+encoded);
+    }
+    public static void main(String[] args) {
+        float[] values={-0f,+0f,0.01f,Math.nextDown(0.01f),Math.nextUp(0.01f),4,Math.nextDown(4f),Math.nextUp(4f),1,-1,Float.MIN_VALUE,-Float.MIN_VALUE,Float.MAX_VALUE,-Float.MAX_VALUE};
+        for (int i=0;i<values.length;i++)for(int j=0;j<values.length;j++)
+            row(values[i],values[j],values[(i+j)%values.length],values[(i*5+j)%values.length]);
+        var rnd=new Random(173040L);
+        for (int i=0;i<128;i++)row(rnd.nextFloat()*4-2,rnd.nextFloat()*4-2,rnd.nextFloat()*4-2,rnd.nextFloat()*8-2);
+        for (float x:new float[]{Float.NaN, Float.intBitsToFloat(0x7fc12345),Float.NEGATIVE_INFINITY,Float.POSITIVE_INFINITY}) {
+            var opt=new DustParticleOptions(new VECTOR(x,x,x),x);
+            System.out.println("exceptional|"+bits(x)+"|"+bits(opt.SCALE())+"|"+encode(opt));
+        }
+    }
+}
