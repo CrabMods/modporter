@@ -16,6 +16,7 @@ import com.modporter.rules.backport.ReviewedForge1192VariableSoundFactory
 import com.modporter.rules.backport.ReviewedForge1192DyeColorScalar
 import com.modporter.rules.backport.ReviewedForge1192ImmediateCriterion
 import com.modporter.rules.backport.ReviewedForge1192BuiltinPackVersion
+import com.modporter.rules.backport.ReviewedForge1192MapColorCopy
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -44,6 +45,10 @@ object MigrationEngine {
                                    allowAnalysisOnly: Boolean = false, ownerNativeAuthority: Path? = null): ReviewedRouteRuleScope {
         require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
+        if (ReviewedForge1192MapColorCopy.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Map color setters only consume reviewed compiler inputs" }
+            return ReviewedForge1192MapColorCopy.load(manifest,source)
+        }
         if (ReviewedForge1192BuiltinPackVersion.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Stock pack version only consumes reviewed compiler inputs" }
             return ReviewedForge1192BuiltinPackVersion.load(manifest,source)
