@@ -5,6 +5,8 @@ import zipfile
 from pathlib import Path
 
 SIDES = {
+    "modern-audio": "6071fe0812df83264b62d8c300be4a9b35b9cdedaefeafb1c08dbe75e274b3aa",
+    "target-audio": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-climate": "9bc8d35d6a0c9356dcbdfee14b772f0c5f525980c8429fd4d9e2714438d7a05c",
     "modern": "e295fe415d0a3d265d3c8a3dd79b4a3ab751edb89c958654e735beb7d50f43a0",
     "target": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
@@ -32,6 +34,16 @@ def main():
         "net/minecraft/world/level/biome/Biome$BiomeBuilder.class",
         "net/minecraft/world/level/biome/Biome$Precipitation.class",
     }
+    if side.endswith("-audio"):
+        defined=defined | {s+".class" for s in (
+            "net/minecraftforge/registries/DeferredRegister",
+            "net/minecraftforge/registries/RegistryObject",
+            "net/minecraftforge/registries/ForgeRegistries",
+            "net/minecraftforge/registries/IForgeRegistry",
+            "net/minecraft/sounds/SoundEvent",
+            "net/minecraft/sounds/Musics",
+            "net/minecraft/core/Holder",
+        )}
     candidates = [named, *sorted((stock / "libraries").rglob("*.jar"))]
     seen = set()
     with output.open("x", encoding="utf8") as report:
@@ -42,7 +54,8 @@ def main():
             with zipfile.ZipFile(item) as archive:
                 overlap = defined.intersection(archive.namelist())
             if i and overlap:
-                if not item.name.endswith(("-server.jar", "-srg.jar")):
+                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith("-audio") else ("-server.jar","-srg.jar")
+                if not item.name.endswith(allowed):
                     raise ValueError(f"Competing native owner in {item.name}")
                 continue
             seen.add(item)

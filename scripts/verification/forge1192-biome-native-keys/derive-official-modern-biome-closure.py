@@ -3,12 +3,13 @@
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate'):
- raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate")
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio'):
+ raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio")
 r=Path(sys.argv[1]).absolute()
 installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
-climate=sys.argv[-1]=='climate'
-original=sys.argv[-1] in ('original','climate')
+audio=sys.argv[-1]=='audio'
+climate=sys.argv[-1]=='climate' or audio
+original=sys.argv[-1] in ('original','climate','audio')
 assert r.resolve()==r and r.parent.is_dir() and not r.exists()
 assert shutil.disk_usage(r.parent).free>=12_000_000
 j=bin_dir/'java'
@@ -101,6 +102,10 @@ roots += ['net/minecraft/world/level/storage/loot/Deserializers']
 roots += ['net/minecraft/core/HolderGetter','net/minecraft/core/HolderLookup','net/minecraft/core/Holder','net/minecraft/core/HolderSet','net/minecraft/data/registries/VanillaRegistries','net/minecraft/world/level/biome/BiomeGenerationSettings','net/minecraft/world/level/levelgen/GenerationStep','net/minecraft/data/worldgen/Carvers','net/minecraft/world/level/levelgen/carver/ConfiguredWorldCarver','net/minecraft/data/worldgen/placement/MiscOverworldPlacements','net/minecraft/world/level/biome/Biome','net/minecraft/resources/RegistryOps','net/minecraft/core/registries/BuiltInRegistries']
 if not climate:
  roots += ['net/minecraft/world/level/levelgen/carver/CarverConfiguration','net/minecraft/world/level/levelgen/carver/WorldCarver','net/minecraft/world/level/levelgen/carver/CaveCarverConfiguration','net/minecraft/world/level/levelgen/carver/CanyonCarverConfiguration','net/minecraft/world/level/levelgen/carver/CarverDebugSettings']
+if audio:
+ roots += ['net/minecraft/sounds/Music','net/minecraft/sounds/Musics','net/minecraft/sounds/SoundEvent',
+           'net/minecraft/sounds/SoundEvents','net/minecraft/world/level/biome/AmbientMoodSettings',
+           'net/minecraftforge/registries/RegistryObject','net/minecraftforge/registries/ForgeRegistries']
 surface={r+'.class' for r in roots}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}

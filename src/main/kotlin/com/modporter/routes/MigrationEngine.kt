@@ -11,6 +11,7 @@ import com.modporter.rules.backport.ReviewedForge1192DimensionKey
 import com.modporter.rules.backport.ReviewedForge1192BiomeKeys
 import com.modporter.rules.backport.ReviewedForge1192ClosedBiomeFactory
 import com.modporter.rules.backport.ReviewedForge1192LiteralDryClimate
+import com.modporter.rules.backport.ReviewedForge1192OwnedAudio
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -39,6 +40,10 @@ object MigrationEngine {
                                    allowAnalysisOnly: Boolean = false, ownerNativeAuthority: Path? = null): ReviewedRouteRuleScope {
         require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
+        if (ReviewedForge1192OwnedAudio.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Owned native audio analysis does not consume a signing authority" }
+            return ReviewedForge1192OwnedAudio.load(manifest,source,allowAnalysisOnly)
+        }
         if (ReviewedForge1192LiteralDryClimate.selects(manifest, source)) {
             require(ownerNativeAuthority == null) { "Dry climate only consumes reviewed compiler input" }
             return ReviewedForge1192LiteralDryClimate.load(manifest, source)
