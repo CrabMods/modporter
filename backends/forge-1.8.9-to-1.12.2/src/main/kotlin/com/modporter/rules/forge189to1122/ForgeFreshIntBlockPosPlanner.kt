@@ -17,34 +17,42 @@ internal object ForgeFreshIntBlockPosPlanner {
     private const val target = "net.minecraft.util.math.BlockPos"
     private val axes = setOf("getX", "getY", "getZ")
     private const val facing = "net.minecraft.util.EnumFacing"
+    private const val entity = "net.minecraft.entity.Entity"
     private val threeInts = listOf("int", "int", "int")
     private data class Edit(val start: Int, val end: Int)
     private data class Graph(val trace: List<String>, val edits: List<Edit>)
 
-    fun prepare(path: Path, before: String, oldSdk: Path, targetSdk: Path, directional: Boolean = false, floating: Boolean = false): String {
+    fun prepare(path: Path, before: String, oldSdk: Path, targetSdk: Path, directional: Boolean = false, floating: Boolean = false, entitySnapshot: Boolean = false): String {
         require("\\u" !in before) { "Escaped Java is not supported by the exact integer coordinate profile" }
         val plan = try {
-            analyze(path, before, oldSdk, "old") { closed(it, before, old, directional, floating) }
+            analyze(path, before, oldSdk, "old") { closed(it, before, old, directional, floating, entitySnapshot) }
         } catch (oldFailure: AttributionFailure) {
             // A target-valid closed or unrelated file is a no-op, never authorization to edit failed old source.
             try {
-                analyze(path, before, targetSdk, "target") { closed(it, before, target, directional, floating) }
+                analyze(path, before, targetSdk, "target") { closed(it, before, target, directional, floating, entitySnapshot) }
             } catch (newFailure: AttributionFailure) {
                 throw oldFailure
             }
             return before
         }
-        if (plan.trace.none { it == if (floating) "allocation:(DDD)" else "allocation:(III)" }) return before
+        if (plan.trace.none { it == allocationTrace(floating, entitySnapshot) }) return before
         require(plan.edits.isNotEmpty()) { "No exact source positions for the native coordinate type" }
         val after = StringBuilder(before).apply {
             plan.edits.sortedByDescending(Edit::start).forEach { replace(it.start, it.end, target) }
         }.toString()
-        val staged = analyze(path, after, targetSdk, "target") { closed(it, after, target, directional, floating) }
+        val staged = analyze(path, after, targetSdk, "target") { closed(it, after, target, directional, floating, entitySnapshot) }
         require(staged.trace == plan.trace && staged.edits.size == plan.edits.size) {
             "Staged target coordinate owner, descriptor or closure differs from the old attributed graph"
         }
         return after
     }
+
+    private fun allocationTrace(floating: Boolean, entitySnapshot: Boolean) =
+        when {
+            entitySnapshot -> "allocation:(Entity)"
+            floating -> "allocation:(DDD)"
+            else -> "allocation:(III)"
+        }
 
     private class AttributionFailure(message: String) : IllegalArgumentException(message)
     private data class Scope(val unit: CompilationUnitTree, val trees: Trees)
@@ -82,7 +90,7 @@ internal object ForgeFreshIntBlockPosPlanner {
         return type.qualifiedName.contentEquals(expected) && trees.getPath(type) == null
     }
 
-    private fun closed(scope: Scope, source: String, fqn: String, directional: Boolean, floating: Boolean): Graph = with(scope) {
+    private fun closed(scope: Scope, source: String, fqn: String, directional: Boolean, floating: Boolean, entitySnapshot: Boolean): Graph = with(scope) {
         val vec = fqn.substringBeforeLast('.') + ".Vec3i"
         val locals = IdentityHashMap<VariableElement, Tree>()
         val initializers = Collections.newSetFromMap(IdentityHashMap<NewClassTree, Boolean>())
@@ -107,7 +115,7 @@ internal object ForgeFreshIntBlockPosPlanner {
             if (m == null || Modifier.STATIC in m.modifiers) return null
             if (m.simpleName.toString() in axes && binary(m.enclosingElement, vec) &&
                 m.parameters.isEmpty() && m.returnType.toString() == "int") return "read:" + m.simpleName
-            if (!floating && m.simpleName.contentEquals("add") && binary(m.enclosingElement, fqn) &&
+            if (!floating && !entitySnapshot && m.simpleName.contentEquals("add") && binary(m.enclosingElement, fqn) &&
                 m.parameters.map { it.asType().toString() } == threeInts && m.returnType.toString() == fqn)
                 return "offset:(III)"
             if (directional && binary(m.enclosingElement, fqn) && m.returnType.toString() == fqn &&
@@ -178,11 +186,17 @@ internal object ForgeFreshIntBlockPosPlanner {
                     val a = TreePath(currentPath, allocation)
                     val ctor = trees.getElement(a) as? ExecutableElement
                     require(ctor?.kind == ElementKind.CONSTRUCTOR && binary(ctor.enclosingElement, fqn) &&
-                        ctor.parameters.map { it.asType().toString() } == (if (floating) List(3) { "double" } else threeInts) &&
+                        ctor.parameters.map { it.asType().toString() } == (when {
+                            entitySnapshot -> listOf(entity)
+                            floating -> List(3) { "double" }
+                            else -> threeInts
+                        }) &&
+                        (!entitySnapshot || binary((ctor.parameters.single().asType() as? javax.lang.model.type.DeclaredType)?.asElement(), entity)) &&
                         (!floating || allocation.arguments.all { trees.getTypeMirror(TreePath(a, it)).kind ==
                             javax.lang.model.type.TypeKind.DOUBLE }) &&
                         binary(trees.getElement(TreePath(a, allocation.identifier)), fqn)) {
-                        if (floating) "The native double coordinate requires three exact double argument expressions" else
+                        if (entitySnapshot) "Expected the exact stock Entity coordinate snapshot constructor" else
+                            if (floating) "The native double coordinate requires three exact double argument expressions" else
                             "Only the exact native three-int coordinate constructor is supported"
                     }
                     locals[variable] = executionFence(currentPath)
@@ -196,7 +210,7 @@ internal object ForgeFreshIntBlockPosPlanner {
             override fun visitNewClass(node: NewClassTree, ignored: Unit?) {
                 if (binary(trees.getElement(TreePath(currentPath, node.identifier)), fqn)) {
                     require(node in initializers) { "Unbound or escaping native coordinate allocation is held" }
-                    trace.add(if (floating) "allocation:(DDD)" else "allocation:(III)")
+                    trace.add(allocationTrace(floating, entitySnapshot))
                 }
                 super.visitNewClass(node, ignored)
             }
