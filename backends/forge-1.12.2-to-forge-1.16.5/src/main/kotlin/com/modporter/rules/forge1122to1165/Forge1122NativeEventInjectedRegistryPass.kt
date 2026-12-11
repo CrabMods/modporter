@@ -21,6 +21,7 @@ internal class Forge1122NativeEventInjectedRegistryPass(
     private val targetSetting:String?=System.getenv(TARGET_ENV),
     private val eventBusSetting:String?=System.getenv(Forge1122NativeEventAnnotationPass.EVENTBUS_ABI_ENV),
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
+    private val companionSetting:String?=System.getenv(NativeRegistryCompanionProjection.ENV),
 ):ProjectScopedPass {
     override val name="Forge 1.12.2 native joined registry and ObjectHolder"
     override val order=83
@@ -57,56 +58,60 @@ internal class Forge1122NativeEventInjectedRegistryPass(
                 val checked=runCatching {
                     require(!opaqueTokens(source)) {"Escaped native joined registry and ObjectHolder source is held"}
                     val p=pins.value.getOrThrow()
-                    val legacyRegistry=NativeRegistrationBusJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true,true)
-                    val legacyHolder=NativeObjectHolderJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true,true)
-                    require(linked(legacyRegistry,legacyHolder)){"Native holder and registry subscriber do not share one exact owner"}
-                    require(p.dependencies.isEmpty()){"External subscriber references have not been closed"}
-                    val shared=legacyRegistry.owner()==legacyHolder.holder()
-                    val ref=Regex("(?<![\\w$])"+Regex.escape(legacyRegistry.subscriber())+"(?![\\w$])")
-                    val readable=legacyHolder.slots().map{it.field()}.toSet()
-                    val slotRead=Regex("^\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*)")
-                    fun closedReferences()=Files.walk(root).use { siblings ->
-                        siblings.filter { it!=file && it.fileName.toString().endsWith(".java") }
-                            .noneMatch {
-                                require(Files.isRegularFile(it,NOFOLLOW_LINKS) && it.toRealPath()==it)
-                                val sibling=Files.readString(it)
-                                opaqueTokens(sibling) || ref.findAll(sibling).any { use ->
-                                    !shared || slotRead.find(sibling.substring(use.range.last+1))?.groupValues?.get(1) !in readable
+                    NativeRegistryCompanionProjection.open(companionSetting,project.toRealPath(),root,file,source).use { support ->
+                        val legacyRegistry=NativeRegistrationBusJavacPair.inspect(support.classpath(listOf(p.old)),file.fileName.toString(),source,true,true,support.scope)
+                        val legacyHolder=NativeObjectHolderJavacPair.inspect(support.classpath(listOf(p.old)),file.fileName.toString(),source,true,true,support.scope)
+                        require(linked(legacyRegistry,legacyHolder)){"Native holder and registry subscriber do not share one exact owner"}
+                        require(p.dependencies.isEmpty()){"External subscriber references have not been closed"}
+                        val shared=legacyRegistry.owner()==legacyHolder.holder()
+                        val ref=Regex("(?<![\\w$])"+Regex.escape(legacyRegistry.subscriber())+"(?![\\w$])")
+                        val readable=legacyHolder.slots().map{it.field()}.toSet()
+                        val slotRead=Regex("^\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*)")
+                        fun closedReferences()=Files.walk(root).use { siblings ->
+                            siblings.filter { it!=file && it.fileName.toString().endsWith(".java") }
+                                .noneMatch {
+                                    require(Files.isRegularFile(it,NOFOLLOW_LINKS) && it.toRealPath()==it)
+                                    val sibling=Files.readString(it)
+                                    opaqueTokens(sibling) || ref.findAll(sibling).any { use ->
+                                        !shared || slotRead.find(sibling.substring(use.range.last+1))?.groupValues?.get(1) !in readable
+                                    }
                                 }
-                            }
-                    }
-                    require(closedReferences()) {"Other source may register or consume the subscriber outside proven holder fields"}
-                    val edits=(legacyRegistry.edits().map{Span(it.start(),it.end(),it.expected(),it.replacement())}+
-                        legacyHolder.edits().map{Span(it.start(),it.end(),it.expected(),it.replacement())}).sortedByDescending{it.start}
-                    require(edits.isNotEmpty())
-                    var ceiling=source.length
-                    val staged=StringBuilder(source)
-                    for(e in edits) {
-                        require(e.end<=ceiling && source.substring(e.start,e.end)==e.expected)
-                        staged.replace(e.start,e.end,e.replacement)
-                        ceiling=e.start
-                    }
-                    val after=staged.toString()
-                    val targetClasspath=listOf(p.target,p.eventBus)
-                    val targetRegistry=NativeRegistrationBusJavacPair.inspect(targetClasspath,file.fileName.toString(),after,false,true)
-                    val targetHolder=NativeObjectHolderJavacPair.inspect(targetClasspath,file.fileName.toString(),after,false,true)
-                    require(linked(targetRegistry,targetHolder)&&legacyRegistry.owner()==targetRegistry.owner()&&
-                        legacyRegistry.roleMethods()==targetRegistry.roleMethods()&&legacyRegistry.modId()==targetRegistry.modId()&&
-                        legacyHolder.holder()==targetHolder.holder()&&legacyHolder.slots()==targetHolder.slots()) {
-                        "Target joined registry role, named injected slots or native owner changed"
-                    }
-                    if(write) {
-                        verify(p,root)
-                        fun unchanged()=file.toRealPath()==file && Files.readAllBytes(file).contentEquals(bytes)
-                        require(unchanged()){"Original validated native joined registry and ObjectHolder source changed"}
-                        val temporary=Files.createTempFile(file.parent,".modporter-native-event-injected-registry-",".stage")
-                        try {
-                            Files.writeString(temporary,after)
-                            Files.setPosixFilePermissions(temporary,Files.getPosixFilePermissions(file,NOFOLLOW_LINKS))
-                            require(unchanged()){"Original validated native joined registry and ObjectHolder source changed before install"}
-                            require(closedReferences()) {"Subscriber references changed before install"}
-                            Files.move(temporary,file,ATOMIC_MOVE,REPLACE_EXISTING)
-                        } finally {Files.deleteIfExists(temporary)}
+                        }
+                        require(closedReferences()) {"Other source may register or consume the subscriber outside proven holder fields"}
+                        val edits=(legacyRegistry.edits().map{Span(it.start(),it.end(),it.expected(),it.replacement())}+
+                            legacyHolder.edits().map{Span(it.start(),it.end(),it.expected(),it.replacement())}).sortedByDescending{it.start}
+                        require(edits.isNotEmpty())
+                        var ceiling=source.length
+                        val staged=StringBuilder(source)
+                        for(e in edits) {
+                            require(e.end<=ceiling && source.substring(e.start,e.end)==e.expected)
+                            staged.replace(e.start,e.end,e.replacement)
+                            ceiling=e.start
+                        }
+                        val after=staged.toString()
+                        val targetClasspath=support.classpath(listOf(p.target,p.eventBus))
+                        val targetRegistry=NativeRegistrationBusJavacPair.inspect(targetClasspath,file.fileName.toString(),after,false,true,support.scope)
+                        val targetHolder=NativeObjectHolderJavacPair.inspect(targetClasspath,file.fileName.toString(),after,false,true,support.scope)
+                        require(linked(targetRegistry,targetHolder)&&legacyRegistry.owner()==targetRegistry.owner()&&
+                            legacyRegistry.roleMethods()==targetRegistry.roleMethods()&&legacyRegistry.modId()==targetRegistry.modId()&&
+                            legacyHolder.holder()==targetHolder.holder()&&legacyHolder.slots()==targetHolder.slots()) {
+                            "Target joined registry role, named injected slots or native owner changed"
+                        }
+                        if(write) {
+                            verify(p,root)
+                            support.verifyUnchanged()
+                            fun unchanged()=file.toRealPath()==file && Files.readAllBytes(file).contentEquals(bytes)
+                            require(unchanged()){"Original validated native joined registry and ObjectHolder source changed"}
+                            val temporary=Files.createTempFile(file.parent,".modporter-native-event-injected-registry-",".stage")
+                            try {
+                                Files.writeString(temporary,after)
+                                Files.setPosixFilePermissions(temporary,Files.getPosixFilePermissions(file,NOFOLLOW_LINKS))
+                                require(unchanged()){"Original validated native joined registry and ObjectHolder source changed before install"}
+                                require(closedReferences()) {"Subscriber references changed before install"}
+                                support.verifyUnchanged()
+                                Files.move(temporary,file,ATOMIC_MOVE,REPLACE_EXISTING)
+                            } finally {Files.deleteIfExists(temporary)}
+                        }
                     }
                 }
                 if(checked.isSuccess) {

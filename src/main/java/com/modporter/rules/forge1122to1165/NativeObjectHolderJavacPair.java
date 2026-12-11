@@ -12,13 +12,16 @@ final class NativeObjectHolderJavacPair {
     static final String OLD="net.minecraftforge.fml.common.registry.GameRegistry.ObjectHolder", NEW="net.minecraftforge.registries.ObjectHolder";
     private static final Set<String> ROLES=Set.of("net.minecraft.block.Block","net.minecraft.util.SoundEvent");
     record Edit(int start,int end,String expected,String replacement) {}
-    record Slot(String field,String role,String resource) {}
+    record Slot(String field,String role,String resource,String initializer) {}
     record Proof(List<Edit> edits,String holder,String namespace,List<Slot> slots) {}
 
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception{
         return inspect(libs,filename,raw,legacy,false);
     }
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean joint)throws Exception{
+        return inspect(libs,filename,raw,legacy,joint,NativeRegistryCompilerCompanions.Scope.empty());
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean joint,NativeRegistryCompilerCompanions.Scope support)throws Exception{
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -28,12 +31,14 @@ final class NativeObjectHolderJavacPair {
             var input=new SimpleJavaFileObject(new URI("string",null,"/"+filename,null),JavaFileObject.Kind.SOURCE){
                 @Override public CharSequence getCharContent(boolean ignored){return raw;}
             };
-            var task=(JavacTask)compiler.getTask(null,fm,diagnostics,List.of("--release","8","-proc:none","-implicit:none"),null,List.of(input));
+            var task=(JavacTask)compiler.getTask(null,fm,diagnostics,List.of("--release","8","-proc:none","-implicit:none"),null,NativeRegistryCompilerCompanions.units(input,support));
             var units=task.parse();task.analyze();
             for(var d:diagnostics.getDiagnostics())if(d.getKind()==Diagnostic.Kind.ERROR)
                 throw new IllegalArgumentException("Native object holder attribution failed: "+d.getMessage(Locale.ROOT));
             var trees=Trees.instance(task);
             var unit=units.iterator().next();
+            check(NativeRegistryCompilerCompanions.isPrimary(unit,input));
+            var allowedFactories=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
             var edits=new ArrayList<Edit>();var slots=new ArrayList<Slot>();
             var approved=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
             var nativeType=Objects.requireNonNull(task.getElements().getTypeElement(legacy?OLD:NEW));
@@ -69,10 +74,12 @@ final class NativeObjectHolderJavacPair {
                     approved.add(p.getLeaf());
                     var args=((AnnotationTree)p.getLeaf()).getArguments();
                     check(args.size()==1);
-                    var v=args.get(0);
-                    if(v instanceof AssignmentTree a){check(a.getVariable().toString().equals("value"));v=a.getExpression();}
-                    check(v instanceof LiteralTree&&((LiteralTree)v).getValue() instanceof String);
-                    var x=(String)((LiteralTree)v).getValue();
+                    var arg=child(p,args.get(0));
+                    if(arg.getLeaf() instanceof AssignmentTree a){
+                        check(a.getVariable().toString().equals("value"));
+                        arg=child(arg,a.getExpression());
+                    }
+                    var x=NativeRegistryCompilerCompanions.string(arg,trees,support.enabled());
                     var type=annotationType(p).getLeaf();var spelling=span(type);
                     if(!spelling.equals("ObjectHolder")){
                         check(spelling.equals(OLD)||spelling.equals(NEW)||spelling.equals("GameRegistry.ObjectHolder"));
@@ -124,7 +131,8 @@ final class NativeObjectHolderJavacPair {
                 }
                 check(ROLES.contains(role));
                 check(v.getModifiers().getFlags().equals(Set.of(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL))&&
-                    v.getInitializer()!=null&&v.getInitializer().getKind()==Tree.Kind.NULL_LITERAL);
+                    v.getInitializer()!=null);
+                var initializer=NativeRegistryCompilerCompanions.nullFactory(child(vp,v.getInitializer()),trees,support,allowedFactories);
                 var attr=c.annotation(vp,v.getModifiers());
                 check(v.getModifiers().getAnnotations().size()==(attr==null?0:1));
                 String name=v.getName().toString(), alias;
@@ -139,7 +147,7 @@ final class NativeObjectHolderJavacPair {
                     } else alias=namespace+":"+literal;
                 }
                 check(alias.matches("[a-z][a-z0-9_]{1,63}:[a-z0-9_][a-z0-9_./-]*")&&distinct.add(role+":"+alias));
-                slots.add(new Slot(name,role,alias));
+                slots.add(new Slot(name,role,alias,initializer));
             }
             check(!slots.isEmpty());
             for(var i:unit.getImports()){
@@ -155,6 +163,7 @@ final class NativeObjectHolderJavacPair {
                     return super.visitAnnotation(a,n);
                 }
             }.scan(unit,null);
+            NativeRegistryCompilerCompanions.verifyUses(unit,trees,support,allowedFactories);
             return new Proof(List.copyOf(edits),((TypeElement)trees.getElement(cp)).getQualifiedName().toString(),namespace,List.copyOf(slots));
         }
     }
