@@ -1,0 +1,7 @@
+# Forge 1.8.9 → 1.12.2: closed CPU Tessellator batches
+
+Select the independent `forge1122-typed-tessellator-cpu-batch-v1` profile through `--route-rule-inputs`: name, exact Forge 2318 stable_22 named SDK, and exact Forge 2859 client named stock-layout SDK, one per line. The default pipeline is unchanged. The profile cannot be combined with the legacy shared runtime.
+
+This rule rewrites only the getter token in a proved CPU vertex batch. It requires a fresh final local allocated with the exact native Tessellator constructor and a literal capacity of 64 to 262144, directly followed in the same block by the verified stock mode-7 begin, one to four vertices, and finish. Begin builds a fresh VertexFormat from the native POSITION_3F and TEX_2F elements, optionally followed by COLOR_4UB. Geometry arguments are closed primitive arithmetic, with no calls, mutable field reads, or boxing. The original code's calls, source argument values, and evaluation order are otherwise unchanged. Old and staged target javac must both prove the exact getter and every consumer descriptor, and Apply is limited to one edited Java unit.
+
+Shared mutable VertexFormat instances, the Tessellator singleton, parameter/overridable receivers, nominal buffer escape, draws/uploads, incomplete or mismatched batches, and other consumers are held without edits. The two exact fresh layout shapes match previous stock CPU buffer bytes, counts and limits; this does not claim OpenGL upload, rendering, or whole-mod compatibility.
