@@ -198,14 +198,15 @@ internal class ForgeLegacyTranslationFacadePass : Pass {
 }
 
 // Optional compiler proof for spellings the legacy facade pass cannot safely resolve by lexical scope.
-internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Boolean = false, colorUnion: Boolean = false) :
-    ForgeTypedRegistryFieldPass(inputs, schema, if (colorUnion) colorUnionProfile else if (formatted) formattedProfile else profile, targetAuthority,
-        explicitPlanner = { planner, sources, old, target, write -> Lookup.prepare(planner, sources, old, target, write, formatted || colorUnion, colorUnion) },
+internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Boolean = false, colorUnion: Boolean = false, explicitRendering: Boolean = false) :
+    ForgeTypedRegistryFieldPass(inputs, schema, if (explicitRendering) renderedColorUnionProfile else if (colorUnion) colorUnionProfile else if (formatted) formattedProfile else profile, targetAuthority,
+        explicitPlanner = { planner, sources, old, target, write -> Lookup.prepare(planner, sources, old, target, write, formatted || colorUnion, colorUnion, explicitRendering) },
         stagedOwner = ForgeLegacyTranslationFacadePass.target,
         explicitDescription = "Relocate only the verified common String translation lookup" to
             "Exact common facade bindings were verified on both sides. Resource and client locale lifecycle are separate.") {
     companion object {
         const val profile = "forge1122-typed-common-translation-lookup-v1"
+        const val renderedColorUnionProfile = "forge1122-typed-common-rendered-color-union-v1"
         const val colorUnionProfile = "forge1122-typed-common-translated-color-union-v1"
         const val formattedProfile = "forge1122-typed-common-expanded-translation-format-v1"
         private const val targetAuthority = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
@@ -223,11 +224,11 @@ internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Bo
         private data class Combined(val edits: List<Edit>, val uses: List<Triple<Int, Int, String>>)
 
         fun prepare(planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>, oldSdk: Path,
-                    targetSdk: Path, write: Boolean, formatted: Boolean, colorUnion: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+                    targetSdk: Path, write: Boolean, formatted: Boolean, colorUnion: Boolean, explicitRendering: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
             require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact translation source profile" }
             val plans = try {
                 planner.analyze(sources, listOf(oldSdk), "old") { graph ->
-                    graph.associate { it.file to inspectCombined(it, sources.getValue(it.file), false, formatted, colorUnion) }
+                    graph.associate { it.file to inspectCombined(it, sources.getValue(it.file), false, formatted, colorUnion, explicitRendering) }
                 }
             } catch (failure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
                 try { planner.analyze(sources, listOf(targetSdk), "target") {} }
@@ -249,7 +250,7 @@ internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Bo
             }
             planner.analyze(staged, listOf(targetSdk), "target") { graph ->
                 graph.filter { it.file in expected }.forEach { scope ->
-                    val got = inspectCombined(scope, staged.getValue(scope.file), true, formatted, colorUnion).uses.map { it.first to it.third }.sortedBy { it.first }
+                    val got = inspectCombined(scope, staged.getValue(scope.file), true, formatted, colorUnion, explicitRendering).uses.map { it.first to it.third }.sortedBy { it.first }
                     require(got == expected.getValue(scope.file)) { "Staged call did not bind the native common translation lookup" }
                 }
             }
@@ -259,9 +260,9 @@ internal class ForgeTypedCommonTranslationLookupPass(inputs: Path, formatted: Bo
         }
 
         private fun inspectCombined(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String,
-                                    staged: Boolean, formatted: Boolean, colorUnion: Boolean): Combined {
+                                    staged: Boolean, formatted: Boolean, colorUnion: Boolean, explicitRendering: Boolean): Combined {
             val lookup = inspect(scope, source, staged, formatted, colorUnion)
-            val color = if (colorUnion) ForgeTypedFormattingStringsPass.inspect(scope, source, staged) else null
+            val color = if (colorUnion) ForgeTypedFormattingStringsPass.inspect(scope, source, staged, explicitRendering) else null
             if (colorUnion && (lookup.matches.isEmpty() || color?.uses.isNullOrEmpty())) {
                 if (lookup.matches.isNotEmpty() || !color?.uses.isNullOrEmpty())
                     throw ForgeTypedRegistryFieldPlanner.HeldField(scope.file, 1,

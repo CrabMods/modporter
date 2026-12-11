@@ -73,7 +73,7 @@ internal class ForgeTypedFormattingStringsPass(inputs: Path) : ForgeTypedRegistr
             return plans.map { (file,plan)->ForgeTypedRegistryFieldPlanner.Prepared(file,staged.getValue(file),plan.uses.map(Use::line)) }
         }
 
-        internal fun inspect(scope:ForgeTypedRegistryFieldPlanner.Scope,source:String,target:Boolean):Plan=with(scope){
+        internal fun inspect(scope:ForgeTypedRegistryFieldPlanner.Scope,source:String,target:Boolean, explicitRendering: Boolean = false):Plan=with(scope){
             val owner=if(target)newOwner else oldOwner
             val allowed=Collections.newSetFromMap(IdentityHashMap<Tree,Boolean>())
             val edits=mutableListOf<Edit>()
@@ -126,13 +126,21 @@ internal class ForgeTypedFormattingStringsPass(inputs: Path) : ForgeTypedRegistr
                         while(p?.leaf is ParenthesizedTree){operand=p.leaf;p=p.parentPath}
                         val binary=p?.leaf as? BinaryTree
                         val other=if(binary?.leftOperand===operand)binary.rightOperand else binary?.leftOperand
-                        if(binary?.kind!=Tree.Kind.PLUS || other==null ||
-                            trees.getTypeMirror(TreePath(p,other)).toString()!=string ||
-                            trees.getTypeMirror(p).toString()!=string || !typeUse(TreePath(path,t.expression)) ||
-                            field.simpleName.toString() !in constants)
-                            hold(t,"Only a named stock formatting constant directly concatenated with a String is supported")
+                        val select = p?.leaf as? MemberSelectTree
+                        val invokePath = p?.parentPath
+                        val invoke = invokePath?.leaf as? MethodInvocationTree
+                        val render = if (explicitRendering && select?.expression === operand &&
+                            invoke?.methodSelect === select && invoke.arguments.isEmpty() && invoke.typeArguments.isEmpty())
+                            trees.getElement(invokePath) as? ExecutableElement else null
+                        val direct = render != null && native(render.enclosingElement) &&
+                            render.simpleName.contentEquals("toString") && render.modifiers == setOf(Modifier.PUBLIC) &&
+                            render.parameters.isEmpty() && render.returnType.toString() == string
+                        val concat = binary?.kind==Tree.Kind.PLUS && other!=null &&
+                            trees.getTypeMirror(TreePath(p,other)).toString()==string && trees.getTypeMirror(p).toString()==string
+                        if ((!direct && !concat) || !typeUse(TreePath(path,t.expression)) || field.simpleName.toString() !in constants)
+                            hold(t,"Only a type-qualified stock formatting constant rendered directly to String is supported")
                         qualifier(t.expression)
-                        note(t,field.simpleName.toString())
+                        note(t,field.simpleName.toString() + if (direct) ":toString" else "")
                     }
                     super.visitMemberSelect(t,u)
                 }
