@@ -1,0 +1,5 @@
+# Typed server player connection field (Forge 1.8.9 to Forge 1.12.2)
+
+The explicit `forge1122-typed-server-player-connection-v1` profile binds only the native mutable public field on `EntityPlayerMP`: `playerNetServerHandler` becomes `connection`. Both fields have SRG identity `field_71135_a` and descriptor `Lnet/minecraft/network/NetHandlerPlayServer;`. The stock handler constructor, join path, and player reconstruction store the handler reference directly in that field on both versions. The rule does not alter those lifecycle methods or any send method.
+
+Use the standard three-line manifest naming the profile and the absolute [pinned old and target server SDKs](forge189-to-1122-typed-blocks.md). The client archive is not accepted by this profile. The default route does not register it. Java source with an explicit receiver must prove the same field owner, descriptor, and access against both complete compiler graphs. The existing guarded one-file write contract applies. No packet format, player login, dimensions, or live network behavior is inferred from the field proof; a still-invalid packet source holds the whole proposed write.
