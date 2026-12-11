@@ -28,6 +28,7 @@ internal class OriginalSourceRegistryComposite(
     private val blockPlaceDryReceipt: TypedBlockPlaceDryReceipt? = null,
     private val livingDeathGetterProof: TypedLivingDeathGetterOptIn? = null,
     private val livingTargetGetterProof: TypedLivingDeathGetterOptIn? = null,
+    private val strictNbtPredicateProof: StrictNbtPredicateOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -42,6 +43,7 @@ internal class OriginalSourceRegistryComposite(
     private val blockPlaceCallbackRule = "forge-typed-private-block-place-callback"
     private val livingDeathRule = "forge-typed-native-living-death-getter"
     private val livingTargetRule = "forge-typed-native-living-change-target-getter"
+    private val strictNbtRule = "forge-typed-native-strict-nbt-predicate"
     private val preparedSoundRule = "forge-typed-prepared-sound-registration"
     private val missingRule = "forge-typed-keyed-missing-mappings"
     override val registeredRuleIds: Set<String> = buildSet {
@@ -57,6 +59,7 @@ internal class OriginalSourceRegistryComposite(
         if (blockPlaceCallbackProof != null) add(blockPlaceCallbackRule)
         if (livingDeathGetterProof != null) add(livingDeathRule)
         if (livingTargetGetterProof != null) add(livingTargetRule)
+        if (strictNbtPredicateProof != null) add(strictNbtRule)
     }
     override fun finishProject(projectDir: Path) { blockPlaceDryReceipt?.clear(projectDir) }
 
@@ -73,7 +76,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -153,8 +156,14 @@ internal class OriginalSourceRegistryComposite(
                 RuleRefusal(rule, root.resolve(it.path()), Math.toIntExact(it.line()), it.reason())
             }
         }
-        if (callbackRefusals.isNotEmpty() || getterRefusals.isNotEmpty())
-            return PassResult(name, emptyList(), refusals = callbackRefusals + getterRefusals)
+        val strictNbt = runCatching { strictNbtPredicateProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original native strict NBT predicate not proved: ${it.message}")
+        }
+        val strictNbtRefusals = strictNbt?.findings.orEmpty().filterNot { it.accepted() }.map {
+            RuleRefusal(strictNbtRule, root.resolve(it.path()), it.line(), it.hold())
+        }
+        if (callbackRefusals.isNotEmpty() || getterRefusals.isNotEmpty() || strictNbtRefusals.isNotEmpty())
+            return PassResult(name, emptyList(), refusals = callbackRefusals + getterRefusals + strictNbtRefusals)
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
         fun bound(p: Path): String {
@@ -269,6 +278,19 @@ internal class OriginalSourceRegistryComposite(
                 changesByFile.getOrPut(p) { mutableListOf() } +=
                     Segment(e.start(), e.end(), e.before(), e.after(), rule)
             }
+            for (finding in strictNbt?.findings.orEmpty()) {
+                val rel = Path.of(finding.path())
+                require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
+                    rel.none { it.toString() == ".." || it.toString() == "." })
+                val p = root.resolve(rel)
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == finding.sha())
+                for (e in finding.edits()) {
+                    require(e.start() >= 0 && e.end() > e.start() && e.end() <= text.length &&
+                        text.substring(e.start(), e.end()) == e.before())
+                    changesByFile.getOrPut(p) { mutableListOf() } += Segment(e.start(), e.end(), e.before(), e.after(), strictNbtRule)
+                }
+            }
             for ((rule, _, plan) in livingGetters) for (e in plan?.reads.orEmpty().flatMap { it.edits() }) {
                 val rel = Path.of(e.path())
                 require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
@@ -334,6 +356,8 @@ internal class OriginalSourceRegistryComposite(
             }
             for ((_, proof, plan) in livingGetters) if (plan != null && plan.reads.isNotEmpty())
                 requireNotNull(proof).verify(root, exactGraph, plan, targetPostimages())
+            if (strictNbt != null && strictNbt.findings.isNotEmpty())
+                requireNotNull(strictNbtPredicateProof).verify(root, exactGraph, strictNbt, targetPostimages())
             if (!write && blockPlace != null && blockPlace.callbacks.isNotEmpty()) {
                 requireNotNull(blockPlaceDryReceipt).mark(projectDir,
                     changesByFile.filterValues { pieces -> pieces.any { it.rule == blockPlaceCallbackRule } }
@@ -365,6 +389,7 @@ internal class OriginalSourceRegistryComposite(
             val getterAccepted = livingGetters.flatMap { (rule, _, plan) ->
                 plan?.reads.orEmpty().map { Path.of(it.path()) to rule }
             }
+            val strictNbtAccepted = strictNbt?.findings.orEmpty().associate { Path.of(it.path()) to it.sites() }
             fun actualMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { chatRule } } + soundAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { soundRule } } + aliasAccepted.filter { (file, _) -> file in retained }
@@ -372,9 +397,10 @@ internal class OriginalSourceRegistryComposite(
                 preparedAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { preparedSoundRule } } +
                 clientAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { clientKeyBindingRule } } +
                 callbackAccepted.filter { (file, _) -> file in retained }.map { it.second } +
-                getterAccepted.filter { (file, _) -> file in retained }.map { it.second }
+                getterAccepted.filter { (file, _) -> file in retained }.map { it.second } +
+                strictNbtAccepted.filterKeys { it in retained }.values.flatMap { List(it) { strictNbtRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first }))
+                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first } + strictNbtAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"
