@@ -28,16 +28,19 @@ import javax.tools.ToolProvider
 
 /** Rebind pinned native static math contracts without changing argument order or overload. */
 internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val exactIntClamp:Boolean=false,
-    private val exactFloatingClamp:Boolean=false):Pass {
-    init { require(!(exactIntClamp && exactFloatingClamp)) }
+    private val exactFloatingClamp:Boolean=false, private val exactFloatWrap:Boolean=false):Pass {
+    init { require(listOf(exactIntClamp,exactFloatingClamp,exactFloatWrap).count { it } <= 1) }
     private val clampMode = exactIntClamp || exactFloatingClamp
     private val rule = when {
+        exactFloatWrap -> floatWrapProfile
         exactIntClamp -> intClampProfile
         exactFloatingClamp -> floatingClampProfile
         else -> profile
     }
-    private val method = if (clampMode) "clamp" else "lerp"
+    private val method = when { exactFloatWrap -> "wrapDegrees"; clampMode -> "clamp"; else -> "lerp" }
+    private val arity = if (exactFloatWrap) 1 else 3
     override val name=when {
+        exactFloatWrap -> "Forge typed native float angle wrapping"
         exactIntClamp -> "Forge typed native exact int clamp"
         exactFloatingClamp -> "Forge typed native exact floating clamp"
         else -> "Forge typed plain float lerp"
@@ -54,7 +57,7 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
             TypeKind.DOUBLE -> 'D'
             else -> error("Unexpected math primitive")
         }
-        return "$method($c$c$c)$c"
+        return "$method(${c.toString().repeat(arity)})$c"
     }
     override val order=99
     override val registeredRuleIds=setOf(rule)
@@ -160,11 +163,12 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
                                     f.text.substring(r) in setOf(owner,owner.substringAfterLast('.')) &&
                                     s.identifier.contentEquals(method) && e.simpleName.contentEquals(method) &&
                                     e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC)) &&
-                                    kind != null && acceptedKind(kind) && e.parameters.map { it.asType().kind }==List(3) { kind } && t.typeArguments.isEmpty() &&
-                                    t.arguments.size==3 && t.arguments.all { arg ->
+                                    kind != null && acceptedKind(kind) && e.parameters.map { it.asType().kind }==List(arity) { kind } && t.typeArguments.isEmpty() &&
+                                    t.arguments.size==arity && t.arguments.all { arg ->
                                         val path=TreePath(p,arg)
                                         val argKind=tr.getTypeMirror(path)?.kind
                                         when {
+                                            exactFloatWrap -> argKind==TypeKind.FLOAT
                                             exactIntClamp -> argKind in smallIntegral
                                             exactFloatingClamp -> argKind in smallIntegral ||
                                                 argKind==TypeKind.LONG || argKind==TypeKind.FLOAT ||
@@ -251,6 +255,7 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
                 return held(when {
+                    exactFloatWrap -> "Float angle wrapping requires native (F)F and one exact primitive float operand"
                     exactIntClamp -> "Exact int clamp requires primitive operands and complete native (III)I binding; other overloads and native-owner references remain untouched"
                     exactFloatingClamp -> "Exact floating clamp requires primitive operands and complete native (FFF)F or (DDD)D binding; other overloads and native-owner references remain untouched"
                     else -> "Plain float lerp requires bounded operands and the exact native (FFF)F overload; open float state, clamped lerp, rotation lerp and double overloads are not moved"
@@ -267,6 +272,7 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
                 return held(when {
+                    exactFloatWrap -> "Emitted float angle wrap did not rebind to native (F)F"
                     exactIntClamp -> "Emitted int clamp did not rebind to native (III)I"
                     exactFloatingClamp -> "Emitted floating clamp did not rebind to the same native (FFF)F or (DDD)D overload"
                     else -> "Emitted plain float lerp did not rebind to the same bounded (FFF)F overload"
@@ -292,6 +298,7 @@ internal class Forge1165PlainFloatLerpPass(private val marker:Path, private val 
     }
 
     companion object {
+        const val floatWrapProfile="forge-native-java-exact-float-wrap-v1"
         const val floatingClampProfile="forge-native-java-exact-floating-clamp-v1"
         const val intClampProfile="forge-native-java-exact-int-clamp-v1"
         const val profile="forge-native-java-plain-float-lerp-v1"
