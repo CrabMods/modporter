@@ -11,16 +11,27 @@ import kotlin.test.assertTrue
 class ForgeTypedCombinedLightPositionPassTest {
     @TempDir lateinit var temp: Path
 
-    @Test fun relocatesOnlyTheFreshDoublePositionAndKeepsArgumentsIntact() {
+    @Test fun refusesTheOldVirtualWorldSlotEvenWithAnInlineCoordinate() {
         val pass=pass()
         val text=program("return receiver(world).getCombinedLight(new BlockPos(once(x),once(y),once(z)), min);")
-        val root=temp.resolve("closed");val file=source(root,text)
-        assertEquals(1,pass.analyze(root).acceptedMatches.size)
+        val root=temp.resolve("open-receiver");val file=source(root,text)
+        for (result in listOf(pass.analyze(root),pass.apply(root))) {
+            assertEquals(0,result.changeCount,result.toString())
+            assertTrue(result.acceptedMatches.isEmpty(),result.toString())
+            assertTrue(result.refusals.single().toString().contains("external override"),result.toString())
+            assertEquals(text,Files.readString(file))
+        }
+    }
+
+    @Test fun leavesAlreadyTargetSourceAlone() {
+        val pass=pass()
+        val text=program("return world.getCombinedLight(new BlockPos(x,y,z), min);")
+            .replace("net.minecraft.util.BlockPos","net.minecraft.util.math.BlockPos")
+        val root=temp.resolve("target");val file=source(root,text)
+        val result=pass.apply(root)
+        assertEquals(0,result.changeCount)
+        assertTrue(result.refusals.isEmpty(),result.toString())
         assertEquals(text,Files.readString(file))
-        assertEquals(1,pass.apply(root).acceptedMatches.size)
-        val expected=text.replace("net.minecraft.util.BlockPos","net.minecraft.util.math.BlockPos")
-        assertEquals(expected,Files.readString(file))
-        assertEquals(0,pass.apply(root).changeCount)
     }
 
     @Test fun deniesAlternateCoordinatesOpenPositionUsesAndPrimitiveWidening() {

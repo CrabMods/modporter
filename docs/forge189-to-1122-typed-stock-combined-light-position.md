@@ -1,19 +1,16 @@
-# Fresh double positions for native combined-light reads (Forge 1.8.9 → 1.12.2)
+# Combined-light coordinate profile: virtual ABI hold
 
-Opt in with `forge1122-typed-stock-combined-light-position-v1` in the
-[exact compiler receipt](forge189-to-1122-typed-blocks.md).
-No runtime JAR is required, and the default pipeline is unchanged.
+Selecting `forge1122-typed-stock-combined-light-position-v1` with the existing three-line
+`--route-rule-inputs` manifest and the exact Forge 2318 / staged Forge 2859 compiler authorities
+does not rewrite `World.getCombinedLight`. Analyze and Port report a structured refusal at the
+first attributed old stock call. With no selector the default pipeline is unchanged. Unrelated
+author methods and already-target sources do not gain a refusal.
 
-Both compilers must bind the real stock `World.getCombinedLight(BlockPos,int)`
-with a fresh inline stock `BlockPos(double,double,double)` and an exact
-`int` light minimum. The rule relocates only that coordinate type/import.
-Receiver evaluation, coordinates, minimum light and the native virtual light
-call stay where the author placed them. Other overloads and open uses of the
-position are outside the profile. Apply writes at most one guarded Java file.
-
-The differential test exercises the two actual World implementations of the
-combined-light method with controlled light callbacks. It compares double
-flooring (including negative fractions and exceptional values), argument
-evaluation order, one SKY read then one BLOCK read on the same position,
-and the packed integer. This is not a general world-lighting equivalence,
-client display, GPU, or rendering claim.
+The old public virtual descriptor is `(Lnet/minecraft/util/BlockPos;I)I`; the target descriptor
+is `(Lnet/minecraft/util/math/BlockPos;I)I`. Ordinary compiler attribution on both sides
+can confirm the stock declaring owner, but cannot prove that the runtime receiver is unchanged
+or that another JAR does not implement the old override. Even making a fresh unaliased coordinate
+does not close dispatch. A rewritten caller can bypass an old external implementation;
+a normal Java compiler can verify the old descriptor on an independent descendant. A co-migrated
+override in a controlled test does not establish the behavior of an unmodified external subclass.
+No cast, substitute lookup, or new runtime is used to bypass this hold.
