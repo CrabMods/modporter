@@ -6,7 +6,7 @@ internal class ForgeTypedMinecraftFontPass(inputs: Path) :
     ForgeTypedRegistryFieldPass(inputs, fontSlot, profile, clientPin) {
     companion object {
         const val profile = "forge1122-typed-minecraft-font-field-v1"
-        private val fontSlot = TypedRegistryFieldSchema(
+        internal val fontSlot = TypedRegistryFieldSchema(
             owner = "net.minecraft.client.Minecraft",
             descriptorRoot = "",
             fields = listOf(NativeRegistryField(
