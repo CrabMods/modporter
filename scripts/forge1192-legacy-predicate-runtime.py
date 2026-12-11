@@ -208,6 +208,180 @@ side="BOTH"
     print(f"{digest(final)}  {final}")
 
 
+# Auditing is read-only and includes the independently reviewed tool-action family.
+AUDIT_ONLY_TOOL = Family(
+    "",
+    "b21ba9d0fe1f33b8abe9861dcb4cc4da100ec38d568aa1ddf167228e2690b36a",
+    "tool", "tool-action", "LegacyToolHooks", ("LegacyToolHooks$OriginalHook",), "legacy-tool-action",
+)
+def audit_parts():
+    roles = []
+    for family, spec in FAMILIES.items():
+        mod_id, module, api, artifact, nested = runtime_parts(spec)
+        roles.append((family, spec, mod_id, api, artifact, nested))
+    roles.append(("tool", AUDIT_ONLY_TOOL, "modporter_forge1192_legacy_tool_runtime",
+                  OLD_PACKAGE + "/toolaction", {"group": "com.modporter.compat",
+                  "artifact": "forge1192-legacy-tool-action"}, "META-INF/jarjar/modporter-legacy-tool-runtime.jar"))
+    return roles
+
+
+def class_owners(data):
+    """Read CONSTANT_Class names, not coincidentally matching raw bytes or Java string literals."""
+    require(len(data) >= 12 and data[:4] == bytes.fromhex("cafebabe"), "Invalid class in audited archive")
+    pool_count = int.from_bytes(data[8:10],"big")
+    utf8 = {}
+    classes = {}
+    i, pos = 1, 10
+    sizes = {3:4,4:4,5:8,6:8,8:2,9:4,10:4,11:4,12:4,15:3,16:2,17:4,18:4,19:2,20:2}
+    while i < pool_count:
+        require(pos < len(data), "Truncated class constant pool")
+        tag = data[pos]
+        pos += 1
+        if tag == 1:
+            require(pos+2 <= len(data), "Truncated class UTF-8 size")
+            size = int.from_bytes(data[pos:pos+2],"big")
+            pos += 2
+            require(pos+size <= len(data), "Truncated class UTF-8 value")
+            utf8[i] = data[pos:pos+size]
+            pos += size
+        elif tag == 7:
+            require(pos+2 <= len(data), "Truncated symbolic class owner")
+            classes[i] = int.from_bytes(data[pos:pos+2],"big")
+            pos += 2
+        else:
+            require(tag in sizes and pos+sizes[tag] <= len(data), "Unsupported class constant pool element")
+            pos += sizes[tag]
+            if tag in (5,6):
+                i += 1
+        i += 1
+    require(pos+6 <= len(data) and all(v in utf8 for v in classes.values()), "Invalid audited class-owner table")
+    owner = int.from_bytes(data[pos+2:pos+4],"big")
+    require(owner in classes, "Missing declaring class in audited archive")
+    return utf8[classes[owner]], {utf8[index] for index in classes.values()}
+
+
+def unique_json(text):
+    def pairs(entries):
+        out = {}
+        for key, val in entries:
+            require(key not in out, "Duplicate key in audited Jar-in-Jar metadata")
+            out[key] = val
+        return out
+    return json.loads(text, object_pairs_hook=pairs)
+
+
+def audit(args):
+    """Validate known compatibility payloads and package ownership before a separate native launch."""
+    roles = audit_parts()
+    class_tokens = {family: f"{api}/{spec.primary}".encode() for family,spec,_,api,_,_ in roles}
+    relevant = {}
+    pak_owners = {}
+    seen_mods = {}
+    seen_archives = []
+    findings = set()
+    audited = []
+    for supplied in args.consumer:
+        path = physical(supplied)
+        require(all(not path.samefile(prior) for prior in seen_archives), "Same consumer archive supplied twice")
+        require(len(seen_archives) < 64, "Audited consumer set exceeds bounded scope")
+        seen_archives.append(path)
+        require(path.stat().st_size <= 256_000_000, "Outer archive exceeds audited size limit")
+        initial = digest(path)
+        role_seen = set()
+        claims = set()
+        with zipfile.ZipFile(path) as z:
+            files = {}
+            total = 0
+            for entry in z.infolist():
+                raw = entry.filename
+                posix = PurePosixPath(raw)
+                name = posix.as_posix()
+                require(not posix.is_absolute() and ".." not in posix.parts and raw.rstrip("/") == name and
+                        "\\" not in raw and ":" not in raw and name not in files,
+                        "Noncanonical or duplicate audited archive entry")
+                total += entry.file_size
+                require(total <= 500_000_000 and not (entry.flag_bits & 1), "Oversize or encrypted audited archive")
+                files[name] = entry
+            def read(name,limit):
+                if name not in files:
+                    return None
+                entry=files[name]
+                require(not entry.is_dir() and entry.file_size <= limit, "Oversize tracked audit payload")
+                return z.read(entry)
+            mods=read(MODS,524_288)
+            require(mods is not None,"Claimed consumer lacks Forge metadata")
+            config=tomllib.loads(mods.decode("utf-8"))
+            ids=[m["modId"] for m in config.get("mods",[])]
+            require(len(ids)==1 and re.fullmatch("[a-z][a-z0-9_]{1,63}",ids[0]), "Audit expects one identified Forge mod per outer")
+            mod=ids[0]
+            if mod in seen_mods:
+                findings.add("DUPLICATE_MOD_ID "+mod)
+            seen_mods[mod]=initial
+            metadata=unique_json((read(METADATA,524_288) or b'{"jars":[]}').decode("utf-8"))
+            require(isinstance(metadata,dict) and isinstance(metadata.get("jars"),list), "Wrong Jar-in-Jar metadata")
+            items=metadata["jars"]
+            links=set()
+            for item in items:
+                require(isinstance(item,dict) and isinstance(item.get("path"),str),"Wrong Jar-in-Jar entry")
+                name=item["path"]
+                require(name not in links and name in files and not files[name].is_dir(),"Duplicate or missing nested archive member")
+                links.add(name)
+            for name,entry in files.items():
+                if entry.is_dir() or not name.endswith(".class"):
+                    continue
+                v=re.fullmatch(r"META-INF/versions/[0-9]+/(.+)",name)
+                real=v.group(1) if v else name
+                owner, refs=class_owners(read(name,4_000_000))
+                # Class-file UTF-8 encodes supplementary characters as two UTF-16 surrogate units.
+                units = real[:-6].encode("utf-16-be")
+                expected = b"".join(chr(int.from_bytes(units[i:i+2],"big")).encode("utf-8","surrogatepass")
+                                    for i in range(0,len(units),2))
+                require(owner==expected,"Class name/path mismatch in audited consumer")
+                claims.update(family for family,token in class_tokens.items() if token in refs)
+                package=real.rpartition("/")[0]
+                if package == OLD_PACKAGE or package.startswith(OLD_PACKAGE+"/"):
+                    pak_owners.setdefault(package,set()).add(mod)
+                if any(package == api or package.startswith(api+"/") for _,_,_,api,_,_ in roles):
+                    findings.add("EMBEDDED_PER_MOD_RUNTIME_CLASS "+mod+" "+real)
+                if package == OLD_PACKAGE:
+                    simple = real.rsplit("/",1)[-1].removesuffix(".class").split("$",1)[0]
+                    if simple in {"LegacyOreBlock", *(spec.primary for _,spec,_,_,_,_ in roles)}:
+                        findings.add("EMBEDDED_LEGACY_SPLIT_CLASS "+mod+" "+real)
+            for family,spec,mod_id,api,artifact,nested in roles:
+                rows=[i for i in items if i.get("identifier")==artifact or i.get("path")==nested]
+                deps=[i for i in config.get("dependencies",{}).get(mod,[]) if i.get("modId")==mod_id]
+                if not rows and not deps and family not in claims and nested not in files:
+                    continue
+                if len(rows)!=1 or rows[0].get("isObfuscated") is not True or rows[0] != {"identifier":artifact,"path":nested,"isObfuscated":True,
+                    "version":{"range":f"[{VERSION}]","artifactVersion":VERSION}}:
+                    findings.add("RUNTIME_METADATA_MISMATCH "+mod+" "+family)
+                    continue
+                payload=read(nested,1_048_576)
+                if payload is None or sha256(payload).hexdigest()!=spec.runtime:
+                    findings.add("RUNTIME_DIGEST_MISMATCH "+mod+" "+family)
+                    continue
+                expected={"modId":mod_id,"mandatory":True,"versionRange":f"[{VERSION}]","ordering":"AFTER","side":"BOTH"}
+                if deps != [expected] or deps[0].get("mandatory") is not True:
+                    findings.add("RUNTIME_DEPENDENCY_MISMATCH "+mod+" "+family)
+                    continue
+                role_seen.add(family)
+                relevant.setdefault(family,{}).update({mod:spec.runtime})
+            if claims-role_seen:
+                findings.add("UNSATISFIED_RUNTIME "+mod+" "+",".join(sorted(claims-role_seen)))
+        require(digest(path)==initial,"Audited consumer bytes changed during read")
+        audited.append({"modId":mod,"sha256":initial,"runtimeFamilies":sorted(role_seen)})
+    for package, mods in pak_owners.items():
+        if len(mods)>1:
+            findings.add("SPLIT_COMPATIBILITY_PACKAGE "+package+" "+",".join(sorted(mods)))
+    print(json.dumps({"scope":"modporter-forge1192-known-compatibility-packaging",
+                      "status":"rejected" if findings else "accepted",
+                      "consumers":sorted(audited,key=lambda r:r["modId"]),
+                      "verifiedFamilies":{k:relevant[k] for k in sorted(relevant)},"findings":sorted(findings)},
+                      sort_keys=True,separators=(",",":")))
+    if findings:
+        raise SystemExit(1)
+
+
 def main():
     cli = ArgumentParser(description=__doc__)
     cmd = cli.add_subparsers(dest="command", required=True)
@@ -220,8 +394,10 @@ def main():
     p.add_argument("--mod-id", required=True)
     for subparser in (b,p):
         subparser.add_argument("--family", choices=FAMILIES, default="predicate")
+    a = cmd.add_parser("audit")
+    a.add_argument("--consumer", type=Path, required=True, action="append")
     args = cli.parse_args()
-    (build if args.command == "build" else package)(args)
+    {"build":build,"package":package,"audit":audit}[args.command](args)
 
 
 if __name__ == "__main__":
