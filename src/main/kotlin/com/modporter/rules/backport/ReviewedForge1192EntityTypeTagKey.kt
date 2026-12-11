@@ -25,12 +25,14 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
     private val nativeStaged: Map<String,String>,
     private val scopedEdits: List<ScopeEdit>,
     private val analysisGroup: Boolean,
+    private val structure: Boolean,
 ) : ReviewedRouteRuleScope {
-    override val name = "Reviewed stock entity-type TagKey"
+    override val name = if (structure) "Reviewed stock structure TagKey" else "Reviewed stock entity-type TagKey"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = !analysisGroup
     private data class ScopeEdit(val file: String, val before: String, val projected: String, val line: Int)
-    override val registeredRuleIds = setOf(RULE_ID)
+    private val ruleId = if(structure) STRUCTURE_RULE else RULE_ID
+    override val registeredRuleIds = setOf(ruleId)
     private var applied = false
     private fun verifyInputs() {
         require(inventory(source)==nativeSource && inventory(staged)==nativeStaged) {
@@ -39,11 +41,14 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
     }
     private fun accepted(p: Path): PassResult {
         val match = RuleExecution()
-        scopedEdits.forEach { match.match(RULE_ID,p.resolve(it.file),it.line).accept() }
+        scopedEdits.forEach { match.match(ruleId,p.resolve(it.file),it.line).accept() }
         return match.recordIn(PassResult(name,scopedEdits.map { e -> Change(p.resolve(e.file),e.line,
-            "Use the existing native ENTITY_TYPE tag registry anchor",
-            e.before,e.projected,Confidence.HIGH,RULE_ID) },notes=listOf(
-            ReportNote("Native entity-type TagKey", "Exact native ResourceKey<Registry<EntityType<?>>> and TagKey.create; no datapack tag membership or other registry role changed.")
+            "Use the existing native ${if(structure) "STRUCTURE" else "ENTITY_TYPE"} tag registry anchor",
+            e.before,e.projected,Confidence.HIGH,ruleId) },notes=listOf(
+            if(structure)
+                ReportNote("Native structure TagKey", "Exact native ResourceKey<Registry<Structure>> and TagKey.create; no datapack tag membership or other registry role changed.")
+            else
+                ReportNote("Native entity-type TagKey", "Exact native ResourceKey<Registry<EntityType<?>>> and TagKey.create; no datapack tag membership or other registry role changed.")
         )))
     }
     override fun analyze(projectDir: Path): PassResult {
@@ -83,6 +88,9 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
     companion object {
         private const val RULE_ID = "forge1192-reviewed-entity-type-tag-key"
         private const val HEADER = "profile\tPUBLISHER_1201_TO_FORGE_435_ENTITY_TYPE_TAG_KEY"
+        private const val STRUCTURE_HEADER = "profile\tPUBLISHER_1201_TO_FORGE_435_STRUCTURE_TAG_KEY"
+        private const val STRUCTURE_RULE = "forge1192-reviewed-structure-tag-key"
+        private const val STRUCTURE_MODERN = "36299d272205a755a6ef122a88ad64443f2ec0896e6168d1ad82f2a2624717f1"
         private const val GROUP_HEADER = "profile\tPUBLISHER_1201_TO_FORGE_435_ENTITY_TYPE_TAG_KEY_GROUP"
         private const val MODERN = "f586456bf8723029d237c5b8e40273a4eb6406a4d95f825ad568daf7bfffba0a"
         private const val LEGACY = "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b"
@@ -99,14 +107,16 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
         }
 
         fun selects(p: Path, src: Path): Boolean = Files.newBufferedReader(bounded(p,physical(src),16384),UTF_8)
-            .use { it.readLine() in setOf(HEADER,GROUP_HEADER) }
+            .use { it.readLine() in setOf(HEADER,GROUP_HEADER,STRUCTURE_HEADER) }
 
         fun load(p: Path, src: Path, allowAnalysisOnly: Boolean): ReviewedForge1192EntityTypeTagKey {
             val source = physical(src)
             val lines = Files.readAllLines(bounded(p,source,16384),UTF_8)
+            val structure=lines.firstOrNull()==STRUCTURE_HEADER
+            val scope=if(structure) Forge1192EntityTypeTagKey.Scope.STRUCTURE else Forge1192EntityTypeTagKey.Scope.ENTITY_TYPE
             val grouped = lines.firstOrNull() == GROUP_HEADER
             require(!grouped || allowAnalysisOnly) { "Grouped ENTITY_TYPE tag certificates are analysis-only" }
-            require(lines.size in 7..23 && lines.firstOrNull() in setOf(HEADER,GROUP_HEADER)) { "Incomplete entity-type tag native proof manifest" }
+            require(lines.size in 7..23 && lines.firstOrNull() in setOf(HEADER,GROUP_HEADER,STRUCTURE_HEADER)) { "Incomplete entity-type tag native proof manifest" }
             val verifiedSource = linkedMapOf<String,String>()
             val external = linkedMapOf<String,Path>()
             for (row in lines.drop(1)) {
@@ -139,7 +149,7 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
                 require(list.size in 1..256 && list[0].sha256()==digest) { "Wrong verified entity-type tag native SDK" }
                 return list
             }
-            val modernCp = libs("modern-classpath", MODERN)
+            val modernCp = libs("modern-classpath", if (structure) STRUCTURE_MODERN else MODERN)
             val targetCp = libs("target-classpath", LEGACY)
             val selection=srcFiles.filter { (f, a)->!a.contentEquals(targetFiles.getValue(f)) }.toSortedMap()
             require(if(grouped) selection.size in 2..8 else selection.size==1) {
@@ -148,7 +158,7 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
             val plans=selection.map { (file,bytes) ->
                 require(file.startsWith("$ROOT/")&&file.endsWith(".java")) { "Entity-type TagKey proof cannot change the build envelope" }
                 val before=bytes.toString(UTF_8)
-                val plan=Forge1192EntityTypeTagKey.stage(file,before)
+                val plan=Forge1192EntityTypeTagKey.stage(file,before,scope)
                 require(targetFiles.getValue(file).contentEquals(plan.target().toByteArray(UTF_8))) {
                     "Staged entity-type TagKey scope bytes differ from the closed plan"
                 }
@@ -156,20 +166,20 @@ internal class ReviewedForge1192EntityTypeTagKey private constructor(
             }
             fun prove(root: Path, cp: List<Artifact>, probes: List<Probe>, isTarget:Boolean)=
                 VerifiedJavaNativeSpans.prove(root,listOf(root.resolve(ROOT)),cp,
-                    Forge1192EntityTypeTagKey.owners(cp,isTarget),probes)
+                    Forge1192EntityTypeTagKey.owners(cp,isTarget,scope),probes)
             val original=plans.flatMap { it.second.original() }
             val legacy=plans.flatMap { it.second.legacy() }
             val a=prove(source,modernCp,original,false)
             val b=prove(staged,targetCp,legacy,true)
-            require(Forge1192EntityTypeTagKey.complete(a.proven(),original) &&
-                Forge1192EntityTypeTagKey.complete(b.proven(),legacy)) {
+            require(Forge1192EntityTypeTagKey.complete(a.proven(),original,scope) &&
+                Forge1192EntityTypeTagKey.complete(b.proven(),legacy,scope)) {
                 "Unsupported exact nominal entity-type TagKey registry role"
             }
             val stagedHashes=targetFiles.mapValues { ReviewedForge1192DimensionKey.sha(it.value) }
             require(inventory(source)==verifiedSource && inventory(staged)==stagedHashes) {
                 "Original or staged entity-type tag graph drifted during paired compile"
             }
-            return ReviewedForge1192EntityTypeTagKey(source,verifiedSource,staged,stagedHashes,plans.map { it.first },grouped)
+            return ReviewedForge1192EntityTypeTagKey(source,verifiedSource,staged,stagedHashes,plans.map { it.first },grouped,structure)
         }
     }
 }

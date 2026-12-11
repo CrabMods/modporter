@@ -15,7 +15,12 @@ public final class Forge1192EntityTypeTagKey {
         RK="net.minecraft.resources.ResourceKey", RL="net.minecraft.resources.ResourceLocation", TK="net.minecraft.tags.TagKey";
     private static final String OLD_IMPORT="import "+RS+";";
     private static final String ENTITY="net.minecraft.world.entity.EntityType";
-    private static final String NOMINAL=RK+"<"+REG+"<"+ENTITY+"<?>>>";
+    private static final String STRUCTURE="net.minecraft.world.level.levelgen.structure.Structure";
+    public enum Scope {
+        ENTITY_TYPE(ENTITY,ENTITY+"<?>"), STRUCTURE(Forge1192EntityTypeTagKey.STRUCTURE,Forge1192EntityTypeTagKey.STRUCTURE);
+        final String owner, nominal;
+        Scope(String owner,String nominal){this.owner=owner;this.nominal=RK+"<"+REG+"<"+nominal+">>";}
+    }
     private Forge1192EntityTypeTagKey(){}
     private record Span(int a,int b){}
     private record Site(String role,Span factory,Span field){}
@@ -36,7 +41,7 @@ public final class Forge1192EntityTypeTagKey {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
     }
-    private static Optional<Draft> analyze(String path,String before)throws IOException {
+    private static Optional<Draft> analyze(String path,String before,Scope scope)throws IOException {
         if(!path.matches("src/main/java/(?:[A-Za-z0-9_$]+/)*[A-Za-z0-9_$]+[.]java")||before.length()>256000||before.contains("\\u"))return Optional.empty();
         var compiler=ToolProvider.getSystemJavaCompiler();if(compiler==null)return Optional.empty();
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
@@ -73,7 +78,7 @@ public final class Forge1192EntityTypeTagKey {
                     if(n.getMethodSelect() instanceof MemberSelectTree call&&call.getIdentifier().contentEquals("create")&&
                        n.getTypeArguments().isEmpty()&&n.getArguments().size()==2&&n.getArguments().get(0) instanceof MemberSelectTree f){
                         Span m=span(call), a=span(f);String r=f.getIdentifier().toString();
-                        if(r.equals("ENTITY_TYPE")&&(text(m).equals(TK+".create")||text(m).equals("TagKey.create"))&&
+                        if(r.equals(scope.name())&&(text(m).equals(TK+".create")||text(m).equals("TagKey.create"))&&
                             (text(a).equals(RS+"."+r)||!edits.isEmpty()&&text(a).equals("Registries."+r)))sites.add(new Site(r,m,a));
                     }
                     return super.visitMethodInvocation(n,v);
@@ -100,15 +105,24 @@ public final class Forge1192EntityTypeTagKey {
         int out=at;for(var e:edits)if(e.removed.b<=at)out+=e.replacement.length()-(e.removed.b-e.removed.a);return out;
     }
     public static Draft stage(String file,String source)throws IOException {
-        return analyze(file,source).orElseThrow(()->new IllegalArgumentException("No closed exact ENTITY_TYPE tag factory"));
+        return stage(file,source,Scope.ENTITY_TYPE);
+    }
+    public static Draft stage(String file,String source,Scope scope)throws IOException {
+        return analyze(file,source,scope).orElseThrow(()->new IllegalArgumentException("No closed exact "+scope.name()+" tag factory"));
     }
     public static List<Owner> owners(List<Artifact> artifacts,boolean legacy){
-        var types=new LinkedHashSet<>(List.of(REG,RK,TK,ENTITY));if(!legacy)types.add(RS);
+        return owners(artifacts,legacy,Scope.ENTITY_TYPE);
+    }
+    public static List<Owner> owners(List<Artifact> artifacts,boolean legacy,Scope scope){
+        var types=new LinkedHashSet<>(List.of(REG,RK,TK,scope.owner));if(!legacy)types.add(RS);
         return types.stream().map(n->new Owner(n,artifacts.get(0).sha256())).toList();
     }
     public static boolean complete(List<SpanProof> proofs,List<Probe> sites) {
+        return complete(proofs,sites,Scope.ENTITY_TYPE);
+    }
+    public static boolean complete(List<SpanProof> proofs,List<Probe> sites,Scope scope) {
         return proofs.size()==sites.size()&&proofs.stream().allMatch(x->sites.contains(x.site())&&
             x.erasedReturnOrFieldType().equals(x.site().method()?TK:RK)&&
-            (x.site().method()||x.fullyPinnedNominalType().filter(NOMINAL::equals).isPresent()));
+            (x.site().method()||x.fullyPinnedNominalType().filter(scope.nominal::equals).isPresent()));
     }
 }
