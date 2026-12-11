@@ -21,19 +21,31 @@ import javax.lang.model.type.TypeKind
 internal object ForgeTypedStockSqrt {
     private const val oldOwner = "net.minecraft.util.MathHelper"
     private const val newOwner = "net.minecraft.util.math.MathHelper"
-    private val descriptors = mapOf("sqrt_float" to TypeKind.FLOAT, "sqrt_double" to TypeKind.DOUBLE)
+    private data class Symbol(val target: String, val kind: TypeKind)
+    private val roots = mapOf("sqrt_float" to Symbol("sqrt", TypeKind.FLOAT), "sqrt_double" to Symbol("sqrt", TypeKind.DOUBLE))
+    private val trigonometric = roots + mapOf("sin" to Symbol("sin", TypeKind.FLOAT), "cos" to Symbol("cos", TypeKind.FLOAT))
     private data class Edit(val start: Int, val end: Int, val after: String)
-    private data class Call(val start: Int, val kind: TypeKind, val line: Int)
+    private data class Call(val start: Int, val symbol: Symbol, val line: Int)
     private data class Plan(val edits: List<Edit>, val calls: List<Call>)
 
     fun prepare(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> = prepare(planner, sources, oldSdk, targetSdk, writing, roots)
+
+    fun prepareWithTrigonometry(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> = prepare(planner, sources, oldSdk, targetSdk, writing, trigonometric)
+
+    private fun prepare(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean, symbols: Map<String, Symbol>
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> {
         require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact native sqrt profile" }
         val plans = try {
             planner.analyze(sources, listOf(oldSdk), "old") { graph ->
-                graph.associate { scope -> scope.file to select(scope, sources.getValue(scope.file)) }
+                graph.associate { scope -> scope.file to select(scope, sources.getValue(scope.file), symbols) }
             }.filterValues { it.calls.isNotEmpty() }
         } catch (oldFailure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
             try { planner.analyze(sources, listOf(targetSdk), "target") { } }
@@ -82,7 +94,7 @@ internal object ForgeTypedStockSqrt {
         throw ForgeTypedRegistryFieldPlanner.HeldField(file, unit.lineMap.getLineNumber(span(node, text).first.toLong()).toInt(), reason)
     }
 
-    private fun select(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String): Plan = with(scope) {
+    private fun select(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, symbols: Map<String, Symbol>): Plan = with(scope) {
         val edits = linkedSetOf<Edit>()
         val calls = mutableListOf<Call>()
         val allowed = Collections.newSetFromMap(IdentityHashMap<Tree, Boolean>())
@@ -113,14 +125,14 @@ internal object ForgeTypedStockSqrt {
                 val native = trees.getElement(currentPath) as? ExecutableElement
                 if (native != null && isOwner(native.enclosingElement, oldOwner)) {
                     val original = native.simpleName.toString()
-                    val kind = descriptors[original]
+                    val symbol = symbols[original]
                     val selector = node.methodSelect as? MemberSelectTree
                     val arg = node.arguments.singleOrNull()
-                    if (kind == null || !exact(native, oldOwner, original, kind) || selector == null || arg == null ||
+                    if (symbol == null || !exact(native, oldOwner, original, symbol.kind) || selector == null || arg == null ||
                         node.typeArguments.isNotEmpty()) {
                         hold(node, source, "Other native MathHelper uses are outside the exact sqrt profile")
                     }
-                    if (trees.getTypeMirror(TreePath(currentPath, arg)).kind != kind)
+                    if (trees.getTypeMirror(TreePath(currentPath, arg)).kind != symbol.kind)
                         hold(node, source, "Native sqrt requires an already exact float or double argument; implicit conversion is held")
                     val recvPath = TreePath(TreePath(currentPath, selector), selector.expression)
                     if (!isOwner(trees.getElement(recvPath), oldOwner))
@@ -130,9 +142,9 @@ internal object ForgeTypedStockSqrt {
                     val end = token.last + 1
                     if (source.substring(end - original.length, end) != original)
                         hold(node, source, "Cannot locate the exact native sqrt method name")
-                    edits.add(Edit(end - original.length, end, "sqrt"))
+                    if (symbol.target != original) edits.add(Edit(end - original.length, end, symbol.target))
                     val start = span(node, source).first
-                    calls.add(Call(start, kind, unit.lineMap.getLineNumber(start.toLong()).toInt()))
+                    calls.add(Call(start, symbol, unit.lineMap.getLineNumber(start.toLong()).toInt()))
                 }
                 super.visitMethodInvocation(node, ignored)
             }
@@ -166,8 +178,8 @@ internal object ForgeTypedStockSqrt {
                 if (want != null) {
                     val select = node.methodSelect as? MemberSelectTree
                     val arg = node.arguments.singleOrNull()
-                    val binds = exact(trees.getElement(currentPath), newOwner, "sqrt", want.kind)
-                    val exactArg = arg != null && trees.getTypeMirror(TreePath(currentPath, arg)).kind == want.kind
+                    val binds = exact(trees.getElement(currentPath), newOwner, want.symbol.target, want.symbol.kind)
+                    val exactArg = arg != null && trees.getTypeMirror(TreePath(currentPath, arg)).kind == want.symbol.kind
                     val qualifier = select != null &&
                         isOwner(trees.getElement(TreePath(TreePath(currentPath, select), select.expression)), newOwner)
                     if (!binds || !exactArg || !qualifier)
