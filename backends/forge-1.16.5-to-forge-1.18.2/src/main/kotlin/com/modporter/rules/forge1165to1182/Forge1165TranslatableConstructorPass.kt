@@ -1,0 +1,318 @@
+package com.modporter.rules.forge1165to1182
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
+import com.sun.source.tree.*
+import com.sun.source.util.JavacTask
+import com.sun.source.util.TreePath
+import com.sun.source.util.TreePathScanner
+import com.sun.source.util.Trees
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.jar.JarFile
+import javax.lang.model.element.ElementKind
+import javax.lang.model.element.ExecutableElement
+import javax.lang.model.element.Modifier
+import javax.lang.model.element.TypeElement
+import javax.lang.model.element.VariableElement
+import javax.lang.model.type.ArrayType
+import javax.lang.model.type.DeclaredType
+import javax.tools.Diagnostic
+import javax.tools.DiagnosticCollector
+import javax.tools.JavaFileObject
+import javax.tools.SimpleJavaFileObject
+import javax.tools.StandardLocation
+import javax.tools.ToolProvider
+
+/** Closed textual observation of a fresh native translatable component, never API/class migration. */
+internal class Forge1165TranslatableConstructorPass(private val marker: Path) : Pass {
+    override val name = "Forge typed native translatable constructor"
+    override val order = 99
+    override val registeredRuleIds = setOf(profile)
+    override fun analyze(projectDir: Path) = run(projectDir, false)
+    override fun apply(projectDir: Path) = run(projectDir, true)
+
+    private data class Source(val file: Path, val text: String) {
+        fun input() = object : SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
+            override fun getCharContent(ignoreEncodingErrors: Boolean) = text
+        }
+    }
+    private data class Edit(val from: Int, val to: Int, val replacement: String)
+    private data class Found(val edit: Edit?, val argCount: Int, val observer: String?, val match: RuleExecution.Match)
+    private data class Checked(val constructors: List<Found>, val imports: List<Edit>, val packageShadow: Boolean)
+    private data class Identity(val key: Any, val size: Long, val modified: java.nio.file.attribute.FileTime)
+
+    private fun identity(p: Path): Identity {
+        require(p.isAbsolute && p.toRealPath() == p && Files.isRegularFile(p, NOFOLLOW_LINKS)) {
+            "Expected a physical translation input: $p"
+        }
+        val a = Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        return Identity(requireNotNull(a.fileKey()), a.size(), a.lastModifiedTime())
+    }
+
+    private fun read(p: Path, cap: Int): String {
+        identity(p)
+        return Files.newInputStream(p, java.nio.file.StandardOpenOption.READ, NOFOLLOW_LINKS).use {
+            val bytes = it.readNBytes(cap + 1)
+            require(bytes.size <= cap) { "Translation input exceeds size limit" }
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        }
+    }
+
+    private fun nativeJar(p: Path, authorized: String) {
+        val stamp = identity(p)
+        require(stamp.size < 40_000_000) { "Translation SDK exceeds inventory limit" }
+        val digest = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(p, java.nio.file.StandardOpenOption.READ, NOFOLLOW_LINKS).use { input ->
+            val buffer = ByteArray(65_536)
+            var count = 0L
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                count += n
+                require(count <= stamp.size) { "Translation SDK changed during read" }
+                digest.update(buffer, 0, n)
+            }
+            require(count == stamp.size)
+        }
+        require(HexFormat.of().formatHex(digest.digest()) == authorized && identity(p) == stamp) {
+            "Translation SDK does not match independently pinned official producer"
+        }
+        JarFile(p.toFile(), false).use {
+            val m = it.manifest?.mainAttributes
+            require(m?.getValue("Class-Path") == null && m?.getValue("Multi-Release") == null) {
+                "Indirect or multi-release translation SDK is not accepted"
+            }
+        }
+    }
+
+    private fun cohort(project: Path): List<Source> {
+        require(project.toRealPath() == project)
+        val src = project.resolve("src")
+        val root = src.resolve("main/java")
+        if (!Files.exists(src, NOFOLLOW_LINKS)) return emptyList()
+        require(src.toRealPath() == src)
+        var total = 0L
+        return Files.walk(src).use { paths ->
+            paths.sorted().filter { !it.startsWith(src.resolve("test")) }.map { p ->
+                require(!Files.isSymbolicLink(p)) { "Redirected production source: $p" }
+                if (!Files.isRegularFile(p, NOFOLLOW_LINKS)) return@map null
+                val n = p.fileName.toString()
+                require(n != "module-info.java" && !n.endsWith(".kt") && (!n.endsWith(".java") || p.startsWith(root))) {
+                    "Unmodeled production source: $p"
+                }
+                if (!n.endsWith(".java")) return@map null
+                total += identity(p).size
+                require(total <= 12_582_912) { "Translation source cohort exceeds inventory limit" }
+                Source(p, read(p, 2_097_152))
+            }.filter { it != null }.map { requireNotNull(it) }.toList()
+        }
+    }
+
+    private fun typeName(t: javax.lang.model.type.TypeMirror?): String? =
+        ((t as? DeclaredType)?.asElement() as? TypeElement)?.qualifiedName?.toString()
+
+    private fun nativeCtor(e: ExecutableElement?, trees: Trees, owner: String, count: Int): Boolean {
+        if (e == null || e.kind != ElementKind.CONSTRUCTOR || Modifier.PUBLIC !in e.modifiers) return false
+        val type = e.enclosingElement as? TypeElement ?: return false
+        if (!type.qualifiedName.contentEquals(owner) || trees.getPath(type) != null || trees.getPath(e) != null) return false
+        val p = e.parameters.map { it.asType() }
+        return when {
+            count == 1 -> !e.isVarArgs && p.size == 1 && typeName(p[0]) == "java.lang.String"
+            count >= 2 -> e.isVarArgs && p.size == 2 && typeName(p[0]) == "java.lang.String" &&
+                typeName((p[1] as? ArrayType)?.componentType) == "java.lang.Object"
+            else -> false
+        }
+    }
+
+    private fun nonnullString(path: TreePath, trees: Trees): Boolean {
+        if (typeName(trees.getTypeMirror(path)) != "java.lang.String") return false
+        return when (val x = path.leaf) {
+            is LiteralTree -> x.value is String
+            is BinaryTree -> x.kind == Tree.Kind.PLUS
+            is ParenthesizedTree -> nonnullString(TreePath(path, x.expression), trees)
+            is IdentifierTree -> (trees.getElement(path) as? VariableElement)?.constantValue is String
+            else -> false
+        }
+    }
+
+    private fun observer(at: TreePath, trees: Trees, old: Boolean): String? {
+        var p = at
+        while (p.parentPath?.leaf is ParenthesizedTree) p = p.parentPath
+        val s = p.parentPath ?: return null
+        val t = s.leaf as? MemberSelectTree ?: return null
+        if (t.expression !== p.leaf) return null
+        val parent = s.parentPath ?: return null
+        val invoke = parent.leaf as? MethodInvocationTree ?: return null
+        if (invoke.methodSelect !== t || invoke.arguments.isNotEmpty() || invoke.typeArguments.isNotEmpty()) return null
+        val m = trees.getElement(parent) as? ExecutableElement ?: return null
+        val owner = m.enclosingElement as? TypeElement ?: return null
+        val method = t.identifier.toString()
+        val expected = when (method) {
+            "getKey" -> if (old) oldType else targetType
+            "getString" -> if (old) "net.minecraft.util.text.ITextComponent" else "net.minecraft.network.chat.Component"
+            else -> return null
+        }
+        return method.takeIf { owner.qualifiedName.contentEquals(expected) &&
+            trees.getPath(owner) == null && trees.getPath(m) == null &&
+            Modifier.PUBLIC in m.modifiers && Modifier.STATIC !in m.modifiers &&
+            m.parameters.isEmpty() && typeName(m.returnType) == "java.lang.String" }
+    }
+
+    private fun check(sources: List<Source>, jar: Path, brigadier: Path, old: Boolean, execution: RuleExecution): Pair<Map<Path, Checked>, Boolean> {
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "Translation attribution needs a full JDK" }
+        val d = DiagnosticCollector<JavaFileObject>()
+        compiler.getStandardFileManager(d, null, Charsets.UTF_8).use { mgr ->
+            mgr.setLocationFromPaths(StandardLocation.CLASS_PATH, listOf(jar, brigadier))
+            // Java 8 source binding on the old route, Java 17 on the target.
+            val task = compiler.getTask(null, mgr, d, listOf("-proc:none", "--release", if (old) "8" else "17"),
+                null, sources.map { it.input() }) as JavacTask
+            val units = task.parse().toList()
+            task.analyze()
+            val trees = Trees.instance(task)
+            val byUri = sources.associateBy { it.file.toUri() }
+            require(units.map { it.sourceFile.toUri() }.toSet() == byUri.keys)
+            val output = linkedMapOf<Path, Checked>()
+            for (u in units) {
+                val f = byUri.getValue(u.sourceFile.toUri())
+                val found = mutableListOf<Found>()
+                val imports = mutableListOf<Edit>()
+                var blocked = u.packageName?.toString()?.let { it == "net.minecraft" || it.startsWith("net.minecraft.") } ?: false
+                val fq = if (old) oldType else targetType
+                val simple = fq.substringAfterLast('.')
+                val pos = trees.sourcePositions
+                fun span(t: Tree): IntRange? {
+                    val a = pos.getStartPosition(u, t)
+                    val b = pos.getEndPosition(u, t)
+                    return if (a < 0 || b <= a || b > f.text.length) null else a.toInt() until b.toInt()
+                }
+                if (old) for (i in u.imports.filter { !it.isStatic && it.qualifiedIdentifier.toString() == oldType }) {
+                    val range = span(i)
+                    if (range == null || !f.text.substring(range).matches(Regex("import[ \\t]+" + Regex.escape(oldType) + "[ \\t]*;"))) blocked = true
+                    else imports.add(Edit(range.first, range.last + 1, ""))
+                }
+                object : TreePathScanner<Unit, Unit>() {
+                    override fun visitClass(t: ClassTree, x: Unit) {
+                        if (t.simpleName.contentEquals("net")) blocked = true
+                        super.visitClass(t, x)
+                    }
+                    override fun visitTypeParameter(t: TypeParameterTree, x: Unit) {
+                        if (t.name.contentEquals("net")) blocked = true
+                        super.visitTypeParameter(t, x)
+                    }
+                    override fun visitVariable(t: VariableTree, x: Unit) {
+                        if (t.name.contentEquals("net")) blocked = true
+                        super.visitVariable(t, x)
+                    }
+                    override fun visitNewClass(t: NewClassTree, x: Unit) {
+                        val identifier = t.identifier.toString()
+                        val e = trees.getElement(currentPath) as? ExecutableElement
+                        val own = (e?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
+                        if (own == fq || (old && (identifier == fq || identifier == simple) &&
+                                (e == null || imports.isNotEmpty()))) {
+                            val reader = observer(currentPath, trees, old)
+                            val r = span(t.identifier)
+                            val valid = r != null && f.text.substring(r) in setOf(simple, fq) &&
+                                t.classBody == null && t.enclosingExpression == null && t.typeArguments.isEmpty() &&
+                                nativeCtor(e, trees, fq, t.arguments.size) && reader != null &&
+                                t.arguments.all { nonnullString(TreePath(currentPath, it), trees) }
+                            val line = u.lineMap.getLineNumber(pos.getStartPosition(u, t).coerceAtLeast(0)).toInt()
+                            found.add(Found(r?.takeIf { valid }?.let { Edit(it.first, it.last + 1, targetType) },
+                                t.arguments.size, reader, execution.match(profile, f.file, line)))
+                        }
+                        super.visitNewClass(t, x)
+                    }
+                }.scan(u, Unit)
+                output[f.file] = Checked(found, imports, blocked)
+            }
+            return output to d.diagnostics.none { it.kind == Diagnostic.Kind.ERROR }
+        }
+    }
+
+    private fun run(projectDir: Path, write: Boolean): PassResult {
+        return try {
+        val selection = read(marker, 16_384)
+        val lines = selection.removeSuffix("\n").split('\n')
+        require(lines.size == 5 && lines[0] == profile) { "Expected translation profile with two independently pinned SDKs and two stock Brigadier libraries" }
+        val old = Path.of(lines[1])
+        val target = Path.of(lines[2])
+        val oldBrigadier = Path.of(lines[3])
+        val targetBrigadier = Path.of(lines[4])
+        val identities = listOf(marker, old, target, oldBrigadier, targetBrigadier).associateWith(::identity)
+        fun verifyAuthority() {
+            require(read(marker, 16_384) == selection && identities.all { (p, s) -> identity(p) == s }) {
+                "Translation SDK or profile selection drifted"
+            }
+            nativeJar(old, oldSha)
+            nativeJar(target, targetSha)
+            nativeJar(oldBrigadier, oldBrigadierSha)
+            nativeJar(targetBrigadier, targetBrigadierSha)
+        }
+        verifyAuthority()
+        val project = projectDir.toAbsolutePath().normalize()
+        val before = cohort(project)
+        if (before.isEmpty()) return PassResult(name, emptyList())
+        val execution = RuleExecution()
+        val (original, oldValid) = check(before, old, oldBrigadier, true, execution)
+        val matches = original.values.flatMap { it.constructors }
+        fun held(reason: String): PassResult {
+            matches.forEach { it.match.refuse(reason) }
+            return execution.recordIn(PassResult(name, emptyList(), skipped = listOf(reason)))
+        }
+        if (matches.isEmpty()) return PassResult(name, emptyList())
+        if (!oldValid || original.values.any { it.packageShadow }) {
+            return held("Original translation source cohort fails exact Java attribution or shadows a native package")
+        }
+        if (matches.any { it.edit == null }) {
+            return held("Translation constructor requires a proven nonnull String key and String operands, followed immediately by a native textual observer")
+        }
+        val output = before.map { f ->
+            val group = original.getValue(f.file)
+            if (group.constructors.isEmpty()) f else {
+                val edits = (group.imports + group.constructors.map { requireNotNull(it.edit) }).sortedByDescending { it.from }
+                require(edits.zipWithNext().all { (a, b) -> b.to <= a.from }) { "Translation edits overlap" }
+                f.copy(text = edits.fold(f.text) { acc, e -> acc.replaceRange(e.from, e.to, e.replacement) })
+            }
+        }
+        val (emitted, targetValid) = check(output, target, targetBrigadier, false, RuleExecution())
+        fun signatures(c: Checked) = c.constructors.map { it.argCount to it.observer }
+        if (!targetValid || emitted.values.any { it.packageShadow || it.constructors.any { n -> n.edit == null } } ||
+            original.any { (p, c) -> signatures(c) != signatures(emitted.getValue(p)) }) {
+            return held("Target translation cohort failed exact constructor/observer binding; public ABI, unrelated obligations and overloads are unchanged")
+        }
+        val plans = before.zip(output).filter { (a, b) -> a.text != b.text }
+            .map { (a, b) -> Forge1165NamespaceWriteback.Plan(a.file, a.text, b.text) }
+        fun verify() {
+            verifyAuthority()
+            require(cohort(project) == before) { "Translation source cohort changed after attribution" }
+        }
+        verify()
+        val io = if (write) Forge1165NamespaceWriteback().publish(plans, ::verify)
+            else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(), emptyList())
+        original.filterKeys { it in io.written }.values.flatMap { it.constructors }.forEach { it.match.accept() }
+        val changes = plans.filter { it.path in io.written }.map {
+            Change(it.path, 1, "Remap closed native translatable constructor", it.before, it.after, Confidence.HIGH, profile)
+        }
+        execution.recordIn(PassResult(name, changes, errors = io.errors))
+    } catch (e: Exception) {
+        PassResult(name, emptyList(), errors = listOf(e.message ?: "Native translation contract failed"))
+    }
+
+    }
+
+    companion object {
+        const val profile = "forge-native-java-translatable-constructor-v1"
+        private const val oldType = "net.minecraft.util.text.TranslationTextComponent"
+        private const val targetType = "net.minecraft.network.chat.TranslatableComponent"
+        private const val oldSha = "f5a7d9495860c44d6c33e54d3251b91f861994ec999f14fe4b4298e49c2fe88c"
+        private const val oldBrigadierSha = "296b69b63f3d2a2092bf94fa12add4deb89e7d1f977157f7ee1b6b6d0fd52a58"
+        private const val targetBrigadierSha = "edc4926aa4b49010f6e7ac46efd623fb38f9517344d26f6251d79a26a9738c0b"
+        private const val targetSha = "3ec96a2c0484fe8b9829c95c2c239cc9ea2a73e4629ee9739dff0bdf2f36d1b5"
+    }
+}
