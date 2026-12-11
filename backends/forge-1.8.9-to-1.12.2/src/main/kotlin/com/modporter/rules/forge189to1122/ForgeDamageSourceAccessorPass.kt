@@ -106,13 +106,23 @@ internal class ForgeDamageSourceAccessorPass : Pass {
                 if (parents.any { it in damageOwners || it in eventOwners }) return null
                 return Scope(loc, method)
             }
+            fun eventOwner(expression: Expression, scope: Scope): String? {
+                if (scope.method.annotations.none { resolve(source, it.nameAsString, topLevel) == subscription })
+                    return null
+                return whereFormal(expression, scope, topLevel)?.takeIf { it in eventOwners }
+            }
             fun eventParameter(expression: Expression, scope: Scope): Boolean =
-                scope.method.annotations.any { resolve(source, it.nameAsString, topLevel) == subscription } &&
-                    whereFormal(expression, scope, topLevel)?.let { it in eventOwners } == true
+                eventOwner(expression, scope) != null
             for (field in source.unit.findAll(FieldAccessExpr::class.java)) {
                 if (field.nameAsString != "source" || isWrite(field)) continue
                 val m = holder(field) ?: continue
-                if (!eventParameter(field.scope, m)) continue
+                val owner = eventOwner(field.scope, m) ?: continue
+                if (owner == livingAttackEvent) {
+                    val line = field.begin.map { it.line }.orElse(0)
+                    skipped += "Legacy LivingAttackEvent.source at ${source.path}:$line requires a non-virtual field read; " +
+                        "select ${ForgeTypedLegacyLivingAttackRuntime.profile} with its verified runtime"
+                    continue
+                }
                 add(field.name.range.orElse(null), "source", "getSource()",
                     "Read original final Forge living-event DamageSource field through its direct getter")
             }
@@ -124,7 +134,7 @@ internal class ForgeDamageSourceAccessorPass : Pass {
                 val receiver = unparen(call.scope.orElse(null) ?: continue)
                 val typed = whereFormal(receiver, m, topLevel) in damageOwners || when (receiver) {
                     is FieldAccessExpr -> receiver.nameAsString == "source" &&
-                        !isWrite(receiver) && eventParameter(receiver.scope, m)
+                        !isWrite(receiver) && eventOwner(receiver.scope, m)?.let { it != livingAttackEvent } == true
                     is MethodCallExpr -> receiver.nameAsString == "getSource" && receiver.arguments.isEmpty() &&
                         !receiver.typeArguments.isPresent && receiver.scope.orElse(null)?.let { eventParameter(it, m) } == true
                     else -> false
@@ -221,7 +231,8 @@ internal class ForgeDamageSourceAccessorPass : Pass {
         const val subscription = "net.minecraftforge.fml.common.eventhandler.SubscribeEvent"
         val damageOwners = setOf("net.minecraft.util.DamageSource", "net.minecraft.util.EntityDamageSource",
             "net.minecraft.util.EntityDamageSourceIndirect")
-        val eventOwners = setOf("net.minecraftforge.event.entity.living.LivingAttackEvent",
+        const val livingAttackEvent = "net.minecraftforge.event.entity.living.LivingAttackEvent"
+        val eventOwners = setOf(livingAttackEvent,
             "net.minecraftforge.event.entity.living.LivingHurtEvent", "net.minecraftforge.event.entity.living.LivingDropsEvent",
             "net.minecraftforge.event.entity.player.PlayerDropsEvent")
         val known = damageOwners + eventOwners + setOf(subscription, "java.lang.Object",

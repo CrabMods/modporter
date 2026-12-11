@@ -46,6 +46,20 @@ class ForgeDamageSourceAccessorPassTest {
     }
 
     @Test
+    fun `native living attack slot and its dependent damage chain must remain non-virtual`() {
+        val pre = event("return new Object[] {evt.source, evt.source.getEntity(), evt.source.getSourceOfDamage(), evt.ammount};",
+            importLine = "import net.minecraftforge.event.entity.living.LivingAttackEvent;",
+            eventName = "LivingAttackEvent")
+        val f = put(temp, "Probe.java", pre)
+        for (result in listOf(rule.analyze(temp), rule.apply(temp))) {
+            assertEquals(0, result.changeCount, result.toString())
+            assertEquals(3, result.skipped.count { "Legacy LivingAttackEvent.source" in it })
+            assertTrue(result.skipped.all { ForgeTypedLegacyLivingAttackRuntime.profile in it })
+            assertEquals(pre, Files.readString(f))
+        }
+    }
+
+    @Test
     fun `foreign types notification and field writes remain exact`() {
         val cases = listOf(
             event("return evt.source.getEntity();", importLine = "import vendor.LivingHurtEvent;"),
@@ -86,12 +100,13 @@ class ForgeDamageSourceAccessorPassTest {
     }
 
     private fun event(body: String, annotation: String = "@SubscribeEvent",
-                      importLine: String = "import net.minecraftforge.event.entity.living.LivingHurtEvent;") = """
+                      importLine: String = "import net.minecraftforge.event.entity.living.LivingHurtEvent;",
+                      eventName: String = "LivingHurtEvent") = """
         package tower.relay;
         $importLine
         import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
         class Probe {
-            $annotation Object call(LivingHurtEvent evt) {
+            $annotation Object call($eventName evt) {
                 $body
             }
         }
