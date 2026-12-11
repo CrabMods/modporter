@@ -90,5 +90,5 @@ p,probe=fixture('escaped-unicode-other-import-use',escaped)
 bad=cli('escaped-import-no-rebinding',p,manifest=config('escape',p),mode='apply')
 q=bad[4]/'src/main/java/probe/Probe.java'
 assert bad[0]!=0 and (not q.exists() or q.read_bytes()==probe.read_bytes())
-assert 'must contain exactly one supported native registry-key site' in bad[3].read_text()
+assert 'must contain supported native registry-key sites in exactly one Java file' in bad[3].read_text()
 print('WORLDGEN_RESOURCE_KEY_EXPLICIT_NORMAL_PORT_TWO_INDEPENDENT_INPUTS_DEFAULT_UNCHANGED_PASS')

@@ -97,6 +97,7 @@ public final class Forge1192CertifiedDimensionKey {
         KEY_EXPRESSION.replace(ROLES, "DENSITY_FUNCTION|NOISE_SETTINGS");
     private static final Pattern WORLDGEN_FACTORY =
         Pattern.compile("\\b((?:net\\.minecraft\\.resources\\.)?ResourceKey\\.create)\\(\\s*" + WORLDGEN_KEY_EXPRESSION + "\\s*,");
+    private record WorldgenEdit(int begin, int end, String replacement) { }
     private record NominalSite(int callAt, int fieldAt, String call, String field, NominalRole role, boolean lookup) { }
 
     private static List<String> expectedClasspath(Profile profile, boolean modern) {
@@ -116,6 +117,12 @@ public final class Forge1192CertifiedDimensionKey {
             throw new IllegalArgumentException("Compiler classpath does not match the explicit reviewed profile");
         var names = new LinkedHashSet<String>();
         probes.forEach(p -> names.add(p.ownerBinaryName()));
+        if (plan.profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) {
+            names.add(RESOURCE_KEY);
+            names.add(LEGACY_OWNER);
+            plan.originalQueries.stream().filter(q -> !q.method())
+                .map(q -> NominalRole.valueOf(q.memberName()).leaf).forEach(names::add);
+        }
         if (plan.nominal != null) {
             names.add(RESOURCE_KEY);
             names.add(LEGACY_OWNER);
@@ -171,8 +178,9 @@ public final class Forge1192CertifiedDimensionKey {
         // than let the staged javac silently bind that other reference to a different class.
         if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY &&
             before.contains("\\u")) return Optional.empty();
-        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY ||
-            profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY)
+        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY)
+            return analyzeWorldgen(relativeSource,before);
+        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY)
             return analyzeNominal(profile, relativeSource, before);
         Matcher m = ROLE.matcher(before);
         if (!m.find()) return Optional.empty();
@@ -197,8 +205,7 @@ public final class Forge1192CertifiedDimensionKey {
 
     private static Optional<Draft> analyzeNominal(Profile profile, String file, String before) {
         var found = new java.util.ArrayList<NominalSite>();
-        for (Pattern pattern : profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY
-            ? List.of(WORLDGEN_FACTORY) : List.of(NOMINAL_FACTORY, NOMINAL_NATIVE_LOOKUP)) {
+        for (Pattern pattern : List.of(NOMINAL_FACTORY, NOMINAL_NATIVE_LOOKUP)) {
             var m = pattern.matcher(before);
             while (m.find()) {
                 found.add(new NominalSite(m.start(1), m.start(2), m.group(1), m.group(2),
@@ -238,15 +245,72 @@ public final class Forge1192CertifiedDimensionKey {
             new Probe(file, sha(staged), callAt, callAt+site.call.length(), site.call, callOwner,
                 callName, true, !site.lookup, erase),
             member(file,staged,site.fieldAt-removed,newField,LEGACY_OWNER,newFieldName,false,List.of()));
-        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) {
-            original = List.of(
-                Probe.qualifiedStatic(file,sha(before),site.callAt,site.call,RESOURCE_KEY,"create",CREATE_ERASURE),
-                Probe.qualifiedStaticField(file,sha(before),site.fieldAt,site.field,MODERN_OWNER,site.role.name()));
-            target = List.of(
-                Probe.qualifiedStatic(file,sha(staged),callAt,site.call,RESOURCE_KEY,"create",CREATE_ERASURE),
-                Probe.qualifiedStaticField(file,sha(staged),site.fieldAt-removed,newField,LEGACY_OWNER,newFieldName));
-        }
         return Optional.of(new Draft(profile,site.role,file,before,staged,original,target));
+    }
+
+    private static Optional<Draft> analyzeWorldgen(String file, String before) {
+        var sites = new java.util.ArrayList<NominalSite>();
+        var m = WORLDGEN_FACTORY.matcher(before);
+        while (m.find()) {
+            sites.add(new NominalSite(m.start(1),m.start(2),m.group(1),m.group(2),
+                NominalRole.valueOf(m.group(3)),false));
+            if (sites.size() > 64) return Optional.empty();
+        }
+        if (sites.isEmpty()) return Optional.empty();
+        int importAt = before.indexOf(MODERN_IMPORT);
+        boolean needImport = sites.stream().anyMatch(s -> !s.field.startsWith("net."));
+        if (needImport && (importAt < 0 || importAt >= sites.get(0).callAt ||
+                !before.substring(0,importAt).matches("package [A-Za-z_$][A-Za-z0-9_$.]*;\\r?\\n")))
+            return Optional.empty();
+        if (!needImport && importAt >= 0) return Optional.empty();
+        if (SOURCE_REGISTRY_TOKEN.matcher(before).results().count() != (long)sites.size()+(needImport?1:0))
+            return Optional.empty();
+        var edits = new java.util.ArrayList<WorldgenEdit>();
+        if (needImport) {
+            int end = importAt + MODERN_IMPORT.length();
+            if (end < before.length() && before.charAt(end) == '\r') end++;
+            if (end >= before.length() || before.charAt(end) != '\n') return Optional.empty();
+            edits.add(new WorldgenEdit(importAt,end+1,""));
+        }
+        for (var site : sites) edits.add(new WorldgenEdit(site.fieldAt,site.fieldAt + site.field.length(),
+            LEGACY_OWNER+"."+site.role.targetField()));
+        var out = new StringBuilder();
+        int cursor=0;
+        for (var edit:edits) {
+            if (edit.begin<cursor) return Optional.empty();
+            out.append(before,cursor,edit.begin).append(edit.replacement);
+            cursor=edit.end;
+        }
+        String staged=out.append(before,cursor,before.length()).toString();
+        String beforeHash=sha(before), afterHash=sha(staged);
+        var original = new java.util.ArrayList<Probe>();
+        var target = new java.util.ArrayList<Probe>();
+        for(var site:sites) {
+            String targetField=LEGACY_OWNER+"."+site.role.targetField();
+            original.add(Probe.qualifiedStatic(file,beforeHash,site.callAt,site.call,RESOURCE_KEY,"create",CREATE_ERASURE));
+            original.add(Probe.qualifiedStaticField(file,beforeHash,site.fieldAt,site.field,MODERN_OWNER,site.role.name()));
+            target.add(Probe.qualifiedStatic(file,afterHash,worldgenOffset(site.callAt,edits),site.call,RESOURCE_KEY,"create",CREATE_ERASURE));
+            target.add(Probe.qualifiedStaticField(file,afterHash,worldgenOffset(site.fieldAt,edits),targetField,LEGACY_OWNER,site.role.targetField()));
+        }
+        return Optional.of(new Draft(Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY,null,file,before,staged,original,target));
+    }
+
+    private static int worldgenOffset(int original, List<WorldgenEdit> edits) {
+        int out=original;
+        for (var edit:edits)
+            if (edit.end<=original) out+=edit.replacement.length()-(edit.end-edit.begin);
+        return out;
+    }
+
+    private static boolean nominalProof(Draft plan, Probe q, SpanProof proof) {
+        if (q.method()) return true;
+        if (plan.profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) {
+            return java.util.Arrays.stream(NominalRole.values())
+                .filter(r -> r == NominalRole.DENSITY_FUNCTION || r == NominalRole.NOISE_SETTINGS)
+                .filter(r -> q.memberName().equals(q.ownerBinaryName().equals(MODERN_OWNER)?r.name():r.targetField()))
+                .anyMatch(r -> proof.fullyPinnedNominalType().filter(r.fullType()::equals).isPresent());
+        }
+        return plan.nominal == null || proof.fullyPinnedNominalType().filter(plan.nominal.fullType()::equals).isPresent();
     }
 
     public static Optional<String> releaseEdit(Draft plan, String currentOriginal, Result modern, Result legacy) {
@@ -270,9 +334,10 @@ public final class Forge1192CertifiedDimensionKey {
     }
 
     private static boolean coversExactly(Draft plan,List<Probe> requested,List<SpanProof> actual,String expectedOrigin) {
-        return requested.stream().allMatch(q -> actual.stream().anyMatch(p ->
+        return (plan.profile != Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY || requested.size()==actual.size()) &&
+            requested.stream().allMatch(q -> actual.stream().anyMatch(p ->
             p.site().equals(q) && p.authenticatedOwnerJarSha256().equals(expectedOrigin) &&
             p.erasedReturnOrFieldType().equals(q.ownerBinaryName().equals(ACCESS) ? LEGACY_OWNER : RESOURCE_KEY) &&
-            (q.method() || plan.nominal == null || p.fullyPinnedNominalType().filter(plan.nominal.fullType()::equals).isPresent())));
+            nominalProof(plan,q,p)));
     }
 }

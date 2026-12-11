@@ -174,7 +174,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
                 val before = String(bytes, UTF_8)
                 propose(file, before)?.let { Triple(file, before, it) }
             }
-            require(supported.size == 1) { if (tagKeyAnalysis) "Reviewed TagKey scope must contain supported sites in exactly one Java file" else if (blockReverseAnalysis) "Reviewed BLOCK reverse scope must contain supported sites in exactly one Java file" else if (coordinates) "Reviewed coordinate scope must contain supported sites in exactly one Java file" else "Reviewed scope must contain exactly one supported native registry-key site" }
+            require(supported.size == 1) { if (tagKeyAnalysis) "Reviewed TagKey scope must contain supported sites in exactly one Java file" else if (blockReverseAnalysis) "Reviewed BLOCK reverse scope must contain supported sites in exactly one Java file" else if (coordinates) "Reviewed coordinate scope must contain supported sites in exactly one Java file" else if (worldgen) "Reviewed Worldgen scope must contain supported native registry-key sites in exactly one Java file" else "Reviewed scope must contain exactly one supported native registry-key site" }
             val (file, before, edit) = supported.single()
             val line = 1 + before.take(edit.original[edit.highlight].begin()).count { it == '\n' }
             val matched = execution.match(ruleId, target.resolve(file), line)
@@ -231,6 +231,9 @@ internal class ReviewedForge1192DimensionKey private constructor(
                     edit.target[edit.highlight].exactText(), Confidence.HIGH, ruleId)), notes = listOf(ReportNote(
                      "Reviewed compiler evidence", if (coordinates)
                         "Exact native BlockPos coordinate construction via $COORDINATE_PROFILE; original ${reviewed.getValue(file)}, " +
+                            "target ${expected.getValue(file)}; ${edit.original.size} original and ${edit.target.size} target ABI spans."
+                        else if (worldgen)
+                        "${edit.original.size / 2} separately certified native worldgen key factories; original ${reviewed.getValue(file)}, " +
                             "target ${expected.getValue(file)}; ${edit.original.size} original and ${edit.target.size} target ABI spans."
                         else "One exact native registry role via ${checkNotNull(profile).name}; original ${reviewed.getValue(file)}, " +
                             "target ${expected.getValue(file)}; 2 original and 2 target ABI spans; no runtime parity claim."))))
