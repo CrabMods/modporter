@@ -574,6 +574,57 @@
     }
 
     @Test
+    fun `museum item filters preserve enchantments and derive block entity data ids from registrations`() {
+        val exhibits = tempDir.resolve("src/main/resources/data/example/museumexhibits/exploration").createDirectories()
+        val file = exhibits.resolve("items.json")
+        file.writeText("""{"collection":"example","name":"example.stacks","items":[
+            {"id":"minecraft:enchanted_book","tags":{"StoredEnchantments":[{"id":"example:frost","lvl":3}]}},
+            {"id":"example:candle","tags":{"BlockEntityTag":{"CandleColor":0,"CandleAmount":1}}}
+        ]}""")
+        val src = tempDir.resolve("src/main/java/example").createDirectories()
+        src.resolve("RegistryBlocks.java").writeText("""
+            package example;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class RegistryBlocks {
+                static final DeferredRegister<Object> BLOCKS = null;
+                static final Object FLOOR = BLOCKS.register("candle", () -> new Object());
+                static final Object WALL = BLOCKS.register("wall_candle", () -> new Object());
+            }
+        """.trimIndent())
+        src.resolve("CandleItem.java").writeText("""
+            package example;
+            import net.minecraft.world.item.StandingAndWallBlockItem;
+            public class CandleItem extends StandingAndWallBlockItem {
+                CandleItem(Block floor, Block wall, Properties properties) {
+                    super(floor, wall, properties, Direction.DOWN);
+                }
+            }
+        """.trimIndent())
+        src.resolve("Registers.java").writeText("""
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            public class Registers {
+                static final String ID = "example";
+                static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, ID);
+                static final DeferredRegister<BlockEntityType<?>> ENTITIES = DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE, ID);
+                static final Object ITEM = ITEMS.register("candle", () -> new CandleItem(RegistryBlocks.FLOOR.get(), RegistryBlocks.WALL.get(), new Item.Properties()));
+                static final Object ENTITY = ENTITIES.register("candle_type", () ->
+                    BlockEntityType.Builder.of(CandleEntity::new, RegistryBlocks.FLOOR.get(), RegistryBlocks.WALL.get()).build(null));
+            }
+        """.trimIndent())
+
+        val pass = ResourceMigrationPass(MappingDatabase.loadDefault())
+        val report = pass.apply(tempDir)
+        assertTrue(report.errors.isEmpty(), report.errors.joinToString())
+        val json = file.readText().replace(Regex("\\s+"), "")
+        assertTrue(json.contains(""""minecraft:stored_enchantments":{"levels":{"example:frost":3}}"""), json)
+        assertTrue(json.contains(""""minecraft:block_entity_data":{"CandleColor":0,"CandleAmount":1,"id":"example:candle_type"}"""), json)
+        assertFalse(pass.apply(tempDir).changes.any { it.ruleId == "res-museum-item-components" })
+    }
+
+    @Test
     fun `game test source set mod metadata is migrated like the main resources`() {
         val testMeta = tempDir.resolve("src/bucketTest/resources/META-INF")
         testMeta.createDirectories()

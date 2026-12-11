@@ -168,6 +168,7 @@ class ResourceMigrationPass(
 
         // Find resource directories
         val resourceDirs = findResourceDirs(projectDir)
+        val museumItemRegistry by lazy { LegacyMuseumItemRegistry(collectJavaSourceInfos(projectDir).map { it.content }) }
 
         for (resourceDir in resourceDirs) {
             // Handle mods.toml rename
@@ -270,7 +271,7 @@ class ResourceMigrationPass(
                     generateMissingSourceDefinedBlockTags(projectDir, resourceDir, changes, errors, dryRun)
                 }
                 migrateBannerPatternDataResources(dataDir, changes, errors, dryRun)
-                migrateMuseumExhibits(dataDir, changes, errors, dryRun)
+                migrateMuseumExhibits(dataDir, changes, errors, dryRun) { item -> museumItemRegistry.blockEntityType(item) }
             }
 
             val assetsDir = resourceDir.resolve("assets")
@@ -1314,7 +1315,8 @@ class ResourceMigrationPass(
         dataDir: Path,
         changes: MutableList<Change>,
         errors: MutableList<String>,
-        dryRun: Boolean
+        dryRun: Boolean,
+        blockEntityType: (String) -> String?
     ) {
         val exhibits = Files.list(dataDir).use { folders ->
             folders.map { it.resolve("museumexhibits") }.filter { it.isDirectory() }.toList()
@@ -1323,14 +1325,34 @@ class ResourceMigrationPass(
             paths.filter { it.isRegularFile() && it.extension == "json" }.forEach { file ->
                 try {
                     val exhibit = parseResourceJson(file.readText()) as? JsonObject ?: return@forEach
-                    if ("items" in exhibit || listOf("collection", "name").any { key ->
+                    if (listOf("collection", "name").any { key ->
                             (exhibit[key] as? JsonPrimitive)?.let { it.isString && it.content.isNotBlank() } != true
                         }) return@forEach
-                    val groups = exhibit["insertGroups"] as? JsonArray ?: return@forEach
-                    if (groups.isEmpty() || groups.any { (it as? JsonObject)?.get("items") !is JsonArray }) return@forEach
-                    val updated = JsonObject(exhibit + ("items" to JsonArray(emptyList())))
+                    val groups = exhibit["insertGroups"] as? JsonArray
+                    val addItems = "items" !in exhibit && !groups.isNullOrEmpty() &&
+                        groups.all { (it as? JsonObject)?.get("items") is JsonArray }
+                    val withItems = if (addItems) JsonObject(exhibit + ("items" to JsonArray(emptyList()))) else exhibit
+                    fun normalizeItems(value: JsonElement): JsonElement = if (value is JsonArray) {
+                        JsonArray(value.map { migrateMuseumItemComponents(it, blockEntityType) })
+                    } else value
+                    val updated = JsonObject(withItems.mapValues { (key, value) ->
+                        when {
+                            key == "items" -> normalizeItems(value)
+                            key == "insertGroups" && value is JsonArray -> JsonArray(value.map { group ->
+                                if (group !is JsonObject) group else JsonObject(group.mapValues { (nestedKey, nestedValue) ->
+                                    when (nestedKey) {
+                                        "items" -> normalizeItems(nestedValue)
+                                        "relativeTo" -> migrateMuseumItemComponents(nestedValue, blockEntityType)
+                                        else -> nestedValue
+                                    }
+                                })
+                            })
+                            else -> value
+                        }
+                    })
+                    if (updated == exhibit) return@forEach
                     if (!dryRun) file.writeText(RESOURCE_JSON.encodeToString(JsonObject.serializer(), updated) + "\n")
-                    changes += Change(
+                    if (addItems) changes += Change(
                         file = file, line = 1,
                         description = "Supply the required empty items list for a Museum Curator insert-only exhibit",
                         before = "insertGroups only",
@@ -1338,11 +1360,54 @@ class ResourceMigrationPass(
                         confidence = Confidence.HIGH,
                         ruleId = "res-museum-exhibit-items"
                     )
+                    if (updated != withItems) changes += Change(
+                        file = file, line = 1,
+                        description = "Move Museum Curator item filters from legacy NBT to 1.21.1 data components",
+                        before = "legacy item tags",
+                        after = "typed data component filters",
+                        confidence = Confidence.HIGH,
+                        ruleId = "res-museum-item-components"
+                    )
                 } catch (e: Exception) {
                     errors += "Failed to migrate Museum Curator exhibit $file: ${e.message}"
                 }
             }
         }
+    }
+
+    private fun migrateMuseumItemComponents(value: JsonElement, blockEntityType: (String) -> String?): JsonElement {
+        val item = value as? JsonObject ?: return value
+        val tags = item["tags"] as? JsonObject ?: return item
+        if ("StoredEnchantments" !in tags && "BlockEntityTag" !in tags) return item
+        val id = (item["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw IllegalArgumentException("A legacy Museum Curator filter needs a literal item id")
+        val components = tags.toMutableMap()
+        tags["StoredEnchantments"]?.let { legacy ->
+            require("minecraft:stored_enchantments" !in tags) { "Conflicting stored enchantment filters for $id" }
+            val list = legacy as? JsonArray ?: throw IllegalArgumentException("Stored enchantments must be a list for $id")
+            val levels = linkedMapOf<String, JsonElement>()
+            for (entry in list) {
+                val enchantment = entry as? JsonObject
+                val name = (enchantment?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val level = (enchantment?.get("lvl") as? JsonPrimitive)?.intOrNull
+                require(name != null && name.matches(Regex("[a-z0-9_.-]+:[a-z0-9_./-]+")) &&
+                    level != null && level in 0..255 && name !in levels) { "Unproven stored enchantment filter for $id: $entry" }
+                levels[name] = JsonPrimitive(level)
+            }
+            components.remove("StoredEnchantments")
+            components["minecraft:stored_enchantments"] = buildJsonObject { put("levels", JsonObject(levels)) }
+        }
+        tags["BlockEntityTag"]?.let { legacy ->
+            require("minecraft:block_entity_data" !in tags) { "Conflicting block entity filters for $id" }
+            val data = legacy as? JsonObject ?: throw IllegalArgumentException("Block entity data must be an object for $id")
+            val type = (data["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: blockEntityType(id)
+            require(type != null && type.matches(Regex("[a-z0-9_.-]+:[a-z0-9_./-]+"))) {
+                "No source block entity registration binds the Museum Curator item $id"
+            }
+            components.remove("BlockEntityTag")
+            components["minecraft:block_entity_data"] = JsonObject(data + ("id" to JsonPrimitive(type)))
+        }
+        return JsonObject(item + ("tags" to JsonObject(components)))
     }
 
     private fun migrateBannerPatternDataResources(
