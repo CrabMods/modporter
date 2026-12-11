@@ -121,7 +121,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyStackTagEqualityRuntime.runtime}.requireStackTagEquality(\"${ForgeTypedLegacyStackTagEqualityRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterStackTagsLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy stack tag equality capability failed\", modporterStackTagsLinkage); }"
+        val stackItemTagCheck = "$newline$braceIndent	try { " +
+            "${ForgeTypedLegacyStackItemTagRuntime.runtime}.requireStackItemTagComparison(\"${ForgeTypedLegacyStackItemTagRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterStackItemTagLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy stack item/tag comparison failed\", modporterStackItemTagLinkage); }"
         val checks = when {
+            profile.stackItemTagComparison -> stackItemTagCheck
             profile.stackTagEquality -> stackTagsCheck
             profile.enchantmentLevel -> enchantmentLevelCheck
             profile.livingDrops -> livingDropsCheck
