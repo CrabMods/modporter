@@ -31,7 +31,8 @@ internal abstract class ForgeTypedRegistryFieldPass(
     private val fields: List<TypedRegistryFieldSchema> = listOf(schema),
     private val previewOnly: Boolean = false,
     private val construction: TypedConstructionContract? = null,
-    private val explicitPlanner: ((ForgeTypedRegistryFieldPlanner, Map<Path, String>, Path, Path, Boolean) -> List<ForgeTypedRegistryFieldPlanner.Prepared>)? = null
+    private val explicitPlanner: ((ForgeTypedRegistryFieldPlanner, Map<Path, String>, Path, Path, Boolean) -> List<ForgeTypedRegistryFieldPlanner.Prepared>)? = null,
+    private val stagedOwner: String = schema.owner
 ) : ProjectScopedPass {
     private val label = if (previewOnly) "client field union" else schema.label
     private val planner = ForgeTypedRegistryFieldPlanner(schema)
@@ -262,7 +263,10 @@ internal abstract class ForgeTypedRegistryFieldPass(
                 require(attrs?.getValue("Class-Path") == null && attrs?.getValue("Multi-Release") == null &&
                     jar.stream().noneMatch { it.name.startsWith("META-INF/versions/", ignoreCase = true) } &&
                     jar.getJarEntry("META-INF/INDEX.LIST") == null &&
-                    fields.all { jar.getJarEntry(it.owner.replace('.', '/') + ".class") != null } &&
+                    fields.all {
+                        val stockOwner = if (i == 1 && it.owner == schema.owner) stagedOwner else it.owner
+                        jar.getJarEntry(stockOwner.replace('.', '/') + ".class") != null
+                    } &&
                     (construction == null || jar.getJarEntry(
                         (if (i == 0) construction.oldOwner else construction.targetOwner).replace('.', '/') + ".class"
                     ) != null)) {

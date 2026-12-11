@@ -1,0 +1,192 @@
+package com.modporter.rules.forge189to1122
+
+import com.sun.source.tree.ExpressionTree
+import com.sun.source.tree.IdentifierTree
+import com.sun.source.tree.ImportTree
+import com.sun.source.tree.MemberSelectTree
+import com.sun.source.tree.MethodInvocationTree
+import com.sun.source.tree.Tree
+import com.sun.source.util.TreePath
+import com.sun.source.util.TreePathScanner
+import java.nio.file.Path
+import java.util.Collections
+import java.util.IdentityHashMap
+import javax.lang.model.element.Element
+import javax.lang.model.element.ExecutableElement
+import javax.lang.model.element.Modifier
+import javax.lang.model.element.TypeElement
+import javax.lang.model.type.TypeKind
+
+/** Both native sqrt overloads preserve bits only when their descriptor is preserved. */
+internal object ForgeTypedStockSqrt {
+    private const val oldOwner = "net.minecraft.util.MathHelper"
+    private const val newOwner = "net.minecraft.util.math.MathHelper"
+    private val descriptors = mapOf("sqrt_float" to TypeKind.FLOAT, "sqrt_double" to TypeKind.DOUBLE)
+    private data class Edit(val start: Int, val end: Int, val after: String)
+    private data class Call(val start: Int, val kind: TypeKind, val line: Int)
+    private data class Plan(val edits: List<Edit>, val calls: List<Call>)
+
+    fun prepare(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+        require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact native sqrt profile" }
+        val plans = try {
+            planner.analyze(sources, listOf(oldSdk), "old") { graph ->
+                graph.associate { scope -> scope.file to select(scope, sources.getValue(scope.file)) }
+            }.filterValues { it.calls.isNotEmpty() }
+        } catch (oldFailure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
+            try { planner.analyze(sources, listOf(targetSdk), "target") { } }
+            catch (_: ForgeTypedRegistryFieldPlanner.AttributionFailure) { throw oldFailure }
+            return emptyList()
+        }
+        if (plans.isEmpty()) return emptyList()
+        require(!writing || plans.size == 1) { "Native sqrt writes at most one edited Java file" }
+        val staged = sources.toMutableMap()
+        val expected = mutableMapOf<Path, Map<Int, Call>>()
+        val ready = plans.map { (file, plan) ->
+            val edits = plan.edits.sortedBy { it.start }
+            require(edits.zipWithNext().none { (a, b) -> a.end > b.start }) { "Overlapping native sqrt edits" }
+            val bytes = StringBuilder(sources.getValue(file)).apply {
+                edits.asReversed().forEach { replace(it.start, it.end, it.after) }
+            }.toString()
+            staged[file] = bytes
+            expected[file] = plan.calls.associateBy { call ->
+                call.start + edits.filter { it.end <= call.start }.sumOf { it.after.length - (it.end - it.start) }
+            }
+            ForgeTypedRegistryFieldPlanner.Prepared(file, bytes, plan.calls.map { it.line })
+        }
+        planner.analyze(staged, listOf(targetSdk), "target") { graph ->
+            graph.forEach { scope -> expected[scope.file]?.let { verify(scope, it) } }
+        }
+        return ready
+    }
+
+    private fun ForgeTypedRegistryFieldPlanner.Scope.isOwner(e: Element?, owner: String): Boolean =
+        e is TypeElement && e.qualifiedName.contentEquals(owner) && trees.getPath(e) == null
+
+    private fun ForgeTypedRegistryFieldPlanner.Scope.exact(e: Element?, owner: String, name: String, kind: TypeKind): Boolean =
+        e is ExecutableElement && isOwner(e.enclosingElement, owner) && e.simpleName.contentEquals(name) &&
+            e.modifiers.containsAll(setOf(Modifier.PUBLIC, Modifier.STATIC)) && !e.isVarArgs &&
+            e.typeParameters.isEmpty() && e.parameters.singleOrNull()?.asType()?.kind == kind &&
+            e.returnType.kind == TypeKind.FLOAT
+
+    private fun ForgeTypedRegistryFieldPlanner.Scope.span(node: Tree, text: String): IntRange {
+        val s = trees.sourcePositions.getStartPosition(unit, node).toInt()
+        val e = trees.sourcePositions.getEndPosition(unit, node).toInt()
+        require(s >= 0 && e in (s + 1)..text.length) { "Cannot locate exact native MathHelper token" }
+        return s until e
+    }
+
+    private fun ForgeTypedRegistryFieldPlanner.Scope.hold(node: Tree, text: String, reason: String): Nothing {
+        throw ForgeTypedRegistryFieldPlanner.HeldField(file, unit.lineMap.getLineNumber(span(node, text).first.toLong()).toInt(), reason)
+    }
+
+    private fun select(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String): Plan = with(scope) {
+        val edits = linkedSetOf<Edit>()
+        val calls = mutableListOf<Call>()
+        val allowed = Collections.newSetFromMap(IdentityHashMap<Tree, Boolean>())
+        val imports = mutableListOf<ImportTree>()
+        fun renameOwner(t: ExpressionTree) {
+            val span = span(t, source)
+            val raw = source.substring(span.first, span.last + 1)
+            if (raw != "MathHelper" && raw != oldOwner) hold(t, source, "Unsupported native MathHelper qualifier spelling")
+            if (raw == oldOwner) edits.add(Edit(span.first, span.last + 1, newOwner))
+            allowed.add(t)
+        }
+        object : TreePathScanner<Unit, Unit>() {
+            override fun visitImport(node: ImportTree, ignored: Unit?) {
+                val q = node.qualifiedIdentifier.toString()
+                if (node.isStatic && q.startsWith(oldOwner + "."))
+                    hold(node, source, "Native MathHelper static import is outside the exact sqrt profile")
+                if (!node.isStatic && q == oldOwner) {
+                    val t = node.qualifiedIdentifier as ExpressionTree
+                    if (!isOwner(trees.getElement(TreePath(currentPath, t)), oldOwner))
+                        hold(node, source, "Legacy MathHelper import lacks exact stock ownership")
+                    renameOwner(t)
+                    imports.add(node)
+                }
+                super.visitImport(node, ignored)
+            }
+
+            override fun visitMethodInvocation(node: MethodInvocationTree, ignored: Unit?) {
+                val native = trees.getElement(currentPath) as? ExecutableElement
+                if (native != null && isOwner(native.enclosingElement, oldOwner)) {
+                    val original = native.simpleName.toString()
+                    val kind = descriptors[original]
+                    val selector = node.methodSelect as? MemberSelectTree
+                    val arg = node.arguments.singleOrNull()
+                    if (kind == null || !exact(native, oldOwner, original, kind) || selector == null || arg == null ||
+                        node.typeArguments.isNotEmpty()) {
+                        hold(node, source, "Other native MathHelper uses are outside the exact sqrt profile")
+                    }
+                    if (trees.getTypeMirror(TreePath(currentPath, arg)).kind != kind)
+                        hold(node, source, "Native sqrt requires an already exact float or double argument; implicit conversion is held")
+                    val recvPath = TreePath(TreePath(currentPath, selector), selector.expression)
+                    if (!isOwner(trees.getElement(recvPath), oldOwner))
+                        hold(node, source, "Native sqrt requires an explicit stock type qualifier")
+                    renameOwner(selector.expression)
+                    val token = span(selector, source)
+                    val end = token.last + 1
+                    if (source.substring(end - original.length, end) != original)
+                        hold(node, source, "Cannot locate the exact native sqrt method name")
+                    edits.add(Edit(end - original.length, end, "sqrt"))
+                    val start = span(node, source).first
+                    calls.add(Call(start, kind, unit.lineMap.getLineNumber(start.toLong()).toInt()))
+                }
+                super.visitMethodInvocation(node, ignored)
+            }
+
+            private fun requireClosed(node: ExpressionTree) {
+                if (isOwner(trees.getElement(currentPath), oldOwner) && node !in allowed)
+                    hold(node, source, "Native MathHelper type, method reference, or other usage is outside the exact sqrt profile")
+            }
+
+            override fun visitIdentifier(node: IdentifierTree, ignored: Unit?) {
+                requireClosed(node)
+                super.visitIdentifier(node, ignored)
+            }
+
+            override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
+                requireClosed(node)
+                super.visitMemberSelect(node, ignored)
+            }
+        }.scan(unit, null)
+        if (calls.isEmpty() && imports.isNotEmpty())
+            hold(imports.first(), source, "Unused native MathHelper import is outside the exact sqrt profile")
+        return Plan(edits.toList(), calls)
+    }
+
+    private fun verify(scope: ForgeTypedRegistryFieldPlanner.Scope, expected: Map<Int, Call>) = with(scope) {
+        val seen = mutableSetOf<Int>()
+        object : TreePathScanner<Unit, Unit>() {
+            override fun visitMethodInvocation(node: MethodInvocationTree, ignored: Unit?) {
+                val pos = trees.sourcePositions.getStartPosition(unit, node).toInt()
+                val want = expected[pos]
+                if (want != null) {
+                    val select = node.methodSelect as? MemberSelectTree
+                    val arg = node.arguments.singleOrNull()
+                    val binds = exact(trees.getElement(currentPath), newOwner, "sqrt", want.kind)
+                    val exactArg = arg != null && trees.getTypeMirror(TreePath(currentPath, arg)).kind == want.kind
+                    val qualifier = select != null &&
+                        isOwner(trees.getElement(TreePath(TreePath(currentPath, select), select.expression)), newOwner)
+                    if (!binds || !exactArg || !qualifier)
+                        throw ForgeTypedRegistryFieldPlanner.HeldField(file, want.line,
+                            "Staged native sqrt changed its stock owner, descriptor, or exact argument type")
+                    seen.add(pos)
+                }
+                super.visitMethodInvocation(node, ignored)
+            }
+        }.scan(unit, null)
+        require(seen == expected.keys) { "Missing exact staged native sqrt call" }
+    }
+}
+
+internal class ForgeTypedStockSqrtPass(inputs: Path) :
+    ForgeTypedRegistryFieldPass(inputs, schema, profile, explicitPlanner = ForgeTypedStockSqrt::prepare,
+        stagedOwner = "net.minecraft.util.math.MathHelper") {
+    companion object {
+        const val profile = "forge1122-typed-native-sqrt-v1"
+        private val schema = TypedRegistryFieldSchema("net.minecraft.util.MathHelper", "", emptyList())
+    }
+}
