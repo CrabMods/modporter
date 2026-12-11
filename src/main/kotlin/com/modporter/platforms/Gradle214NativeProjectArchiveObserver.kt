@@ -20,6 +20,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 /** Host-side callback driver for the built-in Gradle 2.14 native archive observer. */
@@ -40,6 +41,21 @@ internal object Gradle214NativeProjectArchiveObserver {
         val metadata: Map<String, String>, val tasks: List<String>,
         val rawLog: Path, val observerLog: Path,
     )
+    /** In-process authority minted only after a trusted native launcher successfully observes both phases. */
+    sealed interface VerifiedCompilerPlan {
+        val root: Path
+        val coordinate: PlatformCoordinate
+        val inputs: CompilerPlan
+        fun verifyCurrent()
+    }
+    private class CurrentCompilerPlan(
+        override val root: Path,
+        override val coordinate: PlatformCoordinate,
+        override val inputs: CompilerPlan,
+        private val recheck: () -> Unit,
+    ) : VerifiedCompilerPlan {
+        override fun verifyCurrent()=recheck()
+    }
     private const val header = "modporter-native-gradle214-archive-v1"
     private const val observerResource = "/modporter/native-gradle/gradle214-project-archive-observer.gradle"
     private const val observer681Resource = "/modporter/native-gradle/gradle681-project-archive-observer.gradle"
@@ -62,14 +78,14 @@ internal object Gradle214NativeProjectArchiveObserver {
         timeoutMillis: Long,
         prepareOnVerifiedToolchain: (PreparedLaunch) -> ProcessBuilder,
     ): List<LinkReceipt> = runInternal(buildRoot,ownedScratch,selection,placements,classpaths,verifyInputs,
-        timeoutMillis,null,null,prepareOnVerifiedToolchain)
+        timeoutMillis,null,null,null,prepareOnVerifiedToolchain)
 
     fun runReadOnlyCompilerPlans(
         buildRoot: Path, ownedScratch: Path, selection: Selection, placements: Map<Archive,Path>,
         classpaths: Map<ConsumerTask,Classpath>, verifyInputs: () -> String, timeoutMillis: Long,
         plans: CompilerPlans, prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
     ): List<LinkReceipt> = runInternal(buildRoot,ownedScratch,selection,placements,classpaths,verifyInputs,
-        timeoutMillis,plans,null,prepareOnVerifiedToolchain)
+        timeoutMillis,plans,null,null,prepareOnVerifiedToolchain)
 
     /** The authorized launcher must pin the target Gradle distribution and JDK image independently. */
     fun runReadOnlyCompilerPlans681(
@@ -81,13 +97,37 @@ internal object Gradle214NativeProjectArchiveObserver {
                 approvedJdkHome.isAbsolute && approvedJdkHome.toRealPath()==approvedJdkHome &&
                 Files.isDirectory(approvedJdkHome,NOFOLLOW_LINKS))
         return runInternal(buildRoot,ownedScratch,selection,placements,classpaths,verifyInputs,
-            timeoutMillis,plans,approvedJdkHome,prepareOnVerifiedToolchain)
+            timeoutMillis,plans,approvedJdkHome,null,prepareOnVerifiedToolchain)
+    }
+
+    /**
+     * Route-internal only, never a parser for an on-disk receipt. The caller must share the same
+     * authorization as the verified toolchain launch and the external ABI allowlist.
+     */
+    fun observeVerifiedCompilerPlans(
+        buildRoot: Path, ownedScratch: Path, selection: Selection, placements: Map<Archive,Path>,
+        classpaths: Map<ConsumerTask,Classpath>, verifyInputs: () -> String, timeoutMillis: Long,
+        census: Map<ConsumerTask,Census>, target681Jdk: Path?,
+        prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
+    ): List<VerifiedCompilerPlan> {
+        if (target681Jdk==null) require(selection.source==PlatformCoordinate("forge","1.12.2"))
+        else require(selection.source==PlatformCoordinate("forge","1.16.5") &&
+                target681Jdk.isAbsolute && target681Jdk.toRealPath()==target681Jdk &&
+                Files.isDirectory(target681Jdk,NOFOLLOW_LINKS))
+        var output: List<VerifiedCompilerPlan>?=null
+        runInternal(buildRoot,ownedScratch,selection,placements,classpaths,verifyInputs,timeoutMillis,
+            CompilerPlans(census) {},target681Jdk,{ plans ->
+                check(output==null)
+                output=plans
+            },prepareOnVerifiedToolchain)
+        return requireNotNull(output)
     }
 
     private fun runInternal(
         buildRoot: Path, ownedScratch: Path, selection: Selection, placements: Map<Archive,Path>,
         classpaths: Map<ConsumerTask,Classpath>, verifyInputs: () -> String, timeoutMillis: Long,
-        plans: CompilerPlans?, gradle681Jdk: Path?, prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
+        plans: CompilerPlans?, gradle681Jdk: Path?, onVerified: ((List<VerifiedCompilerPlan>)->Unit)?,
+        prepareOnVerifiedToolchain: (PreparedLaunch)->ProcessBuilder,
     ): List<LinkReceipt> {
         require(plans==null || plans.census.keys==classpaths.keys) {"Missing native JavaCompile census"}
         val root = buildRoot.toRealPath()
@@ -263,6 +303,29 @@ internal object Gradle214NativeProjectArchiveObserver {
                         sourcesAfter.getValue(key).second)
                 }
                 plans.onObserved(snapshots)
+                if(onVerified!=null) {
+                    val verified=snapshots.map { snap ->
+                        val frozen=snap.copy(
+                            link=snap.link.copy(archives=Collections.unmodifiableList(snap.link.archives.toList())),
+                            sourceSha256=Collections.unmodifiableMap(snap.sourceSha256.toMap()),
+                            classpath=Classpath(Collections.unmodifiableList(snap.classpath.orderedFiles.toList()),
+                                Collections.unmodifiableMap(snap.classpath.approvedExternalSha256.toMap())),
+                            arguments=Collections.unmodifiableList(snap.arguments.toList()),
+                        )
+                        CurrentCompilerPlan(root,selection.source,frozen) {
+                            require(verifyInputs()==readyInputs) {"Observed compiler launch inputs changed"}
+                            require(frozen.sourceSha256.all { (path,digest)->sha(path)==digest })
+                            require(frozen.classpath.approvedExternalSha256.all { (path,digest)->sha(path)==digest })
+                            require(frozen.link.archives.all { archive ->
+                                val file=placements.getValue(archive.edge)
+                                Files.isRegularFile(file,NOFOLLOW_LINKS) && Files.size(file)==archive.byteCount &&
+                                    sha(file)==archive.sha256
+                            }) {"Current project artifact no longer matches its observed compile"}
+                        }
+                    }
+                    verified.forEach {it.verifyCurrent()}
+                    onVerified(verified)
+                }
             }
             return links
         } catch (t: Throwable) {

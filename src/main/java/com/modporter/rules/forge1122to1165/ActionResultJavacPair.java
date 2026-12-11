@@ -9,23 +9,40 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.*;
 
-/** Closed single-unit proof: no sourcepath, no annotation processing, no disk output. */
+/** Closed source-graph proof: no sourcepath, no annotation processing, no disk output. */
 final class ActionResultJavacPair {
   static final String WRAPPER="net.minecraft.util.ActionResult";
   static final String OLD="net.minecraft.util.EnumActionResult", NEW="net.minecraft.util.ActionResultType";
   static final Set<String> STATES=Set.of("SUCCESS","PASS","FAIL");
   record Site(String member, String result, List<String> states, List<String> operands) {}
   static List<Site> check(Path abi, String name, String text, boolean old) throws Exception {
+    return checkGraph(abi,Map.of(name+".java",text),Set.of(name+".java"),old).get(name+".java");
+  }
+  static Map<String,List<Site>> checkGraph(Path abi,Map<String,String> units,Set<String> affected,boolean old) throws Exception {
+    return checkObservedGraph(List.of(abi),units,affected,old);
+  }
+  static Map<String,List<Site>> checkObservedGraph(List<Path> classpath,Map<String,String> units,Set<String> affected,boolean old) throws Exception {
+    require(!classpath.isEmpty() && !units.isEmpty() && units.keySet().containsAll(affected) && !affected.isEmpty());
     final JavaCompiler javac=ToolProvider.getSystemJavaCompiler();
     final DiagnosticCollector<JavaFileObject> diagnostics=new DiagnosticCollector<>();
-    final var unit=new SimpleJavaFileObject(URI.create("string:///"+name+".java"), JavaFileObject.Kind.SOURCE) {
-      public CharSequence getCharContent(boolean ignored) {return text;}
-    };
+    final var sourceFiles=new ArrayList<JavaFileObject>();
+    final var unitPaths=new HashMap<URI,String>();
+    for(var source:new TreeMap<>(units).entrySet()) {
+      String relative=source.getKey();
+      Path path=Path.of(relative);
+      require(!path.isAbsolute() && path.normalize().toString().equals(relative) &&
+          !relative.startsWith("..") && relative.endsWith(".java") && !relative.contains("\\"));
+      URI uri=new URI("string",null,"/"+relative,null);
+      require(unitPaths.put(uri,relative)==null);
+      sourceFiles.add(new SimpleJavaFileObject(uri,JavaFileObject.Kind.SOURCE) {
+        public CharSequence getCharContent(boolean ignored) {return source.getValue();}
+      });
+    }
     try (var files=javac.getStandardFileManager(diagnostics, Locale.ROOT, null)) {
-      files.setLocationFromPaths(StandardLocation.CLASS_PATH,List.of(abi));
+      files.setLocationFromPaths(StandardLocation.CLASS_PATH,classpath);
       files.setLocationFromPaths(StandardLocation.SOURCE_PATH,List.of());
       files.setLocationFromPaths(StandardLocation.ANNOTATION_PROCESSOR_PATH,List.of());
-      final var task=(JavacTask)javac.getTask(null,files,diagnostics,List.of("-proc:none","--release","8","-implicit:none"),null,List.of(unit));
+      final var task=(JavacTask)javac.getTask(null,files,diagnostics,List.of("-proc:none","--release","8","-implicit:none"),null,sourceFiles);
       final var trees=Trees.instance(task);
       final var parsed=task.parse();
       task.analyze();
@@ -37,9 +54,24 @@ final class ActionResultJavacPair {
       final var status=Objects.requireNonNull(task.getElements().getTypeElement(state));
       // A declaration tree for either native class would mean project source, not the only classpath artifact.
       require(trees.getPath(wrapper)==null && trees.getPath(status)==null);
-      final var observed=new ArrayList<Site>();
+      final var observed=new TreeMap<String,List<Site>>();
+      for(String path:affected) observed.put(path,new ArrayList<>());
       final var reader=new TreePathScanner<Void,Void>() {
+        private void rejectUnprovedObservation() {
+          Element e=trees.getElement(getCurrentPath());
+          if(e!=null && e.getSimpleName().contentEquals("getType") && e.getEnclosingElement().equals(wrapper))
+            throw new IllegalArgumentException("another project source observes the native ActionResult enum");
+        }
+        @Override public Void visitMethodInvocation(MethodInvocationTree m,Void v) {
+          rejectUnprovedObservation(); return super.visitMethodInvocation(m,v);
+        }
+        @Override public Void visitMemberReference(MemberReferenceTree m,Void v) {
+          rejectUnprovedObservation(); return super.visitMemberReference(m,v);
+        }
         @Override public Void visitReturn(ReturnTree r, Void v) {
+          String relative=unitPaths.get(getCurrentPath().getCompilationUnit().getSourceFile().toUri());
+          require(relative!=null);
+          if(!affected.contains(relative)) return super.visitReturn(r,v);
           var expr=r.getExpression();
           if(expr==null)return super.visitReturn(r,v);
           TreePath p=new TreePath(getCurrentPath(),expr);
@@ -75,7 +107,7 @@ final class ActionResultJavacPair {
           var operands=new ArrayList<String>();
           stateOf(new TreePath(p,args.get(0)),constants,operands);
           fingerprint(new TreePath(p,args.get(1)),operands);
-          observed.add(new Site(m.getSimpleName().toString(),actual.toString(),List.copyOf(constants),List.copyOf(operands)));
+          observed.get(relative).add(new Site(m.getEnclosingElement()+"#"+m,actual.toString(),List.copyOf(constants),List.copyOf(operands)));
           return super.visitReturn(r,v);
         }
         void stateOf(TreePath p,List<String> constants,List<String> operands) {
@@ -100,11 +132,16 @@ final class ActionResultJavacPair {
         }
         void fingerprint(TreePath p,List<String> operands) {
           operands.add(p.getLeaf().toString());
+          TypeMirror attributed=trees.getTypeMirror(p);
+          require(attributed!=null && attributed.getKind()!=TypeKind.ERROR);
+          operands.add(attributed.toString());
           new TreePathScanner<Void,Void>() {
             private void capture() {
               var e=trees.getElement(getCurrentPath());
               require(e!=null);
               operands.add(e.getKind()+":"+e.getEnclosingElement()+":"+e.getSimpleName()+":"+e.asType());
+              TypeMirror t=trees.getTypeMirror(getCurrentPath());
+              if(t!=null) operands.add(t.toString());
             }
             @Override public Void visitMethodInvocation(MethodInvocationTree n,Void v){capture();return super.visitMethodInvocation(n,v);}
             @Override public Void visitNewClass(NewClassTree n,Void v){capture();return super.visitNewClass(n,v);}
@@ -115,7 +152,8 @@ final class ActionResultJavacPair {
         }
       };
       for(var item:parsed)reader.scan(item,null);
-      return List.copyOf(observed);
+      observed.replaceAll((path,sites)->List.copyOf(sites));
+      return Collections.unmodifiableMap(observed);
     }
   }
   static void require(boolean ok) { if(!ok)throw new IllegalArgumentException("closed ActionResult binding not proved"); }
