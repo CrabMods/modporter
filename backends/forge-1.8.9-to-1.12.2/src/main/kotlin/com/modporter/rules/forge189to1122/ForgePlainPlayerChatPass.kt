@@ -18,20 +18,20 @@ import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.ClassOrInterfaceType
-import com.modporter.core.pipeline.Change
-import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Port an immediately delivered immutable text payload; don't infer styled or escaping component behavior. */
+/** Preserve the old virtual receiver contract until the native player dispatch is explicitly proven. */
 internal class ForgePlainPlayerChatPass : Pass {
     override val name = "Forge exact plain player chat dispatch"
     override val order = 2
-    override fun analyze(projectDir: Path): PassResult = process(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = process(projectDir, true)
+    override val registeredRuleIds = setOf(rule)
+    override fun analyze(projectDir: Path): PassResult = process(projectDir)
+    override fun apply(projectDir: Path): PassResult = process(projectDir)
 
     private data class Source(val path: Path, val text: String, val unit: CompilationUnit) {
         val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -44,13 +44,11 @@ internal class ForgePlainPlayerChatPass : Pass {
         }
     }
     private data class TypeScope(val source: Source, val type: ClassOrInterfaceDeclaration)
-    private data class Edit(val offset: Int, val change: Change)
 
-    private fun process(project: Path, write: Boolean): PassResult {
+    private fun process(project: Path): PassResult {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setTabSize(1))
         val sources = mutableListOf<Source>()
         val skipped = mutableListOf<String>()
-        val errors = mutableListOf<String>()
         try {
             Files.walk(project).use { stream ->
                 stream.filter { path ->
@@ -80,7 +78,7 @@ internal class ForgePlainPlayerChatPass : Pass {
         }
         if (customDispatch) return PassResult(name, emptyList(), skipped =
             listOf("Authored player chat dispatch might observe concrete text type"))
-        val changes = mutableListOf<Change>()
+        val outcomes = RuleExecution()
         for (source in sources) {
             val unit = source.unit
             val imports = unit.imports.filter { !it.isAsterisk && !it.isStatic && it.name.identifier == oldSimple }
@@ -91,39 +89,24 @@ internal class ForgePlainPlayerChatPass : Pass {
             if (names.any { it.identifier == targetSimple }) continue
             val oldUses = names.filter { it.identifier == oldSimple }
             if (oldUses.isEmpty()) continue
-            val edits = mutableListOf<Edit>()
+            val dispatchLines = mutableListOf<Int>()
             for (usage in oldUses) {
                 val pair = eligible(unit, source, usage, classes) ?: break
-                val r1 = usage.range.orElse(null) ?: break
-                val r2 = pair.name.range.orElse(null) ?: break
-                val o1 = source.offset(r1, oldSimple) ?: break
-                val o2 = source.offset(r2, oldMethod) ?: break
-                edits += Edit(o1, Change(source.path, r1.begin.line, "Use exact native plain text constructor",
-                    oldSimple, targetSimple, Confidence.HIGH, rule))
-                edits += Edit(o2, Change(source.path, r2.begin.line, "Preserve native player chat dispatch func_145747_a",
-                    oldMethod, targetMethod, Confidence.HIGH, rule))
+                val typeRange = usage.range.orElse(null) ?: break
+                val methodRange = pair.name.range.orElse(null) ?: break
+                if (source.offset(typeRange, oldSimple) == null || source.offset(methodRange, oldMethod) == null) break
+                dispatchLines += methodRange.begin.line
             }
-            if (edits.size != oldUses.size * 2) continue
-            val range = imports.single().name.range.orElse(null) ?: continue
-            val offset = source.offset(range, owner) ?: continue
-            edits += Edit(offset, Change(source.path, range.begin.line,
-                "Relocate exact native plain chat component import", owner, target, Confidence.HIGH, rule))
-
-            if (write && edits.isNotEmpty()) {
-                try {
-                    var result = source.text
-                    for ((offset, change) in edits.sortedByDescending { it.offset }) {
-                        result = result.replaceRange(offset, offset + change.before.length, change.after)
-                    }
-                    Files.writeString(source.path, result)
-                } catch (failure: Exception) {
-                    errors += "Could not update ${source.path}: ${failure.message}"
-                    continue
-                }
+            if (dispatchLines.size != oldUses.size) continue
+            val importRange = imports.single().name.range.orElse(null) ?: continue
+            if (source.offset(importRange, owner) == null) continue
+            for (line in dispatchLines) {
+                outcomes.match(rule, source.path, line).refuse(
+                    "The old player chat virtual descriptor uses IChatComponent; the target uses ITextComponent. " +
+                        "The rewrite can bypass an external player override; no receiver closure is proven.")
             }
-            changes += edits.map { it.change }
         }
-        return PassResult(name, changes, errors, skipped)
+        return outcomes.recordIn(PassResult(name, emptyList(), skipped = skipped))
     }
 
     private fun lexicallyDirect(node: Node, method: MethodDeclaration): Boolean =

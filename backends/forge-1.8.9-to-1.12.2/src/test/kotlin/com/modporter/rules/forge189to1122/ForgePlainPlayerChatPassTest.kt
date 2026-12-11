@@ -12,17 +12,18 @@ class ForgePlainPlayerChatPassTest {
         "import net.minecraft.util.ChatComponentText; // retained\r\n"
     private fun src(body: String, tail: String = "") =
         p + "class Example { void send(EntityPlayer player) { $body } $tail }\r\n"
-    @Test fun nativePlainDispatchChangesOnlyThreeTokensAndIdempotent() {
+    @Test fun nativePlainDispatchRefusesAtTheOldCallWithoutWriting() {
         val before = src("player./*a*/addChatMessage(new /*b*/ ChatComponentText(KEY + \":\" + text()));")
         val path = write(before)
         val pass = ForgePlainPlayerChatPass()
-        assertEquals(3, pass.analyze(dir).changes.size)
+        val dry=pass.analyze(dir)
+        assertEquals(0,dry.changeCount)
+        assertTrue(dry.refusals.single().toString().contains("external player override"))
         assertEquals(before, Files.readString(path))
-        assertEquals(3, pass.apply(dir).changes.size)
-        val after = Files.readString(path)
-        assertTrue(after.contains("import net.minecraft.util.text.TextComponentString; // retained\r\n"))
-        assertTrue(after.contains("player./*a*/sendMessage(new /*b*/ TextComponentString(KEY + \":\" + text()));"))
-        assertEquals(0, pass.apply(dir).changes.size)
+        val applied=pass.apply(dir)
+        assertEquals(0,applied.changeCount)
+        assertEquals(dry.refusals,applied.refusals)
+        assertEquals(before, Files.readString(path))
     }
     @Test fun mixedTypeObservationsAndStylesKeepEntireFile() {
         for (extra in listOf("Object stored = new ChatComponentText(\"z\");",
