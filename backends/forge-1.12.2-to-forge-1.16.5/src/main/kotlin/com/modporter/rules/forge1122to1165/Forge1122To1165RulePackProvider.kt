@@ -56,6 +56,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeCoordinateSeedPass.TARGET_ENV) != null) add(Forge1122NativeCoordinateSeedPass())
                 if (System.getenv(Forge1122NativeOwnedDotProductPass.TARGET_ENV) != null) add(Forge1122NativeOwnedDotProductPass())
                 if (System.getenv(Forge1122NativeParseDoublePass.TARGET_ENV) != null) add(Forge1122NativeParseDoublePass())
+                if (System.getenv(Forge1122NativeFacingVectorPass.TARGET_ENV) != null) add(Forge1122NativeFacingVectorPass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
