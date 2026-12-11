@@ -15,13 +15,15 @@ import javax.lang.model.element.Element
 import javax.lang.model.element.ExecutableElement
 import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
+import javax.lang.model.type.DeclaredType
 import javax.lang.model.type.TypeKind
+import javax.lang.model.type.TypeMirror
 
 /** Both native sqrt overloads preserve bits only when their descriptor is preserved. */
 internal object ForgeTypedStockSqrt {
     private const val oldOwner = "net.minecraft.util.MathHelper"
     private const val newOwner = "net.minecraft.util.math.MathHelper"
-    private data class Symbol(val target: String, val kinds: List<TypeKind>, val result: TypeKind = TypeKind.FLOAT)
+    private data class Symbol(val target: String, val kinds: List<TypeKind>, val result: TypeKind = TypeKind.FLOAT, val randomFirst: Boolean = false)
     private val roots = mapOf("sqrt_float" to Symbol("sqrt", listOf(TypeKind.FLOAT)), "sqrt_double" to Symbol("sqrt", listOf(TypeKind.DOUBLE)))
     private val trigonometric = roots + mapOf("sin" to Symbol("sin", listOf(TypeKind.FLOAT)), "cos" to Symbol("cos", listOf(TypeKind.FLOAT)))
     private val clamped = roots + mapOf("clamp_float" to Symbol("clamp", List(3) { TypeKind.FLOAT }))
@@ -30,6 +32,11 @@ internal object ForgeTypedStockSqrt {
         "floor_double" to Symbol("floor", listOf(TypeKind.DOUBLE), TypeKind.INT),
         "ceiling_float_int" to Symbol("ceil", listOf(TypeKind.FLOAT), TypeKind.INT),
         "ceiling_double_int" to Symbol("ceil", listOf(TypeKind.DOUBLE), TypeKind.INT),
+    )
+    private val angularAndRandom = mapOf(
+        "wrapAngleTo180_float" to Symbol("wrapDegrees", listOf(TypeKind.FLOAT)),
+        "getRandomIntegerInRange" to Symbol("getInt", listOf(TypeKind.DECLARED, TypeKind.INT, TypeKind.INT),
+            TypeKind.INT, randomFirst = true),
     )
     private data class Edit(val start: Int, val end: Int, val after: String)
     private data class Call(val start: Int, val symbol: Symbol, val line: Int)
@@ -54,6 +61,12 @@ internal object ForgeTypedStockSqrt {
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> = prepare(planner, sources, oldSdk, targetSdk, writing, rounded, "floor/ceil")
+
+    fun prepareAngularAndRandom(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
+        prepare(planner, sources, oldSdk, targetSdk, writing, angularAndRandom, "degree wrap and random range")
 
     private fun prepare(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
@@ -98,7 +111,18 @@ internal object ForgeTypedStockSqrt {
         e is ExecutableElement && isOwner(e.enclosingElement, owner) && e.simpleName.contentEquals(name) &&
             e.modifiers.containsAll(setOf(Modifier.PUBLIC, Modifier.STATIC)) && !e.isVarArgs &&
             e.typeParameters.isEmpty() && e.parameters.map { it.asType().kind } == symbol.kinds &&
-            e.returnType.kind == symbol.result
+            e.returnType.kind == symbol.result &&
+            (!symbol.randomFirst || nativeRandom(e.parameters.first().asType()))
+
+    private fun ForgeTypedRegistryFieldPlanner.Scope.nativeRandom(type: TypeMirror): Boolean =
+        isOwner((type as? DeclaredType)?.asElement(), "java.util.Random")
+
+    private fun ForgeTypedRegistryFieldPlanner.Scope.exactArguments(path: TreePath, args: List<ExpressionTree>, symbol: Symbol): Boolean {
+        val types = args.map { trees.getTypeMirror(TreePath(path, it)) }
+        if (!symbol.randomFirst) return types.map { it.kind } == symbol.kinds
+        return types.size == 3 && nativeRandom(types[0]) &&
+            types[1].kind == TypeKind.INT && types[2].kind == TypeKind.INT
+    }
 
     private fun ForgeTypedRegistryFieldPlanner.Scope.span(node: Tree, text: String): IntRange {
         val s = trees.sourcePositions.getStartPosition(unit, node).toInt()
@@ -148,10 +172,10 @@ internal object ForgeTypedStockSqrt {
                         node.typeArguments.isNotEmpty()) {
                         hold(node, source, "Other native MathHelper uses are outside the exact $operation profile")
                     }
-                    val argumentKinds = node.arguments.map { trees.getTypeMirror(TreePath(currentPath, it)).kind }
-                    if (argumentKinds != symbol.kinds)
+                    if (!exactArguments(currentPath, node.arguments, symbol))
                         hold(node, source, if (original == "clamp_float")
                             "Native clamp requires three already exact float arguments; implicit conversion is held"
+                        else if (symbol.randomFirst) "Native random range requires a declared java.util.Random reference and two exact int bounds"
                         else "Native $operation requires an already exact float or double argument; implicit conversion is held")
                     val recvPath = TreePath(TreePath(currentPath, selector), selector.expression)
                     if (!isOwner(trees.getElement(recvPath), oldOwner))
@@ -197,7 +221,7 @@ internal object ForgeTypedStockSqrt {
                 if (want != null) {
                     val select = node.methodSelect as? MemberSelectTree
                     val binds = exact(trees.getElement(currentPath), newOwner, want.symbol.target, want.symbol)
-                    val exactArg = node.arguments.map { trees.getTypeMirror(TreePath(currentPath, it)).kind } == want.symbol.kinds
+                    val exactArg = exactArguments(currentPath, node.arguments, want.symbol)
                     val qualifier = select != null &&
                         isOwner(trees.getElement(TreePath(TreePath(currentPath, select), select.expression)), newOwner)
                     if (!binds || !exactArg || !qualifier)
@@ -217,6 +241,20 @@ internal class ForgeTypedStockSqrtPass(inputs: Path) :
         stagedOwner = "net.minecraft.util.math.MathHelper") {
     companion object {
         const val profile = "forge1122-typed-native-sqrt-v1"
+        private val schema = TypedRegistryFieldSchema("net.minecraft.util.MathHelper", "", emptyList())
+    }
+}
+
+
+internal class ForgeTypedStockAngularRandomPass(inputs: Path) :
+    ForgeTypedRegistryFieldPass(inputs, schema, profile, targetAuthority,
+        explicitPlanner = ForgeTypedStockSqrt::prepareAngularAndRandom,
+        stagedOwner = "net.minecraft.util.math.MathHelper",
+        explicitDescription = "Relocate exact stock degree wrap and random-range calls" to
+            "Both pinned compilers verified exact stock methods, descriptors, and the same authored argument roles.") {
+    companion object {
+        const val profile = "forge1122-typed-native-math-angle-random-v1"
+        private const val targetAuthority = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
         private val schema = TypedRegistryFieldSchema("net.minecraft.util.MathHelper", "", emptyList())
     }
 }
