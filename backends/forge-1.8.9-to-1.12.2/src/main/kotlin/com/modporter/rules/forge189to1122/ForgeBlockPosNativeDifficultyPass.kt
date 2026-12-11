@@ -32,7 +32,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             ForgeTypedLegacyNbtRuntime.Capability.HURT else ForgeTypedLegacyNbtRuntime.Capability.NBT) : Pass {
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
-    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE) "Forge shared legacy player clone slots"
+    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK) "Forge shared legacy living attack slots"
+        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE) "Forge shared legacy player clone slots"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_EVENT) "Forge shared legacy player event slot"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.ENTITY_EVENT) "Forge shared legacy entity event slots"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT, ForgeTypedLegacyNbtRuntime.Capability.WORLD_EVENT_ON_V18)) "Forge shared legacy world event slot"
@@ -93,6 +94,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             if (cap.requiresV18Cohabitation) Forge189LegacyRuntimePin.verifyV18Cohabitation(runtime)
             val snapshot=sources.associate { it.path to it.text }
             when(cap) {
+                ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK ->
+                    ForgeTypedLegacyLivingAttackRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE ->
                     ForgeTypedLegacyPlayerCloneRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_EVENT ->

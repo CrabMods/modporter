@@ -105,7 +105,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyPlayerCloneRuntime.runtime}.requirePlayerCloneSlot(\"${ForgeTypedLegacyPlayerCloneRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterPlayerCloneLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy player clone slot capability failed\", modporterPlayerCloneLinkage); }"
+        val livingAttackCheck = "$newline$braceIndent	try { " +
+            "${ForgeTypedLegacyLivingAttackRuntime.runtime}.requireLivingAttackSlots(\"${ForgeTypedLegacyLivingAttackRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterLivingAttackLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy living attack slots capability failed\", modporterLivingAttackLinkage); }"
         val checks = when {
+            profile.livingAttack -> livingAttackCheck
             profile.playerClone -> playerCloneCheck
             profile.playerEvent -> playerEventCheck
             profile.entityEvent -> entityEventCheck

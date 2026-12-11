@@ -36,6 +36,8 @@ internal object ForgeTypedLegacyNbtRuntime {
             ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
         WORLD_EVENT(ForgeTypedLegacyWorldEventRuntime.profile,ForgeTypedLegacyWorldEventRuntime.abi,"1.7.0",
             ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot"),
+        LIVING_ATTACK(ForgeTypedLegacyLivingAttackRuntime.profile,ForgeTypedLegacyLivingAttackRuntime.abi,"1.11.0",
+            ForgeTypedLegacyLivingAttackRuntime.runtime,ForgeTypedLegacyLivingAttackRuntime.stock,"requireLivingAttackSlots"),
         PLAYER_CLONE(ForgeTypedLegacyPlayerCloneRuntime.profile,ForgeTypedLegacyPlayerCloneRuntime.abi,"1.10.0",
             ForgeTypedLegacyPlayerCloneRuntime.runtime,ForgeTypedLegacyPlayerCloneRuntime.stock,"requirePlayerCloneSlot"),
         PLAYER_EVENT(ForgeTypedLegacyPlayerEventRuntime.profile,ForgeTypedLegacyPlayerEventRuntime.abi,"1.9.0",
@@ -54,6 +56,11 @@ internal object ForgeTypedLegacyNbtRuntime {
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
             NBT, NBT_ON_HURT, NBT_ON_V18 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
+            LIVING_ATTACK -> when(method) {
+                "source" -> listOf("java.lang.String",slot) to ForgeTypedLegacyLivingAttackRuntime.damageSource
+                "amount" -> listOf("java.lang.String",slot) to "float"
+                else -> null
+            }
             PLAYER_CLONE -> if(method=="player" || method=="original")
                 listOf("java.lang.String",ForgeTypedLegacyPlayerCloneRuntime.clone) to ForgeTypedLegacyPlayerCloneRuntime.player else null
             PLAYER_EVENT -> if(method=="player") listOf("java.lang.String",slot) to ForgeTypedLegacyPlayerEventRuntime.player else null
