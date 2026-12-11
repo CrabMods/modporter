@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -43,7 +44,7 @@ internal class ForgeInventoryNullSlotBoundaryPass : Pass {
                     val bytes = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readNBytes(1_048_577) }
                     if (bytes.size > 1_048_576) return@forEach
                     val source = bytes.toString(Charsets.UTF_8)
-                    if ('\uFFFD' in source || listOf(method, slotWriteMethod, "getHasStack").none(source::contains) && owners.keys.none(source::contains)) return@forEach
+                    if ('\uFFFD' in source || listOf(method, slotWriteMethod, "getHasStack").none(source::contains) && owners.values.none { source.contains(it.substringBeforeLast('.')) && source.contains(it.substringAfterLast('.')) }) return@forEach
                     val parsed = parser.parse(source)
                     if (parsed.isSuccessful) parsed.result.ifPresent { inputs += file to it }
                 }
@@ -71,7 +72,11 @@ internal class ForgeInventoryNullSlotBoundaryPass : Pass {
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 val slot = call.nameAsString == slotWriteMethod && call.arguments.size == 1
                 val inventory = call.nameAsString == method && call.arguments.size == 2
-                if (!slot && !inventory || unwrap(call.arguments.last()) !is NullLiteralExpr) continue
+                if (!slot && !inventory) continue
+                val argument = unwrap(call.arguments.last())
+                val stockNullCast = argument is CastExpr && authority(argument.type.asString()) == "ItemStack" &&
+                    unwrap(argument.expression) is NullLiteralExpr
+                if (argument !is NullLiteralExpr && !stockNullCast) continue
                 val receiver = call.scope.orElse(null) ?: continue
                 val throughPlayer = receiver is FieldAccessExpr && receiver.nameAsString == "inventory"
                 val base = if (throughPlayer) (receiver as FieldAccessExpr).scope else receiver
@@ -109,7 +114,7 @@ internal class ForgeInventoryNullSlotBoundaryPass : Pass {
                             "Prove the underlying inventory and override; no automatic EMPTY substitution.")
                     continue
                 }
-                if (owner == "Slot" || (owner == "EntityPlayer") != throughPlayer) continue
+                if (owner == "Slot" || owner == "ItemStack" || (owner == "EntityPlayer") != throughPlayer) continue
                 decisions.match(rule, file, call.begin.get().line).refuse(
                     "Possible native inventory null clear: Forge 2318 stock inventory permits null; " +
                         "Forge 2859 stock storage rejects null before replacing a valid slot. " +
@@ -181,6 +186,7 @@ internal class ForgeInventoryNullSlotBoundaryPass : Pass {
         private val ignored = setOf(".git", ".gradle", "build", "out")
         private val owners = mapOf(
             "Slot" to "net.minecraft.inventory.Slot",
+            "ItemStack" to "net.minecraft.item.ItemStack",
             "InventoryCrafting" to "net.minecraft.inventory.InventoryCrafting",
             "InventoryBasic" to "net.minecraft.inventory.InventoryBasic",
             "InventoryPlayer" to "net.minecraft.entity.player.InventoryPlayer",

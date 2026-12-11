@@ -35,6 +35,27 @@ class ForgeSlotNullBoundaryPassTest {
         """.trimIndent(), 1)
     }
 
+    @Test fun nativeTypedNullCastIsReportedButNotAnEvaluatedValue() {
+        checkSource("""
+            import net.minecraft.inventory.Slot;
+            import net.minecraft.item.ItemStack;
+            class Fixture {
+                void f(Slot slot, ItemStack stack) {
+                    slot.putStack((ItemStack)null);
+                    slot.putStack(((net.minecraft.item.ItemStack)(null)));
+                    slot.putStack((ItemStack)stack);
+                }
+            }
+        """.trimIndent(), 2)
+        checkSource("""
+            import net.minecraft.inventory.Slot;
+            class Fixture {
+                static class ItemStack {}
+                void f(Slot slot) { slot.putStack((ItemStack)null); }
+            }
+        """.trimIndent(), 0)
+    }
+
     @Test fun directSlotOverrideHasInventorySentinelCue() {
         checkSource("""
             import net.minecraft.inventory.Slot;
