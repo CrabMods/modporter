@@ -54,50 +54,6 @@ internal class Forge1165TranslatableConstructorPass(
     private data class Checked(val constructors: List<Found>, val imports: List<Edit>, val packageShadow: Boolean)
     private data class Identity(val key: Any, val size: Long, val modified: java.nio.file.attribute.FileTime)
 
-    private fun identity(p: Path): Identity {
-        require(p.isAbsolute && p.toRealPath() == p && Files.isRegularFile(p, NOFOLLOW_LINKS)) {
-            "Expected a physical translation input: $p"
-        }
-        val a = Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-        return Identity(requireNotNull(a.fileKey()), a.size(), a.lastModifiedTime())
-    }
-
-    private fun read(p: Path, cap: Int): String {
-        identity(p)
-        return Files.newInputStream(p, java.nio.file.StandardOpenOption.READ, NOFOLLOW_LINKS).use {
-            val bytes = it.readNBytes(cap + 1)
-            require(bytes.size <= cap) { "Translation input exceeds size limit" }
-            bytes.decodeToString(throwOnInvalidSequence = true)
-        }
-    }
-
-    private fun nativeJar(p: Path, vararg authorized: String) {
-        val stamp = identity(p)
-        require(stamp.size < 40_000_000) { "Translation SDK exceeds inventory limit" }
-        val digest = MessageDigest.getInstance("SHA-256")
-        Files.newInputStream(p, java.nio.file.StandardOpenOption.READ, NOFOLLOW_LINKS).use { input ->
-            val buffer = ByteArray(65_536)
-            var count = 0L
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                count += n
-                require(count <= stamp.size) { "Translation SDK changed during read" }
-                digest.update(buffer, 0, n)
-            }
-            require(count == stamp.size)
-        }
-        require(HexFormat.of().formatHex(digest.digest()) in authorized && identity(p) == stamp) {
-            "Translation SDK does not match independently pinned official producer"
-        }
-        JarFile(p.toFile(), false).use {
-            val m = it.manifest?.mainAttributes
-            require(m?.getValue("Class-Path") == null && m?.getValue("Multi-Release") == null) {
-                "Indirect or multi-release translation SDK is not accepted"
-            }
-        }
-    }
-
     private fun cohort(project: Path): List<Source> {
         require(project.toRealPath() == project)
         val src = project.resolve("src")
@@ -116,7 +72,7 @@ internal class Forge1165TranslatableConstructorPass(
                 if (!n.endsWith(".java")) return@map null
                 total += identity(p).size
                 require(total <= 12_582_912) { "Translation source cohort exceeds inventory limit" }
-                Source(p, read(p, 2_097_152))
+                Source(p, readNativeInput(p, 2_097_152))
             }.filter { it != null }.map { requireNotNull(it) }.toList()
         }
     }
@@ -283,7 +239,7 @@ internal class Forge1165TranslatableConstructorPass(
 
     private fun run(projectDir: Path, write: Boolean): PassResult {
         return try {
-        val selection = read(marker, 16_384)
+        val selection = readNativeInput(marker, 16_384)
         val lines = selection.removeSuffix("\n").split('\n')
         require(lines.size == 5 && lines[0] == selectedProfile) { "Expected translation profile with two independently pinned SDKs and two stock Brigadier libraries" }
         val old = Path.of(lines[1])
@@ -292,7 +248,7 @@ internal class Forge1165TranslatableConstructorPass(
         val targetBrigadier = Path.of(lines[4])
         val identities = listOf(marker, old, target, oldBrigadier, targetBrigadier).associateWith(::identity)
         fun verifyAuthority() {
-            require(read(marker, 16_384) == selection && identities.all { (p, s) -> identity(p) == s }) {
+            require(readNativeInput(marker, 16_384) == selection && identities.all { (p, s) -> identity(p) == s }) {
                 "Translation SDK or profile selection drifted"
             }
             if (resourceId) nativeJar(old, oldSha, restoredMcpSha) else nativeJar(old, oldSha)
@@ -355,6 +311,64 @@ internal class Forge1165TranslatableConstructorPass(
     }
 
     companion object {
+        private fun identity(p: Path): Identity {
+            require(p.isAbsolute && p.toRealPath() == p && Files.isRegularFile(p, NOFOLLOW_LINKS)) {
+                "Expected a physical translation input: $p"
+            }
+            val a = Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            return Identity(requireNotNull(a.fileKey()), a.size(), a.lastModifiedTime())
+        }
+
+        internal fun readNativeInput(p: Path, cap: Int): String {
+            identity(p)
+            return Files.newInputStream(p, java.nio.file.StandardOpenOption.READ, NOFOLLOW_LINKS).use {
+                val bytes = it.readNBytes(cap + 1)
+                require(bytes.size <= cap) { "Translation input exceeds size limit" }
+                bytes.decodeToString(throwOnInvalidSequence = true)
+            }
+        }
+
+        private fun nativeJar(p: Path, vararg authorized: String) {
+            val stamp = identity(p)
+            require(stamp.size < 40_000_000) { "Translation SDK exceeds inventory limit" }
+            val digest = MessageDigest.getInstance("SHA-256")
+            Files.newInputStream(p, java.nio.file.StandardOpenOption.READ, NOFOLLOW_LINKS).use { input ->
+                val buffer = ByteArray(65_536)
+                var count = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    count += n
+                    require(count <= stamp.size) { "Translation SDK changed during read" }
+                    digest.update(buffer, 0, n)
+                }
+                require(count == stamp.size)
+            }
+            require(HexFormat.of().formatHex(digest.digest()) in authorized && identity(p) == stamp) {
+                "Translation SDK does not match independently pinned official producer"
+            }
+            JarFile(p.toFile(), false).use {
+                val m = it.manifest?.mainAttributes
+                require(m?.getValue("Class-Path") == null && m?.getValue("Multi-Release") == null) {
+                    "Indirect or multi-release translation SDK is not accepted"
+                }
+            }
+        }
+
+
+        internal fun openNativeValuePair(source: Path, target: Path): () -> Unit {
+            val identities = listOf(source, target).associateWith(::identity)
+            val verify = {
+                require(identities.all { (file, original) -> identity(file) == original }) {
+                    "Native value SDK pair drifted"
+                }
+                nativeJar(source, oldSha, restoredMcpSha)
+                nativeJar(target, targetSha)
+            }
+            verify()
+            return verify
+        }
+
         const val profile = "forge-native-java-translatable-constructor-v1"
         const val resourceProfile = "forge-native-java-resource-id-observation-v1"
         private const val oldResourceType = "net.minecraft.util.ResourceLocation"
