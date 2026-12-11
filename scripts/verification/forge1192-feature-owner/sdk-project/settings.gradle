@@ -1,0 +1,9 @@
+pluginManagement {
+ repositories {
+  maven { url = uri(System.getenv("FORGE_AUTH_MAVEN")) }
+  maven { url = uri("https://maven.minecraftforge.net/") }
+  mavenCentral()
+  gradlePluginPortal()
+ }
+}
+rootProject.name = 'forge435-official-named-probe'

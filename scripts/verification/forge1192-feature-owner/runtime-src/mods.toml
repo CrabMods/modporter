@@ -1,0 +1,19 @@
+modLoader="javafml"
+loaderVersion="[43,44)"
+license="MIT"
+[[mods]]
+modId="modporter_feature_datagen_runtime"
+version="1.0.1"
+displayName="ModPorter feature datagen compatibility"
+[[dependencies.modporter_feature_datagen_runtime]]
+modId="forge"
+mandatory=true
+versionRange="[43.5.0,43.6)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.modporter_feature_datagen_runtime]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.19.2]"
+ordering="NONE"
+side="BOTH"

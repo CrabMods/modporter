@@ -1,0 +1,7 @@
+modLoader="javafml"
+loaderVersion="[43,44)"
+license="MIT"
+[[mods]]
+modId="modporter_feature_probe_alpha"
+version="1.0.0"
+displayName="Independent feature datagen alpha probe"

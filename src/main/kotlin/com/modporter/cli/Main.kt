@@ -66,6 +66,9 @@ class PortCommand : CliktCommand(
     private val routeRuleInputs by option("--route-rule-inputs", help = "Explicit reviewed rule input manifest for the selected route")
         .path(mustExist = true, canBeDir = false)
 
+    private val ownerNativeAuthority by option("--owner-native-authority", help = "Owner-selected external trust anchor for a native-admitted reviewed profile")
+        .path(mustExist = true, canBeDir = false)
+
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
 
@@ -112,11 +115,15 @@ class PortCommand : CliktCommand(
             )
         }
 
+        if (ownerNativeAuthority != null && routeRuleInputs == null) {
+            throw UsageError("--owner-native-authority requires an explicit native-admitted reviewed rule profile")
+        }
         val reviewedRule = routeRuleInputs?.let { manifest ->
             if (!dryRun && (out == null || java.nio.file.Files.exists(projectDir))) {
                 throw UsageError("Reviewed rule apply requires a fresh explicit --out directory")
             }
-            migrationUsage { MigrationEngine.reviewedRuleInput(context, manifest, src, allowAnalysisOnly = dryRun) }
+            migrationUsage { MigrationEngine.reviewedRuleInput(context, manifest, src, allowAnalysisOnly = dryRun,
+                ownerNativeAuthority = ownerNativeAuthority) }
         }
 
         if (!dryRun && projectDir != src) {

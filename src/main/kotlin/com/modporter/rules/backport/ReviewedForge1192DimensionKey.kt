@@ -27,6 +27,8 @@ internal class ReviewedForge1192DimensionKey private constructor(
     private val canonicalPair: Boolean,
     private val chunkCodec: Boolean,
     private val featureBootstrapIntake: Boolean,
+    private val featureProducerPreview: Boolean,
+    private val featureWorkspace: Forge1192FeatureWorkspace?,
     private val original: Path,
     private val reviewed: Map<String, String>,
     private val modern: List<Artifact>,
@@ -35,15 +37,21 @@ internal class ReviewedForge1192DimensionKey private constructor(
     private val worldgen = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY
     private val nominal = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY
     private val coordinates = profile == null && !combinedAnalysis && !blockReverseAnalysis && !tagKeyAnalysis && !itemTagKey && !canonicalPair && !chunkCodec && !featureBootstrapIntake
-    private val ruleId = if (featureBootstrapIntake) FEATURE_BOOTSTRAP_INTAKE_ID else if (canonicalPair) CANONICAL_PAIR_ID else if (itemTagKey) ITEM_TAG_KEY_ID else if (chunkCodec) CHUNK_CODEC_ID else if (worldgen) "forge1192-reviewed-worldgen-resource-key" else if (tagKeyAnalysis) TAG_KEY_ID else if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
-    override val name = if (featureBootstrapIntake) "Reviewed Forge 1.20.1 feature builder intake (analysis only)" else if (canonicalPair) "Reviewed Forge 1.19.2 same-file canonical registry factories" else if (itemTagKey) "Reviewed Forge 1.19.2 native ITEM TagKey factory" else if (chunkCodec) "Reviewed Forge 1.19.2 canonical chunk codec registration" else if (worldgen) "Reviewed Forge 1.19.2 native worldgen ResourceKey factories" else if (tagKeyAnalysis) "Reviewed Forge 1.19.2 native BLOCK/BIOME TagKey analysis" else if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
+    private val ruleId = if (featureWorkspace != null) FEATURE_PRODUCER_APPLY_ID else if (featureProducerPreview) FEATURE_PRODUCER_PREVIEW_ID else if (featureBootstrapIntake) FEATURE_BOOTSTRAP_INTAKE_ID else if (canonicalPair) CANONICAL_PAIR_ID else if (itemTagKey) ITEM_TAG_KEY_ID else if (chunkCodec) CHUNK_CODEC_ID else if (worldgen) "forge1192-reviewed-worldgen-resource-key" else if (tagKeyAnalysis) TAG_KEY_ID else if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
+    override val name = if (featureWorkspace != null) "Reviewed Forge feature producer workspace" else if (featureProducerPreview) "Reviewed Forge feature producer compiler preview" else if (featureBootstrapIntake) "Reviewed Forge 1.20.1 feature builder intake (analysis only)" else if (canonicalPair) "Reviewed Forge 1.19.2 same-file canonical registry factories" else if (itemTagKey) "Reviewed Forge 1.19.2 native ITEM TagKey factory" else if (chunkCodec) "Reviewed Forge 1.19.2 canonical chunk codec registration" else if (worldgen) "Reviewed Forge 1.19.2 native worldgen ResourceKey factories" else if (tagKeyAnalysis) "Reviewed Forge 1.19.2 native BLOCK/BIOME TagKey analysis" else if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(ruleId)
     private var emittedHashes: Map<String, String>? = null
+    private data class PreparedFeature(
+        val file: String, val source: String, val staged: String, val evidence: Forge1192FeatureWorkspace.Witness,
+    )
+    private var preparedFeature: PreparedFeature? = null
+    private data class CheckedStage(val path: String, val source: String)
+    private var checkedStage: CheckedStage? = null
 
     override fun analyze(projectDir: Path): PassResult = if (featureBootstrapIntake) analyzeFeatureBootstrap(projectDir) else if (combinedAnalysis) analyzeCombined(projectDir) else run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = if (featureBootstrapIntake)
+    override fun apply(projectDir: Path): PassResult = if (featureWorkspace != null) applyReviewedFeature(projectDir) else if (featureBootstrapIntake)
         PassResult(name, emptyList(), errors = listOf("The feature builder intake profile is analysis-only")) else if (tagKeyAnalysis)
         PassResult(name, emptyList(), errors = listOf("The TagKey profile is analysis-only")) else if (blockReverseAnalysis)
         PassResult(name, emptyList(), errors = listOf("The BLOCK reverse lookup profile is analysis-only")) else if (combinedAnalysis)
@@ -52,8 +60,65 @@ internal class ReviewedForge1192DimensionKey private constructor(
 
     override fun verifyFinalOutput(projectDir: Path) {
         val expected = checkNotNull(emittedHashes) { "No reviewed rule output was emitted" }
-        require(readClosedProject(physical(projectDir)).mapValues { sha(it.value) } == expected) {
+        val actual = physical(projectDir)
+        val untouched = readClosedProject(actual)
+        require(untouched.mapValues { sha(it.value) } == expected) {
             "Later passes changed the certified output graph; this reviewed profile is not applicable"
+        }
+        if (featureWorkspace != null) {
+            require(readClosedProject(original).mapValues { sha(it.value) } == reviewed) { "Reviewed source changed before final binding" }
+            val actualExpected = expected + featureWorkspace.provision(actual, untouched.getValue("build.gradle"))
+            val actualFiles = linkedMapOf<String, String>()
+            Files.walk(actual).use { walk ->
+                walk.forEach { f ->
+                    val rel = actual.relativize(f).joinToString("/")
+                    require(!Files.isSymbolicLink(f)) { "Symlink in reviewed feature workspace" }
+                    if (f != actual && Files.isDirectory(f, NOFOLLOW_LINKS)) {
+                        require(actualExpected.keys.any { it.startsWith("$rel/") }) { "Unreviewed output directory" }
+                    } else if (f != actual) {
+                        require(actualExpected.containsKey(rel) && Files.isRegularFile(f, NOFOLLOW_LINKS) && Files.size(f) <= 262144) {
+                            "Unreviewed output file"
+                        }
+                        actualFiles[rel] = sha(Files.readAllBytes(f))
+                    }
+                }
+            }
+            require(actualFiles == actualExpected) { "Final verified feature workspace differs from exact planned bytes" }
+        }
+    }
+
+    private fun featureTargetIdentity(file: String, targetSourceSha: String): String {
+        val base = reviewed + (file to targetSourceSha) + TARGET_ENVELOPE.mapValues { sha(it.value.toByteArray(UTF_8)) }
+        return Forge1192FeatureWorkspace.targetIdentity(base)
+    }
+
+    private fun applyReviewedFeature(project: Path): PassResult {
+        val execution = RuleExecution()
+        return try {
+            val actual = physical(project)
+            require(actual != original) { "Reviewed feature apply requires a separate copied output workspace" }
+            val candidate = requireNotNull(preparedFeature) { "No pre-copy deployment-verified native feature witness" }
+            val path = actual.resolve(candidate.file)
+            val inputs = readClosedProject(actual)
+            require(inputs.mapValues { sha(it.value) } == reviewed && readClosedProject(original).mapValues { sha(it.value) } == reviewed) {
+                "Reviewed source differs from the checked copy or was modified after proof"
+            }
+            require(featureTargetIdentity(candidate.file, sha(candidate.staged.toByteArray(UTF_8))) == candidate.evidence.targetSha()) { "Candidate differs from the immutable native witness" }
+            val rule = execution.match(ruleId, path, 1)
+            Forge1192FeatureWorkspace.atomicallyReplace(path, candidate.staged.toByteArray(UTF_8))
+            emittedHashes = reviewed + (candidate.file to sha(candidate.staged.toByteArray(UTF_8))) + TARGET_ENVELOPE.mapValues { sha(it.value.toByteArray(UTF_8)) }
+            rule.accept()
+            execution.recordIn(PassResult(name, listOf(Change(path,1,"Install the exact two-role feature producer",
+                candidate.source,candidate.staged,Confidence.HIGH,ruleId)), notes=listOf(
+                ReportNote("Stored scoped native witness", "Deployment-signed unchanged-input native executable set " + candidate.evidence.verifiedConsumerSha() +
+                    ", generated JSON receipt " + candidate.evidence.generatedJsonSha() + "; the current output was not rerun."),
+                ReportNote("Canonical feature datagen runtime", Forge1192FeatureWorkspace.runtimeDigest() +
+                    "; exact runtime binding is revalidated after the ordinary pipeline, not a whole-directory atomic publish.")
+            )))
+        } catch (e: IllegalArgumentException) {
+            execution.recordIn(PassResult(name,emptyList(),errors=listOf(e.message ?: "Reviewed feature workspace refused")))
+        } catch (e: java.io.IOException) {
+            execution.recordIn(PassResult(name,emptyList(),errors=listOf("Reviewed feature source replacement failed: " + e.javaClass.simpleName)))
         }
     }
 
@@ -121,6 +186,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
     }
 
     private fun analyzeFeatureBootstrap(project: Path): PassResult {
+        checkedStage = null
         val execution = RuleExecution()
         return try {
             val actual = physical(project)
@@ -131,20 +197,63 @@ internal class ReviewedForge1192DimensionKey private constructor(
             val (file, bytes) = javaInputs.entries.single()
             val match = execution.match(ruleId, actual.resolve(file), 1)
             try {
-                require(modern.map { it.sha256() } == FEATURE_BOOTSTRAP_ORIGINAL_PINS) { "Unpinned original compiler input for feature builder intake" }
+                val producerSdk = if (featureProducerPreview && modern.firstOrNull()?.sha256() == FEATURE_COUNT_ORIGINAL_SDK)
+                    FEATURE_COUNT_ORIGINAL_SDK else FEATURE_PRODUCER_ORIGINAL_SDK
+                val pins = if (featureProducerPreview) listOf(producerSdk) + FEATURE_BOOTSTRAP_ORIGINAL_PINS.drop(1) else FEATURE_BOOTSTRAP_ORIGINAL_PINS
+                require(modern.map { it.sha256() } == pins) { "Unpinned original compiler input for feature builder intake" }
                 val d = Forge1192FeatureBootstrapIntake.scan(file, String(bytes, UTF_8))
-                val proof = VerifiedJavaNativeSpans.prove(actual, listOf(actual.resolve(ROOT)), modern,
-                    Forge1192FeatureBootstrapIntake.owners(), d.original())
+                val producer = if (featureProducerPreview) Forge1192FeatureProviderIntake.inspect(String(bytes, UTF_8), d) else null
+                val emitted = if (producer == null) emptyList() else producer.sourceSpans()
+                val owners = Forge1192FeatureBootstrapIntake.owners(pins.first()) + if (producer == null) emptyList() else
+                    listOf("net.minecraftforge.common.data.DatapackBuiltinEntriesProvider", "net.minecraft.data.DataGenerator", "net.minecraft.data.registries.VanillaRegistries").map {
+                        VerifiedJavaNativeSpans.Owner(it, pins.first())
+                    }
+                val proof = VerifiedJavaNativeSpans.prove(actual, listOf(actual.resolve(ROOT)), modern, owners, d.original() + emitted)
                 require(proof.exactJavaSourceHashes() == reviewed.filterKeys(JAVA_PATH::matches) &&
-                    proof.proven().size == d.original().size && d.callbackSites() > 0 && d.registrations().size >= 2 && proof.proven().count {
+                    proof.proven().size == d.original().size + emitted.size && d.callbackSites() > 0 && d.registrations().size >= 2 && proof.proven().count {
                         it.fullyPinnedNominalType().orElse("").contains("world.level.levelgen.")
                     } >= 2) { "Original compiler did not certify the closed ordered typed registration graph" }
+                val producerReport = if (producer == null) emptyList() else {
+                    require(legacy.map { it.sha256() } == FEATURE_PRODUCER_TARGET_PINS) { "Unpinned target compiler input for feature producer preview" }
+                    val staged = Forge1192FeatureTargetStage.stageForCompilerOnly(String(bytes, UTF_8), d, producer, proof)
+                    val wanted = sha(staged.toByteArray(UTF_8))
+                    val tmp = Files.createTempDirectory("modporter-feature-provider-preview-")
+                    try {
+                        val out = tmp.resolve(file)
+                        Files.createDirectories(out.parent)
+                        Files.writeString(out, staged, UTF_8)
+                        val wantedProbes = Forge1192FeatureTargetCertificate.inspect(file, staged)
+                        val targetOwners = listOf("FeaturePatchDataProvider", "FeaturePatchWriter\$Context", "FeaturePatchWriter\$CallbackOrder")
+                            .map { VerifiedJavaNativeSpans.Owner("com.modporter.compat.worldgen." + it, FEATURE_PRODUCER_TARGET_PINS[0]) } +
+                            listOf("net.minecraft.core.Registry", "net.minecraft.resources.ResourceKey",
+                                "net.minecraft.world.level.levelgen.feature.ConfiguredFeature", "net.minecraft.world.level.levelgen.placement.PlacedFeature")
+                            .map { VerifiedJavaNativeSpans.Owner(it, FEATURE_PRODUCER_TARGET_PINS[1]) } +
+                            VerifiedJavaNativeSpans.Owner("com.mojang.serialization.Lifecycle", FEATURE_PRODUCER_TARGET_PINS.last())
+                        val preview = VerifiedJavaNativeSpans.prove(tmp, listOf(tmp.resolve(ROOT)), legacy, targetOwners, wantedProbes)
+                        require(preview.exactJavaSourceHashes() == mapOf(file to wanted) && preview.proven().size == 7 &&
+                            preview.proven().count { it.fullyPinnedNominalType().orElse("").contains("world.level.levelgen.") } == 2) {
+                            "Target compiler could not prove the exact staged feature producer and the two nominal output registries"
+                        }
+                    } finally {
+                        Files.walk(tmp).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+                    }
+                    if (proof.proven().size == 19) checkedStage = CheckedStage(file, staged)
+                    if (featureWorkspace != null) {
+                        require(proof.proven().size == 19) { "Native feature witness is limited to the exact 19+7 closed producer" }
+                        val witness = featureWorkspace.requireFor(Forge1192FeatureWorkspace.fingerprint(reviewed),
+                            featureTargetIdentity(file, wanted), Forge1192FeatureWorkspace.compilerClosure(modern, legacy))
+                        preparedFeature = PreparedFeature(file, String(bytes, UTF_8), staged, witness)
+                    }
+                    listOf(ReportNote("Target compiler-only preview",
+                        "7 verified target spans, staged SHA-256 $wanted. Analysis writes no source output."))
+                }
                 require(readClosedProject(actual).mapValues { sha(it.value) } == reviewed) { "Input changed during compiler intake" }
                 match.accept()
                 execution.recordIn(PassResult(name, emptyList(), notes = listOf(
                     ReportNote("Certified original feature builder roles",
                         d.orderedRoles().joinToString(" → ") + "; " + proof.proven().size + " native binary spans, " + d.registrations().size + " distinct typed entries."),
-                    ReportNote("Read-only intake", "Original closed static registration/lookup intake checked. Datapack producer binding, generated target and Apply are not certified."))))
+                    ReportNote("Read-only intake", if (producer == null) "Original closed static registration/lookup intake checked. Datapack producer binding, generated target and Apply are not certified."
+                        else "Original Forge producer binding checked. The staged target was used only for the target compiler; no apply or whole-mod assurance is implied.")) + producerReport))
             } catch (e: IllegalArgumentException) {
                 match.refuse(e.message ?: "Feature builder intake refused")
                 execution.recordIn(PassResult(name, emptyList()))
@@ -338,6 +447,20 @@ internal class ReviewedForge1192DimensionKey private constructor(
         const val ID = "forge1192-reviewed-dimension-key"
         private const val CHUNK_CODEC_ID = "forge1192-reviewed-chunk-codec-register"
         private const val CHUNK_CODEC_PROFILE = "PUBLISHER_1201_TO_FORGE_435_CHUNK_CODEC_DEFERRED_REGISTER"
+        private const val FEATURE_PRODUCER_APPLY_ID = "forge1192-reviewed-feature-producer-apply"
+        private const val FEATURE_PRODUCER_APPLY_PROFILE = "PUBLISHER_1201_TO_FORGE_435_FEATURE_PRODUCER_CERTIFIED_APPLY"
+        private const val FEATURE_PRODUCER_PREVIEW_ID = "forge1192-reviewed-feature-producer-preview"
+        private const val FEATURE_PRODUCER_PREVIEW_PROFILE = "PUBLISHER_1201_TO_FORGE_435_FEATURE_PRODUCER_PREVIEW"
+        private const val FEATURE_COUNT_ORIGINAL_SDK = "a80e9ef499ed1ab9796ff02ff1d5b1ef1b6be7508bd2b96151e296bfe129cf12"
+        private const val FEATURE_PRODUCER_ORIGINAL_SDK = "7605b037b261dd01dd20a6a3d1ce03f9ae6a9b8acf232f3c455fd70b803f2d04"
+        private val FEATURE_PRODUCER_TARGET_PINS = listOf(
+            "08ecb693f26a58ae7702d0b3bd31abc7a4349f4455ff623b9b556ae758c70f8b",
+            "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
+            "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
+            "d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e",
+            "d5be94d65e87bd219fb3193ad1517baa55a3b88fc91d21cf735826ab5af087b9",
+            "d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d",
+        )
         private const val FEATURE_BOOTSTRAP_INTAKE_ID = "forge1192-reviewed-feature-bootstrap-intake"
         private const val FEATURE_BOOTSTRAP_INTAKE_PROFILE = "PUBLISHER_1201_TO_FORGE_435_FEATURE_BOOTSTRAP_INTAKE"
         private val FEATURE_BOOTSTRAP_ORIGINAL_PINS = listOf(
@@ -416,7 +539,46 @@ internal class ReviewedForge1192DimensionKey private constructor(
             return entries
         }
 
-        fun load(path: Path, source: Path, allowAnalysisOnly: Boolean = false): ReviewedForge1192DimensionKey {
+        /** Isolated operator tool: compiler-checked build input, NOT an admission or ordinary Port output. */
+        internal fun exportUnsignedStage(path: Path, source: Path, runtime: Artifact, authority: Path, destination: Path) {
+            val project = physical(source)
+            val rule = load(path, project, allowAnalysisOnly = true)
+            require(rule.featureProducerPreview && rule.featureWorkspace == null) { "Use only the feature producer preview manifest" }
+            com.modporter.core.provenance.TrustedNativeReceipt.fromOwnerDeployment(authority, project)
+            require(destination.isAbsolute && destination == destination.normalize() && !destination.startsWith(project) &&
+                physical(destination.parent) == destination.parent && Files.getOwner(destination.parent) == Files.getOwner(authority) &&
+                Files.getPosixFilePermissions(destination.parent) == java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) {
+                "Unsigned staging needs a new destination in an external owner-only 0700 directory"
+            }
+            val proof = rule.analyzeFeatureBootstrap(project)
+            val checked = requireNotNull(rule.checkedStage) { "No exact 19+7 feature producer stage" }
+            require(proof.errors.isEmpty() && proof.refusals.isEmpty()) { "Compiler-only preview refused" }
+            val raw = readClosedProject(project)
+            require(raw.mapValues { sha(it.value) } == rule.reviewed) { "Input changed after compiler stage" }
+            val stagedJava = checked.source.toByteArray(UTF_8)
+            val linked = Forge1192FeatureWorkspace.unsignedStagingBinding(project, runtime, TARGET_ENVELOPE.getValue("build.gradle").toByteArray(UTF_8))
+            val files = raw + TARGET_ENVELOPE.mapValues { it.value.toByteArray(UTF_8) } + (checked.path to stagedJava) + linked
+            val descriptor = listOf(
+                "schema\tmodporter-unsigned-stage-v1",
+                "source\t" + Forge1192FeatureWorkspace.fingerprint(rule.reviewed),
+                "target\t" + rule.featureTargetIdentity(checked.path, sha(stagedJava)),
+                "sdk\t" + Forge1192FeatureWorkspace.compilerClosure(rule.modern, rule.legacy),
+                "runtime\t" + Forge1192FeatureWorkspace.runtimeDigest(),
+                "staged-file\t" + checked.path,
+            ).joinToString("\n", postfix = "\n").toByteArray(UTF_8)
+            Files.createDirectory(destination, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")))
+            val out = destination.resolve("unsigned-build-input")
+            Files.createDirectory(out)
+            files.toSortedMap().forEach { (rel, data) ->
+                val to = out.resolve(rel)
+                Files.createDirectories(to.parent)
+                Files.write(to, data, java.nio.file.StandardOpenOption.CREATE_NEW)
+            }
+            Files.write(destination.resolve("UNSIGNED-STAGE.tsv"), descriptor, java.nio.file.StandardOpenOption.CREATE_NEW)
+        }
+
+        fun load(path: Path, source: Path, allowAnalysisOnly: Boolean = false, authority: Path? = null): ReviewedForge1192DimensionKey {
             val project = physical(source)
             val manifest = physical(path)
             require(!manifest.startsWith(project) && Files.isRegularFile(manifest, NOFOLLOW_LINKS) && Files.size(manifest) <= 16_384) {
@@ -434,8 +596,11 @@ internal class ReviewedForge1192DimensionKey private constructor(
             val itemTagKey = header[1] == ITEM_TAG_KEY_PROFILE
             val canonicalPair = header[1] == CANONICAL_PAIR_PROFILE
             val chunkCodec = header[1] == CHUNK_CODEC_PROFILE
-            val featureBootstrapIntake = header[1] == FEATURE_BOOTSTRAP_INTAKE_PROFILE
-            require(!featureBootstrapIntake || allowAnalysisOnly) { "Feature builder intake is analysis-only; use analyze or port --dry-run" }
+            val featureProducerApply = header[1] == FEATURE_PRODUCER_APPLY_PROFILE
+            require(authority == null || featureProducerApply) { "The selected reviewed profile does not accept an owner native authority" }
+            val featureProducerPreview = featureProducerApply || header[1] == FEATURE_PRODUCER_PREVIEW_PROFILE
+            val featureBootstrapIntake = featureProducerPreview || header[1] == FEATURE_BOOTSTRAP_INTAKE_PROFILE
+            require(!featureBootstrapIntake || allowAnalysisOnly || featureProducerApply) { "Feature builder intake is analysis-only; use analyze or port --dry-run" }
             require(!tagKey || allowAnalysisOnly) { "TagKey profile is analysis-only; use analyze or port --dry-run" }
             require(!blockReverse || allowAnalysisOnly) { "BLOCK reverse lookup profile is analysis-only; use analyze or port --dry-run" }
             require(profile != null || header[1] == COORDINATE_PROFILE || combined || blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || featureBootstrapIntake) { "Unknown or missing reviewed rule profile" }
@@ -443,6 +608,8 @@ internal class ReviewedForge1192DimensionKey private constructor(
             val sources = sortedMapOf<String, String>()
             val modern = mutableListOf<Artifact>()
             val legacy = mutableListOf<Artifact>()
+            var featureRuntime: Artifact? = null
+            var featureWitness: Artifact? = null
             for (line in lines.drop(1)) {
                 val cols = line.split('\t')
                 require(cols.size == 3 && HASH.matches(cols[1])) { "Invalid reviewed rule manifest record" }
@@ -456,6 +623,18 @@ internal class ReviewedForge1192DimensionKey private constructor(
                         require(p.isAbsolute && p == physical(p) && !p.startsWith(project)) { "Expected physical external SDK path" }
                         (if (kind == "modern") modern else legacy) += Artifact(p, digest)
                     }
+                    "runtime", "native-witness" -> {
+                        require(featureProducerApply) { "Runtime/native witness is not admitted on this reviewed profile" }
+                        val external = Path.of(value)
+                        require(external.isAbsolute && external == physical(external) && !external.startsWith(project)) { "Expected physical external feature witness path" }
+                        if (kind == "runtime") {
+                            require(featureRuntime == null) { "Duplicate feature runtime record" }
+                            featureRuntime = Artifact(external,digest)
+                        } else {
+                            require(featureWitness == null) { "Duplicate feature native witness record" }
+                            featureWitness = Artifact(external,digest)
+                        }
+                    }
                     else -> throw IllegalArgumentException("Unknown reviewed rule record")
                 }
             }
@@ -463,12 +642,23 @@ internal class ReviewedForge1192DimensionKey private constructor(
             require(SOURCE_ENVELOPE.all { (rel, text) -> discovered[rel]?.contentEquals(text.toByteArray(UTF_8)) == true }) {
                 "Reviewed rule admits only the exact static ForgeGradle build envelope, without sourceSets or custom build inputs"
             }
-            val targetCount = if (featureBootstrapIntake) 0 else if (combined || blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
+            val targetCount = if (featureProducerPreview) 6 else if (featureBootstrapIntake) 0 else if (combined || blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
             val modernCount = if (featureBootstrapIntake) 4 else if (combined) 6 else if (blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == null) 2 else 5
             require(modern.size == modernCount && legacy.size == targetCount && discovered.mapValues { sha(it.value) } == sources) {
                 "Reviewed Java hashes or exact compiler inputs are incomplete"
             }
-            return ReviewedForge1192DimensionKey(profile, combined, blockReverse, tagKey, itemTagKey, canonicalPair, chunkCodec, featureBootstrapIntake, project, sources.toMap(), modern.toList(), legacy.toList())
+            val runtimeScope = if (featureProducerApply) Forge1192FeatureWorkspace.load(project,
+                requireNotNull(featureRuntime) { "Missing exact private feature runtime" },
+                requireNotNull(featureWitness) { "Missing verified native feature witness" }, authority) else null
+            val rule = ReviewedForge1192DimensionKey(profile, combined, blockReverse, tagKey, itemTagKey, canonicalPair, chunkCodec,
+                featureBootstrapIntake, featureProducerPreview, runtimeScope, project, sources.toMap(), modern.toList(), legacy.toList())
+            if (runtimeScope != null && !allowAnalysisOnly) {
+                val preflight = rule.analyzeFeatureBootstrap(project)
+                require(preflight.errors.isEmpty() && preflight.refusals.isEmpty() && rule.preparedFeature != null) {
+                    "Feature producer refused before copying: " + (preflight.errors + preflight.refusals.map { it.reason }).joinToString("; ")
+                }
+            }
+            return rule
         }
     }
 }

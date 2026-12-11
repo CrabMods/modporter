@@ -1,0 +1,28 @@
+beforeSettings { s ->
+ s.pluginManagement {
+  repositories {
+   maven { url = uri('https://maven.minecraftforge.net/') }
+   mavenCentral()
+   gradlePluginPortal()
+  }
+  resolutionStrategy.eachPlugin {
+   if(requested.id.id=='net.minecraftforge.gradle') useModule('net.minecraftforge.gradle:ForgeGradle:6.0.54')
+  }
+ }
+}
+allprojects { p ->
+ def mirror=p.repositories.maven {
+  name='verified-publisher-file-inputs'
+  url=p.uri(System.getenv('FULL_FORGE_OFFICIAL_SEED'))
+  metadataSources { mavenPom(); artifact() }
+ }
+ p.repositories.remove(mirror)
+ p.repositories.addFirst(mirror)
+ def userdevPins=['org.apache.logging.log4j:log4j-api':'2.19.0','org.apache.logging.log4j:log4j-core':'2.19.0','cpw.mods:modlauncher':'10.0.8','net.jodah:typetools':'0.8.3']
+ p.configurations.configureEach {
+  resolutionStrategy.eachDependency { d ->
+   def pin=userdevPins[d.requested.group+':'+d.requested.name]
+   if(pin != null && d.requested.version?.endsWith('+')) d.useVersion(pin)
+  }
+ }
+}

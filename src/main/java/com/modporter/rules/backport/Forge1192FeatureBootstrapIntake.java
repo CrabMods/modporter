@@ -20,9 +20,14 @@ public final class Forge1192FeatureBootstrapIntake {
  private Forge1192FeatureBootstrapIntake(){}
  public record TypedEntry(String role,String namespace,String path) {}
  public record Draft(String relativeFile,String hash,List<String> orderedRoles,List<Probe> original, int callbackSites,List<TypedEntry> registrations) {}
- public static List<Owner> owners(){return List.of(BUILDER,REGISTRIES,BOOTSTRAP,HOLDER,KEY,LOCATION,
+ public static List<Owner> owners(){return owners(EXACT_SDK);}
+ static List<Owner> owners(String authentic){
+  if(!Set.of(EXACT_SDK,"7605b037b261dd01dd20a6a3d1ce03f9ae6a9b8acf232f3c455fd70b803f2d04",
+      "a80e9ef499ed1ab9796ff02ff1d5b1ef1b6be7508bd2b96151e296bfe129cf12").contains(authentic))
+   throw refused("Unknown exact original feature SDK");
+  return List.of(BUILDER,REGISTRIES,BOOTSTRAP,HOLDER,KEY,LOCATION,
   "net.minecraft.core.Registry","net.minecraft.world.level.levelgen.feature.ConfiguredFeature",
-  "net.minecraft.world.level.levelgen.placement.PlacedFeature").stream().map(n->new Owner(n,EXACT_SDK)).toList();}
+  "net.minecraft.world.level.levelgen.placement.PlacedFeature").stream().map(n->new Owner(n,authentic)).toList();}
  private static String sha(String s){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException x){throw new AssertionError(x);}}
  private static IllegalArgumentException refused(String msg){return new IllegalArgumentException(msg);}
  private static final class Snapshot extends SimpleJavaFileObject {
