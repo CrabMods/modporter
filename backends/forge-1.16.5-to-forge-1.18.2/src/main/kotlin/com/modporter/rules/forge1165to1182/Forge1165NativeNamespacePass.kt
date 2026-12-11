@@ -507,6 +507,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                 else -> profile
             })
         }
+        val sourceComparison = Forge1165StrictSourceComparison()
         val verify = {
             authority.revalidate(); rejectIndirectClasspath(sourceSdk); rejectIndirectClasspath(targetSdk)
             verifyMappingPin(tsrg,pinTsrg); verifyMappingPin(official,pinOfficial)
@@ -518,7 +519,10 @@ internal class Forge1165NativeNamespacePass private constructor(
                 val live=walk.filter { Files.isRegularFile(it,NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }.toList()
                 require(live.toSet()==snapshots.map { it.path }.toSet()) { "Native namespace source cohort changed" }
             }
-            snapshots.forEach { require(readPhysical(it.path,2_097_152)==it.raw) { "Native Java source changed" } }
+            snapshots.forEach {
+                requirePhysical(it.path)
+                require(sourceComparison.matches(it.path,it.raw,2_097_152)) { "Native Java source changed" }
+            }
         }
         verify()
         if (!write) {
