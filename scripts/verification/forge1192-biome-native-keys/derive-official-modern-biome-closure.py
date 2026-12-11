@@ -3,15 +3,16 @@
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion'):
- raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion")
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','pack-version'):
+ raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|pack-version")
 r=Path(sys.argv[1]).absolute()
 installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
-criterion=sys.argv[-1]=='criterion'
+pack_version=sys.argv[-1]=='pack-version'
+criterion=sys.argv[-1]=='criterion' or pack_version
 dye=sys.argv[-1]=='dye' or criterion
 audio=sys.argv[-1]=='audio' or dye
 climate=sys.argv[-1]=='climate' or audio
-original=sys.argv[-1] in ('original','climate','audio','dye','criterion')
+original=sys.argv[-1] in ('original','climate','audio','dye','criterion','pack-version')
 assert r.resolve()==r and r.parent.is_dir() and not r.exists()
 assert shutil.disk_usage(r.parent).free>=12_000_000
 j=bin_dir/'java'
@@ -118,6 +119,10 @@ if criterion:
   'net/minecraft/world/level/storage/loot/predicates/LootItemCondition','net/minecraft/world/level/storage/loot/predicates/LootItemConditions',
   'net/minecraft/world/level/storage/loot/predicates/LootItemRandomChanceCondition']
  roots += ["net/minecraft/world/entity/EntityType"]
+if pack_version:
+ roots += ["net/minecraft/WorldVersion","net/minecraft/DetectedVersion",
+           "net/minecraft/SharedConstants","net/minecraft/server/packs/PackType",
+           "net/minecraft/world/level/storage/DataVersion"]
 surface={r+'.class' for r in roots}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}

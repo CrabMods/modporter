@@ -5,6 +5,8 @@ import zipfile
 from pathlib import Path
 
 SIDES = {
+    "modern-pack-version": "53b85b6509253441978fa0330324b93032d4518a78d3814a000de9c3b3b2da23",
+    "target-pack-version": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-criterion": "d8f01327ac28d1f74fa48c2b4531204cf57e7ec69a0d6f93913eaeeb2a9f4758",
     "target-criterion": "17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b",
     "modern-dye": "66b288aff9fc6e9bc77d646f6fea2a8d3856d3882cbd106e93d7343ac8d250bb",
@@ -38,7 +40,7 @@ def main():
         "net/minecraft/world/level/biome/Biome$BiomeBuilder.class",
         "net/minecraft/world/level/biome/Biome$Precipitation.class",
     }
-    if side.endswith(("-audio","-dye","-criterion")):
+    if side.endswith(("-audio","-dye","-criterion","-pack-version")):
         defined=defined | {s+".class" for s in (
             "net/minecraftforge/registries/DeferredRegister",
             "net/minecraftforge/registries/RegistryObject",
@@ -48,19 +50,25 @@ def main():
             "net/minecraft/sounds/Musics",
             "net/minecraft/core/Holder",
         )}
-    if side.endswith(("-dye","-criterion")):
+    if side.endswith(("-dye","-criterion","-pack-version")):
         defined=defined | {s+".class" for s in (
             "net/minecraft/world/item/DyeColor",
             "net/minecraft/world/level/material/MapColor",
             "net/minecraft/world/level/material/MaterialColor",
         )}
-    if side.endswith("-criterion"):
+    if side.endswith(("-criterion","-pack-version")):
         defined=defined | {s+".class" for s in (
             "net/minecraft/advancements/critereon/" + ("ContextAwarePredicate" if side.startswith("modern") else "EntityPredicate$Composite"),
             "net/minecraft/advancements/critereon/EntityPredicate",
             "net/minecraft/advancements/critereon/SerializationContext",
             "net/minecraft/world/level/storage/loot/LootContext",
             "net/minecraft/world/level/storage/loot/predicates/LootItemCondition",
+        )}
+    if side.endswith("-pack-version"):
+        defined=defined | {s+".class" for s in (
+            "net/minecraft/DetectedVersion",
+            "net/minecraft/WorldVersion",
+            "net/minecraft/server/packs/PackType",
         )}
     candidates = [named, *sorted((stock / "libraries").rglob("*.jar"))]
     seen = set()
@@ -72,12 +80,17 @@ def main():
             with zipfile.ZipFile(item) as archive:
                 overlap = defined.intersection(archive.namelist())
             if i and overlap:
-                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith(("-audio","-dye","-criterion")) else ("-server.jar","-srg.jar")
+                allowed=("-server.jar","-srg.jar","-universal.jar") if side.endswith(("-audio","-dye","-criterion","-pack-version")) else ("-server.jar","-srg.jar")
                 if not item.name.endswith(allowed):
                     raise ValueError(f"Competing native owner in {item.name}")
                 continue
             seen.add(item)
             print(sha(item), item, sep="\t", file=report)
+    if side=="target-pack-version":
+        java_bridge=[p for p in seen if p.name=="javabridge-1.2.24.jar"]
+        if len(java_bridge)!=1 or sha(java_bridge[0])!="b5f8871a1799b36e27a5f2ad8a4b47db39210031c967b794707b92e9e3f8598e":
+            output.unlink()
+            raise ValueError("Missing exact Mojang JavaBridge compiler role")
     print(len(seen), sha(output))
 
 if __name__ == "__main__":
