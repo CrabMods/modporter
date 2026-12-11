@@ -26,6 +26,7 @@ import com.modporter.rules.backport.ReviewedForge1192GuardedStackIdentity
 import com.modporter.rules.backport.ReviewedForge1192OwnedCraftSnapshot
 import com.modporter.rules.backport.ReviewedForge1192OwnedEnumDefault
 import com.modporter.rules.backport.ReviewedForge1192OwnedLootDisjunction
+import com.modporter.rules.backport.ReviewedForge1192GuardedChunkStatus
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -54,6 +55,10 @@ object MigrationEngine {
                                    allowAnalysisOnly: Boolean = false, ownerNativeAuthority: Path? = null): ReviewedRouteRuleScope {
         require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
+        if (ReviewedForge1192GuardedChunkStatus.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native owned crafting snapshot only consumes reviewed compiler inputs" }
+            return ReviewedForge1192GuardedChunkStatus.load(manifest,source)
+        }
         if (ReviewedForge1192OwnedLootDisjunction.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native owned crafting snapshot only consumes reviewed compiler inputs" }
             return ReviewedForge1192OwnedLootDisjunction.load(manifest,source)
