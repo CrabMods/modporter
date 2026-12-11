@@ -6,6 +6,8 @@ All physical units are attributed together with each pinned SDK, including uncha
 
 The table contains only exact same-owner static-final field triplets `(field, SRG identity, descriptor)` with the same registry key on both versions. It does not translate arbitrary lower-case strings into upper-case names. Old attribution must bind the exact stock owner. Every planned result must bind the exact target owner and descriptor at the expected source span on staged, complete Java before replacement. The pass pins the full SDK files and rejects a manifest `Class-Path`, a multi-release mark, a JAR class-path index, `META-INF/versions` overlays or absence of the vanilla owner class.
 
+For narrowly recognized Gradle source declarations, the same profiles offer a [read-only topology preview](forge189-to-1122-gradle-java-topology.md). This does not enable Gradle writes or change the source-only atomic write limit.
+
 ## Exact SDK provenance
 
 | Role | Source and recipe | Exact file SHA-256 |

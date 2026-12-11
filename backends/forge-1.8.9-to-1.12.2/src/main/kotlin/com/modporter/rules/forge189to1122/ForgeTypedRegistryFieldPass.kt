@@ -50,29 +50,31 @@ internal abstract class ForgeTypedRegistryFieldPass(
             val pins = rows.drop(1).map(Path::of)
             checkPins(pins)
             val sourceRoot = projectDir.toAbsolutePath().normalize()
-            val beforeCohort = readCohort(sourceRoot)
-            if (beforeCohort.isEmpty()) return PassResult(name, emptyList())
+            val beforeCohort = capture(sourceRoot, !commit)
+            if (beforeCohort.sources.isEmpty()) return PassResult(name, emptyList())
             val prepared = try {
-                planner.prepare(beforeCohort, pins[0], pins[1])
+                planner.prepare(beforeCohort.sources, pins[0], pins[1], commit)
             } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
                 val decisions = RuleExecution()
                 decisions.match(selectedProfile, held.file, held.line).refuse(requireNotNull(held.message))
                 return decisions.recordIn(PassResult(name, emptyList()))
-            } ?: return PassResult(name, emptyList())
-            val source = prepared.file
-            val before = beforeCohort.getValue(source)
-            val after = prepared.text
+            }
+            if (prepared.isEmpty()) return PassResult(name, emptyList())
 
             fun revalidate() {
                 checkPins(pins)
                 require(read(manifest, 16384) == manifestBefore) { "$label input manifest changed" }
-                requireCohortPreimage(sourceRoot, beforeCohort)
+                if (!beforeCohort.topology.hasGradle)
+                    requireCohortPreimage(sourceRoot, beforeCohort.sources)
+                else require(capture(sourceRoot, true) == beforeCohort) { "$label exact Gradle cohort preimage changed" }
             }
             revalidate()
             if (commit) {
+                val one = prepared.single()
+                val source = one.file
                 val tmp = Files.createTempFile(source.parent, ".forge-registry-field-", ".tmp")
                 try {
-                    Files.writeString(tmp, after, UTF_8, NOFOLLOW_LINKS, WRITE, TRUNCATE_EXISTING)
+                    Files.writeString(tmp, one.text, UTF_8, NOFOLLOW_LINKS, WRITE, TRUNCATE_EXISTING)
                     Files.getFileAttributeView(source, PosixFileAttributeView::class.java, NOFOLLOW_LINKS)?.let {
                         Files.setPosixFilePermissions(tmp, it.readAttributes().permissions())
                     }
@@ -83,11 +85,18 @@ internal abstract class ForgeTypedRegistryFieldPass(
                 }
             }
             val decisions = RuleExecution()
-            prepared.lines.forEach { line -> decisions.match(selectedProfile, source, line).accept() }
-            decisions.recordIn(PassResult(name, listOf(Change(source, 1, "Rename exact typed stock $label fields with verified identical native descriptors",
-                before, after, Confidence.HIGH, selectedProfile)), notes = listOf(
-                ReportNote("$label scope", "The exact stock declaration and every staged output field owner, descriptor and source span were verified against the pinned named SDKs. Static imports and authored shadows are held.")
-            )))
+            val changes = prepared.map { update ->
+                update.lines.forEach { line -> decisions.match(selectedProfile, update.file, line).accept() }
+                Change(update.file, 1, "Rename exact typed stock $label fields with verified identical native descriptors",
+                    beforeCohort.sources.getValue(update.file), update.text, Confidence.HIGH, selectedProfile)
+            }
+            val scopeNotes = mutableListOf(
+                ReportNote("$label scope", "Exact native declaration and every staged output field owner, descriptor and source span were verified in the complete pinned Java cohort.")
+            )
+            if (beforeCohort.topology.hasGradle) scopeNotes.add(
+                ReportNote("Gradle preview only", "Closed literal Gradle Java source topology read without executing scripts. No Gradle migration is applied; the normal Port path has no atomic project publication.")
+            )
+            decisions.recordIn(PassResult(name, changes, notes = scopeNotes))
         } catch (failure: IllegalArgumentException) {
             PassResult(name, emptyList(), errors = listOf(failure.message ?: "Closed $label proof not established"))
         } catch (failure: IOException) {
@@ -100,21 +109,33 @@ internal abstract class ForgeTypedRegistryFieldPass(
         require(readCohort(root) == before) { "$label exact Java cohort preimage changed" }
     }
 
-    internal fun readCohort(root: Path): Map<Path, String> {
+    internal fun readCohort(root: Path): Map<Path, String> = capture(root, false).sources
+
+    private data class Cohort(
+        val topology: ForgePhysicalJavaTopology.Inventory,
+        val sources: Map<Path, String>
+    )
+
+    private fun capture(root: Path, gradlePreview: Boolean): Cohort {
         require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) {
             "$label profile requires a physical src/main/java root"
         }
+        if (!gradlePreview) require(rootGradleDeclarations.none { Files.exists(root.resolve(it), NOFOLLOW_LINKS) }) {
+            "$label profile supports one source-only Java root for writes, not build scripts or additional JVM sources; Gradle is preview only"
+        }
+        val topology = ForgePhysicalJavaTopology.resolve(root, ::read)
         val files = mutableListOf<Path>()
         Files.walk(root).use { paths ->
             paths.forEach { path ->
                 require(!Files.isSymbolicLink(path)) { "Symbolic link or external source root in $label cohort" }
                 if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+                    if (path in topology.declarations) return@forEach
                     val n = path.fileName.toString().lowercase(java.util.Locale.ROOT)
-                    require(n != "pom.xml" && sourceTopologyHolds.none(n::endsWith)) {
+                    require(n !in setOf("pom.xml", "gradle.properties") && sourceTopologyHolds.none(n::endsWith)) {
                         "$label profile supports one source-only Java root, not build scripts or additional JVM sources"
                     }
                     if (n.endsWith(".java")) {
-                        require(path.startsWith(root.resolve("src/main/java"))) { "Alternate Java source root in $label cohort" }
+                        require(topology.roots.any(path::startsWith)) { "Alternate Java source root in $label cohort" }
                         ensurePhysical(path)
                         files.add(path)
                         require(files.size <= maxUnits) { "$label Java cohort exceeds $maxUnits physical units" }
@@ -130,7 +151,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
             require(total <= maxCohortBytes) { "$label Java cohort exceeds $maxCohortBytes UTF-8 bytes" }
             values[file] = source
         }
-        return values
+        return Cohort(topology, values)
     }
 
     private fun ensurePhysical(path: Path) {
@@ -176,6 +197,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
     }
 
     companion object {
+        private val rootGradleDeclarations = setOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
         private const val maxUnits = 32
         private const val maxFileBytes = 1_048_576
         private const val maxCohortBytes = 2_097_152

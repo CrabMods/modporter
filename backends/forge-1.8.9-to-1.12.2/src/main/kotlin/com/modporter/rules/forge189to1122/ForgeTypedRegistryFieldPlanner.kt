@@ -50,7 +50,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     data class Prepared(val file: Path, val text: String, val lines: List<Int>)
     class HeldField(val file: Path, val line: Int, message: String) : IllegalArgumentException(message)
 
-    fun prepare(sources: Map<Path, String>, oldSdk: Path, targetSdk: Path): Prepared? {
+    fun prepare(sources: Map<Path, String>, oldSdk: Path, targetSdk: Path, writing: Boolean): List<Prepared> {
         require(sources.values.none { "\\u" in it }) { "Escaped Java is not supported by the $label compiler proof" }
         val plannedByFile = try {
             analyze(sources, oldSdk, "old") { graph ->
@@ -67,25 +67,33 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
             } catch (newFailure: AttributionFailure) {
                 throw oldFailure
             }
-            return null
+            return emptyList()
         }
-        if (plannedByFile.isEmpty()) return null
-        require(plannedByFile.size == 1) { "The $label profile can atomically write one edited Java unit per closed cohort" }
-        val (file, planned) = plannedByFile.entries.single()
-        var shift = 0
-        val expected = sortedMapOf<Int, Expected>()
-        for (site in planned) {
-            val start = site.start + shift
-            val end = site.end + shift + site.field.target.length - site.field.old.length
-            require(expected.put(end, Expected(start, site)) == null) { "Conflicting $label edits" }
-            shift += site.field.target.length - site.field.old.length
+        if (plannedByFile.isEmpty()) return emptyList()
+        require(!writing || plannedByFile.size == 1) {
+            "The $label profile can atomically write one edited Java unit per closed cohort"
         }
-        val after = StringBuilder(sources.getValue(file)).apply {
-            planned.asReversed().forEach { s -> replace(s.end - s.field.old.length, s.end, s.field.target) }
-        }.toString()
-        val staged = sources.toMutableMap().also { it[file] = after }
-        analyze(staged, targetSdk, "target") { graph -> checkFinal(graph.single { it.file == file }, expected) }
-        return Prepared(file, after, planned.map(Site::line))
+        val finalBlocks = plannedByFile.mapValues { (file, planned) ->
+            var shift = 0
+            val expected = sortedMapOf<Int, Expected>()
+            for (site in planned) {
+                val start = site.start + shift
+                val end = site.end + shift + site.field.target.length - site.field.old.length
+                require(expected.put(end, Expected(start, site)) == null) { "Conflicting $label edits" }
+                shift += site.field.target.length - site.field.old.length
+            }
+            val after = StringBuilder(sources.getValue(file)).apply {
+                planned.asReversed().forEach { s -> replace(s.end - s.field.old.length, s.end, s.field.target) }
+            }.toString()
+            Prepared(file, after, planned.map(Site::line)) to expected
+        }
+        val staged = sources.toMutableMap().also { bytes ->
+            finalBlocks.forEach { (file, changed) -> bytes[file] = changed.first.text }
+        }
+        analyze(staged, targetSdk, "target") { graph ->
+            graph.forEach { scope -> finalBlocks[scope.file]?.let { checkFinal(scope, it.second) } }
+        }
+        return finalBlocks.values.map { it.first }
     }
 
     private class AttributionFailure(message: String) : IllegalArgumentException(message)
