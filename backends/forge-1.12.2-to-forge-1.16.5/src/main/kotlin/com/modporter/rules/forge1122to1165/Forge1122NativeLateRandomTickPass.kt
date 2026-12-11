@@ -21,12 +21,14 @@ internal class Forge1122NativeLateRandomTickPass(
     private val targetSetting:String?=System.getenv(TARGET_ENV),
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
     private val soundSetting:String?=null,
+    private val frictionSetting:String?=null,
 ):ProjectScopedPass {
     override val name="Forge 1.12.2 closed native late random tick"
     override val order=83
     override val registeredRuleIds=buildSet {
         if(targetSetting!=null)add(RULE)
         if(soundSetting!=null)add(SOUND_RULE)
+        if(frictionSetting!=null)add(FRICTION_RULE)
     }
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
@@ -57,16 +59,19 @@ internal class Forge1122NativeLateRandomTickPass(
                 val source=bytes.decodeToString(throwOnInvalidSequence=true)
                 val tick=targetSetting!=null&&candidate(source,"setTickRandomly")
                 val sound=soundSetting!=null&&candidate(source,"setSoundType")
-                if(!tick&&!sound)continue
-                val ruleIds=buildList { if(tick)add(RULE);if(sound)add(SOUND_RULE) }
+                val friction=frictionSetting!=null&&"Block" in source&&FRICTION_TOKENS.containsMatchIn(source)
+                if(!tick&&!sound&&!friction)continue
+                val ruleIds=buildList { if(tick)add(RULE);if(sound)add(SOUND_RULE);if(friction)add(FRICTION_RULE) }
                 val matched=ruleIds.map { matches.match(it,file,1) }
                 val checked=runCatching {
                     require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(source)) {"Escaped late block source is held"}
-                    val p=pins(requireNotNull(if(tick)targetSetting else soundSetting),sound).getOrThrow()
-                    if(tick&&sound) require(p==pins(requireNotNull(soundSetting),true).getOrThrow()) {
-                        "Paired late block options must bind the same canonical target"
+                    val targets=listOfNotNull(targetSetting?.takeIf{tick},soundSetting?.takeIf{sound},frictionSetting?.takeIf{friction})
+                    val p=pins(targets.first(),sound).getOrThrow()
+                    targets.drop(1).forEach { target ->
+                        require(p==pins(target,sound).getOrThrow()) { "Paired late block options must bind the same canonical target" }
                     }
-                    val plan=NativeLateRandomTickJavacPair.inspect(p.old,file.fileName.toString(),source,true,tick,sound)
+                    if(friction) requireFrictionClosure(root,file,p)
+                    val plan=NativeLateRandomTickJavacPair.inspect(p.old,file.fileName.toString(),source,true,tick,sound,friction)
                     val edits=plan.edits().sortedByDescending{it.start()}
                     require(edits.isNotEmpty())
                     var ceiling=source.length
@@ -77,12 +82,13 @@ internal class Forge1122NativeLateRandomTickPass(
                         ceiling=e.start()
                     }
                     val after=staged.toString()
-                    val bound=NativeLateRandomTickJavacPair.inspect(p.target,file.fileName.toString(),after,false,tick,sound)
+                    val bound=NativeLateRandomTickJavacPair.inspect(p.target,file.fileName.toString(),after,false,tick,sound,friction)
                     require(plan.sites()==bound.sites() && plan.normal()==bound.normal()) {
                         "Target random tick operations or surrounding symbols differ"
                     }
                     if(write) {
                         verify(p,root,sound)
+                        if(friction)requireFrictionClosure(root,file,p)
                         fun unchanged()=file.toRealPath()==file && Files.readAllBytes(file).contentEquals(bytes)
                         require(unchanged()){"Original validated native random tick source changed"}
                         val temporary=Files.createTempFile(file.parent,".modporter-native-late-random-tick-",".stage")
@@ -97,7 +103,7 @@ internal class Forge1122NativeLateRandomTickPass(
                 if(checked.isSuccess) {
                     matched.forEach { it.accept() }
                     ruleIds.forEach { rule ->
-                        changes+=Change(file,1,if(rule==RULE)"Closed native late random tick" else "Closed native late block sound",
+                        changes+=Change(file,1,when(rule){RULE->"Closed native late random tick";SOUND_RULE->"Closed native late block sound";else->"Closed late block friction"},
                             "Legacy self setter on stock Block",
                             "Native state dispatch preserving original mutation order",Confidence.HIGH,rule)
                     }
@@ -105,6 +111,21 @@ internal class Forge1122NativeLateRandomTickPass(
             }
         } catch(e:Exception) {errors+=e.message ?: e.javaClass.simpleName}
         return matches.recordIn(PassResult(name,changes,errors=errors))
+    }
+
+    /** Deny sibling use of the removed public Block field or setter rather than claiming external ownership. */
+    private fun requireFrictionClosure(root:Path,file:Path,p:Pins) {
+        (listOf(root)+p.dependencies.map{it.root}).forEach { sourceRoot ->
+            Files.walk(sourceRoot).use { paths -> paths.forEach { sibling ->
+                require(!Files.isSymbolicLink(sibling)) { "Unproved symbolic path in friction source scope" }
+                if(sibling!=file&&Files.isRegularFile(sibling,NOFOLLOW_LINKS)&&sibling.fileName.toString().endsWith(".java")) {
+                    val diff=Files.readString(sibling)
+                    require(!FRICTION_TOKENS.containsMatchIn(diff)&&!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(diff)) {
+                        "Friction public field may be used in an additional source unit"
+                    }
+                }
+            }}
+        }
     }
 
     private fun verify(p:Pins,root:Path,sound:Boolean) {
@@ -133,6 +154,9 @@ internal class Forge1122NativeLateRandomTickPass(
         private const val SOURCE_SHA="af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d"
         private const val TARGET_SHA="895431a2b602762601c5fd051d201a18e6da7c87c81cc60740d9da1861e486b5"
 
+        const val FRICTION_RULE="forge1122-1165.native-late-block-friction"
+        const val FRICTION_TARGET_ENV="MODPORTER_FORGE1122_LATE_BLOCK_FRICTION_TARGET_ABI"
+        private val FRICTION_TOKENS=Regex("""\b(?:slipperiness|setDefaultSlipperiness|getSlipperiness)\b""")
         const val SOUND_RULE="forge1122-1165.native-late-block-sound"
         const val SOUND_TARGET_ENV="MODPORTER_FORGE1122_LATE_BLOCK_SOUND_TARGET_ABI"
         private fun candidate(raw:String,call:String) =

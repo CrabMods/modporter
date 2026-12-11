@@ -26,13 +26,24 @@ final class NativeLateRandomTickJavacPair {
         " ? this."+SOUND_VALUE+" : super.getSoundType(null); }";
     private static final String SOUND_OVERRIDE = "@Override public "+SOUND+" getSoundType("+STATE+
         " state) { return this."+SOUND_GET+"(); }";
+    private static final String FRICTION_VALUE="modporter$lateFrictionValue";
+    private static final String FRICTION_ASSIGNED="modporter$lateFrictionAssigned";
+    private static final String FRICTION_SET="modporter$setLateFriction";
+    private static final String FRICTION_SET_BODY="private void "+FRICTION_SET+"(float value) { this."+FRICTION_VALUE+
+        " = value; this."+FRICTION_ASSIGNED+" = true; }";
+    private static final String FRICTION_OVERRIDE="@Override public float getSlipperiness() { return this."+FRICTION_ASSIGNED+
+        " ? this."+FRICTION_VALUE+" : super.getSlipperiness(); }";
     record Edit(int start, int end, String before, String after) {}
     record Proof(List<Edit> edits, List<String> normal, List<String> sites) {}
     static Proof inspect(Path jar, String filename, String src, boolean legacy) throws Exception {
         return inspect(jar, filename, src, legacy, true, false);
     }
     static Proof inspect(Path jar, String filename, String src, boolean legacy, boolean tick, boolean sound) throws Exception {
-        requires(tick||sound, "No late block update selected");
+        return inspect(jar, filename, src, legacy, tick, sound, false);
+    }
+    static Proof inspect(Path jar, String filename, String src, boolean legacy, boolean tick, boolean sound,
+                         boolean friction) throws Exception {
+        requires(tick||sound||friction, "No late block update selected");
         var diag = new DiagnosticCollector<JavaFileObject>();
         var javac = Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         try (var files = javac.getStandardFileManager(diag, Locale.ROOT, null)) {
@@ -65,8 +76,10 @@ final class NativeLateRandomTickJavacPair {
                     "Random tick needs a final exact direct stock Block owner; open or delegated hierarchy held");
                 requires(!task.getTypes().isSubtype(author.asType(), symbols.getTypeElement("java.io.Serializable").asType()),
                     "Serializable author owner cannot have a new compatibility field");
+                if(friction)requires(!author.getModifiers().contains(Modifier.PUBLIC),
+                    "Legacy public friction field needs a package-private exact owner and closed source scope");
                 var known = Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
-                var counts = new int[10]; // super, tick setter/field/override, sound setter/value/assigned/set/get/override
+                var counts = new int[15]; // superclass, tick, sound, friction site/fields/helper/override
                 class Scope extends TreePathScanner<Void,Void> {
                     int at(Tree t) { return Math.toIntExact(trees.getSourcePositions().getStartPosition(unit,t)); }
                     int end(Tree t) { return Math.toIntExact(trees.getSourcePositions().getEndPosition(unit,t)); }
@@ -110,6 +123,16 @@ final class NativeLateRandomTickJavacPair {
                     }
                     @Override public Void visitVariable(VariableTree t,Void v) {
                         var n=t.getName().toString();
+                        if(!legacy&&friction&&Set.of(FRICTION_VALUE,FRICTION_ASSIGNED).contains(n)){
+                            var e=elt(getCurrentPath()); boolean value=n.equals(FRICTION_VALUE);
+                            requires(e.getKind()==ElementKind.FIELD&&author.equals(e.getEnclosingElement())
+                                &&e.getModifiers().equals(Set.of(Modifier.PRIVATE))
+                                &&e.asType().toString().equals(value?"float":"boolean")
+                                &&text(t).equals("private "+(value?"float":"boolean")+" "+n+";"),
+                                "Wrong generated friction field");
+                            counts[value?11:12]++;
+                            return null;
+                        }
                         if(!legacy&&sound&&Set.of(SOUND_VALUE,SOUND_ASSIGNED).contains(n)){
                             var e=elt(getCurrentPath());boolean value=n.equals(SOUND_VALUE);
                             requires(e.getKind()==ElementKind.FIELD&&author.equals(e.getEnclosingElement())
@@ -132,6 +155,23 @@ final class NativeLateRandomTickJavacPair {
                     @Override public Void visitMethod(MethodTree t,Void v) {
                         var f=(ExecutableElement)elt(getCurrentPath());
                         var name=f.getSimpleName().toString();
+                        if(!legacy&&friction&&Set.of(FRICTION_SET,"getSlipperiness").contains(name)){
+                            if(name.equals(FRICTION_SET)){
+                                requires(text(t).equals(FRICTION_SET_BODY)&&exact(f,author.toString(),FRICTION_SET,"void","float"),
+                                    "Wrong generated friction writer");
+                                counts[13]++;
+                            }else{
+                                var nativeMethod=block.getEnclosedElements().stream().filter(e->e instanceof ExecutableElement x
+                                    &&exact(x,BLOCK,"getSlipperiness","float")).map(ExecutableElement.class::cast).findFirst().orElseThrow();
+                                var ret=(ReturnTree)t.getBody().getStatements().get(0);
+                                var select=(ConditionalExpressionTree)ret.getExpression();
+                                requires(text(t).equals(FRICTION_OVERRIDE)&&symbols.overrides(f,nativeMethod,author)
+                                    &&elt(path(select.getFalseExpression())) instanceof ExecutableElement n
+                                    &&exact(n,BLOCK,"getSlipperiness","float"),"Wrong native friction override/default");
+                                counts[14]++;
+                            }
+                            return null;
+                        }
                         if(!legacy&&sound&&Set.of(SOUND_SET,SOUND_GET,"getSoundType").contains(name)){
                             if (name.equals(SOUND_SET)) {
                                 requires(text(t).equals(SOUND_SET_BODY)&&exact(f,author.toString(),SOUND_SET,"void",SOUND),
@@ -168,6 +208,8 @@ final class NativeLateRandomTickJavacPair {
                             "Author-defined random-tick/state constructor hook is not part of this closed recipe");
                         if(sound)requires(!Set.of("setSoundType","getSoundType",SOUND_SET,SOUND_GET).contains(name),
                             "Author sound override or generated name conflicts with closed stock role");
+                        if(friction)requires(!Set.of("getSlipperiness","setDefaultSlipperiness",FRICTION_SET).contains(name),
+                            "Author friction override or generated name conflicts with closed stock role");
                         normal.add("method:"+sig(f));
                         return super.visitMethod(t,v);
                     }
@@ -196,6 +238,21 @@ final class NativeLateRandomTickJavacPair {
                                 arg=factory.getArguments().get(0);
                             }
                             sites.add("super:"+text(arg));
+                        }else if(legacy&&friction&&exact(f,BLOCK,"setDefaultSlipperiness","void","float")){
+                            requires(ownerMethod(p)&&Set.of("setDefaultSlipperiness","this.setDefaultSlipperiness").contains(sourceName)
+                                &&p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t,
+                                "Only a direct exact self friction setter can move");
+                            var arg=t.getArguments().get(0);
+                            recordFrictionWrite(arg);
+                            edit(at(t),end(t),"this."+FRICTION_SET+"("+text(arg)+")");
+                        }else if(!legacy&&friction&&exact(f,author.toString(),FRICTION_SET,"void","float")){
+                            requires(ownerMethod(p)&&sourceName.equals("this."+FRICTION_SET)
+                                &&p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t,
+                                "Wrong generated friction write");
+                            recordFrictionWrite(t.getArguments().get(0));
+                        }else if(!legacy&&friction&&exact(f,author.toString(),"getSlipperiness","float")){
+                            requires(ownerMethod(p)&&sourceName.equals("this.getSlipperiness"),"Wrong generated friction read");
+                            sites.add("friction-read");
                         }else if(legacy&&sound&&exact(f,BLOCK,"setSoundType",BLOCK,SOUND)){
                             requires(ownerMethod(p)&&Set.of("setSoundType","this.setSoundType").contains(sourceName)
                                 &&p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t,
@@ -239,7 +296,44 @@ final class NativeLateRandomTickJavacPair {
                         }
                         return super.visitMethodInvocation(t,v);
                     }
+                    private boolean nativeFriction(Tree t) {
+                        var f=elt(path(t));
+                        return friction&&legacy&&f!=null&&f.getKind()==ElementKind.FIELD&&f.getEnclosingElement().equals(block)
+                            &&f.getSimpleName().contentEquals("slipperiness")&&f.asType().getKind()==TypeKind.FLOAT
+                            &&f.getModifiers().contains(Modifier.PUBLIC)&&!f.getModifiers().contains(Modifier.STATIC);
+                    }
+                    private void requireSelfFriction(Tree t) {
+                        requires(ownerMethod(path(t))&&
+                            Set.of("slipperiness","this.slipperiness").contains(t.toString()),
+                            "Borrowed or external public friction field is not part of a closed owner");
+                    }
+                    private void recordFrictionWrite(ExpressionTree arg) {
+                        counts[10]++;
+                        sites.add("friction-write:"+text(arg));
+                    }
+                    private boolean frictionRead(Tree t){
+                        if(!nativeFriction(t))return false;
+                        if(!known.contains(t)) {
+                            requireSelfFriction(t);
+                            var parent=path(t).getParentPath().getLeaf();
+                            requires(!(parent instanceof CompoundAssignmentTree) &&
+                                !(parent instanceof UnaryTree u && Set.of(Tree.Kind.PREFIX_INCREMENT,Tree.Kind.POSTFIX_INCREMENT,
+                                    Tree.Kind.PREFIX_DECREMENT,Tree.Kind.POSTFIX_DECREMENT).contains(u.getKind())),
+                                "Compound or increment friction write is held");
+                            sites.add("friction-read");
+                            edit(at(t),end(t),"this.getSlipperiness()");
+                        }
+                        return true;
+                    }
                     @Override public Void visitAssignment(AssignmentTree t,Void v) {
+                        if(nativeFriction(t.getVariable())){
+                            var p=getCurrentPath();requireSelfFriction(t.getVariable());
+                            requires(p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t,
+                                "Value-producing public friction assignment is held");
+                            var arg=t.getExpression();recordFrictionWrite(arg);
+                            known.add(t.getVariable());
+                            edit(at(t),end(t),"this."+FRICTION_SET+"("+text(arg)+")");
+                        }
                         if(!legacy&&tick&&t.getVariable().toString().equals("this."+FLAG)){
                             var field=elt(path(t.getVariable()));
                             requires(field.getEnclosingElement().equals(author)&&field.asType().getKind()==TypeKind.BOOLEAN
@@ -250,6 +344,7 @@ final class NativeLateRandomTickJavacPair {
                         return super.visitAssignment(t,v);
                     }
                     @Override public Void visitMemberSelect(MemberSelectTree t,Void v) {
+                        if(frictionRead(t))return super.visitMemberSelect(t,v);
                         var e=elt(getCurrentPath());
                         if(!legacy&&tick&&t.getIdentifier().contentEquals(FLAG)&&!known.contains(t)) {
                             requires(e!=null&&e.getEnclosingElement().equals(author)
@@ -267,6 +362,7 @@ final class NativeLateRandomTickJavacPair {
                         return super.visitMemberSelect(t,v);
                     }
                     @Override public Void visitIdentifier(IdentifierTree t,Void v) {
+                        if(frictionRead(t))return super.visitIdentifier(t,v);
                         var e=elt(getCurrentPath());
                         requires(e==null || e.getKind()!=ElementKind.FIELD ||
                             !Set.of("needsRandomTick","ticksRandomly").contains(e.getSimpleName().toString()),
@@ -282,7 +378,7 @@ final class NativeLateRandomTickJavacPair {
                 }
                 var scope=new Scope();
                 scope.scan(unit,null);
-                requires(counts[0]>0&&(!tick||counts[1]>0)&&(!sound||counts[4]>0),
+                requires(counts[0]>0&&(!tick||counts[1]>0)&&(!sound||counts[4]>0)&&(!friction||counts[10]>0),
                     "No exact closed block constructor and selected setter pair");
                 if(legacy){
                     int at=scope.end(top)-1;
@@ -298,11 +394,19 @@ final class NativeLateRandomTickJavacPair {
                         emitted+="\n    private "+SOUND+" "+SOUND_VALUE+";\n    private boolean "+SOUND_ASSIGNED
                             +";\n    "+SOUND_SET_BODY+"\n    "+SOUND_GET_BODY+"\n    "+SOUND_OVERRIDE+"\n";
                     }
+                    if(friction) {
+                        for(String id:List.of(FRICTION_VALUE,FRICTION_ASSIGNED,FRICTION_SET))
+                            requires(!src.contains(id),"Generated friction name conflicts");
+                        emitted+="\n    private float "+FRICTION_VALUE+";\n    private boolean "+FRICTION_ASSIGNED
+                            +";\n    "+FRICTION_SET_BODY+"\n    "+FRICTION_OVERRIDE+"\n";
+                    }
                     scope.edit(at,at,emitted);
                 }else {
                     if(tick)requires(counts[2]==1&&counts[3]==1,"Target generated random-tick state hook not exact");
                     if(sound)requires(counts[5]==1&&counts[6]==1&&counts[7]==1&&counts[8]==1&&counts[9]==1,
                         "Target generated sound state hook not exact");
+                    if(friction)requires(counts[11]==1&&counts[12]==1&&counts[13]==1&&counts[14]==1,
+                        "Target generated friction state hook not exact");
                 }
             }
             return new Proof(List.copyOf(edits), List.copyOf(normal), List.copyOf(sites));
