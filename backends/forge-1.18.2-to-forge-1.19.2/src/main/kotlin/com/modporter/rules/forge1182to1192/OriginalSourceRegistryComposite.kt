@@ -171,9 +171,14 @@ internal class OriginalSourceRegistryComposite(
             return fail("Original client key binding phase not proved: ${it.message}")
         }
         val eventActorProfiles = listOf(craftResultRule to craftResultProof, damageActorRule to damageActorProof, anvilRepairRule to anvilRepairProof)
-        val originalActorPlans = eventActorProfiles.mapNotNull { (rule, profile) ->
-            if (profile == null) null else runCatching { Triple(rule, profile, profile.inspect(root, exactGraph)) }
-                .getOrElse { return fail("Original private native event actor not proved: ${it.message}") }
+        val actorRequests = eventActorProfiles.mapNotNull { (rule, profile) ->
+            profile?.let { TypedCraftResultGetterOptIn.Request(rule, it) }
+        }
+        val actorInspection = runCatching {
+            TypedCraftResultGetterOptIn.inspectPeers(root, exactGraph, actorRequests)
+        }.getOrElse { return fail("Original private native event actor not proved: ${it.message}") }
+        val originalActorPlans = actorRequests.map { request ->
+            Triple(request.rule, request.profile, actorInspection.plans.getValue(request.rule))
         }
         val actorRefusals = originalActorPlans.flatMap { (rule, _, plan) ->
             plan.observations.filterNot { it.admitted() }.map {
@@ -580,8 +585,9 @@ internal class OriginalSourceRegistryComposite(
                 }
                 requireNotNull(clientKeyBindingProof).verify(root, exactGraph, clientKeys, targetPostimages(), sites)
             }
-            for ((_, profile, plan) in originalActorPlans) if (plan.observations.isNotEmpty())
-                profile.verify(root, exactGraph, plan, targetPostimages())
+            val actorTargetCompilations = if (actorInspection.plans.values.any { it.observations.isNotEmpty() })
+                TypedCraftResultGetterOptIn.verifyPeers(root, exactGraph, actorRequests,
+                    actorInspection.plans, targetPostimages()) else 0
             if (entitySerializer != null && entitySerializer.review.edits().isNotEmpty())
                 requireNotNull(entitySerializerProof).verify(root, exactGraph, entitySerializer, targetPostimages())
             if (fluidVolume != null && fluidVolume.review.edits().isNotEmpty()) {
@@ -618,7 +624,12 @@ internal class OriginalSourceRegistryComposite(
                         "$callbackTargetCompilations target compiler attribution graphs in this transaction.")
             val allNotes = if (c == null) sharedCallbackNotes else sharedCallbackNotes + ReportNote("Original chat proof",
                 "Verified ${c.edits().size} native Component-list insertion spans against the same historical Java graph.")
-            val reportNotes = if (clientKeys?.files.isNullOrEmpty()) allNotes else allNotes + ReportNote(
+            val actorNotes = if (actorRequests.size < 2) allNotes else allNotes + ReportNote(
+                "Native event actor attribution",
+                "${actorRequests.size} independently admitted profiles used ${actorInspection.originalCompilations} original and " +
+                    "$actorTargetCompilations target compiler attribution graphs in this transaction."
+            )
+            val reportNotes = if (clientKeys?.files.isNullOrEmpty()) actorNotes else actorNotes + ReportNote(
                 "Shared Forge client key binding runtime",
                 "The original client setup scheduling remains intact. Package and preflight the explicitly reviewed modporter client runtime 0.1.0; this source pass does not install it or run a client."
             )
