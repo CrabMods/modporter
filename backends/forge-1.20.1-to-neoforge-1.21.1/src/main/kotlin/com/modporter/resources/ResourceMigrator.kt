@@ -270,6 +270,7 @@ class ResourceMigrationPass(
                     generateMissingSourceDefinedBlockTags(projectDir, resourceDir, changes, errors, dryRun)
                 }
                 migrateBannerPatternDataResources(dataDir, changes, errors, dryRun)
+                migrateMuseumExhibits(dataDir, changes, errors, dryRun)
             }
 
             val assetsDir = resourceDir.resolve("assets")
@@ -1307,6 +1308,42 @@ class ResourceMigrationPass(
         JsonObject(mapOf("model" to JsonPrimitive("minecraft:block/light_${level.toString().padStart(2, '0')}")))
 
     private data class RegisteredLightBlock(val namespace: String, val path: String)
+
+    /** Museum Curator 1.4.3 makes the top-level items list mandatory, including insert-only exhibits. */
+    private fun migrateMuseumExhibits(
+        dataDir: Path,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+        dryRun: Boolean
+    ) {
+        val exhibits = Files.list(dataDir).use { folders ->
+            folders.map { it.resolve("museumexhibits") }.filter { it.isDirectory() }.toList()
+        }
+        for (folder in exhibits) Files.walk(folder).use { paths ->
+            paths.filter { it.isRegularFile() && it.extension == "json" }.forEach { file ->
+                try {
+                    val exhibit = parseResourceJson(file.readText()) as? JsonObject ?: return@forEach
+                    if ("items" in exhibit || listOf("collection", "name").any { key ->
+                            (exhibit[key] as? JsonPrimitive)?.let { it.isString && it.content.isNotBlank() } != true
+                        }) return@forEach
+                    val groups = exhibit["insertGroups"] as? JsonArray ?: return@forEach
+                    if (groups.isEmpty() || groups.any { (it as? JsonObject)?.get("items") !is JsonArray }) return@forEach
+                    val updated = JsonObject(exhibit + ("items" to JsonArray(emptyList())))
+                    if (!dryRun) file.writeText(RESOURCE_JSON.encodeToString(JsonObject.serializer(), updated) + "\n")
+                    changes += Change(
+                        file = file, line = 1,
+                        description = "Supply the required empty items list for a Museum Curator insert-only exhibit",
+                        before = "insertGroups only",
+                        after = "insertGroups and items: []",
+                        confidence = Confidence.HIGH,
+                        ruleId = "res-museum-exhibit-items"
+                    )
+                } catch (e: Exception) {
+                    errors += "Failed to migrate Museum Curator exhibit $file: ${e.message}"
+                }
+            }
+        }
+    }
 
     private fun migrateBannerPatternDataResources(
         dataDir: Path,

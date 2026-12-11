@@ -550,6 +550,30 @@
     }
 
     @Test
+    fun `museum exhibits retain insert groups and supply the required items field`() {
+        val data = tempDir.resolve("src/main/resources/data/example")
+        val exhibits = data.resolve("museumexhibits/architecture").createDirectories()
+        val missing = exhibits.resolve("containers.json")
+        val populated = exhibits.resolve("furniture.json")
+        val outside = data.resolve("unrelated").createDirectories().resolve("other.json")
+        val original = """{"collection":"example.architecture","name":"example.containers","insertGroups":[{"relativeTo":"minecraft:chest","placement":"after","items":["example:chest"]}]}"""
+        missing.writeText(original)
+        populated.writeText(original.replaceFirst("{", """{"items":["example:table"],"""))
+        outside.writeText(original)
+        val pass = ResourceMigrationPass(MappingDatabase.loadDefault())
+        val planned = pass.analyze(tempDir)
+        assertEquals(1, planned.changes.count { it.ruleId == "res-museum-exhibit-items" })
+        assertEquals(original, missing.readText())
+        val result = pass.apply(tempDir)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val normalized = missing.readText().replace(Regex("\\s+"), "")
+        assertEquals(original.dropLast(1) + ""","items":[]}""", normalized)
+        assertTrue(populated.readText().contains("example:table"))
+        assertEquals(original, outside.readText())
+        assertFalse(pass.apply(tempDir).changes.any { it.ruleId == "res-museum-exhibit-items" })
+    }
+
+    @Test
     fun `game test source set mod metadata is migrated like the main resources`() {
         val testMeta = tempDir.resolve("src/bucketTest/resources/META-INF")
         testMeta.createDirectories()
