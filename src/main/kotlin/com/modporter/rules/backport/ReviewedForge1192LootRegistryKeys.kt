@@ -90,7 +90,11 @@ internal class ReviewedForge1192LootRegistryKeys private constructor(
         EVENT_ATTRIBUTE("profile\tPUBLISHER_1201_TO_FORGE_435_EVENT_ATTRIBUTE_REGISTRY_KEYS",
             "forge1192-reviewed-event-attribute-registry-keys", "game event or attribute registry key",
             "0b10ca2ff1d87c4a7f2c011ed733b8f7dbd8b9fd7ece78eb520f9a2989a7dc4c",
-            Forge1192ReviewedLootRegistryKeys.Kind.EVENT_ATTRIBUTE);
+            Forge1192ReviewedLootRegistryKeys.Kind.EVENT_ATTRIBUTE),
+        STRUCTURE("profile\tPUBLISHER_1201_TO_FORGE_435_STRUCTURE_REGISTRY_KEYS",
+            "forge1192-reviewed-structure-registry-keys", "structure factory registry key",
+            "44a19d4c0386b0d8af5111770b3418fb251800eb4cb4be900a4c5c685b3365f9",
+            Forge1192ReviewedLootRegistryKeys.Kind.STRUCTURE);
         companion object {
             fun identify(header: String?) = entries.singleOrNull { it.header==header }
         }

@@ -22,7 +22,14 @@ public final class Forge1192ReviewedLootRegistryKeys {
         EVENT_ATTRIBUTE(
             Map.of("GAME_EVENT","net.minecraft.world.level.gameevent.GameEvent",
                 "ATTRIBUTE","net.minecraft.world.entity.ai.attributes.Attribute"),
-            Map.of("GAME_EVENT","GAME_EVENT_REGISTRY","ATTRIBUTE","ATTRIBUTE_REGISTRY"));
+            Map.of("GAME_EVENT","GAME_EVENT_REGISTRY","ATTRIBUTE","ATTRIBUTE_REGISTRY")),
+        STRUCTURE(
+            Map.of("STRUCTURE_TYPE","net.minecraft.world.level.levelgen.structure.StructureType",
+                "STRUCTURE_PROCESSOR","net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessorType",
+                "STRUCTURE_PIECE","net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType",
+                "TRUNK_PLACER_TYPE","net.minecraft.world.level.levelgen.feature.trunkplacers.TrunkPlacerType"),
+            Map.of("STRUCTURE_TYPE","STRUCTURE_TYPE_REGISTRY","STRUCTURE_PROCESSOR","STRUCTURE_PROCESSOR_REGISTRY",
+                "STRUCTURE_PIECE","STRUCTURE_PIECE_REGISTRY","TRUNK_PLACER_TYPE","TRUNK_PLACER_TYPE_REGISTRY"));
 
         private final Map<String,String> roles;
         private final Map<String,String> legacy;
@@ -118,7 +125,10 @@ public final class Forge1192ReviewedLootRegistryKeys {
         var from=new ArrayList<Owner>();
         for(var n:List.of(REG,RK,DR))from.add(new Owner(n,sdk));
         if(modern)from.add(new Owner(RS,sdk));
-        for(var n:kind.roles.values())from.add(new Owner(n,binaryRoles));
+        for(var n:kind.roles.values()){
+            boolean existingStructure = kind==Kind.STRUCTURE && n.equals(kind.roles.get("STRUCTURE_TYPE"));
+            from.add(new Owner(n,existingStructure?sdk:binaryRoles));
+        }
         return List.copyOf(from);
     }
     public static boolean certifies(Draft d,Result proof,boolean modern) {
@@ -128,7 +138,10 @@ public final class Forge1192ReviewedLootRegistryKeys {
            ||proof.proven().size()!=probes.size())return false;
         for(int i=0;i<probes.size();i++){
             final Probe q=probes.get(i);
-            final String nominal=RK+"<"+REG+"<"+d.kind.roles.get(d.sites.get(i/2).role)+">>";
+            var role=d.sites.get(i/2).role;
+            var element=d.kind.roles.get(role);
+            if(d.kind==Kind.STRUCTURE&&!role.equals("STRUCTURE_PIECE"))element+="<?>";
+            final String nominal=RK+"<"+REG+"<"+element+">>";
             if(proof.proven().stream().noneMatch(p->p.site().equals(q)&&
                p.erasedReturnOrFieldType().equals(q.method()?DR:RK)
                &&(q.method()||p.fullyPinnedNominalType().filter(nominal::equals).isPresent())))return false;
