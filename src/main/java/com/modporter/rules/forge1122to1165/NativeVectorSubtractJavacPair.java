@@ -23,6 +23,10 @@ final class NativeVectorSubtractJavacPair {
         +"        if (result == "+TARGET+".ZERO) return result;\n"
         +"        return "+CREATE+"(result.x, result.y, result.z);\n"
         +"    }";
+    private static final String TRIANGLE="modporter$legacyTriangleCross";
+    private static final String TRIANGLE_BODY="private static "+TARGET+" "+TRIANGLE+"("+TARGET+" a, "+TARGET+" b) {\n"
+        +"        return "+CREATE+"(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);\n"
+        +"    }";
     private static final Set<String> AXES=Set.of("x","y","z");
     record Edit(int start,int end,String expected,String replacement) {}
     record Proof(List<Edit> edits,List<String> sites,List<String> surrounding) {}
@@ -30,8 +34,12 @@ final class NativeVectorSubtractJavacPair {
         return inspect(libs,filename,raw,legacy,false);
     }
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean withNormalize)throws Exception {
+        return inspect(libs,filename,raw,legacy,withNormalize,false);
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean withNormalize,boolean withTriangle)throws Exception {
+        check(!withTriangle||!withNormalize);
         String owner=legacy?OLD:TARGET;
-        check(!legacy||!raw.contains(CREATE)&&!raw.contains(SUBTRACT)&&(!withNormalize||!raw.contains(NORMALIZE)));
+        check(!legacy||!raw.contains(CREATE)&&!raw.contains(SUBTRACT)&&(!withNormalize||!raw.contains(NORMALIZE))&&(!withTriangle||!raw.contains(TRIANGLE)));
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)) {
@@ -58,6 +66,7 @@ final class NativeVectorSubtractJavacPair {
                 var constructions=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var subtractings=new IdentityHashMap<Tree,String>();
                 var normalizations=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
+                var triangles=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var locals=new HashMap<Element,Element>();var used=new HashSet<Element>();var helpers=new HashSet<String>();
                 class Scope extends TreePathScanner<Void,Void>{
                     int start(Tree t){return Math.toIntExact(trees.getSourcePositions().getStartPosition(unit,t));}
@@ -147,8 +156,38 @@ final class NativeVectorSubtractJavacPair {
                         }
                         return emitted;
                     }
+                    void triangle(TreePath p,ExecutableElement f){
+                        check(withTriangle);
+                        if(!triangles.add(p.getLeaf()))return;
+                        check(p.getLeaf() instanceof MethodInvocationTree);
+                        var call=(MethodInvocationTree)p.getLeaf();
+                        TreePath a,b;
+                        if(legacy){
+                            check(vec.equals(f.getEnclosingElement())&&exact(f.getReturnType())&&f.getParameters().size()==1&&
+                                exact(f.getParameters().get(0).asType())&&f.getModifiers().contains(Modifier.PUBLIC)&&
+                                !f.getModifiers().contains(Modifier.STATIC)&&call.getMethodSelect() instanceof MemberSelectTree&&
+                                call.getArguments().size()==1&&call.getTypeArguments().isEmpty());
+                            var select=(MemberSelectTree)call.getMethodSelect();
+                            a=child(child(p,select),select.getExpression());b=child(p,call.getArguments().get(0));
+                        }else{
+                            check(targetHelper(f,TRIANGLE,2)&&call.getMethodSelect() instanceof IdentifierTree&&
+                                call.getArguments().size()==2&&call.getTypeArguments().isEmpty());
+                            a=child(p,call.getArguments().get(0));b=child(p,call.getArguments().get(1));
+                        }
+                        check(a.getLeaf() instanceof MethodInvocationTree&&b.getLeaf() instanceof MethodInvocationTree);
+                        String first=subtract(a,true),second=subtract(b,true);
+                        sites.add("cross:two-exact-native-subtractions");
+                        if(legacy){
+                            String original=span(call);
+                            check(!original.contains("/*")&&!original.contains("//"));
+                            edit(call,TRIANGLE+"("+first+", "+second+")");
+                        }
+                    }
                     void operation(TreePath p){
                         var f=exec(p);
+                        if((legacy?"crossProduct":TRIANGLE).contentEquals(f.getSimpleName())){
+                            triangle(p,f);return;
+                        }
                         boolean isNormalize=legacy?f.getSimpleName().contentEquals("normalize"):f.getSimpleName().contentEquals(NORMALIZE);
                         if(!isNormalize){subtract(p,false);return;}
                         check(withNormalize);
@@ -225,7 +264,7 @@ final class NativeVectorSubtractJavacPair {
                     }
                     @Override public Void visitMethodInvocation(MethodInvocationTree t,Void v){
                         var e=exec(getCurrentPath());
-                        if(!subtractings.containsKey(t)&&!normalizations.contains(t)&&!constructions.contains(t)){
+                        if(!subtractings.containsKey(t)&&!normalizations.contains(t)&&!triangles.contains(t)&&!constructions.contains(t)){
                             closedCall(e);
                             surrounding.add("call:"+signature(e)+":"+trees.getTypeMirror(getCurrentPath()));
                         }
@@ -269,9 +308,10 @@ final class NativeVectorSubtractJavacPair {
                             check(seen.equals(List.of("normalize","ZERO","create","x","y","z")));
                             return null;
                         }
-                        if(!legacy&&author.equals(e.getEnclosingElement())&&Set.of(SUBTRACT,CREATE).contains(e.getSimpleName().toString())){
+                        if(!legacy&&author.equals(e.getEnclosingElement())&&(Set.of(SUBTRACT,CREATE).contains(e.getSimpleName().toString())||withTriangle&&e.getSimpleName().contentEquals(TRIANGLE))){
                             var n=e.getSimpleName().toString();var create=n.equals(CREATE);
-                            check(helpers.add(n)&&span(t).equals(create?CREATE_BODY:SUBTRACT_BODY)&&targetHelper(e,n,create?0:2));
+                            var isTriangle=n.equals(TRIANGLE);
+                            check(helpers.add(n)&&span(t).equals(create?CREATE_BODY:isTriangle?TRIANGLE_BODY:SUBTRACT_BODY)&&targetHelper(e,n,create?0:2));
                             var proof=new ArrayList<String>();
                             new TreePathScanner<Void,Void>(){
                                 @Override public Void visitNewClass(NewClassTree x,Void z){check(nativeCtor(getCurrentPath()));proof.add("ctor");return super.visitNewClass(x,z);}
@@ -281,7 +321,9 @@ final class NativeVectorSubtractJavacPair {
                                     return super.visitMemberSelect(x,z);
                                 }
                             }.scan(child(p,t.getBody()),null);
-                            check(proof.equals(create?List.of("ctor"):List.of("create","x","x","y","y","z","z")));
+                            check(proof.equals(create?List.of("ctor"):isTriangle?
+                                List.of("create","y","z","z","y","z","x","x","z","x","y","y","x"):
+                                List.of("create","x","x","y","y","z","z")));
                             return null;
                         }
                         surrounding.add("method:"+signature(e));return super.visitMethod(t,v);
@@ -298,12 +340,15 @@ final class NativeVectorSubtractJavacPair {
                 new Scope().scan(unit,null);
                 check(!constructions.isEmpty()&&!subtractings.isEmpty()&&used.equals(locals.keySet()));
                 if(withNormalize)check(!normalizations.isEmpty());
+                if(withTriangle)check(!triangles.isEmpty());
                 if(legacy){
                     int at=Math.toIntExact(trees.getSourcePositions().getEndPosition(unit,top))-1;
                     check(at>=0&&raw.charAt(at)=='}');
                     edits.add(new Edit(at,at,"","\n    "+CREATE_BODY+"\n    "+SUBTRACT_BODY+"\n"+
-                        (normalizations.isEmpty()?"":"    "+NORMALIZE_BODY+"\n")));
-                }else check(helpers.equals(normalizations.isEmpty()?Set.of(CREATE,SUBTRACT):Set.of(CREATE,SUBTRACT,NORMALIZE)));
+                        (normalizations.isEmpty()?"":"    "+NORMALIZE_BODY+"\n")+
+                        (triangles.isEmpty()?"":"    "+TRIANGLE_BODY+"\n")));
+                }else check(helpers.equals(!triangles.isEmpty()?Set.of(CREATE,SUBTRACT,TRIANGLE):
+                    normalizations.isEmpty()?Set.of(CREATE,SUBTRACT):Set.of(CREATE,SUBTRACT,NORMALIZE)));
             }
             return new Proof(List.copyOf(edits),List.copyOf(sites),List.copyOf(surrounding));
         }
