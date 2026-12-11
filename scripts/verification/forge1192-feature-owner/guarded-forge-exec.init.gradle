@@ -1,0 +1,66 @@
+import groovy.json.JsonOutput
+import org.gradle.process.CommandLineArgumentProvider
+gradle.taskGraph.whenReady {
+  def t=rootProject.tasks.named('runData').get()
+  if (!t.class.name.startsWith('net.minecraftforge.gradle.common.util.runs.MinecraftRunTask')) {
+    throw new GradleException('Unexpected ForgeGradle task')
+  }
+  def captureOnly=System.getProperty('modporter.launch.mode')=='capture'
+  def path={ String name -> new File(System.getProperty('modporter.launch.'+name)).toPath() }
+  def out=path('vector')
+  if (!out.absolute || java.nio.file.Files.exists(out)) throw new GradleException('Need fresh absolute capture path')
+  def absent=out.resolveSibling(out.fileName.toString()+'.nonexistent-agent')
+  if (java.nio.file.Files.exists(absent)) throw new GradleException('Cannot establish no-VM sentinel')
+  String antiExec='-javaagent:'+absent
+  if (captureOnly) t.setJvmArgs((t.jvmArgs ?: []).collect { it.toString() }+[antiExec])
+  def armed=new java.util.concurrent.atomic.AtomicBoolean(false)
+  t.doFirst {
+    if (captureOnly && !t.jvmArgs.any { it.toString()==antiExec }) throw new GradleException('No-VM sentinel not installed')
+    // Defer inspection until JavaExec requests arguments during execution.
+    // Capture-only mode separately installs a failing JVM instrumentation sentinel.
+    armed.set(true)
+  }
+  def entered=new ThreadLocal<Boolean>()
+  def done=new java.util.concurrent.atomic.AtomicBoolean(false)
+  t.jvmArgumentProviders.add({
+    if (Boolean.TRUE.equals(entered.get())) return Collections.emptyList()
+    if (!armed.get()) return Collections.emptyList() // Gradle input sampling, before actual execution
+    if (!(t.args ?: []).containsAll(['--server','--validate']) || t.classpath.files.empty) {
+      throw new GradleException('Prepared Forge runtime incomplete at guarded Java boundary')
+    }
+    if (done.get()) return Collections.emptyList()   // same prepared task; guard passed once
+    entered.set(true)
+    try {
+      def raw=[
+        java:t.javaLauncher.get().executablePath.asFile.absolutePath,
+        mainClass:t.mainClass.get(),
+        appArgs:t.args,
+        classpath:t.classpath.files.collect { it.absolutePath },
+        jvmArgs:t.allJvmArgs,
+        workingDir:t.workingDir.absolutePath,
+        classEnvironment:t.environment.findAll { k,v -> k in ['MOD_CLASSES','CLASSPATH','JAVA_TOOL_OPTIONS','_JAVA_OPTIONS','JDK_JAVA_OPTIONS','LD_PRELOAD','LD_LIBRARY_PATH'] }
+      ]
+      java.nio.file.Files.writeString(out,JsonOutput.prettyPrint(JsonOutput.toJson(raw))+'\n',
+          java.nio.file.StandardOpenOption.CREATE_NEW)
+      if (captureOnly) throw new GradleException('MODPORTER_CAPTURED_REAL_FORGE_JVM_ARGS_AND_ABORTED_BEFORE_VM')
+      def python=path('python')
+      def validator=path('validator')
+      def expected=System.getProperty('modporter.launch.expected')
+      def roles=System.getProperty('modporter.launch.roots').split(':') as List
+      if (!python.absolute || !validator.absolute || !(expected ==~ /[a-f0-9]{64}/) || roles.empty) {
+        throw new GradleException('Missing owner-selected launch authority')
+      }
+      def argv=[python.toString(),'-B',validator.toString(),out.toString(),path('verified-closure').toString(),
+        '--expect-sha',expected,'--executing','--output-target',path('output-target').toString(),
+        '--output-parent',path('output-parent').toString()]
+      roles.each { argv += ['--root',it] }
+      def run=new ProcessBuilder(argv).redirectErrorStream(true).start()
+      def message=run.inputStream.getText('UTF-8')
+      if(run.waitFor()!=0) throw new GradleException('MODPORTER_REJECTED_NATIVE_BEFORE_VM '+message.take(4000))
+      println(message.trim())
+      if(!java.nio.file.Files.isRegularFile(path('verified-closure'))) throw new GradleException('No actual closure guard evidence')
+      done.set(true)
+      return Collections.emptyList()
+    } finally { entered.remove() }
+  } as CommandLineArgumentProvider)
+}

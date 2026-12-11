@@ -483,7 +483,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
         private const val COORDINATE_PROFILE = "PUBLISHER_1201_TO_FORGE_435_BLOCKPOS_COORDINATE_FACTORIES"
         private const val ROOT = "src/main/java"
         private val HASH = Regex("[0-9a-f]{64}")
-        private val SOURCE_ENVELOPE = linkedMapOf(
+        internal val SOURCE_ENVELOPE = linkedMapOf(
             "build.gradle" to ("""
                 plugins {
                     id 'net.minecraftforge.gradle' version '[6.0,6.2)'
@@ -498,21 +498,21 @@ internal class ReviewedForge1192DimensionKey private constructor(
             "gradle.properties" to "minecraft_version=1.20.1\nforge_version=47.3.0\nmapping_channel=official\nmapping_version=1.20.1\n",
             "gradle/wrapper/gradle-wrapper.properties" to "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.12-bin.zip\n",
         )
-        private val TARGET_ENVELOPE = SOURCE_ENVELOPE.mapValues { (name, text) ->
+        internal val TARGET_ENVELOPE = SOURCE_ENVELOPE.mapValues { (name, text) ->
             when (name) {
                 "build.gradle" -> text.replace("[6.0,6.2)", "6.0.54")
                 "gradle.properties" -> text.replace("1.20.1", "1.19.2").replace("47.3.0", "43.5.0")
                 else -> text.replace("8.12-bin.zip", "8.8-bin.zip")
             }
         }
-        private val JAVA_PATH = Regex("""src/main/java/(?:[A-Za-z0-9_$]+/)*[A-Za-z0-9_$]+[.]java""")
-        private fun sha(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        internal val JAVA_PATH = Regex("""src/main/java/(?:[A-Za-z0-9_$]+/)*[A-Za-z0-9_$]+[.]java""")
+        internal fun sha(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
-        private fun physical(path: Path): Path = path.toAbsolutePath().normalize().also {
+        internal fun physical(path: Path): Path = path.toAbsolutePath().normalize().also {
             require(it == it.toRealPath()) { "Symlinked reviewed rule path" }
         }
 
-        private fun readClosedProject(project: Path): Map<String, ByteArray> {
+        internal fun readClosedProject(project: Path): Map<String, ByteArray> {
             val java = project.resolve(ROOT)
             require(Files.isDirectory(java, NOFOLLOW_LINKS)) { "Expected explicit src/main/java root" }
             val entries = sortedMapOf<String, ByteArray>()
