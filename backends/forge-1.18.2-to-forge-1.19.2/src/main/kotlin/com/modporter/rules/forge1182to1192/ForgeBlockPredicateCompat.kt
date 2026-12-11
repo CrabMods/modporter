@@ -20,7 +20,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Keeps the legacy argument order, then invokes the same native singleton HolderSet path. */
-internal class ForgeBlockPredicateCompat : Pass {
+internal class ForgeBlockPredicateCompat(private val selected: Boolean = false) : Pass {
     override val name = "Forge singleton native block predicate"
     override val order = 20
     override val registeredRuleIds = setOf("forge-native-singleton-block-predicate")
@@ -33,6 +33,7 @@ internal class ForgeBlockPredicateCompat : Pass {
     override fun apply(projectDir: Path) = inspect(projectDir)
 
     private fun inspect(project: Path): PassResult {
+        if (selected) return PassResult(name, emptyList())
         val roots = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = roots.last()
         if (roots.any(Files::isSymbolicLink)) return refusal("Java root is a symbolic link")

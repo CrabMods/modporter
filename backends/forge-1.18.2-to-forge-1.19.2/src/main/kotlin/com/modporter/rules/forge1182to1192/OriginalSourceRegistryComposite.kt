@@ -49,6 +49,7 @@ internal class OriginalSourceRegistryComposite(
     private val itemMaximumProof: TypedItemStackLimitHookOptIn? = null,
     private val freshModelDataProof: TypedFreshModelDataOptIn? = null,
     private val sharedLegacyToolProof: TypedLegacyToolSharedOptIn? = null,
+    private val sharedPredicateProof: TypedSharedPredicateOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -67,6 +68,7 @@ internal class OriginalSourceRegistryComposite(
     private val craftResultRule = "forge-typed-private-crafted-result-actor"
     private val damageActorRule = "forge-typed-private-damage-stage-actor"
     private val anvilRepairRule = "forge-typed-private-anvil-repair-accessors"
+    private val sharedPredicateRule = "forge-native-singleton-block-predicate-shared-runtime"
     private val sharedLegacyToolRule = "forge-legacy-tool-action-shared-runtime"
     private val freshModelDataRule = "forge-typed-fresh-owned-model-data"
     private val itemMaximumRule = "forge-typed-final-item-stack-limit-bridge"
@@ -115,6 +117,7 @@ internal class OriginalSourceRegistryComposite(
         if (itemMaximumProof != null) add(itemMaximumRule)
         if (freshModelDataProof != null) add(freshModelDataRule)
         if (sharedLegacyToolProof != null) add(sharedLegacyToolRule)
+        if (sharedPredicateProof != null) add(sharedPredicateRule)
         if (livingDeathGetterProof != null) add(livingDeathRule)
         if (livingTargetGetterProof != null) add(livingTargetRule)
         if (strictNbtPredicateProof != null) add(strictNbtRule)
@@ -136,7 +139,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null || anvilRepairProof != null || finalDamageProof != null || craftRemainderProof != null || blockPathProof != null || itemMaximumProof != null || freshModelDataProof != null || sharedLegacyToolProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null || anvilRepairProof != null || finalDamageProof != null || craftRemainderProof != null || blockPathProof != null || itemMaximumProof != null || freshModelDataProof != null || sharedLegacyToolProof != null || sharedPredicateProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -232,6 +235,9 @@ internal class OriginalSourceRegistryComposite(
         }
         val freshModelDataRefusals = freshModelData?.review?.holds().orEmpty().map {
             RuleRefusal(freshModelDataRule, root.resolve(it.file()), Math.toIntExact(it.line()), it.reason())
+        }
+        val sharedPredicate = runCatching { sharedPredicateProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original shared predicate source not proved: ${it.message}")
         }
         val sharedLegacyTool = runCatching { sharedLegacyToolProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original shared LegacyTool source not proved: ${it.message}")
@@ -496,6 +502,14 @@ internal class OriginalSourceRegistryComposite(
                 changesByFile.getOrPut(p) { mutableListOf() } +=
                     Segment(e.start(), e.end(), e.before(), e.after(), fluidVolumeRule)
             }
+            for (site in sharedPredicate?.sites.orEmpty()) {
+                val path = root.resolve(site.path())
+                val old = bound(path)
+                require(site.start() in old.indices && site.end() <= old.length &&
+                    old.substring(site.start(), site.end()) == site.before()) { "Original predicate selector changed" }
+                changesByFile.getOrPut(path) { mutableListOf() } +=
+                    Segment(site.start(), site.end(), site.before(), SharedPredicateBinding.RUNTIME, sharedPredicateRule)
+            }
             for (candidate in sharedLegacyTool?.files.orEmpty()) {
                 val path = root.resolve(candidate.path)
                 val old = bound(path)
@@ -693,6 +707,8 @@ internal class OriginalSourceRegistryComposite(
                 requireNotNull(itemMaximumProof).verify(root, exactGraph, itemMaximum, targetPostimages())
             if (freshModelData != null && freshModelData.review.edits().isNotEmpty())
                 requireNotNull(freshModelDataProof).verify(root, exactGraph, freshModelData, targetPostimages())
+            if (sharedPredicate != null && sharedPredicate.sites.isNotEmpty())
+                requireNotNull(sharedPredicateProof).verify(root, exactGraph, sharedPredicate, targetPostimages())
             if (sharedLegacyTool != null && sharedLegacyTool.files.isNotEmpty())
                 requireNotNull(sharedLegacyToolProof).verify(root, exactGraph, sharedLegacyTool, targetPostimages())
             if (fluidVolume != null && fluidVolume.review.edits().isNotEmpty()) {
@@ -751,6 +767,7 @@ internal class OriginalSourceRegistryComposite(
             val actorAccepted = originalActorPlans.flatMap { (rule, _, plan) ->
                 plan.observations.map { Path.of(it.path()) to rule }
             }
+            val sharedPredicateAccepted = sharedPredicate?.sites.orEmpty().map { Path.of(it.path()) }
             val sharedLegacyToolAccepted = sharedLegacyTool?.files.orEmpty().map { it.path }
             val freshModelDataAccepted = freshModelData?.review?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             val itemMaximumAccepted = itemMaximum?.review?.edits().orEmpty().groupingBy { Path.of(it.path()) }.eachCount()
@@ -781,6 +798,7 @@ internal class OriginalSourceRegistryComposite(
                 enchantmentAccepted.filterKeys { it in retained }.values.flatMap { List(it) { committedEnchantmentRule } } +
                 fluidAccepted.filterKeys { it in retained }.values.flatMap { List(it) { fluidVolumeRule } } +
                 actorAccepted.filter { (file, _) -> file in retained }.map { it.second } +
+                sharedPredicateAccepted.filter { it in retained }.map { sharedPredicateRule } +
                 sharedLegacyToolAccepted.filter { it in retained }.map { sharedLegacyToolRule } +
                 freshModelDataAccepted.filterKeys { it in retained }.values.flatMap { List(it) { freshModelDataRule } } +
                 itemMaximumAccepted.filterKeys { it in retained }.values.flatMap { List(it) { itemMaximumRule } } +
@@ -788,7 +806,7 @@ internal class OriginalSourceRegistryComposite(
                 craftRemainderAccepted.filterKeys { it in retained }.values.flatMap { List(it) { craftRemainderRule } } +
                 serializerAccepted.filterKeys { it in retained }.values.flatMap { List(it) { entitySerializerRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first } + strictNbtAccepted.keys + registrateBlockAccepted.keys + enchantmentAccepted.keys + fluidAccepted.keys + serializerAccepted.keys + craftRemainderAccepted.keys + blockPathAccepted.keys + itemMaximumAccepted.keys + freshModelDataAccepted.keys + sharedLegacyToolAccepted + actorAccepted.map { it.first }))
+                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first } + strictNbtAccepted.keys + registrateBlockAccepted.keys + enchantmentAccepted.keys + fluidAccepted.keys + serializerAccepted.keys + craftRemainderAccepted.keys + blockPathAccepted.keys + itemMaximumAccepted.keys + freshModelDataAccepted.keys + sharedLegacyToolAccepted + sharedPredicateAccepted + actorAccepted.map { it.first }))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"
