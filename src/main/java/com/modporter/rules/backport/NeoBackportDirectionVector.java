@@ -65,6 +65,73 @@ final class NeoBackportDirectionVector {
         return List.copyOf(edits.values());
     }
 
+    /**
+     * 26.1.2 and 1.21.1 have the same DDD narrowing and FFF axis selection. Leave other
+     * overloads unclaimed; raw coordinate fields bind the exact primitive descriptor here.
+     */
+    static List<Edit> nearestEdits(String source, CompilationUnit unit) {
+        final String method = "getApproximateNearest";
+        final String vector = "net.minecraft.world.phys.Vec3";
+        var imports = unit.getImports().stream().filter(i -> !i.isStatic() && !i.isAsterisk()).toList();
+        boolean simple = imports.stream().anyMatch(i -> i.getNameAsString().equals(OWNER));
+        var calls = unit.findAll(MethodCallExpr.class).stream().filter(c -> c.getNameAsString().equals(method) &&
+            c.getScope().map(s -> s.toString().equals(OWNER) || simple && s.toString().equals("Direction")).orElse(false)).toList();
+        var refs = unit.findAll(MethodReferenceExpr.class).stream().anyMatch(r -> r.getIdentifier().equals(method) &&
+            (r.getScope().toString().equals(OWNER) || simple && r.getScope().toString().equals("Direction")));
+        if (calls.isEmpty() && !refs) return List.of();
+        require(!refs, "Direction nearest reference requires target function-type evidence");
+        require(unit.getPackageDeclaration().map(p -> !p.getNameAsString().matches("net(?:\\..*)?")).orElse(false) &&
+            unit.getImports().stream().noneMatch(i -> i.isAsterisk() || i.isStatic() ||
+                Set.of("Direction","Vec3").contains(i.getName().getIdentifier()) &&
+                !Set.of(OWNER,vector).contains(i.getNameAsString())),
+            "Ambiguous Direction nearest owner");
+        require(!nameShadow(unit,"net") && !nameShadow(unit,"Direction") && !nameShadow(unit,"Vec3"),
+            "Direction nearest owner or vector type is shadowed");
+
+        var starts = new ArrayList<Integer>();
+        starts.add(0);
+        for (int n=0; n<source.length(); n++) {
+            char ch = source.charAt(n);
+            if (ch=='\n' || ch=='\r' && (n+1==source.length() || source.charAt(n+1)!='\n')) starts.add(n+1);
+        }
+        var result = new TreeMap<Integer,Edit>();
+        for (var c : calls) {
+            var enclosing = nearest(c,MethodDeclaration.class);
+            var direct = c.getParentNode().orElse(null);
+            require(c.getTypeArguments().isEmpty() && c.getArguments().size()==3 && enclosing!=null &&
+                direct instanceof com.github.javaparser.ast.stmt.ReturnStmt &&
+                direct.getParentNode().orElse(null)==enclosing.getBody().orElse(null) &&
+                enclosing.getParentNode().orElse(null) instanceof TypeDeclaration<?> owner &&
+                owner.getParentNode().orElse(null)==unit,
+                "Direction nearest requires one direct native DDD return");
+            String receiver = null;
+            for (int i=0; i<3; i++) {
+                final String axis = List.of("x","y","z").get(i);
+                var field = c.getArgument(i);
+                require(field.isFieldAccessExpr() && field.asFieldAccessExpr().getNameAsString().equals(axis) &&
+                    field.asFieldAccessExpr().getScope().isNameExpr(), "Direction nearest needs raw Vec3 x/y/z in source order");
+                var name = field.asFieldAccessExpr().getScope().asNameExpr().getNameAsString();
+                require(receiver==null || receiver.equals(name), "Direction nearest coordinates are not from the same vector");
+                receiver = name;
+            }
+            final String bound = receiver;
+            var params = enclosing.getParameters().stream().filter(p -> p.getNameAsString().equals(bound)).toList();
+            require(params.size()==1 && !params.get(0).isVarArgs() &&
+                enclosing.findAll(VariableDeclarator.class).stream().noneMatch(v -> v.getNameAsString().equals(bound)) &&
+                params.get(0).getType().isClassOrInterfaceType() &&
+                params.get(0).getType().asClassOrInterfaceType().getTypeArguments().isEmpty(),
+                "Direction nearest coordinates need one native Vec3 parameter");
+            var spelling = params.get(0).getType().asClassOrInterfaceType().getNameWithScope();
+            require(spelling.equals(vector) || spelling.equals("Vec3") && imports.stream().anyMatch(i ->
+                i.getNameAsString().equals(vector)), "Direction nearest coordinates do not belong to native Vec3");
+            var pos = c.getName().getBegin().orElseThrow();
+            int offset = starts.get(pos.line-1)+pos.column-1;
+            require(source.startsWith(method,offset), "Direction nearest source token drift");
+            result.put(offset,new Edit(offset,method,"getNearest"));
+        }
+        return List.copyOf(result.values());
+    }
+
     record Edit(int offset,String before,String after) {}
 
     private static boolean directionAt(Expression x, Node call, CompilationUnit u,int depth) {

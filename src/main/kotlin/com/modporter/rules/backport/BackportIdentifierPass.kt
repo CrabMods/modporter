@@ -162,7 +162,7 @@ internal class BackportIdentifierPass : Pass {
                     val mayMovePredicate = "ItemPredicate" in before &&
                         ("advancements" in before || "criterion" in before)
                     val mayMoveLookup = "BuiltInRegistries" in before && "getValue" in before
-                    val mayMoveDirection = "getUnitVec3i" in before
+                    val mayMoveDirection = "getUnitVec3i" in before || "getApproximateNearest" in before
                     val mayMoveKeys = "InputConstants" in before && ("isKeyDown" in before || "getKey" in before)
                     val mayMoveScreen = "keyPressed" in before && "net.minecraft.client.input.KeyEvent" in before &&
                         "net.minecraft.client.gui.screens.Screen" in before
@@ -235,7 +235,8 @@ internal class BackportIdentifierPass : Pass {
                     }
                     val predicates = if (mayMovePredicate) NeoBackportItemPredicateOwner.edits(before, unit) else emptyList()
                     val stockLookup = if (mayMoveLookup) NeoBackportStockItemLookup.edits(before, unit) else emptyList()
-                    val direction = if (mayMoveDirection) NeoBackportDirectionVector.edits(before, unit) else emptyList()
+                    val direction = if (mayMoveDirection) NeoBackportDirectionVector.edits(before, unit) +
+                        NeoBackportDirectionVector.nearestEdits(before, unit) else emptyList()
                     val keyQuery = if (mayMoveKeys) NeoBackportLocalKeyQueries.edits(before, unit) else emptyList()
                     val screenKey = if (mayMoveScreen) {
                         NeoBackportLocalKeyQueries.screenKeyEdits(before, unit).also { planned ->
@@ -269,7 +270,7 @@ internal class BackportIdentifierPass : Pass {
                             "Retain resource identifier type on 1.21.1".takeIf { offsets.isNotEmpty() },
                             "Retain the native ItemPredicate type in its 1.21.1 package".takeIf { predicates.isNotEmpty() },
                             "Bind the equivalent 1.21.1 ITEM registry key lookup".takeIf { stockLookup.isNotEmpty() },
-                            "Use the identical native 1.21.1 Direction integer-vector accessor".takeIf { direction.isNotEmpty() },
+                            "Use the equivalent native 1.21.1 Direction vector operation".takeIf { direction.isNotEmpty() },
                             "Use the original native 1.21.1 local key query argument carriers".takeIf { keyQuery.isNotEmpty() },
                             "Restore the native 1.21.1 Screen keyPressed argument carriers".takeIf { screenKey.isNotEmpty() },
                             "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
