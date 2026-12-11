@@ -110,15 +110,18 @@ internal class Forge1165NativeNamespacePass private constructor(
             .map { line -> val (named,raw)=line.removeSuffix(":").split(" -> "); raw to named })
         val result = ZipFile(sourceSdk.toFile()).use { a -> ZipFile(targetSdk.toFile()).use { b ->
             old.mapNotNull { (from,obf) ->
-                val to = moj[obf] ?: return@mapNotNull null
-                if (from == to || anyInvalid(from) || anyInvalid(to)) return@mapNotNull null
+                val toBinary = moj[obf] ?: return@mapNotNull null
+                val fromSource = from.replace('$','.')
+                val toSource = toBinary.replace('$','.')
+                if (fromSource == toSource || anyInvalid(fromSource) || anyInvalid(toSource)) return@mapNotNull null
                 if (a.getEntry(from.replace('.','/')+".class") == null ||
-                    b.getEntry(to.replace('.','/')+".class") == null) return@mapNotNull null
-                from to to
-            }.toMap()
+                    b.getEntry(toBinary.replace('.','/')+".class") == null) return@mapNotNull null
+                fromSource to toSource
+            }
         } }
-        val collision = result.values.groupingBy { it }.eachCount().filterValues { it != 1 }.keys
-        return result.filterValues { it !in collision }
+        val olds=result.groupingBy { it.first }.eachCount()
+        val news=result.groupingBy { it.second }.eachCount()
+        return result.filter { olds[it.first]==1 && news[it.second]==1 }.toMap()
     }
     private fun anyInvalid(name: String) = !fullyNamed.matches(name) || '$' in name ||
         !(name.startsWith("net.minecraft.") || name.startsWith("com.mojang.blaze3d."))
@@ -244,7 +247,13 @@ internal class Forge1165NativeNamespacePass private constructor(
                             }
                             val (s,e)=span(t) ?: return false
                             val token=f.raw.substring(s,e)
-                            if (token!=from && (importContext || !simple.matches(token) || token!=ty.simpleName.toString())) return false
+                            val shortType=token==ty.simpleName.toString() && simple.matches(token)
+                            val nestedType=ty.nestingKind==javax.lang.model.element.NestingKind.MEMBER &&
+                                fullyNamed.matches(token) && token.substringAfterLast('.')==ty.simpleName.toString() &&
+                                (t as? MemberSelectTree)?.let {
+                                    trees.getElement(com.sun.source.util.TreePath(currentPath,it.expression)) == ty.enclosingElement
+                                }==true
+                            if (token!=from && (importContext || !(shortType || nestedType))) return false
                             if (t is IdentifierTree && unknownWildcard && from !in oldNames.values) {
                                 dropped.add(from)
                                 return false
