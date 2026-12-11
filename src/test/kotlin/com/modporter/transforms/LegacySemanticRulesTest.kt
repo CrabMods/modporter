@@ -1,0 +1,168 @@
+package com.modporter.transforms
+
+import com.github.javaparser.StaticJavaParser
+import com.modporter.core.transforms.text.TextReplacementPass
+import com.modporter.mapping.MappingDatabase
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.net.URLClassLoader
+import java.nio.file.Path
+import javax.tools.ToolProvider
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class LegacySemanticRulesTest {
+    @TempDir lateinit var temp: Path
+
+    @Test
+    fun postHurtRetainsConditionsActionsAndRandomDuration() {
+        val callback = fixture("attacker != null && victim.isInWater()")
+        val original = callback.readText()
+        val result = TextReplacementPass(MappingDatabase.loadDefault()).apply(temp)
+        assertEquals(0, result.errorCount, (result.errors + result.refusals).joinToString())
+        val migrated = callback.readText()
+        assertTrue("victim.isInWater()" in migrated)
+        assertTrue("victim.heal(2)" in migrated)
+        assertTrue("victim.getRandom().nextInt(level)" in migrated)
+        assertTrue("CALLBACK.doPostHurt(" in migrated)
+        assertTrue("example:modporter/post_hurt/reactive" in effectJson().readText())
+        assertTrue(result.changes.any { it.ruleId == "legacy-enchantment-post-hurt" && it.file == callback })
+        assertEquals(1, result.ruleOutcomes().single { it.ruleId == "legacy-enchantment-post-hurt" }.accepted)
+        assertSameCallbackBehavior(original, migrated)
+    }
+
+    @Test
+    fun unprovenNullAttackerCallbackUsesTargetDispatchFallback() {
+        val callback = fixture("victim.isInWater()")
+        val original = callback.readText()
+        val pass = TextReplacementPass(MappingDatabase.loadDefault())
+        val preview = pass.analyze(temp)
+        assertEquals(original, callback.readText())
+        assertFalse(effectJson().exists())
+        val result = pass.apply(temp)
+        assertEquals(0, result.errorCount, (result.errors + result.refusals).joinToString())
+        assertEquals(preview.fallbacks, result.fallbacks)
+        val decision = result.fallbacks.single()
+        assertEquals("legacy-enchantment-post-hurt", decision.ruleId)
+        assertEquals(callback, decision.file)
+        assertTrue(decision.reason.contains("without an attacker"))
+        val outcome = result.ruleOutcomes().single { it.ruleId == decision.ruleId }
+        assertEquals(1, outcome.accepted)
+        assertEquals(1, outcome.fallbacks)
+        assertEquals(0, outcome.refused)
+        val migrated = callback.readText()
+        assertTrue("CALLBACK.doPostHurt(" in migrated)
+        assertTrue("example:modporter/post_hurt/reactive" in effectJson().readText())
+        assertSameCallbackBehavior(original, migrated)
+        assertTrue(pass.apply(temp).fallbacks.isEmpty())
+    }
+
+    @Test
+    fun nestedEnchantmentWithAnUntransportedCallbackCannotBeRetired() {
+        val file = temp.resolve("src/main/java/example").createDirectories().resolve("Nested.java")
+        file.writeText("""
+            package example;
+            import net.minecraft.world.item.enchantment.Enchantment;
+            class Nested {
+                private static class Reactive extends Enchantment {
+                    public void doPostHurt(LivingEntity victim, Entity attacker, int level) {
+                        victim.heal(level);
+                    }
+                }
+            }
+        """.trimIndent())
+        val result = TextReplacementPass(MappingDatabase.loadDefault()).apply(temp)
+        assertEquals("legacy-enchantment-post-hurt", result.refusals.single().ruleId)
+        assertTrue("victim.heal(level)" in file.readText())
+        assertFalse(result.changes.any { it.ruleId == "custom-enchantment-remove-subclasses" })
+    }
+
+    private fun effectJson() = temp.resolve("src/generated/resources/data/example/enchantment/reactive.json")
+
+    private fun assertSameCallbackBehavior(source: String, migrated: String) {
+        fun body(text: String) = StaticJavaParser.parse(text).getClassByName("Reactive").orElseThrow()
+            .getMethodsByName("doPostHurt").single().body.orElseThrow()
+        val java = temp.resolve("PostHurtProbe.java")
+        java.writeText("""
+            public class PostHurtProbe {
+                static class Entity {
+                    int fire;
+                    void setSecondsOnFire(int seconds) { fire = seconds; }
+                    void igniteForSeconds(int seconds) { fire = seconds; }
+                }
+                static class LivingEntity {
+                    final java.util.Random random = new java.util.Random(42);
+                    boolean wet;
+                    int healed;
+                    boolean isInWater() { return wet; }
+                    java.util.Random getRandom() { return random; }
+                    void heal(int amount) { healed += amount; }
+                }
+                static void source(LivingEntity victim, Entity attacker, int level) ${body(source)}
+                static void target(LivingEntity victim, Entity attacker, int level) ${body(migrated)}
+                public static String trace(boolean before, boolean wet) {
+                    LivingEntity victim = new LivingEntity();
+                    victim.wet = wet;
+                    Entity attacker = new Entity();
+                    if (before) source(victim, attacker, 3);
+                    else target(victim, attacker, 3);
+                    return attacker.fire + ":" + victim.healed + ":" + victim.random.nextInt();
+                }
+            }
+        """.trimIndent())
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "-d", temp.toString(), java.toString()))
+        URLClassLoader(arrayOf(temp.toUri().toURL())).use { loader ->
+            val trace = loader.loadClass("PostHurtProbe").getMethod("trace", Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+            for (wet in listOf(false, true)) {
+                assertEquals(trace.invoke(null, true, wet), trace.invoke(null, false, wet))
+            }
+        }
+    }
+
+    private fun fixture(guard: String): Path {
+        val source = temp.resolve("src/main/java/example").createDirectories()
+        source.resolve("ExampleMod.java").writeText("""
+            package example;
+            final class ExampleMod { public static final String MODID = "example"; }
+        """.trimIndent())
+        source.resolve("ModEnchantments.java").writeText("""
+            package example;
+            import net.minecraft.world.item.enchantment.Enchantment;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            final class ModEnchantments {
+                public static final DeferredRegister<Enchantment> ENCHANTMENTS = DeferredRegister.create(ForgeRegistries.ENCHANTMENTS, ExampleMod.MODID);
+                public static final DeferredHolder<Enchantment, Enchantment> REACTIVE = ENCHANTMENTS.register("reactive", () -> new Reactive(Enchantment.Rarity.COMMON));
+            }
+        """.trimIndent())
+        return source.resolve("Reactive.java").also { callback ->
+            callback.writeText("""
+                package example;
+                import net.minecraft.world.entity.Entity;
+                import net.minecraft.world.entity.EquipmentSlot;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.minecraft.world.item.enchantment.Enchantment;
+                import net.minecraft.world.item.enchantment.EnchantmentCategory;
+                public class Reactive extends Enchantment {
+                    public Reactive(Rarity rarity) {
+                        super(rarity, EnchantmentCategory.ARMOR, new EquipmentSlot[]{EquipmentSlot.CHEST});
+                    }
+                    @Override
+                    public void doPostHurt(LivingEntity victim, Entity attacker, int level) {
+                        if ($guard) {
+                            attacker.setSecondsOnFire(2 + victim.getRandom().nextInt(level));
+                            victim.heal(2);
+                        }
+                    }
+                }
+            """.trimIndent())
+        }
+    }
+}

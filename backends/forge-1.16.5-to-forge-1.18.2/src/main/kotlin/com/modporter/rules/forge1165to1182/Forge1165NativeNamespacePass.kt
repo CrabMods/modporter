@@ -4,11 +4,15 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
 import com.sun.source.tree.ClassTree
 import com.sun.source.tree.CompilationUnitTree
 import com.sun.source.tree.IdentifierTree
 import com.sun.source.tree.ImportTree
 import com.sun.source.tree.MemberSelectTree
+import com.sun.source.tree.NewClassTree
+import com.sun.source.tree.ParenthesizedTree
+import com.sun.source.util.TreePath
 import com.sun.source.tree.Tree
 import com.sun.source.tree.TypeParameterTree
 import com.sun.source.tree.VariableTree
@@ -23,6 +27,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.zip.ZipFile
 import javax.lang.model.element.Modifier
+import javax.lang.model.element.ExecutableElement
 import javax.lang.model.element.TypeElement
 import javax.lang.model.type.TypeKind
 import javax.tools.DiagnosticCollector
@@ -43,13 +48,14 @@ internal class Forge1165NativeNamespacePass private constructor(
     private val authority: Forge1165To1182PinnedSdkPair,
     private val marker: Path,
     private val markerPreimage: String,
+    private val cornerMode: Boolean,
 ) : Pass {
-    override val name = "Forge typed native Java namespace"
+    override val name = if(cornerMode) "Forge typed native bounding-box corners" else "Forge typed native Java namespace"
     override val order = 99
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
-    private data class Edit(val from: Int,val to: Int,val before: String,val after: String)
+    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false)
     private data class Snapshot(val path: Path, val raw: String) {
         val uri: URI = path.toUri()
         fun source(): JavaFileObject = object : SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
@@ -155,6 +161,11 @@ internal class Forge1165NativeNamespacePass private constructor(
         val compiler=requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for native symbol attribution" }
         val stages=linkedMapOf<Snapshot,Pair<List<Edit>,String>>()
         val held=linkedSetOf<String>()
+        val execution=RuleExecution()
+        val exactFactories=linkedMapOf<Path,MutableList<RuleExecution.Match>>()
+        fun finishPolicy(base:PassResult):PassResult=if(cornerMode)
+            execution.recordIn(base.copy(registeredRuleIds=base.registeredRuleIds+cornerProfile))
+        else base
         fun skip(f: Snapshot, why: String) { held.add("${root.relativize(f.path)}: $why") }
         val diagnostics=DiagnosticCollector<JavaFileObject>()
         compiler.getStandardFileManager(diagnostics,null,Charsets.UTF_8).use { oldManager ->
@@ -197,6 +208,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                     val edits=mutableSetOf<Edit>()
                     val okImports=linkedSetOf<String>()
                     var failed=false
+                    var explicitCornerHold: String?=null
                     val dropped=linkedSetOf<String>()
                     val oldNames=unit.imports.mapNotNull { declaration ->
                         if (declaration.isStatic) null else declaration.qualifiedIdentifier.toString()
@@ -207,6 +219,42 @@ internal class Forge1165NativeNamespacePass private constructor(
                         return start.toInt() to end.toInt()
                     }
                     object: TreePathScanner<Unit,Boolean>() {
+                        override fun visitNewClass(t: NewClassTree, withinImport: Boolean) {
+                            if (!cornerMode) { super.visitNewClass(t,withinImport); return }
+                            val constructor=trees.getElement(currentPath) as? ExecutableElement
+                            val decl=constructor?.enclosingElement as? TypeElement
+                            val legacy="net.minecraft.util.math.MutableBoundingBox"
+                            val oldVec="net.minecraft.util.math.vector.Vector3i"
+                            if(constructor==null || decl==null || decl.qualifiedName.toString()!=legacy ||
+                                constructor.parameters.map { it.asType().toString() }!=listOf(oldVec,oldVec)) {
+                                super.visitNewClass(t,withinImport); return
+                            }
+                            val line=unit.lineMap.getLineNumber(trees.sourcePositions.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                            val decision=execution.match(cornerProfile,f.path,line)
+                            val stock=trees.getPath(constructor)==null && trees.getPath(decl)==null &&
+                                Modifier.PUBLIC in constructor.modifiers && t.classBody==null &&
+                                t.enclosingExpression==null && t.typeArguments.isEmpty()
+                            val nativeArgs=t.arguments.size==2 && t.arguments.all { expr ->
+                                exactFreshCoordinates(TreePath(currentPath,expr),trees)
+                            }
+                            val factory="net.minecraft.world.level.levelgen.structure.BoundingBox.fromCorners"
+                            val expectedTarget=replacements[legacy]+".fromCorners"==factory &&
+                                replacements[oldVec]=="net.minecraft.core.Vec3i" &&
+                                replacements["net.minecraft.util.math.BlockPos"]=="net.minecraft.core.BlockPos"
+                            val body=span(t);val type=span(t.identifier)
+                            val prefix=if(body!=null&&type!=null&&type.second>body.first) f.raw.substring(body.first,type.second) else ""
+                            if(!stock || !nativeArgs || !expectedTarget || body==null || type==null ||
+                                prefix !in setOf("new MutableBoundingBox","new $legacy")) {
+                                failed=true
+                                explicitCornerHold="Bounding-box corner reads are open or the native constructor proof is incomplete"
+                                decision.refuse(requireNotNull(explicitCornerHold))
+                                return
+                            }
+                            edits.add(Edit(body.first,type.second,prefix,factory,constructorFactory=true))
+                            exactFactories.getOrPut(f.path) { mutableListOf() }.add(decision)
+                            t.arguments.forEach { scan(it,withinImport) }
+                        }
+
                         override fun visitImport(t: ImportTree, withinImport: Boolean) {
                             if (!t.isStatic && t.qualifiedIdentifier.toString() in replacements) {
                                 val fq=t.qualifiedIdentifier.toString()
@@ -266,7 +314,10 @@ internal class Forge1165NativeNamespacePass private constructor(
                             return true
                         }
                     }.scan(unit,false)
-                    if (failed) { skip(f,"Unproven type reference, source span or ambiguous import");continue }
+                    if (failed) {
+                        if(explicitCornerHold==null)skip(f,"Unproven type reference, source span or ambiguous import")
+                        continue
+                    }
                     if (dropped.isNotEmpty()) skip(f,"Native type kind/access/arity differs or is unresolved: ${dropped.sorted().joinToString()}")
                     val list=edits.sortedBy { it.from }
                     if (list.isEmpty()) continue
@@ -296,7 +347,9 @@ internal class Forge1165NativeNamespacePass private constructor(
             }
         }
         val result=stages.map { (f, staged) ->
-            Change(f.path,1,"Remap ${staged.first.size} native Java type source spans",f.raw,staged.second,Confidence.HIGH,profile)
+            val label=if(cornerMode) "Remap ${staged.first.size} exact native Java source spans"
+                else "Remap ${staged.first.size} native Java type source spans"
+            Change(f.path,1,label,f.raw,staged.second,Confidence.HIGH,if(staged.first.any { it.constructorFactory }) cornerProfile else profile)
         }
         val verify = {
             authority.revalidate(); rejectIndirectClasspath(sourceSdk); rejectIndirectClasspath(targetSdk)
@@ -312,12 +365,16 @@ internal class Forge1165NativeNamespacePass private constructor(
             snapshots.forEach { require(readPhysical(it.path,2_097_152)==it.raw) { "Native Java source changed" } }
         }
         verify()
-        if (!write) return PassResult(name,result,skipped=held.toList())
+        if (!write) {
+            stages.keys.forEach { f->exactFactories[f.path]?.forEach { it.accept() } }
+            return finishPolicy(PassResult(name,result,skipped=held.toList()))
+        }
         val io=Forge1165NamespaceWriteback().publish(stages.map { (f,p) ->
             Forge1165NamespaceWriteback.Plan(f.path,f.raw,p.second)
         },verify)
-        return PassResult(name,result.filterIndexed { i,_-> stages.keys.elementAt(i).path in io.written },
-            skipped=held.toList(),errors=io.errors)
+        io.written.forEach { p->exactFactories[p]?.forEach { it.accept() } }
+        return finishPolicy(PassResult(name,result.filterIndexed { i,_-> stages.keys.elementAt(i).path in io.written },
+            skipped=held.toList(),errors=io.errors))
     }
     /** The opt-in applies only to the complete standard production Java root. */
     private fun checkSourceRootClosure(project:Path, runtime:Path) {
@@ -337,7 +394,20 @@ internal class Forge1165NativeNamespacePass private constructor(
             }
         }
     }
-    private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String)
+    private fun exactFreshCoordinates(path: TreePath, binding: Trees):Boolean {
+        var current=path
+        while(current.leaf is ParenthesizedTree) {
+            current=TreePath(current,(current.leaf as ParenthesizedTree).expression)
+        }
+        val n=current.leaf as? NewClassTree ?: return false
+        if(n.classBody!=null || n.enclosingExpression!=null || n.typeArguments.isNotEmpty() || n.arguments.size!=3)return false
+        val ctor=binding.getElement(current) as? ExecutableElement ?: return false
+        val owner=ctor.enclosingElement as? TypeElement ?: return false
+        return owner.qualifiedName.toString() in setOf("net.minecraft.util.math.BlockPos","net.minecraft.util.math.vector.Vector3i") &&
+            binding.getPath(ctor)==null && binding.getPath(owner)==null && Modifier.PUBLIC in ctor.modifiers &&
+            ctor.parameters.map { it.asType().kind }==listOf(TypeKind.INT,TypeKind.INT,TypeKind.INT)
+    }
+    private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String,val constructorFactory:Boolean=false)
     private fun targetUnproven(
         compiler: javax.tools.JavaCompiler,
         original: List<Snapshot>,
@@ -348,7 +418,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             stage.first.mapNotNull { op ->
                 val begin=op.from+delta
                 delta+=op.after.length-op.before.length
-                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it) }
+                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory) }
             }.toMutableSet()
         }
         val channel=DiagnosticCollector<JavaFileObject>()
@@ -365,6 +435,20 @@ internal class Forge1165NativeNamespacePass private constructor(
                 val required=pending[s] ?: continue
                 val p=binding.sourcePositions
                 object:TreePathScanner<Unit,Unit>() {
+                    override fun visitMethodInvocation(call:com.sun.source.tree.MethodInvocationTree,extra:Unit) {
+                        val m=binding.getElement(currentPath) as? ExecutableElement
+                        val owner=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
+                        if(owner=="net.minecraft.world.level.levelgen.structure.BoundingBox" &&
+                            m!=null && m.simpleName.toString()=="fromCorners" && binding.getPath(m)==null &&
+                            Modifier.STATIC in m.modifiers && Modifier.PUBLIC in m.modifiers &&
+                            m.returnType.toString()==owner &&
+                            m.parameters.map { it.asType().toString() }==listOf("net.minecraft.core.Vec3i","net.minecraft.core.Vec3i")) {
+                            val select=call.methodSelect
+                            required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
+                                "$owner.fromCorners",true))
+                        }
+                        super.visitMethodInvocation(call,extra)
+                    }
                     override fun visitMemberSelect(t:MemberSelectTree,extra:Unit) {
                         val e=binding.getElement(currentPath) as? TypeElement
                         if (e!=null && e.asType().kind!=TypeKind.ERROR && binding.getPath(e)==null) {
@@ -407,10 +491,12 @@ internal class Forge1165NativeNamespacePass private constructor(
     }
     companion object {
         const val profile="forge-native-java-namespace"
-        fun optIn(marker:Path?):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
+        const val cornerProfile="forge-native-java-geometry-corners-v1"
+        fun optIn(marker:Path?, selectCorners:Boolean=false):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
             object : Pass {
-                override val name="Forge typed native Java namespace"
+                override val name=if(selectCorners) "Forge typed native bounding-box corners" else "Forge typed native Java namespace"
                 override val order=99
+                override val registeredRuleIds=if(selectCorners) setOf(cornerProfile) else emptySet()
                 override fun analyze(projectDir:Path)=run(projectDir,false)
                 override fun apply(projectDir:Path)=run(projectDir,true)
                 private fun run(projectDir:Path,write:Boolean):PassResult = try {
@@ -421,10 +507,11 @@ internal class Forge1165NativeNamespacePass private constructor(
                         bytes.decodeToString(throwOnInvalidSequence=true)
                     }
                     val lines=raw.removeSuffix("\n").split('\n')
-                    require(lines.size==5 && lines[0]==profile) { "Expected native Java namespace marker and four pinned files" }
+                    val expected=if(selectCorners) cornerProfile else profile
+                    require(lines.size==5 && lines[0]==expected) { "Expected selected native profile and four pinned files" }
                     val a=Path.of(lines[1]); val b=Path.of(lines[2])
                     Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
-                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw).run(projectDir,write)
+                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners).run(projectDir,write)
                 } catch(ex:Exception) {
                     PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
                 }

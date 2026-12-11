@@ -162,6 +162,7 @@ class Neo2612ApiTypesPass(
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
+    override val registeredRuleIds = setOf(Neo2612LegacyScreenInput.CHARACTER_RULE_ID)
     private val fluidStorage = Neo2612FluidStorage()
     init { general.bindMixins(mixins) }
     private val delta = loadDelta().also {
@@ -182,8 +183,9 @@ class Neo2612ApiTypesPass(
         equipmentAssets?.outputs?.clear()
         cutoutAtlas.request(project, null)
         legacyGeometry.request(project, null)
-        val result = processBound(project, write)
-        if (result.errors.isNotEmpty()) {
+        val ruleExecution = RuleExecution()
+        val result = ruleExecution.recordIn(processBound(project, write, ruleExecution))
+        if (result.errorCount != 0) {
             mixins.reset(project); widenings.reset(project); tags.reset(); equipmentAssets?.outputs?.clear(); cutoutAtlas.request(project, null); legacyGeometry.request(project, null)
         }
         return result
@@ -247,7 +249,7 @@ class Neo2612ApiTypesPass(
         }
     }
 
-    private fun processBound(project: Path, write: Boolean): PassResult {
+    private fun processBound(project: Path, write: Boolean, ruleExecution: RuleExecution): PassResult {
         gameTestStructures?.required?.clear()
         mixins.reset(project)
         if (!needsSymbols(project)) return PassResult(name, emptyList())
@@ -660,7 +662,8 @@ class Neo2612ApiTypesPass(
         val legacyStationMarkers = Neo2612LegacyStationMarkers()
         val legacyNeighborOrigins = Neo2612LegacyNeighborOrigins(project, mixins, blockCallbacks.usesOriginMixins)
         val jeiCallbacks = Neo2612JeiCallbacks(enabled = true)
-        val legacyScreenInput = Neo2612LegacyScreenInput(enabled = true)
+        val legacyScreenInput = Neo2612LegacyScreenInput(enabled = true, project = project, mixins = mixins)
+        val characterMatches = linkedMapOf<Path, MutableList<Pair<Node, RuleExecution.Match>>>()
         val legacyRecipeIdentity = Neo2612LegacyRecipeIdentity()
         val legacyCraftingRecipes = Neo2612LegacyCraftingRecipes(project)
         val legacyFluidRecipes = Neo2612LegacyFluidRecipes(project)
@@ -1013,7 +1016,10 @@ class Neo2612ApiTypesPass(
                     actions.addAll(typeLoopStart, renamedReferences)
                     val scopedHelmet = helmetOverlay.plan(unit)
                     scopedHelmet?.let { actions += it.apply }
-                    val inputPlan = legacyScreenInput.plan(unit, types())
+                    val inputPlan = legacyScreenInput.plan(unit, types()) { node ->
+                        characterMatches.getOrPut(file) { mutableListOf() } += node to ruleExecution.match(
+                            Neo2612LegacyScreenInput.CHARACTER_RULE_ID, file, node.range.orElse(null)?.begin?.line ?: 1)
+                    }
                     for (call in unit.findAll(MethodCallExpr::class.java)) {
                         if (scopedHelmet?.consumed?.any { it === call } == true) continue
                         if (call in inputPlan.calls) continue
@@ -1562,7 +1568,7 @@ class Neo2612ApiTypesPass(
             datagen.legacyItemRendererType = blockEntityRenderers.legacyItemModelType
             recordGeneratedFiles(
             project,
-            legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
+            legacyGuiFinish.generated() + legacyGuiVisuals.generated() + legacyScreenInput.generated() + legacyModelPreviews.generated() + legacyEntityHandInteraction.generated() + legacyFakePlayerFood.generated() + curiosSlots.generated() +
                 legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
@@ -1583,9 +1589,23 @@ class Neo2612ApiTypesPass(
                 )
             }
         }
-        if (write && errors.isEmpty()) {
-            updates.forEach { (file, after) -> file.parent.createDirectories(); file.writeText(after) }
-            retirements.forEach { it.deleteExisting() }
+        if (errors.isEmpty()) {
+            for ((file, matches) in characterMatches) {
+                val unit = sourceUnits.getValue(file).second
+                for ((node, match) in matches) {
+                    if (file in updates && Neo2612LegacyScreenInput.isTransportedCharacterInput(node, unit)) continue
+                    val reason = "Character input contract produced no verified source output"
+                    match.refuse(reason)
+                    errors += "$file: $reason"
+                }
+            }
+            if (errors.isEmpty()) {
+                if (write) {
+                    updates.forEach { (file, after) -> file.parent.createDirectories(); file.writeText(after) }
+                    retirements.forEach { it.deleteExisting() }
+                }
+                characterMatches.values.forEach { matches -> matches.forEach { (_, match) -> match.accept() } }
+            }
         }
         // Resource definitions may name the generated item model only when its source is emitted.
         legacyItemModels?.type = if (errors.isEmpty()) blockEntityRenderers.legacyItemModelType else null
@@ -1621,7 +1641,7 @@ class Neo2612ApiTypesPass(
         commentNotes += guiHeartState.notes { unit -> sourceUnits.entries.first { it.value.second === unit }.key.let { file ->
             runCatching { project.relativize(file) }.getOrDefault(file).toString().replace('\\', '/') } }
         // Withheld render state helpers report beside the moved comments (Neo2612RenderStateHelpers).
-        commentNotes += renderState.notes() + mixinTargets.notes()
+        commentNotes += renderState.notes() + mixinTargets.notes() + legacyScreenInput.notes()
         return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors,
             notes = if (errors.isEmpty()) itemRecipes.notes() + armour.notes() + datagen.notes() + commentNotes + occlusionNotes + serverCommands.notes(project) + nbt.notes(project) + startTick.notes() +
                 clientFluids.notes() + viewportEvents.notes() + constructorIds.notes() + replicas.notes() + particles.notes() + gui.notes() + guiTint.notes() + commonSetupStacks.notes() +
