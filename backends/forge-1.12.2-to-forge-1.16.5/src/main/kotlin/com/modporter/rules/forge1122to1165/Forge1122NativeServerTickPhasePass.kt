@@ -21,10 +21,13 @@ internal class Forge1122NativeServerTickPhasePass(
     private val targetSetting:String?=System.getenv(TARGET_ENV),
     private val eventBusSetting:String?=System.getenv(EVENTBUS_ENV),
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
+    private val variant:NativeServerTickPhaseJavacPair.Variant=NativeServerTickPhaseJavacPair.Variant.SERVER,
 ):ProjectScopedPass {
-    override val name="Forge 1.12.2 closed server tick phase"
+    private val render=variant==NativeServerTickPhaseJavacPair.Variant.RENDER
+    override val name=if(render)"Forge 1.12.2 closed render tick delta" else "Forge 1.12.2 closed server tick phase"
+    private val rule=if(render)RENDER_RULE else RULE
     override val order=97
-    override val registeredRuleIds=if(targetSetting!=null)setOf(RULE)else emptySet()
+    override val registeredRuleIds=if(targetSetting!=null)setOf(rule)else emptySet()
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
     override fun finishProject(projectDir:Path)=Unit
@@ -52,11 +55,11 @@ internal class Forge1122NativeServerTickPhasePass(
                 val bytes=Files.readAllBytes(file)
                 val source=bytes.decodeToString(throwOnInvalidSequence=true)
                 if(!candidate(source))continue
-                val matched=matches.match(RULE,file,1)
+                val matched=matches.match(rule,file,1)
                 val checked=runCatching {
                     require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(source)) {"Escaped server tick phase source is held"}
                     val p=pins.value.getOrThrow()
-                    val plan=NativeServerTickPhaseJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true)
+                    val plan=NativeServerTickPhaseJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true,variant)
                     val edits=plan.edits().sortedByDescending{it.start()}
                     require(edits.isNotEmpty())
                     var ceiling=source.length
@@ -67,7 +70,7 @@ internal class Forge1122NativeServerTickPhasePass(
                         ceiling=e.start()
                     }
                     val after=staged.toString()
-                    val bound=NativeServerTickPhaseJavacPair.inspect(listOf(p.target,p.eventBus),file.fileName.toString(),after,false)
+                    val bound=NativeServerTickPhaseJavacPair.inspect(listOf(p.target,p.eventBus),file.fileName.toString(),after,false,variant)
                     require(plan.operations()==bound.operations() && plan.surrounding()==bound.surrounding()) {
                         "Target server tick phase operations or surrounding call bindings differ"
                     }
@@ -86,9 +89,9 @@ internal class Forge1122NativeServerTickPhasePass(
                 }
                 if(checked.isSuccess) {
                     matched.accept()
-                    changes+=Change(file,1,"Closed ordered server tick phase",
-                        "Private ServerTickEvent profile 1.12.2",
-                        "Private ServerTickEvent profile 1.16.5",Confidence.HIGH,RULE)
+                    changes+=Change(file,1,if(render)"Private RenderTickEvent primitive delta" else "Closed ordered server tick phase",
+                        if(render)"Private RenderTickEvent 1.12.2" else "Private ServerTickEvent profile 1.12.2",
+                        if(render)"Private RenderTickEvent 1.16.5" else "Private ServerTickEvent profile 1.16.5",Confidence.HIGH,rule)
                 } else matched.refuse(checked.exceptionOrNull()?.message ?: "Closed server tick phase proof failed")
             }
         } catch(e:Exception) {errors+=e.message ?: e.javaClass.simpleName}
@@ -117,6 +120,10 @@ internal class Forge1122NativeServerTickPhasePass(
         JarFile(path.toFile()).use {require(it.manifest?.mainAttributes?.getValue(Attributes.Name.CLASS_PATH)==null)}
     }
 
+    private fun candidate(raw:String):Boolean =
+        NativeServerTickPhaseJavacPair.OLD in raw &&
+            if(render)"RenderTickEvent" in raw && "renderTickTime" in raw else "ServerTickEvent" in raw
+
     companion object {
         const val RULE="forge1122-1165.native-closed-server-tick-phase"
         const val TARGET_ENV="MODPORTER_FORGE1122_SERVER_TICK_PHASE_TARGET_ABI"
@@ -124,7 +131,8 @@ internal class Forge1122NativeServerTickPhasePass(
         private const val TARGET_SHA="e30870c45e9b14e46cd38b4e1c2c0898d1079a4cb4a08046881fd946458c49b9"
         private const val EVENTBUS_SHA="8754a57ff4d15dffcab15f50b691f4a9c1108b057fbcfff5c915ce928c41f84e"
 
-        private fun candidate(raw:String):Boolean =
-            "ServerTickEvent" in raw && NativeServerTickPhaseJavacPair.OLD in raw
+        const val RENDER_RULE="forge1122-1165.native-closed-render-tick-delta"
+        const val RENDER_TARGET_ENV="MODPORTER_FORGE1122_RENDER_TICK_DELTA_TARGET_ABI"
+        const val RENDER_EVENTBUS_ENV="MODPORTER_FORGE1122_RENDER_TICK_DELTA_EVENTBUS_ABI"
     }
 }

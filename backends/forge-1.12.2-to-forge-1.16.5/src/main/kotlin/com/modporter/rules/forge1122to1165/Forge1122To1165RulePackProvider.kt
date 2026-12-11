@@ -36,6 +36,11 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeMutableBlockPosPass.TARGET_ENV) != null) add(Forge1122NativeMutableBlockPosPass())
                 if (System.getenv(Forge1122NativeIntPositionListPass.TARGET_ENV) != null) add(Forge1122NativeIntPositionListPass())
                 if (primitiveArrayTarget != null) add(Forge1122NativePrimitiveArrayNbtPass(targetSetting = primitiveArrayTarget))
+                val renderTickTarget=System.getenv(Forge1122NativeServerTickPhasePass.RENDER_TARGET_ENV)
+                if(renderTickTarget!=null) add(Forge1122NativeServerTickPhasePass(
+                    targetSetting=renderTickTarget,
+                    eventBusSetting=System.getenv(Forge1122NativeServerTickPhasePass.RENDER_EVENTBUS_ENV),
+                    variant=NativeServerTickPhaseJavacPair.Variant.RENDER))
                 if (System.getenv(Forge1122NativeServerTickPhasePass.TARGET_ENV) != null) add(Forge1122NativeServerTickPhasePass())
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())

@@ -9,12 +9,14 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.*;
 
-/** Closed private ordinary listener helpers; never changes a public/native listener descriptor. */
+/** Closed private native server phase or render delta helpers; never changes a public listener descriptor. */
 final class NativeServerTickPhaseJavacPair {
     static final String OLD="net.minecraftforge.fml.common.gameevent.TickEvent", NEW="net.minecraftforge.event.TickEvent";
     record Edit(int start,int end,String expected,String replacement) {}
     record Proof(List<Edit> edits,List<String> operations,List<String> surrounding) {}
-    static Proof inspect(List<Path> classpath,String filename,String raw,boolean legacy)throws Exception{
+    enum Variant { SERVER, RENDER }
+    static Proof inspect(List<Path> classpath,String filename,String raw,boolean legacy,Variant variant)throws Exception{
+        boolean render=variant==Variant.RENDER;
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -27,11 +29,12 @@ final class NativeServerTickPhaseJavacPair {
             var task=(JavacTask)compiler.getTask(null,fm,diagnostics,List.of("--release","8","-proc:none","-implicit:none"),null,List.of(input));
             var units=task.parse();task.analyze();
             for(var diagnostic:diagnostics.getDiagnostics())if(diagnostic.getKind()==Diagnostic.Kind.ERROR)
-                throw new IllegalArgumentException("server tick attribution failed: "+diagnostic.getMessage(Locale.ROOT));
+                throw new IllegalArgumentException("tick payload attribution failed: "+diagnostic.getMessage(Locale.ROOT));
             var trees=Trees.instance(task);
             String prefix=legacy?OLD:NEW;
+            String constructorOperation=render?"new-native-render-tick-delta":"new-native-server-tick-phase";
             var outer=Objects.requireNonNull(task.getElements().getTypeElement(prefix));
-            var event=Objects.requireNonNull(task.getElements().getTypeElement(prefix+".ServerTickEvent"));
+            var event=Objects.requireNonNull(task.getElements().getTypeElement(prefix+(render?".RenderTickEvent":".ServerTickEvent")));
             var phase=Objects.requireNonNull(task.getElements().getTypeElement(prefix+".Phase"));
             var family=Set.of(outer,event,phase);
             for(var item:family)check(trees.getPath(item)==null);
@@ -45,7 +48,9 @@ final class NativeServerTickPhaseJavacPair {
                     var e=(ExecutableElement)trees.getElement(getCurrentPath());
                     var params=e.getParameters();
                     if(params.stream().anyMatch(p->p.asType().toString().equals(event.toString()))){
-                        check(e.getModifiers().contains(Modifier.PRIVATE)&&e.getReturnType().getKind()==TypeKind.BOOLEAN&&params.size()==1&&
+                        var returnKind=e.getReturnType().getKind();
+                        check(e.getModifiers().contains(Modifier.PRIVATE)&&
+                            (returnKind==TypeKind.BOOLEAN||render&&Set.of(TypeKind.FLOAT,TypeKind.INT).contains(returnKind))&&params.size()==1&&
                             params.get(0).asType().toString().equals(event.toString())&&t.getBody()!=null&&t.getModifiers().getAnnotations().isEmpty());
                         helperMethods.add(e);
                     }
@@ -142,12 +147,17 @@ final class NativeServerTickPhaseJavacPair {
                         var init=child(p,t.getInitializer());var call=as(init,NewClassTree.class);
                         var ctor=symbol(init);
                         check(ctor instanceof ExecutableElement&&ctor.getEnclosingElement().equals(event)&&
-                            ((ExecutableElement)ctor).getParameters().size()==1&&
+                            ((ExecutableElement)ctor).getParameters().size()==(render?2:1)&&
                             ((ExecutableElement)ctor).getParameters().get(0).asType().toString().equals(phase.toString())&&
                             call.getClassBody()==null&&call.getEnclosingExpression()==null&&call.getTypeArguments().isEmpty());
                         type(child(p,t.getType()));type(child(init,call.getIdentifier()));
-                        phases(child(init,call.getArguments().get(0)));accepted.add(call);
-                        declarations.put(e,m);ops.add("new-native-server-tick-phase");
+                        phases(child(init,call.getArguments().get(0)));
+                        if(render) {
+                            check(((ExecutableElement)ctor).getParameters().get(1).asType().getKind()==TypeKind.FLOAT&&
+                                trees.getTypeMirror(child(init,call.getArguments().get(1))).getKind()==TypeKind.FLOAT);
+                        }
+                        accepted.add(call);
+                        declarations.put(e,m);ops.add(constructorOperation);
                     }
                     return super.visitVariable(t,v);
                 }
@@ -183,19 +193,28 @@ final class NativeServerTickPhaseJavacPair {
                         check(accepted.contains(t));
                 }
                 @Override public Void visitIdentifier(IdentifierTree t,Void v){reference(t);return super.visitIdentifier(t,v);}
-                @Override public Void visitMemberSelect(MemberSelectTree t,Void v){reference(t);return super.visitMemberSelect(t,v);}
+                @Override public Void visitMemberSelect(MemberSelectTree t,Void v){
+                    var p=getCurrentPath();var e=symbol(p);
+                    if(render&&e!=null&&e.getKind()==ElementKind.FIELD&&e.getEnclosingElement().equals(event)&&
+                        e.getSimpleName().contentEquals("renderTickTime")){
+                        check(e.asType().getKind()==TypeKind.FLOAT&&e.getModifiers().containsAll(Set.of(Modifier.PUBLIC,Modifier.FINAL))&&
+                            !e.getModifiers().contains(Modifier.STATIC));
+                        receiver(child(p,t.getExpression()));accepted.add(t);ops.add("render-float-read");
+                    }
+                    reference(t);return super.visitMemberSelect(t,v);
+                }
                 @Override public Void visitLiteral(LiteralTree t,Void v){
                     if(t.getValue() instanceof String s)check(!s.contains(OLD)&&
-                        !Set.of("ServerTickEvent","TickEvent","net.minecraftforge.fml.common.gameevent").contains(s));
+                        !Set.of("ServerTickEvent","RenderTickEvent","TickEvent","net.minecraftforge.fml.common.gameevent").contains(s));
                     return super.visitLiteral(t,v);
                 }
             }.scan(unit,null);
-            check(!helperMethods.isEmpty()&&used.equals(helperMethods)&&ops.contains("new-native-server-tick-phase")&&ops.stream().anyMatch(s->s.startsWith("compare")));
+            check(!helperMethods.isEmpty()&&used.equals(helperMethods)&&ops.contains(constructorOperation)&&(render?ops.contains("render-float-read"):ops.stream().anyMatch(s->s.startsWith("compare"))));
             return new Proof(List.copyOf(edits),List.copyOf(ops),List.copyOf(surrounding));
         }
     }
     private static TreePath child(TreePath p,Tree t){check(t!=null);return new TreePath(p,t);}
     private static TreePath unparen(TreePath p){while(p.getLeaf() instanceof ParenthesizedTree x)p=child(p,x.getExpression());return p;}
     private static <T>T as(TreePath p,Class<T> type){check(type.isInstance(p.getLeaf()));return type.cast(p.getLeaf());}
-    private static void check(boolean v){if(!v)throw new IllegalArgumentException("no exact closed private server tick phase proof");}
+    private static void check(boolean v){if(!v)throw new IllegalArgumentException("no exact closed private native tick payload proof");}
 }
