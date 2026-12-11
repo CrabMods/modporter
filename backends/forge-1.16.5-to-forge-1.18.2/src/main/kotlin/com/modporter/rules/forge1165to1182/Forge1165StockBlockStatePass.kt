@@ -28,10 +28,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Preserve verified native stock block-state transitions and scalar observations; do not move a world or mod block boundary. */
-internal class Forge1165StockBlockStatePass(private val marker:Path, private val hardness:Boolean=false):Pass {
-    override val name=if(hardness)"Forge typed closed stock hardness" else "Forge typed closed stock block state"
+internal class Forge1165StockBlockStatePass(private val marker:Path, private val hardness:Boolean=false, private val exactFacingWaterlogged:Boolean=false):Pass {
+    init { require(!(hardness && exactFacingWaterlogged)) }
+    override val name=if(hardness)"Forge typed closed stock hardness" else if(exactFacingWaterlogged)"Forge typed stock facing and waterlogged state" else "Forge typed closed stock block state"
     override val order=99
-    private val active=if(hardness)hardnessProfile else profile
+    private val active=if(hardness)hardnessProfile else if(exactFacingWaterlogged)facingWaterloggedProfile else profile
     override val registeredRuleIds=setOf(active)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
@@ -97,7 +98,11 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                     m.parameters.map { it.asType().toString() }==listOf(readerName,posName) &&
                     m.returnType.kind==TypeKind.FLOAT
             } else null
-            val moved=setOf(blockState,blocks,props,farm,rail,railEnum,rot,mir)+listOfNotNull(position,empty)
+            val directionName=if(old)"net.minecraft.util.Direction" else "net.minecraft.core.Direction"
+            val direction=if(exactFacingWaterlogged)requireNotNull(task.elements.getTypeElement(directionName)) else null
+            val directionProperty=if(exactFacingWaterlogged)requireNotNull(task.elements.getTypeElement(statePackage+".DirectionProperty")) else null
+            require(direction==null || tr.getPath(direction)==null && tr.getPath(directionProperty)==null)
+            val moved=setOf(blockState,blocks,props,farm,rail,railEnum,rot,mir)+listOfNotNull(direction)+listOfNotNull(position,empty)
             require((moved+setOf(holder,stateBase,blockType,enum,property,enumProperty,intProperty,boolProperty)).all{tr.getPath(it)==null})
             val legacy=old && blockType.enclosedElements.any{it.simpleName.contentEquals("getDefaultState")}
             val getDefault=if(legacy)"getDefaultState" else "defaultBlockState"
@@ -109,7 +114,7 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                 propsName to toProperties+".BlockStateProperties",railEnumName to toProperties+".RailShape",
                 farmName to newBlock+".FarmBlock",railName to newBlock+".PoweredRailBlock",
                 rotName to newBlock+".Rotation",mirrorName to newBlock+".Mirror") +
-                if(hardness)mapOf(posName to "net.minecraft.core.BlockPos",emptyName to "net.minecraft.world.level.EmptyBlockGetter") else emptyMap()
+                if(hardness)mapOf(posName to "net.minecraft.core.BlockPos",emptyName to "net.minecraft.world.level.EmptyBlockGetter") else if(exactFacingWaterlogged)mapOf(directionName to "net.minecraft.core.Direction") else emptyMap()
             val result=linkedMapOf<Path,Result>()
             for(u in units) {
                 val f=index.getValue(u.sourceFile.toUri())
@@ -156,7 +161,7 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                     val t=p.leaf as? MemberSelectTree?:return null
                     val e=field(p,t,ElementKind.FIELD)?:return null
                     val n=e.simpleName.toString()
-                    if(e.enclosingElement!=blocks || n !in (if(hardness)hardnessBlocks else stockBlocks) || !erases(e.asType(),blockType))return null
+                    if(e.enclosingElement!=blocks || n !in (if(hardness)hardnessBlocks else if(exactFacingWaterlogged)facingWaterloggedBlocks else stockBlocks) || !erases(e.asType(),blockType))return null
                     val q=qualify(t.expression,blocksName)?:return null
                     return Known(listOf(t)+q.nodes,q.edits,n,n)
                 }
@@ -176,6 +181,10 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                     val n=e.simpleName.toString()
                     val ownerType=e.enclosingElement as? TypeElement ?:return null
                     val dest=when {
+                        exactFacingWaterlogged && owner=="END_ROD" && ownerType==props && n=="FACING" &&
+                            directionProperty!=null && erases(e.asType(),directionProperty) -> n
+                        exactFacingWaterlogged && owner=="OAK_STAIRS" && ownerType==props && n=="WATERLOGGED" &&
+                            erases(e.asType(),boolProperty) -> n
                         owner in setOf("REDSTONE_LAMP","FURNACE") && ownerType==props && n=="LIT" && erases(e.asType(),boolProperty) -> "LIT"
                         owner=="FARMLAND" && erases(e.asType(),intProperty) &&
                             (ownerType==farm && n=="MOISTURE" || ownerType==props && n==(if(legacy)"MOISTURE_0_7" else "MOISTURE")) -> "MOISTURE"
@@ -212,7 +221,7 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                         val v=enumValue(TreePath(p,t.arguments.single()),type,constants)?:return null
                         return Known(b.nodes+v.nodes,b.edits+v.edits,b.role,b.shape+"|"+name+":"+v.shape)
                     }
-                    if(name!=set && name!=cycle)return null
+                    if(name!=set && (name!=cycle || exactFacingWaterlogged))return null
                     val m=executable(p,holder)?:return null
                     if(Modifier.STATIC in m.modifiers || m.parameters.size!=(if(name==set)2 else 1) ||
                         t.arguments.size!=m.parameters.size || !erases(m.parameters[0].asType(),property))return null
@@ -220,6 +229,7 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                     val v=if(name==cycle)Known(emptyList(),emptyList(),"","cycle")else {
                         val data=unwrap(TreePath(p,t.arguments[1]))
                         when(b.role) {
+                            "END_ROD" -> enumValue(data,requireNotNull(direction),directionConstants)?:return null
                             "FARMLAND" -> {
                                 val i=(data.leaf as? LiteralTree)?.value as? Int?:return null
                                 if(i !in 0..7 || tr.getTypeMirror(data)?.kind!=TypeKind.INT)return null
@@ -241,11 +251,12 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                     val m=executable(p,holder)?:return null
                     if(Modifier.STATIC in m.modifiers || m.parameters.size!=1 || !erases(m.parameters[0].asType(),property))return null
                     val b=state(TreePath(TreePath(p,t),t.expression),0)?:return null
-                    if(role!=null && role!=b.role || role==null && b.role=="POWERED_RAIL")return null
+                    if(role!=null && role!=b.role || role==null && b.role in setOf("POWERED_RAIL","END_ROD"))return null
                     val k=key(TreePath(p,c.arguments.single()),b.role)?:return null
                     val expected=when(b.role) {
                         "FARMLAND" -> "java.lang.Integer"
                         "POWERED_RAIL" -> railEnumName
+                        "END_ROD" -> directionName
                         else -> "java.lang.Boolean"
                     }
                     if(tr.getTypeMirror(p)?.toString()!=expected)return null
@@ -301,6 +312,7 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
                     val q=unwrap(TreePath(TreePath(p,t),t.expression))
                     val read=q.leaf as? MethodInvocationTree?:return null
                     val s=read.methodSelect as? MemberSelectTree?:return null
+                    if(exactFacingWaterlogged) return if(name=="name")value(q,read,s,"END_ROD")?.let{it.copy(shape=it.shape+".name")} else null
                     return value(q,read,s,"POWERED_RAIL")?.let{it.copy(shape=it.shape+"."+name)}
                 }
                 object:TreePathScanner<Unit,Unit>() {
@@ -462,6 +474,9 @@ internal class Forge1165StockBlockStatePass(private val marker:Path, private val
 
     companion object {
         const val profile="forge-native-java-stock-block-state-v1"
+        const val facingWaterloggedProfile="forge-native-java-stock-facing-waterlogged-v1"
+        private val facingWaterloggedBlocks=setOf("END_ROD","OAK_STAIRS")
+        private val directionConstants=setOf("NORTH","SOUTH","EAST","WEST","UP","DOWN")
         const val hardnessProfile="forge-native-java-stock-block-hardness-v1"
         private val hardnessBlocks=setOf("AIR","STONE","DIRT","GLASS","BEDROCK","OBSIDIAN","WATER","FURNACE",
             "REDSTONE_LAMP","SAND","OAK_LOG","IRON_ORE","ICE","BARRIER","LAVA","FARMLAND","POWERED_RAIL","SNOW")
