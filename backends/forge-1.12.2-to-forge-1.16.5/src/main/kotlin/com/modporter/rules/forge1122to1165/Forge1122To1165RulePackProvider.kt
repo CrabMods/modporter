@@ -115,6 +115,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     System.getenv(Forge1122NativeNamedBlockRegistryPass.ITEM_TARGET_ENV) != null) add(Forge1122NativeNamedBlockRegistryPass())
                 if (System.getenv(Forge1122NativePlanePass.TARGET_ENV) != null) add(Forge1122NativePlanePass())
                 if (System.getenv(Forge1122NativeComparatorPass.TARGET_ENV) != null) add(Forge1122NativeComparatorPass())
+                add(Forge1122NativeCompoundListPass(holdWhenUnselected=true))
                 add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
