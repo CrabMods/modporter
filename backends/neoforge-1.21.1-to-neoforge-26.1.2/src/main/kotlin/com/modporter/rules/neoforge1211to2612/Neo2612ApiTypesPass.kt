@@ -1657,8 +1657,15 @@ class Neo2612ApiTypesPass(
                 }
             }
             if (errors.isEmpty()) {
+                val slotIcons = clientFluids.slotIconTextures()
+                for ((file, bytes) in slotIcons) {
+                    val sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+                    changes += Change(file, 1, "Carry the source slot icon into the GUI sprite atlas",
+                        "", "sha256=$sha", Confidence.HIGH, "neo2612-gui-slot-icon")
+                }
                 if (write) {
                     updates.forEach { (file, after) -> file.parent.createDirectories(); file.writeText(after) }
+                    slotIcons.forEach { (file, bytes) -> file.parent.createDirectories(); java.nio.file.Files.write(file, bytes) }
                     retirements.forEach { it.deleteExisting() }
                 }
                 characterMatches.values.forEach { matches -> matches.forEach { (_, match) -> match.accept() } }

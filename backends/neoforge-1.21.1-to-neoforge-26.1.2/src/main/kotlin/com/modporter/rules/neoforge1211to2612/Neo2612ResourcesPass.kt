@@ -168,6 +168,9 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
         }
         fun predicateDefinition(overrides: List<JsonObject>, fallback: JsonObject, model: Path): JsonObject {
             require(visuals != null) { "Item predicate overrides require a source-bound callback or pinned vanilla contract: $model" }
+            if ("minecraft:custom_model_data" !in visuals.properties) {
+                Neo2612ItemOverrideModels.customModelData(overrides, fallback, ::overrideReference)?.let { return it }
+            }
             return Neo2612ItemOverrideModels.definition(Neo2612Datagen().modId(project), overrides, fallback,
                 { property -> property in visuals.properties || visuals.requireVanillaProperty(project, property) }, ::overrideReference, model.toString())
         }

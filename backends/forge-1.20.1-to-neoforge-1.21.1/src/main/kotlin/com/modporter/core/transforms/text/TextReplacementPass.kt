@@ -216,6 +216,13 @@ class TextReplacementPass(
             )
         }
 
+        val beforeCreativeVariants = content
+        content = com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(content)
+        if (content != beforeCreativeVariants) {
+            changes += Change(file, 1, "Preserve legacy creative stack variants in native item components",
+                "", "", Confidence.HIGH, com.modporter.core.transforms.structural.LegacyCreativeStackTags.RULE_ID)
+        }
+
         var ruleSource = TextRuleSource(content)
         for ((rule, pattern) in rules) {
             val replacement = try {

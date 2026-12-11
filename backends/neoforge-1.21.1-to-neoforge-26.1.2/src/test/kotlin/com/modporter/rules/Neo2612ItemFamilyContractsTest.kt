@@ -269,6 +269,9 @@ class Neo2612ItemFamilyContractsTest {
                 static Item.Properties plain() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(4).build()); }
                 public static final FoodProperties DRINK = (new FoodProperties.Builder()).nutrition(6).effect(() -> new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F).build();
                 static Item.Properties drink() { return new Item.Properties().food(DRINK); }
+                public static final FoodProperties SLOW =
+                    new FoodProperties(12, 12, false, 2.4F, java.util.Optional.empty(), java.util.List.of());
+                static Item.Properties slow() { return propertiesFor(SLOW); }
                 static Item.Properties propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }
                 static Item.Properties wrappedDrink() { return propertiesFor(DRINK); }
                 static Item.Properties wrappedPlain() { return propertiesFor(new FoodProperties.Builder().nutrition(1).build()); }
@@ -289,6 +292,9 @@ class Neo2612ItemFamilyContractsTest {
             "public static final net.minecraft.world.item.component.Consumable DRINK_MODPORTER_CONSUMABLE = net.minecraft.world.item.component.Consumables.defaultFood()" +
             ".onConsume(new net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect(new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F)).build();"), output)
         assertTrue(output.contains("food(DRINK, example.Foods.DRINK_MODPORTER_CONSUMABLE)"), output)
+        assertContains(output, "FoodProperties SLOW = new FoodProperties(12, 12, false);")
+        assertContains(output, "SLOW_MODPORTER_CONSUMABLE = net.minecraft.world.item.component.Consumables.defaultFood().consumeSeconds(2.4F).build();")
+        assertContains(output, "propertiesForModporterConsumable(SLOW, example.Foods.SLOW_MODPORTER_CONSUMABLE)")
         assertTrue(output.contains("example.Foods.propertiesForModporterConsumable(DRINK, example.Foods.DRINK_MODPORTER_CONSUMABLE)"), output)
         assertTrue(output.contains("propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }"), output)
         assertTrue(output.contains("propertiesFor(new FoodProperties.Builder().nutrition(1).build())"), output)

@@ -82,6 +82,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private val consumableSounds = sortedMapOf<String, Array<String?>>()
     /** Food builder steps moved into a Consumable (direct `food(...)` arguments and food constants). */
     private val handledFoodSteps: MutableSet<MethodCallExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
+    private val handledFoodConstructors: MutableSet<ObjectCreationExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
     /** The `usingConvertsTo` step of a food builder chain, by its `build()` call. */
     private val conversion = IdentityHashMap<Expression, MethodCallExpr?>()
     /** Native target axes lost AXE_DIG; a source axis callback can veto it and must not take the helper's native fallback. */
@@ -133,6 +134,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         val actions = mutableListOf<() -> Unit>()
         Neo2612CookingAndIngredientTemplates.plan(unit, types).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
         itemNameBlockItems(unit)
+        customModelData(unit, actions)
         craftingRemainders(unit, actions)
         craftNotifications(unit, actions)
         recipeKeys(unit, actions)
@@ -181,7 +183,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == "FoodProperties" }) {
             if (replacedCodec?.isAncestorOf(creation) == true) continue
             if (runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() != FOOD_PROPERTIES) continue
-            if (creation.arguments.size == 3) continue
+            if (creation.arguments.size == 3 || creation in handledFoodConstructors) continue
             val food = componentFood(creation)
             require(food != null) {
                 "1.21.1 FoodProperties(nutrition, saturation, canAlwaysEat, eatSeconds, usingConvertsTo, effects) has no 26.1.2 record; " +
@@ -189,12 +191,8 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             }
             actions += {
                 val eatSeconds = creation.getArgument(3)
-                creation.arguments.removeAt(5)
-                creation.arguments.removeAt(4)
-                creation.arguments.removeAt(3)
-                val consumable = MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.world.item.component.Consumables.defaultFood()"),
-                    "consumeSeconds", NodeList(eatSeconds))
-                food!!.addArgument(MethodCallExpr(consumable, "build"))
+                repeat(3) { creation.arguments.removeAt(creation.arguments.lastIndex) }
+                food!!.addArgument(foodWithDuration(eatSeconds))
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("fast", "effect", "usingConvertsTo") }) {
@@ -447,16 +445,25 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
      * GENERIC_EAT); the arguments are still evaluated once, left to right. Returns the `food` call, or null for other shapes.
      */
     private fun componentFood(creation: ObjectCreationExpr): MethodCallExpr? {
-        if (creation.arguments.size != 6 || creation.anonymousClassBody.isPresent) return null
+        if (!hasEmptyFoodConversionAndEffects(creation)) return null
         val food = (creation.parentNode.orElse(null) as? MethodCallExpr)
             ?.takeIf { it.nameAsString == "food" && it.arguments.size == 1 && it.getArgument(0) === creation } ?: return null
-        if (!isFoodPropertiesCall(food)) return null
+        return food.takeIf(::isFoodPropertiesCall)
+    }
+
+    private fun hasEmptyFoodConversionAndEffects(creation: ObjectCreationExpr): Boolean {
+        if (creation.arguments.size != 6 || creation.anonymousClassBody.isPresent) return false
         fun empty(argument: Expression, name: String, owner: String): Boolean {
             val call = strip(argument) as? MethodCallExpr ?: return false
             return call.nameAsString == name && call.arguments.isEmpty() && call.typeArguments.map { it.isEmpty() }.orElse(true) &&
                 runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == owner
         }
-        return food.takeIf { empty(creation.getArgument(4), "empty", "java.util.Optional") && empty(creation.getArgument(5), "of", "java.util.List") }
+        return empty(creation.getArgument(4), "empty", "java.util.Optional") && empty(creation.getArgument(5), "of", "java.util.List")
+    }
+
+    private fun foodWithDuration(seconds: Expression): MethodCallExpr {
+        val builder = StaticJavaParser.parseExpression<Expression>("net.minecraft.world.item.component.Consumables.defaultFood()")
+        return MethodCallExpr(MethodCallExpr(builder, "consumeSeconds").addArgument(seconds), "build")
     }
 
     /**
@@ -761,7 +768,14 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             val variable = field.variables.single()
             val initializer = variable.initializer.orElse(null) ?: continue
             if (runCatching { variable.type.resolve().describe() }.getOrNull() != FOOD_PROPERTIES) continue
-            val (steps, effects) = foodChain(initializer) ?: continue
+            val sourceConstructor = (strip(initializer) as? ObjectCreationExpr)?.takeIf(::hasEmptyFoodConversionAndEffects)
+            val explicitDuration = sourceConstructor?.getArgument(3)?.takeIf {
+                strip(it) is DoubleLiteralExpr || strip(it) is IntegerLiteralExpr
+            }
+            val (steps, effects) = if (explicitDuration != null) {
+                handledFoodConstructors += requireNotNull(sourceConstructor)
+                emptyList<MethodCallExpr>() to emptyMap<MethodCallExpr, Expression>()
+            } else foodChain(initializer) ?: continue
             val conversionStep = conversion[strip(initializer)]
             val owner = field.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
             val qualified = owner.fullyQualifiedName.orElseThrow()
@@ -778,14 +792,14 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 if (patch != null) {
                     helpers += "LegacyDefaultFoodComponents"
                     val builder = patch.scope.orElseThrow()
-                    val hasFast = steps.any { it.nameAsString == "fast" }
+                    val replaceDuration = explicitDuration != null || steps.any { it.nameAsString == "fast" }
                     val useRemainder = if (conversionStep == null) "null" else "$qualified.$remainder"
                     add(other) {
                         val install = MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyDefaultFoodComponents"), "set")
                         install.addArgument(builder.clone())
                         install.addArgument(use.clone())
                         install.addArgument(StaticJavaParser.parseExpression("$qualified.$sibling"))
-                        install.addArgument(BooleanLiteralExpr(hasFast))
+                        install.addArgument(BooleanLiteralExpr(replaceDuration))
                         install.addArgument(StaticJavaParser.parseExpression(useRemainder))
                         check(patch.replace(install))
                     }
@@ -820,7 +834,13 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 val declaration = StaticJavaParser.parseBodyDeclaration(
                     "$mods net.minecraft.world.item.component.Consumable $sibling = null;")
                     .asFieldDeclaration()
-                declaration.variables.single().setInitializer(consumable(steps, effects))
+                val consumableValue = if (explicitDuration == null) consumable(steps, effects) else {
+                    val duration = explicitDuration.clone()
+                    val arguments = requireNotNull(sourceConstructor).arguments
+                    repeat(3) { arguments.removeAt(arguments.lastIndex) }
+                    foodWithDuration(duration)
+                }
+                declaration.variables.single().setInitializer(consumableValue)
                 owner.members.addAfter(declaration, field)
                 if (conversionStep != null && remainderItem != null) {
                     val item = remainderItem.clone()
@@ -1230,6 +1250,24 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         var suffix = 0
         while (name in used) name = base + ++suffix
         return name
+    }
+
+    /** Use the same one-float representation as vanilla CustomModelDataExpandFix. */
+    private fun customModelData(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.type.nameAsString != "CustomModelData" || creation.arguments.size != 1) continue
+            val source = runCatching { creation.resolve() }.getOrNull() ?: continue
+            if (source.declaringType().qualifiedName != "net.minecraft.world.item.component.CustomModelData" ||
+                source.numberOfParams != 1 || source.getParam(0).type.describe() != "int"
+            ) continue
+            require(creation.anonymousClassBody.isEmpty) { "Legacy CustomModelData must use its native constructor: $creation" }
+            actions += {
+                val value = CastExpr(com.github.javaparser.ast.type.PrimitiveType.floatType(), creation.getArgument(0).clone())
+                fun list() = MethodCallExpr(StaticJavaParser.parseExpression("java.util.List"), "of")
+                creation.setArgument(0, list().addArgument(value))
+                repeat(3) { creation.addArgument(list()) }
+            }
+        }
     }
 
     /**

@@ -36,7 +36,11 @@ class Neo2612GameTestContractsTest {
             }
         """,
         "net/minecraft/gametest/framework/GameTestGenerator.java" to "package net.minecraft.gametest.framework; public @interface GameTestGenerator {}",
-        "net/minecraft/gametest/framework/TestFunction.java" to "package net.minecraft.gametest.framework; public record TestFunction(String batchName) {}",
+        "net/minecraft/gametest/framework/TestFunction.java" to "package net.minecraft.gametest.framework; public record TestFunction(String batchName) { public String testName(){return batchName;} }",
+        "net/minecraft/gametest/framework/GameTestServer.java" to "package net.minecraft.gametest.framework; public class GameTestServer {}",
+        "org/spongepowered/asm/mixin/Mixin.java" to "package org.spongepowered.asm.mixin; public @interface Mixin { Class<?> value(); }",
+        "org/spongepowered/asm/mixin/injection/At.java" to "package org.spongepowered.asm.mixin.injection; public @interface At { String value(); }",
+        "org/spongepowered/asm/mixin/injection/ModifyVariable.java" to "package org.spongepowered.asm.mixin.injection; public @interface ModifyVariable { String method(); At at(); boolean argsOnly(); }",
         "net/minecraft/gametest/framework/GameTestAssertException.java" to "package net.minecraft.gametest.framework; public class GameTestAssertException extends RuntimeException { public GameTestAssertException(String message) { super(message); } }",
         "net/minecraft/gametest/framework/GameTestHelper.java" to """
             package net.minecraft.gametest.framework;
@@ -229,6 +233,40 @@ class Neo2612GameTestContractsTest {
     }
 
     private fun snapshot(root: Path) = Files.walk(root).use { it.filter { p -> p.isRegularFile() }.toList().associate { p -> root.relativize(p).toString() to p.readBytes().toList() } }
+
+    @Test fun `GameTestServer selection keeps its source predicate and order on registry holders`() {
+        val relative = "src/main/java/example/gametest/Selection.java"
+        val root = project("selected-tests", mapOf(relative to """
+            package example.gametest;
+            import net.minecraft.gametest.framework.GameTestServer;
+            import net.minecraft.gametest.framework.TestFunction;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            import java.util.Collection;
+
+            @Mixin(GameTestServer.class)
+            public abstract class Selection {
+                @ModifyVariable(method = "create", at = @At("HEAD"), argsOnly = true)
+                private static Collection<TestFunction> select(Collection<TestFunction> tests) {
+                    if (!Boolean.getBoolean("isolatedWorld")) return tests;
+                    var picked = new java.util.ArrayList<TestFunction>();
+                    for (TestFunction test : tests) {
+                        if (test.testName().equals("requested")) picked.add(test);
+                    }
+                    picked.stream().map(TestFunction::testName).toList();
+                    return picked;
+                }
+            }
+        """))
+        val (result, _) = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve(relative).readText()
+        assertContains(output, "ModifyArg")
+        assertContains(output, "GameTestBatchFactory;divideIntoBatches")
+        assertContains(output, "test.key().identifier().getPath().equals(\"requested\")")
+        assertContains(output, "modporterTest0 -> modporterTest0.key().identifier().getPath()")
+        assertContains(output, "Boolean.getBoolean(\"isolatedWorld\")")
+    }
 
     @Test fun `untyped block entity checks preserve inferred type and evaluate the original receiver once`() {
         val relative = "src/main/java/example/gametest/Lookup.java"
