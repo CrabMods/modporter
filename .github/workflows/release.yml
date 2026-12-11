@@ -424,7 +424,7 @@ jobs:
 
   sync-readme:
     name: Update the README for the published release
-    needs: release
+    needs: [candidate, release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -443,6 +443,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_COMMIT: ${{ needs.candidate.outputs.commit }}
         run: |
           set -euo pipefail
           [[ "$MODPORTER_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -451,8 +452,12 @@ jobs:
             ".isDraft == false and ([.assets[].name] | contains([\"$jar\",\"SHA256SUMS\"]))" | grep -qx true
           python -B scripts/update_release_readme.py "$MODPORTER_RELEASE_TAG"
           if git diff --quiet -- README.md; then exit 0; fi
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "$RELEASE_COMMIT"
+          author_name=$(git show -s --format=%an "$RELEASE_COMMIT")
+          author_email=$(git show -s --format=%ae "$RELEASE_COMMIT")
           git add -- README.md
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+          git -c user.name="$author_name" -c user.email="$author_email" \
             commit -m "Update README for $MODPORTER_RELEASE_TAG"
           git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
 
