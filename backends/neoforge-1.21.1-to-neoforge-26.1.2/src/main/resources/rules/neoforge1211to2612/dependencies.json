@@ -361,10 +361,17 @@
     },
     {
       "module": "com.telepathicgrunt:CommandStructures-Neoforge",
-      "coordinate": "com.telepathicgrunt:CommandStructures-Neoforge:4.4.5+26.1",
-      "repository": "https://nexus.resourcefulbees.com/repository/maven-public/",
+      "coordinate": "maven.modrinth:WEfvvlnl:mkTKa8LU",
+      "repository": "https://api.modrinth.com/maven",
       "evidence": "https://api.modrinth.com/v2/version/mkTKa8LU",
-      "note": "Maven JAR SHA-1 equals Modrinth mkTKa8LU: game versions 26.1, 26.1.1, 26.1.2, 26.2; loader neoforge."
+      "note": "Command Structures 4.4.5+26.1 for NeoForge 26.1.2. Verified JAR SHA-256 e3d6bd1396c21f1d900b2d351be5b2c3887d70af367da28c6804be71b40b318e."
+    },
+    {
+      "module": "maven.modrinth:WEfvvlnl",
+      "coordinate": "maven.modrinth:WEfvvlnl:mkTKa8LU",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/mkTKa8LU",
+      "note": "The same published NeoForge 26.1.2 build follows the Modrinth coordinate used by the Forge-to-NeoForge hop."
     },
     {
       "module": "maven.modrinth:geckolib",

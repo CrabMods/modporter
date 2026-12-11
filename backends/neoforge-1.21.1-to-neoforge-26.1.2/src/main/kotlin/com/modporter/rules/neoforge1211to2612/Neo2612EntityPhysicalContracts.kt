@@ -317,10 +317,10 @@ internal class Neo2612EntityPhysicalContracts(
                 val target = resolve(call, "collision call")
                 if (parameters(target).isEmpty() &&
                     (target.declaringType().qualifiedName == ENTITY || target.qualifiedSignature in migrated)) {
-                    val otherParam = vehicleCollisionOtherEntity(call)
+                    val otherParam = vehicleCollisionOtherEntity(call) ?: entityCollisionPeer(call)
                     if (otherParam != null) {
                         add(unit) { call.addArgument(NameExpr(otherParam)) }
-                        used += "Passed the colliding vehicle `Entity` parameter to proven two-entity `$COLLISION(...)` vehicle-collision helper call sites."
+                        used += "Passed the proven collision counterpart to the new `$COLLISION(Entity)` signature."
                     } else {
                         throw IllegalArgumentException("A zero-argument migrated 1.21.1 Entity#$COLLISION call has no proven 26.1.2 other entity: $call")
                     }
@@ -374,6 +374,21 @@ internal class Neo2612EntityPhysicalContracts(
                 }
         }
         return if (sameVehicleCheck) otherParam else null
+    }
+
+    private fun entityCollisionPeer(call: MethodCallExpr): String? {
+        val scope = call.scope.orElse(null)
+        if (scope != null && !(scope is ThisExpr && scope.typeName.isEmpty) &&
+            !(scope is SuperExpr && scope.typeName.isEmpty)) return null
+        val enclosing = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (enclosing.nameAsString != "canCollideWith" || enclosing.isStatic || !owned(call, enclosing)) return null
+        val peer = enclosing.parameters.singleOrNull()?.nameAsString ?: return null
+        val override = resolve(enclosing, "entity collision counterpart")
+        if (parameters(override) != listOf(ENTITY) || override.returnType.describe() != "boolean" ||
+            inheritedMethods(override.declaringType(), "canCollideWith", listOf(ENTITY), "boolean")
+                .none { it.declaringType().qualifiedName == ENTITY }) return null
+        if (enclosing.findAll(AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == peer }) return null
+        return peer
     }
 
     private fun planNoPhysicsEmptyChecks() {

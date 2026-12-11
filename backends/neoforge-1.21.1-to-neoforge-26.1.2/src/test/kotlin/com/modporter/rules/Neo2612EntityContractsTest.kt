@@ -319,6 +319,30 @@ class Neo2612EntityContractsTest {
         assertContains(text, "entity.canBeCollidedWith(vehicle)")
     }
 
+    @Test fun `entity collision override passes its counterpart into the migrated predicate`() {
+        val path = "fixture/OwnCollision.java"
+        val source = mapOf(path to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class OwnCollision extends Entity {
+                @Override public boolean canBeCollidedWith() { return !noPhysics; }
+                @Override public boolean canCollideWith(Entity peer) {
+                    return peer instanceof OwnCollision && canBeCollidedWith() && super.canCollideWith(peer);
+                }
+            }
+        """)
+        val api = oldPhysicalApi().toMutableMap()
+        val entity = "net/minecraft/world/entity/Entity.java"
+        api[entity] = api.getValue(entity).replace("public boolean canBeCollidedWith()",
+            "public boolean canCollideWith(Entity other) { return other != this; } public boolean canBeCollidedWith()")
+        val candidate = project("entity-collision", api, source)
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        candidate.units.flatMap(rule::lateActions).forEach { it() }
+        val text = print(candidate).getValue(path)
+        assertContains(text, "peer instanceof OwnCollision && canBeCollidedWith(peer) && super.canCollideWith(peer)")
+    }
+
     @Test fun `non-empty checkInsideBlocks overrides and entity calls rename to applyEffectsFromBlocks`() {
         val source = mapOf("fixture/InsideCaller.java" to """
             package fixture;

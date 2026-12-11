@@ -326,18 +326,19 @@
     },
     {
       "forgePrefix": "team-twilight:crossdimcommands",
-      "modrinthSlug": null,
+      "modrinthSlug": "commandstructures",
       "neoforgeCoords": [
         {
           "config": "runtimeOnly",
-          "coord": "com.telepathicgrunt:CommandStructures-Neoforge:4.3.2+1.20.6"
+          "coord": "maven.modrinth:WEfvvlnl:rTiLoxgs",
+          "transitive": false
         }
       ],
-      "mavenUrl": "https://nexus.resourcefulbees.com/repository/maven-public/",
+      "mavenUrl": "https://api.modrinth.com/maven",
       "status": "replacement",
       "replacementPolicy": "runtime-api-successor",
       "replacementFor": "team-twilight:crossdimcommands",
-      "notes": "CrossDimCommands has no same-artifact NeoForge 1.21.1 runtime coordinate; CommandStructures-Neoforge supplies the compatible runtime structure-command API used by the source dependency"
+      "notes": "Command Structures 4.4.2+1.21.1 (Modrinth rTiLoxgs) is the published NeoForge 1.21.1 structure-command runtime for the CrossDimCommands replacement. Verified JAR SHA-256 8831cdd7ad9c219062834155e9746d30bc370e0f286fc4b65561a2914a6e0bcb."
     },
     {
       "forgePrefix": "curse.maven:jade-324717",
@@ -402,17 +403,11 @@
           "transitive": false
         }
       ],
-      "runtimeArtifactStaging": {
-        "id": "museumcurator",
-        "coordinate": "maven.modrinth:dtzDCJjl:9kudo0jl",
-        "sha256": "081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b",
-        "runtimeFileName": "museumcurator-081968871754ac11.jar"
-      },
       "mavenUrl": "https://api.modrinth.com/maven",
       "status": "replacement",
       "replacementFor": "curse.maven:museum-curator-859070",
       "replacementPolicy": "public-artifact-successor",
-      "notes": "Museum Curator 1.4.3 for NeoForge 1.21.1 (Modrinth 9kudo0jl) loads the original museumexhibits resources."
+      "notes": "Museum Curator 1.4.3 for NeoForge 1.21.1 (Modrinth 9kudo0jl) loads the original museumexhibits resources. Verified JAR SHA-256 081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b."
     },
     {
       "forgePrefix": "curse.maven:serene-seasons-291874",

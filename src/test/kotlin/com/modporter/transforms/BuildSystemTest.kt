@@ -6386,8 +6386,8 @@ class BuildSystemTest {
         val content = projectDir.resolve("build.gradle").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-resolve-dep" })
-        assertTrue(content.contains("""runtimeOnly "com.telepathicgrunt:CommandStructures-Neoforge:4.3.2+1.20.6""""))
-        assertTrue(content.contains("https://nexus.resourcefulbees.com/repository/maven-public/"))
+        assertTrue(content.contains("""runtimeOnly("maven.modrinth:WEfvvlnl:rTiLoxgs") { transitive = false }"""))
+        assertTrue(content.contains("https://api.modrinth.com/maven"))
         assertFalse(content.contains("team-twilight:crossdimcommands"))
     }
 
@@ -6416,7 +6416,7 @@ class BuildSystemTest {
         val props = projectDir.resolve("gradle.properties").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-resolve-dep" })
-        assertTrue(content.contains("museumcurator-081968871754ac11.jar"))
+        assertTrue(content.contains("""runtimeOnly("maven.modrinth:dtzDCJjl:9kudo0jl") { transitive = false }"""))
         assertTrue(content.contains("""compileOnly "curse.maven:jade-324717:5813144""""))
         assertTrue(content.contains("""compileOnly "curse.maven:lootr-361276:5832064""""))
         assertTrue(content.contains("""runtimeOnly "curse.maven:jeed-532286:6550600""""))
