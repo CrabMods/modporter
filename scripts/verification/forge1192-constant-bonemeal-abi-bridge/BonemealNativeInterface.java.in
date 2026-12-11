@@ -1,0 +1,46 @@
+import java.lang.reflect.Proxy;
+import java.util.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.*;
+import net.minecraft.world.level.block.BonemealableBlock;
+import net.minecraft.world.level.block.state.BlockState;
+
+class BonemealNativeInterface {
+    static int reads;
+    static final class Observer {
+        static final List<Boolean> calls=new ArrayList<>();
+    }
+    static class Yes implements BonemealableBlock {
+        @RETAINED_OVERRIDE@
+        public boolean m_7370_(LevelReader w,BlockPos p,BlockState b,boolean c){ return true; }
+        @BRIDGE_YES@
+        public boolean m_214167_(Level w,RandomSource r,BlockPos p,BlockState b){throw new AssertionError("Unexpected success trial");}
+        public void m_214148_(ServerLevel w,RandomSource r,BlockPos p,BlockState b){throw new AssertionError("Unexpected growth");}
+    }
+    static class No extends Yes {
+        @Override public boolean m_7370_(LevelReader w,BlockPos p,BlockState b,boolean c){return false;}
+        @BRIDGE_NO@
+    }
+    static class OverrideYes extends Yes {
+        @Override public boolean m_7370_(LevelReader w,BlockPos p,BlockState b,boolean c){
+            Observer.calls.add(w==null);
+            return c;
+        }
+    }
+    static <T>T unread(Class<T> type){
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(),new Class<?>[]{type},(o,m,a)->{reads++;throw new AssertionError(m);}));
+    }
+    public static void main(String[] args){
+        net.minecraft.SharedConstants.m_142977_();
+        net.minecraft.server.Bootstrap.m_135870_();
+        var shared=unread(LevelReader.class);
+        BonemealableBlock yes=new Yes(),no=new No(),child=new OverrideYes();
+        if(!yes.m_7370_(shared,null,null,false) || no.m_7370_(shared,null,null,true))throw new AssertionError("Constants");
+        if(!child.m_7370_(shared,null,null,true) || child.m_7370_(null,null,null,false))throw new AssertionError("Original virtual calls");
+        if(!Observer.calls.equals(List.of(false,true)) || reads!=0)throw new AssertionError("Read/virtual use");
+        System.out.println("COMMON yes=true no=false child=true,null-child=false reads=0 dispatch=[false,true]");
+        @TARGET_ONLY@
+    }
+}
