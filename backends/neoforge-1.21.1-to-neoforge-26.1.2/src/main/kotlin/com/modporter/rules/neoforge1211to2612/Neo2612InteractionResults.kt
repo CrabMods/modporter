@@ -36,6 +36,7 @@ import java.nio.file.Path
  */
 class Neo2612InteractionResults {
     private var helper: String? = null
+    private var assertionViews = false
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> =
         Planner(project, unit, types).plan()
@@ -44,6 +45,11 @@ class Neo2612InteractionResults {
         val qualified = helper ?: return emptyMap()
         val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyInteractionResults.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", qualified.substringBeforeLast('.'))
+            .replace("@ASSERTION_VIEWS@", if (assertionViews) """
+    public static Legacy nullableOf(InteractionResult result) { return result == null ? null : of(result); }
+    public static LegacyItem nullableItem(InteractionResult result) { return result == null ? null : item(result); }
+
+""" else "")
         return mapOf(project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source)
     }
 
@@ -88,6 +94,7 @@ class Neo2612InteractionResults {
             val consumers = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
             for (switch in unit.findAll(SwitchExpr::class.java)) switchSelector(switch.selector, switch.entries, consumers)
             for (switch in unit.findAll(SwitchStmt::class.java)) switchSelector(switch.selector, switch.entries, consumers)
+            for (call in unit.findAll(MethodCallExpr::class.java)) legacyEqualityAssertion(call, consumers)
             for (binary in unit.findAll(BinaryExpr::class.java)) {
                 if (binary.operator != BinaryExpr.Operator.EQUALS && binary.operator != BinaryExpr.Operator.NOT_EQUALS) continue
                 val left = constant(binary.left)
@@ -159,6 +166,56 @@ class Neo2612InteractionResults {
                 producer(expression, legacy.owner, legacy.name)
             }
             return actions
+        }
+
+        /** Keep a project assertion's enum equality and diagnostic names through the target result record. */
+        private fun legacyEqualityAssertion(call: MethodCallExpr, consumers: MutableSet<Expression>) {
+            if (call.nameAsString != "assertEquals" || call.arguments.size != 3) return
+            val expected = call.getArgument(0)
+            val legacy = constant(expected) ?: return
+            val actual = call.getArgument(1)
+            if (legacyOwner(runCatching { actual.calculateResolvedType() }.getOrNull()) != legacy.owner) return
+            val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return
+            val method = resolved.toAst().orElse(null) as? MethodDeclaration ?: return
+            if (!method.isPrivate || !method.isStatic || !method.type.isVoidType ||
+                (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() } !=
+                listOf("java.lang.Object", "java.lang.Object", "java.lang.String")) return
+            val statement = method.body.orElse(null)?.statements?.singleOrNull() as? ExpressionStmt ?: return
+            val assertion = statement.expression as? MethodCallExpr ?: return
+            if (assertion.nameAsString != "assertTrue" || assertion.arguments.size != 2) return
+            val comparison = assertion.getArgument(0) as? ConditionalExpr ?: return
+            val (left, right, message) = method.parameters.map { it.nameAsString }
+            fun nullTest(node: Expression, name: String): Boolean {
+                val test = node as? BinaryExpr ?: return false
+                return test.operator == BinaryExpr.Operator.EQUALS &&
+                    (test.left as? NameExpr)?.nameAsString == name && test.right is NullLiteralExpr
+            }
+            if (!nullTest(comparison.condition, left) || !nullTest(comparison.thenExpr, right)) return
+            val equals = comparison.elseExpr as? MethodCallExpr ?: return
+            if (equals.nameAsString != "equals" || equals.arguments.size != 1 ||
+                (equals.scope.orElse(null) as? NameExpr)?.nameAsString != left ||
+                (equals.getArgument(0) as? NameExpr)?.nameAsString != right) return
+            val diagnostic = assertion.getArgument(1)
+            if (diagnostic.findAll(Expression::class.java).any { node ->
+                    when (node) {
+                        is StringLiteralExpr, is EnclosedExpr -> false
+                        is BinaryExpr -> node.operator != BinaryExpr.Operator.PLUS
+                        is NameExpr -> node.nameAsString !in setOf(left, right, message)
+                        else -> true
+                    }
+                }) return
+
+            consumers += expected
+            assertionViews = true
+            val support = helper()
+            val enum = if (legacy.item) "LegacyItem" else "Legacy"
+            val convert = if (legacy.item) "nullableItem" else "nullableOf"
+            actions += {
+                call.setArgument(0, StaticJavaParser.parseExpression("(java.lang.Object) $support.$enum.${legacy.name}"))
+                val value = MethodCallExpr(StaticJavaParser.parseExpression(support), convert)
+                    .addArgument(call.getArgument(1).clone())
+                call.setArgument(1, CastExpr(StaticJavaParser.parseType("java.lang.Object"), value))
+            }
         }
 
         private fun delegate(call: MethodCallExpr, name: String) {

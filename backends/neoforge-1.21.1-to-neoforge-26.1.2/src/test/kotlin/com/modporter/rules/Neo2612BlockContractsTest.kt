@@ -14,6 +14,35 @@ import kotlin.io.path.*
 import kotlin.test.*
 
 class Neo2612BlockContractsTest {
+    @Test fun `project equality assertions observe the legacy enum values`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/ResultAssertions.java", """
+            package example;
+            import net.minecraft.world.InteractionResult;
+            class ResultAssertions {
+                void verify(InteractionResult result) {
+                    assertEquals(InteractionResult.SUCCESS, result, "interaction");
+                }
+
+                private static void assertEquals(Object expected, Object actual, String message) {
+                    assertTrue(expected == null ? actual == null : expected.equals(actual),
+                        message + " (expected=" + expected + ", actual=" + actual + ")");
+                }
+
+                private static void assertTrue(boolean passed, String message) {
+                    if (!passed) throw new AssertionError(message);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val printed = file.readText()
+        assertContains(printed, "LegacyInteractionResults.Legacy.SUCCESS")
+        assertContains(printed, "LegacyInteractionResults.nullableOf(result)")
+        val support = source.resolve("src/main/java/com/modporter/generated/example/v2612/world/LegacyInteractionResults.java").readText()
+        assertContains(support, "return result == null ? null : of(result);")
+    }
+
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, source: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(source) }
 

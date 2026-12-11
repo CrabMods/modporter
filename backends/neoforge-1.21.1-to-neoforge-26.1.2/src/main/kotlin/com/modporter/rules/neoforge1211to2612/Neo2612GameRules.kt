@@ -69,6 +69,7 @@ internal class Neo2612GameRules(private val units: List<CompilationUnit>, privat
     private val modUsers = mutableSetOf<Path>()
     private val checked = mutableSetOf<Path>()
     private val notes = mutableMapOf<Path, MutableSet<ReportNote>>()
+    private val freshWorlds = Neo2612FreshWorldRules(mixins)
 
     fun notes(project: Path): List<ReportNote> = notes[key(project)].orEmpty().toList()
 
@@ -227,6 +228,7 @@ internal class Neo2612GameRules(private val units: List<CompilationUnit>, privat
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             if (creation.type.nameAsString != "GameRules" && creation.type.nameAsString !in NESTED) continue
             val owner = runCatching { creation.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
+            if (owner == GAME_RULES && freshWorlds.plan(project, creation, types, actions)) continue
             require(owner != GAME_RULES && !owner.startsWith("$GAME_RULES.")) { "$CHANGED: a 1.21.1 game rule set or value built by the project has no 26.1.2 counterpart: $creation" }
         }
         val consumedKeys = Collections.newSetFromMap(IdentityHashMap<Expression, Boolean>())
@@ -299,7 +301,7 @@ internal class Neo2612GameRules(private val units: List<CompilationUnit>, privat
     }
 
     fun generated(project: Path): Map<Path, String> {
-        val output = linkedMapOf<Path, String>()
+        val output = freshWorlds.generated(project).toMutableMap()
         if (key(project) in modUsers) {
             val pkg = packageName(project)
             output[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyModGameRules.java")] = template("LegacyModGameRules")
