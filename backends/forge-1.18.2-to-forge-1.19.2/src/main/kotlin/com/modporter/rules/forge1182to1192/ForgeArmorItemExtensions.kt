@@ -116,6 +116,17 @@ internal class ForgeArmorItemExtensions : Pass {
         val typeNames = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
             unit.findAll(TypeParameter::class.java).map { it.nameAsString }
         val allNames = unit.findAll(SimpleName::class.java)
+        val identifiers = allNames.mapTo(mutableSetOf()) { it.identifier }
+        if (Regex("""\\u+[0-9a-fA-F]{4}""").containsMatchIn(text)) {
+            // Use the compiler's lexical view only for name freshness, not edit offsets.
+            val decoded = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+                .setPreprocessUnicodeEscapes(true)).parse(text)
+            requireShape(decoded.isSuccessful)
+            decoded.result.orElseThrow().findAll(SimpleName::class.java).mapTo(identifiers) { it.identifier }
+        }
+        val entryFallbackName = sequenceOf("modporterArmorEntryFallback").plus(
+            (1..identifiers.size).asSequence().map { "modporterArmorEntryFallback$it" }
+        ).first { it !in identifiers }
         requireShape(oldSimple !in typeNames && imports[nextSimple].isNullOrEmpty() && allNames.none { it.identifier == nextSimple || it.identifier == resultName })
         requireShape(nativeTypes.all { (simple, qualified) ->
             simple !in typeNames && imports[simple]?.singleOrNull()?.nameAsString == qualified
@@ -167,8 +178,10 @@ internal class ForgeArmorItemExtensions : Pass {
             edits += edit(oldType.name, nextSimple)
             edits += edit(registrationArg.type.name, nextSimple)
             edits += edit(hook.name, "getHumanoidArmorModel")
-            edits += Edit(from, from + "return".length, "final $model $resultName =")
-            edits += Edit(after, after, "${join}return $resultName == null ? $fallback : $resultName;")
+            // The original renderer retains the entry model even if the callback reassigns its parameter.
+            edits += Edit(from, from + "return".length,
+                "final $model $entryFallbackName = $fallback;$join" + "final $model $resultName =")
+            edits += Edit(after, after, "${join}return $resultName == null ? $entryFallbackName : $resultName;")
             receipts += Change(file, hook.name.begin.orElseThrow().line, "Use the native humanoid hook while retaining the old null fallback",
                 "getArmorModel", "getHumanoidArmorModel with original fallback", Confidence.MEDIUM, "forge-humanoid-armor-fallback")
         }
