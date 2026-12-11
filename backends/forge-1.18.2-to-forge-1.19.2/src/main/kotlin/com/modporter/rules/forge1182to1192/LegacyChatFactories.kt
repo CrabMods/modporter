@@ -6,12 +6,15 @@ import com.github.javaparser.Position
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.TypeParameter
@@ -133,6 +136,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 val parent = expression.parentNode.orElse(null)
                 if (parent is MethodCallExpr && parent.scope.orElse(null) === expression && parent.nameAsString !in stableReceivers)
                     refuse("constructor chains into an unverified concrete member")
+                if (supported == null && parent is MethodCallExpr &&
+                    parent.arguments.any { it === expression } && opaqueParameterReceiver(parent))
+                    refuse("direct chat argument reaches an unproved parameter receiver")
                 if (parent is VariableDeclarator && parent.type.isVarType)
                     refuse("var would change the inferred concrete type")
                 val range = call.range.orElseThrow()
@@ -159,6 +165,31 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         val result = (factories + importEdits).sortedByDescending(Edit::start)
             .fold(source) { body, edit -> body.replaceRange(edit.start, edit.end, edit.text) }
         return Result(result, receipts)
+    }
+
+    /**
+     * A simple value name that binds a callable/lambda parameter remains open:
+     * its recipient can observe the original constructor's nominal Java class.
+     * Do not borrow an outer parameter's spelling across a class member boundary.
+     */
+    private fun opaqueParameterReceiver(call: MethodCallExpr): Boolean {
+        var scope = call.scope.orElse(null) ?: return false
+        while (scope is EnclosedExpr) scope = scope.inner
+        val receiver = (scope as? NameExpr)?.nameAsString ?: return false
+        var child: Node = call
+        var parent = child.parentNode.orElse(null)
+        while (parent != null) {
+            when (parent) {
+                is CallableDeclaration<*> -> return parent.parameters.any { it.nameAsString == receiver }
+                is LambdaExpr -> if (parent.parameters.any { it.nameAsString == receiver }) return true
+                is TypeDeclaration<*> -> return false
+                is ObjectCreationExpr -> if (parent.anonymousClassBody.orElse(null)?.any { it === child } == true)
+                    return false
+            }
+            child = parent
+            parent = child.parentNode.orElse(null)
+        }
+        return false
     }
 
     /**
