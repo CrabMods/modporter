@@ -8,7 +8,7 @@ import com.modporter.rules.ProfiledRulePackProvider
 /** Source-only experimental pilot. Never claims a target build or native acceptance. */
 internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge189-forge1122"
-    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile)
+    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedGuiScreenFontPass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
@@ -57,6 +57,10 @@ internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
         if (options.validatedRouteRuleInputProfile == ForgeTypedClientFieldUnionPass.profile) {
             require(runtimePin == null) { "The typed client field union cannot be mixed with a runtime profile" }
             return listOf(ForgeTypedClientFieldUnionPass(requireNotNull(options.routeRuleInputs)))
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeTypedGuiScreenFontPass.profile) {
+            require(runtimePin == null) { "The typed GuiScreen font profile cannot be mixed with a shared runtime" }
+            return listOf(ForgeTypedGuiScreenFontPass(requireNotNull(options.routeRuleInputs)))
         }
         if (runtimePin == null) return sourceOnly
         val ordered = if (Forge189LegacyRuntimePin.profileFor(runtimePin.entry.coordinate)?.ray == true) {

@@ -18,7 +18,7 @@ internal data class NativeRegistryField(
     val registryKey: String
 )
 
-internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_PUBLIC_MUTABLE }
+internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_PUBLIC_MUTABLE, INSTANCE_PROTECTED_MUTABLE }
 
 internal data class HeldNativeOverride(val name: String, val parameters: List<String>, val returns: String)
 
@@ -44,7 +44,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     private val owner = schema.owner
     private val label = schema.label
     private val catalog = schema.byOldName
-    private val instance = schema.access == NativeFieldAccess.INSTANCE_PUBLIC_MUTABLE
+    private val instance = schema.access != NativeFieldAccess.STATIC_FINAL_TYPE
     private data class Site(val start: Int, val end: Int, val field: NativeRegistryField, val line: Int)
     private data class Expected(val start: Int, val site: Site)
     data class Prepared(val file: Path, val text: String, val lines: List<Int>)
@@ -190,7 +190,11 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
 
     private fun Scope.stockField(x: Element?, spec: NativeRegistryField, name: String): Boolean {
         val v = x as? VariableElement ?: return false
-        val modifiers = if (instance) setOf(Modifier.PUBLIC) else setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+        val modifiers = when (schema.access) {
+            NativeFieldAccess.STATIC_FINAL_TYPE -> setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+            NativeFieldAccess.INSTANCE_PUBLIC_MUTABLE -> setOf(Modifier.PUBLIC)
+            NativeFieldAccess.INSTANCE_PROTECTED_MUTABLE -> setOf(Modifier.PROTECTED)
+        }
         return v.kind == ElementKind.FIELD && stockType(v.enclosingElement) && v.modifiers == modifiers &&
             v.simpleName.contentEquals(name) && v.asType().toString() == schema.descriptorRoot + spec.descriptorType
     }
