@@ -12,6 +12,18 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.sun.source.tree.IdentifierTree
+import com.sun.source.tree.ImportTree
+import com.sun.source.tree.MemberReferenceTree
+import com.sun.source.tree.MemberSelectTree
+import com.sun.source.tree.MethodInvocationTree
+import com.sun.source.tree.Tree
+import com.sun.source.util.TreePath
+import com.sun.source.util.TreePathScanner
+import javax.lang.model.element.Element
+import javax.lang.model.element.ExecutableElement
+import javax.lang.model.element.Modifier
+import javax.lang.model.element.TypeElement
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -171,16 +183,160 @@ internal class ForgeLegacyTranslationFacadePass : Pass {
 
     private fun qualify(pkg: String, simple: String) = if (pkg.isEmpty()) simple else "$pkg.$simple"
 
-    private companion object {
+    internal companion object {
         const val owner = "net.minecraft.util.StatCollector"
         const val target = "net.minecraft.util.text.translation.I18n"
-        const val ownerSimple = "StatCollector"
-        const val targetSimple = "I18n"
-        const val rule = "forge189-common-translation-facade"
-        val protectedNames = setOf(ownerSimple, targetSimple)
-        val ignored = setOf(".git", ".gradle", "build")
-        val knownPlatformRoots = setOf("java.lang.Object", "net.minecraft.item.Item", "net.minecraft.item.ItemArmor",
+        private const val ownerSimple = "StatCollector"
+        private const val targetSimple = "I18n"
+        private const val rule = "forge189-common-translation-facade"
+        private val protectedNames = setOf(ownerSimple, targetSimple)
+        private val ignored = setOf(".git", ".gradle", "build")
+        private val knownPlatformRoots = setOf("java.lang.Object", "net.minecraft.item.Item", "net.minecraft.item.ItemArmor",
             "net.minecraft.client.gui.Gui", "net.minecraft.client.gui.GuiButton", "net.minecraft.client.gui.GuiScreen",
             "net.minecraft.client.gui.inventory.GuiContainer", "net.minecraft.creativetab.CreativeTabs")
     }
 }
+
+// Optional compiler proof for spellings the legacy facade pass cannot safely resolve by lexical scope.
+internal class ForgeTypedCommonTranslationLookupPass(inputs: Path) :
+    ForgeTypedRegistryFieldPass(inputs, schema, profile, targetAuthority, explicitPlanner = Lookup::prepare,
+        stagedOwner = ForgeLegacyTranslationFacadePass.target,
+        explicitDescription = "Relocate only the verified common String translation lookup" to
+            "Exact common facade bindings were verified on both sides. Resource and client locale lifecycle are separate.") {
+    companion object {
+        const val profile = "forge1122-typed-common-translation-lookup-v1"
+        private const val targetAuthority = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
+        private val schema = TypedRegistryFieldSchema(ForgeLegacyTranslationFacadePass.owner, "", emptyList())
+    }
+
+    private object Lookup {
+        private const val old = ForgeLegacyTranslationFacadePass.owner
+        private const val target = ForgeLegacyTranslationFacadePass.target
+        private const val method = "translateToLocal"
+        private data class Edit(val start: Int, val end: Int, val text: String)
+        private data class Match(val start: Int, val line: Int, val edit: Edit)
+        private data class Plan(val matches: List<Match>, val imports: List<Edit>)
+
+        fun prepare(planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>, oldSdk: Path,
+                    targetSdk: Path, write: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+            require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact translation source profile" }
+            val plans = try {
+                planner.analyze(sources, listOf(oldSdk), "old") { graph ->
+                    graph.associate { it.file to inspect(it, sources.getValue(it.file), false) }
+                }
+            } catch (failure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
+                try { planner.analyze(sources, listOf(targetSdk), "target") {} }
+                catch (_: ForgeTypedRegistryFieldPlanner.AttributionFailure) { throw failure }
+                return emptyList()
+            }.filterValues { it.matches.isNotEmpty() }
+            if (plans.isEmpty()) return emptyList()
+            require(!write || plans.size == 1) { "The exact translation lookup writes only one guarded Java unit" }
+            val staged = sources.toMutableMap()
+            val expected = plans.mapValues { (file, plan) ->
+                val edits = (plan.imports + plan.matches.map(Match::edit)).sortedBy(Edit::start)
+                require(edits.zipWithNext().none { (a, b) -> a.end > b.start }) { "Overlapping translation spans" }
+                staged[file] = StringBuilder(sources.getValue(file)).apply {
+                    edits.asReversed().forEach { replace(it.start, it.end, it.text) }
+                }.toString()
+                plan.matches.map { m ->
+                    m.start + edits.filter { it.start < m.start }.sumOf { it.text.length - (it.end - it.start) }
+                }.sorted()
+            }
+            planner.analyze(staged, listOf(targetSdk), "target") { graph ->
+                graph.filter { it.file in expected }.forEach { scope ->
+                    val got = inspect(scope, staged.getValue(scope.file), true).matches.map(Match::start).sorted()
+                    require(got == expected.getValue(scope.file)) { "Staged call did not bind the native common translation lookup" }
+                }
+            }
+            return plans.map { (file, plan) ->
+                ForgeTypedRegistryFieldPlanner.Prepared(file, staged.getValue(file), plan.matches.map(Match::line))
+            }
+        }
+
+        private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, staged: Boolean): Plan = with(scope) {
+            val owner = if (staged) target else old
+            val matches = mutableListOf<Match>()
+            val imports = mutableListOf<Edit>()
+            val legacyImports = if (staged) emptyList() else unit.imports.filter { imp ->
+                val name = imp.qualifiedIdentifier.toString()
+                name == old || imp.isStatic && name.startsWith("$old.")
+            }
+            fun start(t: Tree) = trees.sourcePositions.getStartPosition(unit, t).toInt()
+            fun end(t: Tree) = trees.sourcePositions.getEndPosition(unit, t).toInt()
+            fun line(t: Tree) = unit.lineMap.getLineNumber(start(t).toLong()).toInt()
+            fun hold(t: Tree, reason: String): Nothing =
+                throw ForgeTypedRegistryFieldPlanner.HeldField(file, line(t), reason)
+            fun stock(e: Element?) = e is TypeElement && e.qualifiedName.contentEquals(owner) && trees.getPath(e) == null
+            fun boundMethod(e: ExecutableElement) = e.simpleName.contentEquals(method) && !e.isVarArgs &&
+                e.typeParameters.isEmpty() && e.modifiers == setOf(Modifier.PUBLIC, Modifier.STATIC) &&
+                e.parameters.map { it.asType().toString() } == listOf("java.lang.String") &&
+                e.returnType.toString() == "java.lang.String" && e.thrownTypes.isEmpty()
+            var hasExtendedSpelling = false
+            val allowedOwners = mutableSetOf<Tree>()
+            object : TreePathScanner<Unit, Unit>() {
+                override fun visitImport(node: ImportTree, unused: Unit?) = Unit
+
+                override fun visitMemberReference(node: MemberReferenceTree, unused: Unit?) {
+                    val callee = trees.getElement(currentPath) as? ExecutableElement
+                    if (callee != null && stock(callee.enclosingElement))
+                        hold(node, "Legacy facade method references are outside the closed String lookup")
+                    super.visitMemberReference(node, unused)
+                }
+
+                override fun visitMethodInvocation(node: MethodInvocationTree, unused: Unit?) {
+                    val p = currentPath
+                    val callee = trees.getElement(p) as? ExecutableElement
+                    if (callee != null && stock(callee.enclosingElement)) {
+                        val select = node.methodSelect
+                        if (!boundMethod(callee) || node.arguments.size != 1 || node.typeArguments.isNotEmpty())
+                            hold(node, "Only the exact static common String translation lookup is supported")
+                        val a = start(select)
+                        val b = end(select)
+                        if (a < 0 || b <= a || b > source.length)
+                            hold(node, "Missing exact translation selector span")
+                        val spelling = source.substring(a, b)
+                        when {
+                            spelling == "$owner.$method" && select is MemberSelectTree -> {
+                                hasExtendedSpelling = true
+                                if (!stock(trees.getElement(TreePath(TreePath(p, select), select.expression))))
+                                    hold(node, "The common facade must be type-qualified, not an evaluated receiver")
+                                allowedOwners += select.expression
+                            }
+                            !staged && spelling == "StatCollector.$method" && select is MemberSelectTree &&
+                                stock(trees.getElement(TreePath(TreePath(p, select), select.expression))) ->
+                                allowedOwners += select.expression
+                            !staged && spelling == method && select is IdentifierTree &&
+                                legacyImports.any { it.isStatic && it.qualifiedIdentifier.toString() == "$old.$method" } ->
+                                hasExtendedSpelling = true
+                            else -> hold(node, "Only exact type-qualified or explicitly imported common lookup is supported")
+                        }
+                        matches += Match(a, line(node), Edit(a, b, "$target.$method"))
+                    }
+                    super.visitMethodInvocation(node, unused)
+                }
+
+                override fun visitIdentifier(node: IdentifierTree, unused: Unit?) {
+                    if (!staged && stock(trees.getElement(currentPath)) && node !in allowedOwners)
+                        hold(node, "Legacy facade type escapes the closed common lookup")
+                    super.visitIdentifier(node, unused)
+                }
+
+                override fun visitMemberSelect(node: MemberSelectTree, unused: Unit?) {
+                    if (!staged && stock(trees.getElement(currentPath)) && node !in allowedOwners)
+                        hold(node, "Legacy facade type escapes the closed common lookup")
+                    super.visitMemberSelect(node, unused)
+                }
+            }.scan(unit, null)
+            if (!hasExtendedSpelling) return Plan(emptyList(), emptyList())
+            for (imp in legacyImports) {
+                val name = imp.qualifiedIdentifier.toString()
+                if ((imp.isStatic && name != "$old.$method") || start(imp) < 0 || end(imp) > source.length ||
+                    source.substring(start(imp), end(imp)) != if (imp.isStatic) "import static $name;" else "import $name;")
+                    hold(imp, "Only explicit canonical common lookup imports can be removed")
+                imports += Edit(start(imp), end(imp), "")
+            }
+            return Plan(matches, imports)
+        }
+    }
+}
+
