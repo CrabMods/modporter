@@ -34,7 +34,7 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
     override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON) "Forge shared legacy raw ItemStack item/tag comparison"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY, ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115)) "Forge shared legacy stack tag equality"
-        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL) "Forge shared legacy enchantment level"
+        else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL, ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL_ON_V115)) "Forge shared legacy enchantment level"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS) "Forge shared legacy living drops list"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK, ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112)) "Forge shared legacy living attack slots"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112)) "Forge shared legacy player clone slots"
@@ -98,14 +98,16 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             if (cap == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111) Forge189LegacyRuntimePin.verifyCloneOnV111(runtime)
             if (cap.requiresV112Cohabitation) Forge189LegacyRuntimePin.verifyV112Cohabitation(runtime)
             if (cap.requiresV18Cohabitation) Forge189LegacyRuntimePin.verifyV18Cohabitation(runtime)
+            if (cap == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL_ON_V115)
+                Forge189LegacyRuntimePin.verifyEnchantmentOnV115(runtime)
             val snapshot=sources.associate { it.path to it.text }
             when(cap) {
                 ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON ->
                     ForgeTypedLegacyStackItemTagRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY, ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115 ->
                     ForgeTypedLegacyStackTagEqualityRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
-                ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL ->
-                    ForgeTypedLegacyEnchantmentRuntime.plan(snapshot,typedRuntimeInputs,runtime)
+                ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL, ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL_ON_V115 ->
+                    ForgeTypedLegacyEnchantmentRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
                 ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS ->
                     ForgeTypedLegacyLivingDropsRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK, ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112 ->
@@ -258,6 +260,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         val bootstrapEdits = Forge189LegacyRuntimeBootstrap.plan(bootstrapSource.unit, bootstrapSource.text,
             when(typedCapability) {
                 ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115 -> selected.copy(stackItemTagComparison=false)
+                ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL_ON_V115 ->
+                    selected.copy(stackItemTagComparison=false, stackTagEquality=false)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112 -> selected.copy(playerClone=true,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112 -> selected.copy(livingAttack=true,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111 -> selected.copy(playerClone=true,livingAttack=false)

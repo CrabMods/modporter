@@ -20,6 +20,7 @@ import javax.lang.model.element.VariableElement
 /** Preserve the old enchantment tag-list lookup without changing the stack expression. */
 internal object ForgeTypedLegacyEnchantmentRuntime {
     const val profile = "forge1122-typed-shared-legacy-enchantment-level-v1"
+    const val onV115Profile = "forge1122-typed-shared-legacy-enchantment-level-on-v115-v1"
     const val abi = "forge1122-legacy-enchantment-level/1"
     const val runtime = "com.modporter.runtime.forge1122.legacy.LegacyEnchantmentLevel"
     const val stack = "net.minecraft.item.ItemStack"
@@ -28,8 +29,12 @@ internal object ForgeTypedLegacyEnchantmentRuntime {
     private val verifiedIds = mapOf("power" to 48, "punch" to 49, "flame" to 50, "infinity" to 51, "sharpness" to 16)
     private val planner = ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stack,"",emptyList()))
 
-    fun plan(sources: Map<Path,String>, selector: Path, pin: PinnedPortCandidate): ForgeTypedLegacyNbtRuntime.Planned {
-        val cap = ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL
+    fun plan(sources: Map<Path,String>, selector: Path, pin: PinnedPortCandidate,
+        cap: ForgeTypedLegacyNbtRuntime.Capability = ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL
+    ): ForgeTypedLegacyNbtRuntime.Planned {
+        require(cap == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL ||
+            cap == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL_ON_V115)
+
         val inputs = ForgeTypedLegacyNbtRuntime.Inputs(selector.toAbsolutePath().normalize(),cap)
         inputs.verify()
         val edits = planner.analyze(sources,listOf(inputs.old), "old") { graph ->

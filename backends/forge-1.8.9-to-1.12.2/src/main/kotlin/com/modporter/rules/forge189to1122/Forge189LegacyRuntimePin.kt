@@ -104,6 +104,21 @@ internal object Forge189LegacyRuntimePin {
         "nativeV18V17MixedRejection" to "c22f5dde76b353abb3dad09ac2db9b3c81bcf2f2b1d13043d45da0ecb9255414"
     )
 
+    fun verifyEnchantmentOnV115(pin: PinnedPortCandidate) {
+        require(pin.entry.coordinate == stackItemTagCoordinate && pin.entry.sha256.equals(frozenV115, ignoreCase = true)) {
+            "The enchantment-level co-install profile requires the exact 1.15.0 artifact"
+        }
+        pin.verify()
+        val receipt=Properties()
+        Files.newInputStream(pin.receipt).use(receipt::load)
+        require(receipt.getProperty("runtimeSha256")==frozenV115 &&
+            receipt.getProperty("enchantmentLevelAbi")==ForgeTypedLegacyEnchantmentRuntime.abi &&
+            receipt.getProperty("nativeEnchantmentV115MixedLoad")=="d1b5191500b4a763d30a5c86d1bdef0908d8b09caae673b62bfe2789687386b8" &&
+            receipt.getProperty("nativeEnchantmentV115ConflictingVersion")=="3b771b6fd4cdfa2250f0d98d8bfc6eec89727ddbdd795eeb98164c47cb00e5e5") {
+            "Pinned 1.15.0 artifact lacks the exact enchantment-level mixed-load capability receipts"
+        }
+    }
+
     fun verifyStackTagsOnV115(pin: PinnedPortCandidate) {
         require(pin.entry.coordinate == stackItemTagCoordinate && pin.entry.sha256.equals(frozenV115, ignoreCase = true)) {
             "The tag-only co-install profile requires the exact 1.15.0 artifact"
