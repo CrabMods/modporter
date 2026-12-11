@@ -3,13 +3,14 @@
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','constant-bonemeal','entity-ground-accessor','structure-command-reference','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag'):
- raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|constant-bonemeal|entity-ground-accessor|structure-command-reference|chunk-inaccessible|loot-any-of-terms|enum-codec-default|entity-type-json|pack-version|map-color-copy|entity-type-tag|structure-tag")
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','constant-bonemeal','entity-ground-accessor','armor-slot-accessor','structure-command-reference','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag'):
+ raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|constant-bonemeal|entity-ground-accessor|armor-slot-accessor|structure-command-reference|chunk-inaccessible|loot-any-of-terms|enum-codec-default|entity-type-json|pack-version|map-color-copy|entity-type-tag|structure-tag")
 r=Path(sys.argv[1]).absolute()
 installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
+armor_slot=sys.argv[-1]=='armor-slot-accessor'
 entity_ground=sys.argv[-1]=='entity-ground-accessor'
 structure_tag=sys.argv[-1]=='structure-tag'
-entity_type_tag=sys.argv[-1]=='entity-type-tag' or structure_tag or entity_ground
+entity_type_tag=sys.argv[-1]=='entity-type-tag' or structure_tag or entity_ground or armor_slot
 map_color_copy=sys.argv[-1]=='map-color-copy' or entity_type_tag
 pack_version=sys.argv[-1]=='pack-version' or map_color_copy
 entity_type_json=sys.argv[-1]=='entity-type-json'
@@ -22,7 +23,7 @@ criterion=sys.argv[-1]=='criterion' or pack_version or entity_type_json or enum_
 dye=sys.argv[-1]=='dye' or criterion
 audio=sys.argv[-1]=='audio' or dye
 climate=sys.argv[-1]=='climate' or audio
-original=sys.argv[-1] in ('original','climate','audio','dye','criterion','constant-bonemeal','entity-ground-accessor','structure-command-reference','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag')
+original=sys.argv[-1] in ('original','climate','audio','dye','criterion','constant-bonemeal','entity-ground-accessor','armor-slot-accessor','structure-command-reference','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag')
 assert r.resolve()==r and r.parent.is_dir() and not r.exists()
 assert shutil.disk_usage(r.parent).free>=12_000_000
 j=bin_dir/'java'
@@ -165,6 +166,12 @@ if constant_bonemeal:
 if entity_ground:
  roots += ["net/minecraftforge/common/capabilities/ICapabilitySerializable",
            "net/minecraftforge/common/util/INBTSerializable","net/minecraft/world/phys/Vec3"]
+if armor_slot:
+ roots += ["net/minecraft/world/item/ArmorItem","net/minecraft/world/entity/EquipmentSlot",
+           "net/minecraft/world/item/Equipable","net/minecraft/world/item/Vanishable","net/minecraft/world/item/ArmorMaterial",
+           "net/minecraft/world/item/ArmorMaterials","net/minecraft/world/item/ItemStack",
+           "net/minecraft/world/item/Items","net/minecraft/world/InteractionResultHolder",
+           "net/minecraft/world/InteractionHand"]
 surface={r+'.class' for r in roots}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}
@@ -231,8 +238,8 @@ receipt={'route':'Forge '+v+' server','scope':'server-only attribution ABI; no f
 (r/'sdk-receipt.json.gz').write_bytes(__import__('gzip').compress(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode(),mtime=0))
 with (r/'raw-verified-attribution-classpath.tsv').open('x') as f:
  for p in [named,*picked]:print(sha(p),str(p),sep='\t',file=f)
-if constant_bonemeal or entity_ground:
- with (r/('closed-entity-ground-attribution.tsv' if entity_ground else 'closed-bonemeal-attribution.tsv')).open('x') as f:
+if constant_bonemeal or entity_ground or armor_slot:
+ with (r/('closed-armor-slot-attribution.tsv' if armor_slot else 'closed-entity-ground-attribution.tsv' if entity_ground else 'closed-bonemeal-attribution.tsv')).open('x') as f:
   for p in [named,*[x for x in picked if x not in (patch,srg,universal)]]:print(sha(p),str(p),sep='\t',file=f)
 print('SCOPED_OFFICIAL_FEATURE_BOOTSTRAP_ORIGINAL_SDK_EXIT0',v,sha(named),sha(r/'srg-to-official.tsrg'),sha(r/'sdk-receipt.json.gz'),len(indexed))
 for tmp in ('overlay-srg.jar','named-raw.jar'):
