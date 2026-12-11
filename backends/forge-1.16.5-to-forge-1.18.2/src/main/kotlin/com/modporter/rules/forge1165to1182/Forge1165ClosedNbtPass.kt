@@ -30,11 +30,13 @@ import javax.tools.ToolProvider
 
 /** Closed native NBT accesses; never changes a public save boundary. */
 internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false, private val longsOnly:Boolean = false, private val intArraysOnly:Boolean = false,
-    private val mixedPrimitives:Boolean = false, private val mixedTree:Boolean = false, private val floatingOnly:Boolean = false, private val bytesOnly:Boolean = false, private val intKindsOnly:Boolean = false):Pass {
+    private val mixedPrimitives:Boolean = false, private val mixedTree:Boolean = false, private val floatingOnly:Boolean = false, private val bytesOnly:Boolean = false, private val intKindsOnly:Boolean = false, private val byteLongArraysOnly:Boolean = false):Pass {
     constructor(marker:Path):this(marker,false)
-    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives,mixedTree,floatingOnly,bytesOnly,intKindsOnly).count { it }<=1) }
+    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives,mixedTree,floatingOnly,bytesOnly,intKindsOnly,byteLongArraysOnly).count { it }<=1) }
     private val nestedStructure get()=nestedOnly || mixedTree
+    private val symbolicKinds get()=intKindsOnly || byteLongArraysOnly
     private val activeProfile=when {
+        byteLongArraysOnly -> byteLongArrayProfile
         intKindsOnly -> intKindsProfile
         bytesOnly -> byteProfile
         floatingOnly -> floatingProfile
@@ -48,6 +50,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         else -> profile
     }
     override val name=when {
+        byteLongArraysOnly -> "Forge typed owned ByteArray and LongArray NBT"
         intKindsOnly -> "Forge typed owned integer NBT with exact native kind test"
         bytesOnly -> "Forge typed closed signed Byte NBT"
         floatingOnly -> "Forge typed closed Float and Double NBT"
@@ -80,8 +83,14 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
     private data class Result(val hits:List<Hit>,val imports:List<Edit>,val blocked:Boolean)
     private fun label(m:javax.lang.model.type.TypeMirror?):String? =
         ((m as? DeclaredType)?.asElement() as? TypeElement)?.qualifiedName?.toString() ?:m?.kind?.name
-    private fun intArray(type:javax.lang.model.type.TypeMirror?):Boolean =
-        (type as? ArrayType)?.componentType?.kind==TypeKind.INT
+    private fun arrayOfKind(type:javax.lang.model.type.TypeMirror?,kind:TypeKind):Boolean =
+        (type as? ArrayType)?.componentType?.kind==kind
+    private fun arrayKind(name:String):TypeKind?= when(name) {
+        "getIntArray","putIntArray" -> TypeKind.INT
+        "getByteArray","putByteArray" -> TypeKind.BYTE
+        "getLongArray","putLongArray" -> TypeKind.LONG
+        else -> null
+    }
     private fun ascent(p:TreePath)=generateSequence(p) { it.parentPath }.map { it.leaf }
     private fun unwrap(path:TreePath):TreePath {
         var p=path
@@ -103,6 +112,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
             val operations=when {
+                byteLongArraysOnly -> byteLongArrayOperations
                 intKindsOnly -> intKindOperations
                 bytesOnly -> byteOperations
                 floatingOnly -> floatingOperations
@@ -125,7 +135,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                 val hits=mutableListOf<Hit>()
                 val imports=mutableListOf<Edit>()
                 var blocked=u.packageName?.toString()?.let { it=="net.minecraft" || it.startsWith("net.minecraft.") ||
-                    it=="java" || it.startsWith("java.") || intKindsOnly && it=="net" }==true
+                    it=="java" || it.startsWith("java.") || symbolicKinds && it=="net" }==true
                 val ownTypes=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 val accepted=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 val kindNodes=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
@@ -156,12 +166,14 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         "put" -> listOf(stringType,nativeTag,nativeTag)
                         else -> signatures[n]
                     }
-                    if(n=="getIntArray" && !intArray(m.returnType))return null
-                    if(n=="putIntArray" && !intArray(m.parameters.getOrNull(1)?.asType()))return null
+                    arrayKind(n)?.let { kind ->
+                        val type=if(n.startsWith("get"))m.returnType else m.parameters.getOrNull(1)?.asType()
+                        if(!arrayOfKind(type,kind))return null
+                    }
                     return n.takeIf { sig==expected }
                 }
                 fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
-                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedStructure || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives || floatingOnly || bytesOnly || intKindsOnly) || fitsModifiedUtf(it) }
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedStructure || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives || floatingOnly || bytesOnly || symbolicKinds) || fitsModifiedUtf(it) }
                 fun invariantKind(path:TreePath,origin:Origin):Int? {
                     val arg=unwrap(path)
                     val fieldPath=if(old)arg else {
@@ -175,7 +187,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     val declaring=field.enclosingElement as? TypeElement ?:return null
                     if(trees.getElement(qualifier)!=declaring || trees.getPath(declaring)!=null || trees.getPath(field)!=null)return null
                     val id=Forge1165NbtDiscriminatorPass.authenticatedTagKind(field,old) ?:return null
-                    if(id !in intKindIds)return null
+                    if(id !in (if(byteLongArraysOnly)byteLongArrayIds else intKindIds))return null
                     val r=span(t) ?:return null
                     val raw=f.text.substring(span(t.expression) ?:return null)
                     val choices=if(old) setOf(oldKinds,"Constants.NBT","NBT") else setOf(newKinds)
@@ -245,9 +257,9 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     override fun visitImport(t:ImportTree,x:Unit) {
                         val v=t.qualifiedIdentifier.toString()
                         if(!t.isStatic && v.substringAfterLast('.')=="net")blocked=true
-                        if(intKindsOnly && old && v.startsWith(oldConstants) &&
+                        if(symbolicKinds && old && v.startsWith(oldConstants) &&
                             (t.isStatic || v !in setOf(oldConstants,oldKinds)))blocked=true
-                        if(old && !t.isStatic && (v==owner || intKindsOnly && v in setOf(oldConstants,oldKinds))) {
+                        if(old && !t.isStatic && (v==owner || symbolicKinds && v in setOf(oldConstants,oldKinds))) {
                             val r=span(t)
                             if(r==null || !f.text.substring(r).matches(Regex("import[ \\t]+"+Regex.escape(v)+"[ \\t]*;")))blocked=true
                             else imports.add(Edit(r.first,r.last+1,""))
@@ -334,7 +346,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     while((x.parentPath?.leaf as? ParenthesizedTree)?.expression===x.leaf)x=x.parentPath
                     return x
                 }
-                fun observeIntArray(path:TreePath,o:Origin):String? {
+                fun observeArray(path:TreePath,o:Origin,kind:TypeKind):String? {
                     val p=full(path)
                     val next=p.parentPath ?:return null
                     val field=next.leaf as? MemberSelectTree
@@ -343,7 +355,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     val d=next.leaf as? VariableTree ?:return null
                     val v=trees.getElement(next) as? VariableElement ?:return null
                     if(d.initializer!==p.leaf || v.kind!=ElementKind.LOCAL_VARIABLE ||
-                        !intArray(v.asType()) || !sameMethod(next,o))return null
+                        !arrayOfKind(v.asType(),kind) || !sameMethod(next,o))return null
                     val index=arrayLocals.size
                     arrayLocals[v]=ArrayOrigin(o,index)
                     return "alias:$index"
@@ -384,7 +396,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         val p=currentPath
                         checkType(p)
                         val variable=trees.getElement(p)
-                        val intAlias=if(intArraysOnly || mixedPrimitives)arrayLocals[variable] else null
+                        val intAlias=if(intArraysOnly || mixedPrimitives || byteLongArraysOnly)arrayLocals[variable] else null
                         if(intAlias!=null) {
                             val wrap=full(p)
                             val next=wrap.parentPath
@@ -416,13 +428,19 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                 val after=op(target) ?:return false
                                 var useFingerprint=after+":"+k
                                 when(after) {
-                                    "getIntArray" -> useFingerprint+=":"+(observeIntArray(target,o) ?:return false)
-                                    "putIntArray" -> {
+                                    "getIntArray","getByteArray","getLongArray" -> useFingerprint+=":"+
+                                        (observeArray(target,o,requireNotNull(arrayKind(after))) ?:return false)
+                                    "putIntArray","putByteArray","putLongArray" -> {
                                         val arrayPath=unwrap(TreePath(target,call.arguments[1]))
                                         val a=arrayPath.leaf as? NewArrayTree ?:return false
                                         val xs=a.initializers ?:return false
-                                        if(!intArray(trees.getTypeMirror(arrayPath)) || a.dimensions.isNotEmpty() ||
-                                            xs.any { trees.getTypeMirror(TreePath(arrayPath,it))?.kind !in integerTypes || trees.getTypeMirror(TreePath(arrayPath,it))?.kind==TypeKind.LONG })return false
+                                        val elementKind=requireNotNull(arrayKind(after))
+                                        if(!arrayOfKind(trees.getTypeMirror(arrayPath),elementKind) || a.dimensions.isNotEmpty() ||
+                                            xs.any { v ->
+                                                val actual=trees.getTypeMirror(TreePath(arrayPath,v))?.kind
+                                                if (elementKind==TypeKind.BYTE) actual!=TypeKind.BYTE
+                                                else actual !in integerTypes || elementKind==TypeKind.INT && actual==TypeKind.LONG
+                                            })return false
                                         useFingerprint+=":${xs.size}"
                                     }
                                     "put" -> {
@@ -445,9 +463,13 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                         if(!fitsModifiedUtf(value))return false
                                     }
                                     "contains" -> {
-                                        val id=if(intKindsOnly) invariantKind(TreePath(target,call.arguments[1]),o) ?:return false
+                                        val id=if(symbolicKinds && !(byteLongArraysOnly && call.arguments[1] is LiteralTree))
+                                            invariantKind(TreePath(target,call.arguments[1]),o) ?:return false
                                             else (call.arguments[1] as? LiteralTree)?.value as? Int ?:return false
-                                        if(intKindsOnly) {
+                                        if(byteLongArraysOnly) {
+                                            if (id !in byteLongArrayIds) return false
+                                            useFingerprint+=":$id"
+                                        } else if(intKindsOnly) {
                                             useFingerprint+=":$id"
                                         } else if(mixedTree) {
                                             if(id !in treeTagIds)return false
@@ -499,7 +521,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         super.visitMethodInvocation(t,x)
                     }
                 }.scan(u,Unit)
-                if(intKindsOnly) object:TreePathScanner<Unit,Unit>() {
+                if(symbolicKinds) object:TreePathScanner<Unit,Unit>() {
                     override fun visitImport(t:ImportTree,x:Unit) {}
                     private fun check(p:TreePath) {
                         val resolved=trees.getElement(p)
@@ -576,6 +598,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
                 return held(when {
+                    byteLongArraysOnly -> "ByteArray/LongArray NBT requires fresh arrays and compound, exact native kind, and nonescaping bounded reads"
                     intKindsOnly -> "Integer NBT kind composition requires a fresh native compound, literal keys and exact type-qualified discriminator; borrowed tags remain untouched"
                     bytesOnly -> "Signed Byte NBT requires a fresh native local, literal Modified UTF keys, primitive byte writes and byte or numeric containment; escaping compounds and mixed shapes are held"
                     floatingOnly -> "Floating NBT requires a fresh native local, literal Modified UTF keys, exact primitive Float or Double writes and Float, Double or numeric containment; escaping compounds are held"
@@ -615,6 +638,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
                 Change(it.path,1,when {
+                    byteLongArraysOnly -> "Rebind owned ByteArray/LongArray NBT and exact kind without copying its backing arrays"
                     intKindsOnly -> "Rebind owned integer compound and exact native discriminator in one transaction"
                     bytesOnly -> "Remap closed signed Byte NBT while retaining native tag type and signed payload"
                     floatingOnly -> "Remap closed native Float and Double NBT without changing primitive widths, native conversion or persistence"
@@ -634,6 +658,9 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
     }
 
     companion object {
+        const val byteLongArrayProfile="forge-native-java-owned-byte-long-nbt-arrays-v1"
+        private val byteLongArrayIds=setOf(7,12)
+        private val byteLongArrayOperations=listOf("putByteArray","getByteArray","putLongArray","getLongArray","contains").associateWith { it }
         const val intKindsProfile="forge-native-java-owned-int-nbt-discriminator-v1"
         private const val oldConstants="net.minecraftforge.common.util.Constants"
         private const val oldKinds="$oldConstants.NBT"
@@ -690,6 +717,10 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             "getFloat" to listOf(stringType,"FLOAT"),
             "putDouble" to listOf(stringType,"DOUBLE","VOID"),
             "getDouble" to listOf(stringType,"DOUBLE"),
+            "putByteArray" to listOf(stringType,"ARRAY","VOID"),
+            "getByteArray" to listOf(stringType,"ARRAY"),
+            "putLongArray" to listOf(stringType,"ARRAY","VOID"),
+            "getLongArray" to listOf(stringType,"ARRAY"),
             "putIntArray" to listOf(stringType,"ARRAY","VOID"),
             "getIntArray" to listOf(stringType,"ARRAY"),
             "putLong" to listOf(stringType,"LONG","VOID"),
