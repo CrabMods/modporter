@@ -35,13 +35,19 @@ final class NativeNbtCardinalityJavacPair {
         op("setShort","putShort","void",STRING,"short"),op("getShort","getShort","short",STRING),
         op("setLong","putLong","void",STRING,"long"),op("getLong","getLong","long",STRING),
         op("getTagId","getTagId","byte",STRING));
+    private static final Operation WRITE_STRING=op("setString","putString","void",STRING,STRING);
+    private static final Operation READ_STRING=op("getString","getString",STRING,STRING);
     record Edit(int start,int end,String expected,String replacement) {}
     record Proof(List<Edit> edits,List<String> sites,List<String> surrounding) {}
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception {
         return inspect(libs,filename,raw,legacy,true,false);
     }
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean cardinality,boolean integral)throws Exception {
-        check(cardinality||integral);
+        return inspect(libs,filename,raw,legacy,cardinality,integral,false);
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean cardinality,
+                         boolean integral,boolean textual)throws Exception {
+        check(cardinality||integral||textual);
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)) {
@@ -66,7 +72,7 @@ final class NativeNbtCardinalityJavacPair {
                 var receivers=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var fresh=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var copies=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
-                var owners=new HashMap<Element,Element>();var used=new HashSet<Element>();int[] metrics={0,0};
+                var owners=new HashMap<Element,Element>();var used=new HashSet<Element>();int[] metrics={0,0,0};
                 class Scope extends TreePathScanner<Void,Void>{
                     Element symbol(TreePath p){return trees.getElement(p);}
                     boolean exact(TypeMirror t){return t instanceof DeclaredType a&&nbt.equals(a.asElement());}
@@ -110,6 +116,7 @@ final class NativeNbtCardinalityJavacPair {
                     Operation operation(ExecutableElement f){
                         if(!nbt.equals(f.getEnclosingElement()))return null;
                         var operations=integral?java.util.stream.Stream.concat(OPERATIONS.stream(),INTEGRAL.stream()):OPERATIONS.stream();
+                        if(textual)operations=java.util.stream.Stream.concat(operations,java.util.stream.Stream.of(WRITE_STRING,READ_STRING));
                         return operations.filter(v->v.matches(f,nbt,legacy)).findFirst().orElseThrow(
                             ()->new IllegalArgumentException("Open or unsupported compound operation: "+f.getSimpleName()));
                     }
@@ -144,10 +151,44 @@ final class NativeNbtCardinalityJavacPair {
                     }
                     void notReflection(ExecutableElement e){
                         var d=e.getEnclosingElement().toString();
-                        if(integral&&d.startsWith("net.minecraft.util.math."))
+                        if((integral||textual)&&d.startsWith("net.minecraft.util.math."))
                             check(!Set.of("toLong","fromLong","pack","unpackX","unpackY","unpackZ").contains(e.getSimpleName().toString()));
                         check(!d.equals("java.lang.Class")&&!d.startsWith("java.lang.reflect.")&&!d.startsWith("java.lang.invoke.")
                             &&(!d.equals("java.lang.Object")||!e.getSimpleName().contentEquals("getClass")));
+                    }
+                    boolean provenNonNullString(TreePath p) {
+                        while(p.getLeaf() instanceof ParenthesizedTree n)p=child(p,n.getExpression());
+                        if(!trees.getTypeMirror(p).toString().equals(STRING))return false;
+                        var t=p.getLeaf();
+                        if(t instanceof LiteralTree lit)return lit.getValue() instanceof String;
+                        if(t.getKind()==Tree.Kind.PLUS)return true; // Typed Java string concatenation never produces null.
+                        var e=symbol(p);
+                        if(e instanceof VariableElement v&&v.getConstantValue() instanceof String)return true;
+                        if(t instanceof MethodInvocationTree&&e instanceof ExecutableElement f){
+                            var params=f.getParameters().stream().map(a->a.asType().toString()).toList();
+                            return f.getEnclosingElement().toString().equals("java.util.Objects")&&f.getSimpleName().contentEquals("requireNonNull")
+                                &&f.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.PUBLIC))
+                                &&(params.equals(List.of("T"))||params.equals(List.of("T",STRING)));
+                        }
+                        return false;
+                    }
+                    void valueOnlyString(TreePath value) {
+                        var t=value.getLeaf();var p=value.getParentPath();
+                        while(p.getLeaf() instanceof ParenthesizedTree){t=p.getLeaf();p=p.getParentPath();}
+                        check(p.getLeaf() instanceof MemberSelectTree select&&select.getExpression()==t
+                            &&p.getParentPath().getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect()==select);
+                        var f=exec(p.getParentPath());
+                        check(f.getEnclosingElement().toString().equals(STRING)&&!f.getModifiers().contains(Modifier.STATIC)
+                            &&f.getModifiers().contains(Modifier.PUBLIC));
+                        var params=f.getParameters().stream().map(a->a.asType().toString()).toList();
+                        switch(f.getSimpleName().toString()){
+                            case "length","hashCode" -> check(params.isEmpty()&&f.getReturnType().getKind()==TypeKind.INT);
+                            case "isEmpty" -> check(params.isEmpty()&&f.getReturnType().getKind()==TypeKind.BOOLEAN);
+                            case "charAt" -> check(params.equals(List.of("int"))&&f.getReturnType().getKind()==TypeKind.CHAR);
+                            case "equals" -> check(params.equals(List.of("java.lang.Object"))&&f.getReturnType().getKind()==TypeKind.BOOLEAN);
+                            case "equalsIgnoreCase" -> check(params.equals(List.of(STRING))&&f.getReturnType().getKind()==TypeKind.BOOLEAN);
+                            default -> throw new IllegalArgumentException("NBT String consumer can expose reference identity or open behavior");
+                        }
                     }
                     @Override public Void visitMethodInvocation(MethodInvocationTree t,Void v){
                         var p=getCurrentPath();var f=exec(p);var op=operation(f);
@@ -158,12 +199,14 @@ final class NativeNbtCardinalityJavacPair {
                             owned(child(child(p,s),s.getExpression()));sites.add(op.oldName+":"+t.getArguments());
                             if(op.oldName.equals("getSize")||op.oldName.equals("hasNoTags"))metrics[0]++;
                             if(INTEGRAL.contains(op)&&!op.oldName.equals("getTagId"))metrics[1]++;
+                            if(op==WRITE_STRING){check(provenNonNullString(child(p,t.getArguments().get(1))));metrics[2]++;}
+                            if(op==READ_STRING){valueOnlyString(p);metrics[2]++;}
                             if(legacy&&!op.oldName.equals(op.targetName)){
                                 int end=end(s),begin=end-op.oldName.length();
                                 check(begin>=start(s)&&raw.substring(begin,end).equals(op.oldName));
                                 edit(begin,end,op.targetName);
                             }
-                        }else if(integral&&f.getEnclosingElement().toString().equals(STREAMS)
+                        }else if((integral||textual)&&f.getEnclosingElement().toString().equals(STREAMS)
                                  &&f.getSimpleName().contentEquals("write")) {
                             check(f.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.PUBLIC))
                                 &&f.getReturnType().getKind()==TypeKind.VOID&&f.getParameters().size()==2
@@ -174,7 +217,7 @@ final class NativeNbtCardinalityJavacPair {
                             check(f.getEnclosingElement().equals(symbol(child(child(p,s),s.getExpression())))
                                 &&Set.of(STREAMS,"CompressedStreamTools").contains(span(s.getExpression())));
                             owned(child(p,t.getArguments().get(0)));
-                            sites.add("terminal raw integral NBT write:"+span(t.getArguments().get(1)));
+                            sites.add("terminal raw scalar NBT write:"+span(t.getArguments().get(1)));
                         }else {
                             notReflection(f);
                             surrounding.add("invoke:"+signature(f)+":"+trees.getTypeMirror(p).toString().replaceAll("capture#[0-9]+ of ","capture of "));
@@ -205,12 +248,12 @@ final class NativeNbtCardinalityJavacPair {
                 }
                 // Forward references to private fields are held instead of moving declarations.
                 new Scope().scan(unit,null);
-                check((!cardinality||metrics[0]>0)&&(!integral||metrics[1]>0)&&used.equals(owners.keySet()));
+                check((!cardinality||metrics[0]>0)&&(!integral||metrics[1]>0)&&(!textual||metrics[2]>0)&&used.equals(owners.keySet()));
             }
             return new Proof(List.copyOf(edits),List.copyOf(sites),List.copyOf(surrounding));
         }
     }
     private static String signature(Element e){return e.getEnclosingElement()+":"+e.asType()+":"+e.getSimpleName();}
     private static TreePath child(TreePath p,Tree t){return new TreePath(p,Objects.requireNonNull(t));}
-    private static void check(boolean b){if(!b)throw new IllegalArgumentException("Expected a fresh scalar compound with closed cardinality or integral storage; borrowed/packed/unsupported tag use is held");}
+    private static void check(boolean b){if(!b)throw new IllegalArgumentException("Expected a fresh scalar compound with closed cardinality, integral, or content-only text storage; borrowed, nullable or escaping values are held");}
 }
