@@ -17,8 +17,13 @@ final class NativeLegacyTileRegistrationGraph {
     private static final String FIELD="java.lang.reflect.Field";
     private static final String LOCALE="java.util.Locale";
     record Legacy(String tile,String block,String holder,String holderField,String blockId,String tileId) {}
+    record WithTick(Legacy graph, NativeLinkedTileCallback.Shape tick) {}
 
     static Legacy read(List<Path> abi,Map<String,String> input)throws Exception {
+        return compile(abi,input,false).graph();
+    }
+
+    static WithTick compile(List<Path> abi,Map<String,String> input,boolean withTick)throws Exception {
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -32,7 +37,9 @@ final class NativeLegacyTileRegistrationGraph {
             for(var d:diagnostics.getDiagnostics())if(d.getKind()==Diagnostic.Kind.ERROR)
                 throw new IllegalArgumentException("Legacy tile/block graph attribution failed: "+d.getMessage(Locale.ROOT));
             var scan=new Scope(javac);for(var u:parsed)scan.scan(u,null);
-            return scan.finish();
+            var graph=scan.finish();
+            var tile=javac.getElements().getTypeElement(graph.tile());
+            return new WithTick(graph,withTick?NativeLinkedTileCallback.read(javac,tile,input,0):null);
         }
     }
 

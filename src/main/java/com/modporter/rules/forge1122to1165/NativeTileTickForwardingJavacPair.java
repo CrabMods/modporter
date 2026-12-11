@@ -183,7 +183,7 @@ final class NativeTileTickForwardingJavacPair {
     }
 
     /** The first tranche keeps purely local primitive state and exact JDK math bindings. */
-    private static List<String> verifyBody(Trees t,TypeElement owner,ExecutableElement update,TreePath body){
+    static List<String> verifyBody(Trees t,TypeElement owner,ExecutableElement update,TreePath body){
         var facts=new ArrayList<String>();
         facts.add("modifiers:"+new TreeSet<>(update.getModifiers()));
         new TreePathScanner<Void,Void>(){

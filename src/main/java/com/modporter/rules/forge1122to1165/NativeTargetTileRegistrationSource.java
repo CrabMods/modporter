@@ -18,11 +18,18 @@ final class NativeTargetTileRegistrationSource {
     private static final String FORGE="net.minecraftforge.registries.ForgeRegistries";
     private static final String LOADING="net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext";
 
-    record Plan(String relative,String source,String targetBlockHolder) {}
+    record Plan(String relative,String source,String targetBlockHolder,NativeLinkedTileCallback.Output tick) {}
+    private record Inspection(Holder holder,NativeLinkedTileCallback.Shape tick) {}
     private record Holder(String owner,String field) {}
 
     static Plan generate(List<Path> cp,Map<String,String> target,NativeLegacyTileRegistrationGraph.Legacy legacy)throws Exception {
-        var holder=compile(cp,target,legacy,null);
+        return generate(cp,target,legacy,null);
+    }
+
+    static Plan generate(List<Path> cp,Map<String,String> target,NativeLegacyTileRegistrationGraph.Legacy legacy,NativeLinkedTileCallback.Shape original)throws Exception {
+        var before=compile(cp,target,legacy,null,original==null?-1:1);
+        var holder=before.holder();
+        var tick=original==null?null:NativeLinkedTileCallback.rewrite(original,before.tick(),target);
         var full=legacy.tile();
         int i=full.lastIndexOf('.');
         check(i>0,"Generated registration owner requires a named package");
@@ -46,12 +53,14 @@ final class NativeTargetTileRegistrationSource {
             +"}\n";
         var after=new LinkedHashMap<>(target);
         check(after.put(generated+".java",body)==null,"Generated source filename already exists");
-        var second=compile(cp,after,legacy,qualified);
-        check(holder.equals(second),"The emitted unit changes the authenticated block-holder binding");
-        return new Plan(qualified.replace('.','/')+".java",body,holder.owner+"."+holder.field);
+        if(tick!=null)after.put(tick.filename(),tick.text());
+        var second=compile(cp,after,legacy,qualified,original==null?-1:2);
+        if(tick!=null)NativeLinkedTileCallback.same(original,second.tick());
+        check(holder.equals(second.holder()),"The emitted unit changes the authenticated block-holder binding");
+        return new Plan(qualified.replace('.','/')+".java",body,holder.owner+"."+holder.field,tick);
     }
 
-    private static Holder compile(List<Path> cp,Map<String,String> units,NativeLegacyTileRegistrationGraph.Legacy legacy,String generated)throws Exception {
+    private static Inspection compile(List<Path> cp,Map<String,String> units,NativeLegacyTileRegistrationGraph.Legacy legacy,String generated,int phase)throws Exception {
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -176,7 +185,7 @@ final class NativeTargetTileRegistrationSource {
                     TYPE+".Builder:create",TYPE+".Builder:build",LOADING+":getModEventBus")),
                     "Generated registration stage failed its native postimage symbol checks");
             }
-            return holdings.get(0);
+            return new Inspection(holdings.get(0),phase<0?null:NativeLinkedTileCallback.read(task,tile,units,phase));
         }
     }
 

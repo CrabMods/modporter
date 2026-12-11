@@ -14,7 +14,7 @@ import java.util.jar.Attributes
 import java.util.jar.JarFile
 
 /** A new target registration unit from compiler-issued old and current target source edges. */
-internal class Forge1122TileRegistrySourceStage(private val input:Path, private val output:Path):ProjectScopedPass {
+internal class Forge1122TileRegistrySourceStage(private val input:Path, private val output:Path, private val withTick:Boolean=false):ProjectScopedPass {
     override val name="Forge legacy tile/block registry graph source stage"
     override val order=0
     override val migratesBuildRoot=true
@@ -66,13 +66,21 @@ internal class Forge1122TileRegistrySourceStage(private val input:Path, private 
                 "net.minecraftforge.fml" to setOf("RegistryObject"),
                 "net.minecraftforge.fml.common.registry" to setOf("GameRegistry"),
                 "net.minecraftforge.registries" to setOf("DeferredRegister","ForgeRegistries","IForgeRegistryEntry"),
-                "net.minecraftforge.fml.javafmlmod" to setOf("FMLJavaModLoadingContext"))) }
+                "net.minecraftforge.fml.javafmlmod" to setOf("FMLJavaModLoadingContext")))
+                if(withTick)Forge1122NativeOwnerSourceGuard.check(src,mapOf(
+                    "net.minecraft.util" to setOf("ITickable"),
+                    "net.minecraft.tileentity" to setOf("ITickableTileEntity")))
+            }
         }
         verify()
-        val graph=NativeLegacyTileRegistrationGraph.read(listOfNotNull(stable,old),oldUnits.units)
-        val generated=NativeTargetTileRegistrationSource.generate(listOf(target,gameLib,eventBus),newUnits.units,graph)
+        val oldGraph=NativeLegacyTileRegistrationGraph.compile(listOfNotNull(stable,old),oldUnits.units,withTick)
+        val graph=oldGraph.graph()
+        val generated=NativeTargetTileRegistrationSource.generate(listOf(target,gameLib,eventBus),newUnits.units,graph,oldGraph.tick())
         val file=output.resolve("src/main/java").resolve(generated.relative())
         val digest=sha(generated.source().toByteArray(Charsets.UTF_8))
+        val tick=generated.tick()
+        val actor=tick?.let{output.resolve("src/main/java").resolve(it.relative())}
+        val actorDigest=tick?.let{sha(it.text().toByteArray(Charsets.UTF_8))}
         if(write){
             verify()
             val writes=ConfigBootstrapOwnedWrites()
@@ -81,14 +89,20 @@ internal class Forge1122TileRegistrySourceStage(private val input:Path, private 
                 var dir=output
                 for(segment in output.relativize(file.parent)){dir=dir.resolve(segment);writes.createDirectory(dir)}
                 writes.createText(file,generated.source())
+                if(tick!=null){
+                    require(actor!!.parent==file.parent&&actor!=file)
+                    writes.createText(actor,tick.text())
+                }
                 writes.createText(output.resolve("TILE-REGISTRY-SOURCE.tsv"),
                     "TILE_REGISTRY_SOURCE_V1\nsource_proof\tDUAL_JAVAC\nlegacy_tile\t${graph.tile()}\nlegacy_block\t${graph.block()}\n"+
                     "legacy_block_holder\t${graph.holder()}.${graph.holderField()}\nblock_key\t${graph.blockId()}\ntile_key\t${graph.tileId()}\n"+
                     "target_block_holder\t${generated.targetBlockHolder()}\noutput_sha256\t$digest\n"+
+                    (actorDigest?.let{"tick_forwarder_sha256\t$it\n"} ?: "")+
                     "target_bind_installation_and_runtime_registry\tHELD\nworld_block_to_tile_factory\tHELD\n")
             }catch(error:Exception){writes.rollback(error);throw error}
         }
-        PassResult(name,listOf(Change(file,1,"Emitted native TileEntityType deferred registration source","Compiler-issued old owner graph",digest,Confidence.HIGH,RULE)),
+        PassResult(name,listOf(Change(file,1,"Emitted native TileEntityType deferred registration source","Compiler-issued old owner graph",digest,Confidence.HIGH,RULE))+
+            (actor?.let{listOf(Change(it,1,"Emitted native tick forwarder beside the exact registration companion","Retained public update()",actorDigest!!,Confidence.HIGH,RULE))}?:emptyList()),
             notes=listOf(ReportNote("Tile registry source","Bind hook installation, native registry timing and the target block's world factory remain unverified. No existing source was modified.")))
     }catch(error:Exception){PassResult(name,emptyList(),errors=listOf(error.message ?: error.javaClass.simpleName))}
 
