@@ -349,7 +349,7 @@ class Neo2612GuiContractsTest {
             val source = prefix + chunk.trimIndent()
             val root = project("scrollbar-$label", mapOf("Panel.java" to source))
             val result = pass(root, selectionListApi)
-            assertContains(result.errors.joinToString(), "Cannot preserve scrollbar hook dispatch", label)
+            assertContains(result.errors.joinToString(), "Cannot preserve scrollbar hook dispatch", message = label)
             assertTrue(result.changes.isEmpty(), label)
             assertEquals(source, root.resolve("src/main/java/example/Panel.java").readText(), label)
         }
