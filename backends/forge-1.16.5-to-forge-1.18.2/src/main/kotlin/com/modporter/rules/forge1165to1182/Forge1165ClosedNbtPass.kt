@@ -29,10 +29,12 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Closed native NBT accesses; never changes a public save boundary. */
-internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false, private val longsOnly:Boolean = false, private val intArraysOnly:Boolean = false):Pass {
+internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false, private val longsOnly:Boolean = false, private val intArraysOnly:Boolean = false,
+    private val mixedPrimitives:Boolean = false):Pass {
     constructor(marker:Path):this(marker,false)
-    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly).count { it }<=1) }
+    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives).count { it }<=1) }
     private val activeProfile=when {
+        mixedPrimitives -> mixedProfile
         intArraysOnly -> intArrayProfile
         longsOnly -> longProfile
         booleansOnly -> booleanProfile
@@ -41,6 +43,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         else -> profile
     }
     override val name=when {
+        mixedPrimitives -> "Forge typed mixed closed primitive NBT"
         intArraysOnly -> "Forge typed closed IntArray NBT"
         longsOnly -> "Forge typed closed Long NBT"
         booleansOnly -> "Forge typed closed Boolean NBT"
@@ -91,6 +94,8 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
             val operations=when {
+                mixedPrimitives -> (if(old)legacyOperations else targetOperations) +
+                    stringOperations + longOperations + booleanOperations + intArrayOperations
                 intArraysOnly -> intArrayOperations
                 longsOnly -> longOperations
                 booleansOnly -> booleanOperations
@@ -138,7 +143,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     return n.takeIf { sig==expected }
                 }
                 fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
-                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedOnly || booleansOnly || longsOnly || intArraysOnly) || fitsModifiedUtf(it) }
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedOnly || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives) || fitsModifiedUtf(it) }
                 fun literalUuid(path:TreePath):Boolean {
                     val p=unwrap(path)
                     val node=p.leaf as? NewClassTree ?:return false
@@ -326,7 +331,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         val p=currentPath
                         checkType(p)
                         val variable=trees.getElement(p)
-                        val intAlias=if(intArraysOnly)arrayLocals[variable] else null
+                        val intAlias=if(intArraysOnly || mixedPrimitives)arrayLocals[variable] else null
                         if(intAlias!=null) {
                             val wrap=full(p)
                             val next=wrap.parentPath
@@ -384,7 +389,13 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                         val value=literalString(unwrap(TreePath(target,call.arguments[1])).leaf) ?:return false
                                         if(!fitsModifiedUtf(value))return false
                                     }
-                                    "contains" -> if((call.arguments[1] as? LiteralTree)?.value!=(if(intArraysOnly)11 else if(longsOnly)4 else if(booleansOnly)1 else 8))return false
+                                    "contains" -> {
+                                        val id=(call.arguments[1] as? LiteralTree)?.value as? Int ?:return false
+                                        if(mixedPrimitives) {
+                                            if(id !in mixedTagIds)return false
+                                            useFingerprint+=":$id"
+                                        } else if(id!=(if(intArraysOnly)11 else if(longsOnly)4 else if(booleansOnly)1 else 8))return false
+                                    }
                                     "putLong" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.LONG)return false
                                     "putBoolean" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.BOOLEAN)return false
                                     "putInt" -> {
@@ -477,6 +488,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
                 return held(when {
+                    mixedPrimitives -> "Mixed NBT requires one closed native compound graph of primitive operations, exact tag IDs, literal Modified UTF keys, guarded UUID and bounded nonescaping array access"
                     intArraysOnly -> "IntArray NBT requires fresh compound and array values, literal keys, no array escape and explicit bounds before indexed access"
                     longsOnly -> "Long NBT requires a fresh native local, bounded literal key, primitive signed long writes and exact Long tag containment"
                     booleansOnly -> "Boolean NBT requires a fresh native local, bounded literal key, primitive Boolean writes and exact Byte tags for contains"
@@ -511,6 +523,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
                 Change(it.path,1,when {
+                    mixedPrimitives -> "Atomically move mixed primitive NBT operations while preserving typed keys, guarded UUIDs and live arrays"
                     intArraysOnly -> "Remap closed native IntArray NBT without replacing live backing arrays or changing tag type"
                     longsOnly -> "Remap exact closed native signed Long NBT without narrowing or changing the Long tag"
                     booleansOnly -> "Remap exact closed native Boolean NBT with Byte encoding"
@@ -525,6 +538,8 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
     }
 
     companion object {
+        const val mixedProfile="forge-native-java-closed-nbt-mixed-primitives-v1"
+        private val mixedTagIds=setOf(1,3,4,8,11)
         const val profile="forge-native-java-closed-nbt-int-uuid-v1"
         const val stringProfile="forge-native-java-closed-nbt-string-v1"
         const val longProfile="forge-native-java-closed-nbt-long-v1"
