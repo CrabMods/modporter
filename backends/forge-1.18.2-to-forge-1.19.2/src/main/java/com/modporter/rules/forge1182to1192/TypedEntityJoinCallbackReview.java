@@ -29,6 +29,7 @@ final class TypedEntityJoinCallbackReview {
     private static final String SERVER_PLAYER="net.minecraft.server.level.ServerPlayer";
     private static final String TRACKING=PLAYER_EVENT+".StartTracking";
     private static final String CLONE=PLAYER_EVENT+".Clone";
+    private static final String LOGOUT=PLAYER_EVENT+".PlayerLoggedOutEvent";
     private static final String COMPOUND_TAG="net.minecraft.nbt.CompoundTag";
     private static final String POTION_EVENT="net.minecraftforge.event.entity.living.PotionEvent";
     private static final String MOB_EFFECT_EVENT="net.minecraftforge.event.entity.living.MobEffectEvent";
@@ -61,6 +62,7 @@ final class TypedEntityJoinCallbackReview {
         PLAYER_TRACKING(TRACKING,TRACKING,"StartTracking","StartTracking",PLAYER_EVENT,PLAYER_EVENT),
         CHUNK_LIFETIME(OLD_CHUNK,TARGET_CHUNK,"ChunkEvent","ChunkEvent",OLD_CHUNK,TARGET_CHUNK),
         PLAYER_CLONE(CLONE,CLONE,"Clone","Clone",PLAYER_EVENT,PLAYER_EVENT),
+        PLAYER_LOGOUT(LOGOUT,LOGOUT,"PlayerLoggedOutEvent","PlayerLoggedOutEvent",PLAYER_EVENT,PLAYER_EVENT),
         EFFECT_ADDED(OLD_ADDED,TARGET_ADDED,"PotionAddedEvent","Added",POTION_EVENT,MOB_EFFECT_EVENT);
         final String oldOwner,targetOwner,oldSimple,targetSimple,oldUmbrella,targetUmbrella;
         Scope(String oldOwner,String targetOwner,String oldSimple,String targetSimple,String oldUmbrella,String targetUmbrella){
@@ -84,7 +86,8 @@ final class TypedEntityJoinCallbackReview {
         String owner=target?scope.targetOwner:scope.oldOwner;
         String umbrella=target?scope.targetUmbrella:scope.oldUmbrella;
         boolean clone=scope==Scope.PLAYER_CLONE;
-        boolean playerScope=clone||scope==Scope.PLAYER_TRACKING;
+        boolean logout=scope==Scope.PLAYER_LOGOUT;
+        boolean playerScope=clone||logout||scope==Scope.PLAYER_TRACKING;
         boolean added=scope==Scope.EFFECT_ADDED;
         String nextGetter=playerScope||added?"getEntity":"getLevel";
         String getter=target?nextGetter:playerScope?"getPlayer":added?"getEntityLiving":"getWorld";
@@ -230,6 +233,8 @@ final class TypedEntityJoinCallbackReview {
                             else require(exactChunkPositionRead(u,called,invoke),
                                 "live chunk object must only feed a synchronous attributed ChunkAccess.getPos()");
                         }
+                        if(logout)require(invoke==guarded.actorGetter,
+                            "logout Player reference may only originate in the existing exact event and ServerPlayer guard");
                         if(clone&&!name.equals("isWasDeath")&&invoke!=guarded.actorGetter){
                             require(exactCloneScalarTransfer(method,called,invoke,name.equals("getOriginal"),getter,guarded),
                                 "clone persistent copy requires a native same-literal int get/put; live actors, non-scalar tags and lifecycle mutations are not covered");
@@ -510,7 +515,7 @@ final class TypedEntityJoinCallbackReview {
         require(inv.getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect() instanceof MemberSelectTree&&
             call.getArguments().size()==4&&call.getArguments().get(3)==ref,"expected explicit Forge callback class token");
         var call=(MethodInvocationTree)inv.getLeaf();
-        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||scope==Scope.PLAYER_TRACKING||scope==Scope.CHUNK_LIFETIME||scope==Scope.PLAYER_CLONE||scope==Scope.EFFECT_ADDED)
+        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||scope==Scope.PLAYER_TRACKING||scope==Scope.CHUNK_LIFETIME||scope==Scope.PLAYER_CLONE||scope==Scope.PLAYER_LOGOUT||scope==Scope.EFFECT_ADDED)
             require(call.getArguments().get(1) instanceof LiteralTree b&&Boolean.TRUE.equals(b.getValue()),
                 "target event cancelability differs; only an existing literal receiveCanceled=true keeps delivery");
         var select=(MemberSelectTree)call.getMethodSelect();
@@ -571,6 +576,8 @@ final class TypedEntityJoinCallbackReview {
                 owns(u,x,owner)&&((name.equals(legacy?"getPotionEffect":"getEffectInstance")||
                     name.equals(legacy?"getOldPotionEffect":"getOldEffectInstance"))&&type(u,ret,MOB_EFFECT_INSTANCE)||
                     name.equals(legacy?"getPotionSource":"getEffectSource")&&type(u,ret,ENTITY)));
+        }else if(scope==Scope.PLAYER_LOGOUT) {
+            return argc==0&&owns(u,x,PLAYER_EVENT)&&name.equals(getter)&&type(u,ret,PLAYER);
         }else if(scope==Scope.PLAYER_CLONE) {
             return argc==0&&(owns(u,x,PLAYER_EVENT)&&name.equals(getter)&&type(u,ret,PLAYER)||
                 owns(u,x,CLONE)&&(name.equals("getOriginal")&&type(u,ret,PLAYER)||

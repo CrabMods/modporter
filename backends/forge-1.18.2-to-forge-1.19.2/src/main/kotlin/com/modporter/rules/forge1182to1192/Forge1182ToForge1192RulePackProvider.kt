@@ -173,6 +173,11 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             System.getProperty("modporter.forge1182.privateChunkLifetimeEvidence")?.let {
                 TypedEntityJoinCallbackOptIn(it, TypedEntityJoinCallbackReview.Scope.CHUNK_LIFETIME)
             } else null
+        val playerLogout = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.playerLogoutCallbackEvidence")?.let {
+                TypedEntityJoinCallbackOptIn(it, TypedEntityJoinCallbackReview.Scope.PLAYER_LOGOUT)
+            } else null
         val playerClone = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.privateCloneIntPersistenceEvidence")?.let {
@@ -230,7 +235,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val sharedDurability = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.sharedDurabilityEvidence")?.let(::TypedSharedDurabilityOptIn) else null
-        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
+        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
@@ -338,6 +343,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                                              tracking: TypedEntityJoinCallbackOptIn?,
                                              chunkLifetime: TypedEntityJoinCallbackOptIn?,
                                              playerClone: TypedEntityJoinCallbackOptIn?,
+                                             playerLogout: TypedEntityJoinCallbackOptIn?,
                                              effectAdded: TypedEntityJoinCallbackOptIn?,
                                              fluidVolume: TypedFluidVolumeOptIn?,
                                              entitySerializer: TypedEntitySerializerOptIn?, craftResult: TypedCraftResultGetterOptIn?,
@@ -355,7 +361,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
         val menuRegistry = if (registryBatch) null else System.getProperty("modporter.forge1182.menuRegistryEvidence")
         val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
-        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null && playerClone == null && effectAdded == null && fluidVolume == null && entitySerializer == null && craftResult == null && damageActor == null && anvilRepair == null && finalDamage == null && craftRemainder == null && blockPath == null && itemMaximum == null && freshModelData == null && sharedLegacyTool == null && sharedPredicate == null && sharedDurability == null)
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null && playerClone == null && playerLogout == null && effectAdded == null && fluidVolume == null && entitySerializer == null && craftResult == null && damageActor == null && anvilRepair == null && finalDamage == null && craftRemainder == null && blockPath == null && itemMaximum == null && freshModelData == null && sharedLegacyTool == null && sharedPredicate == null && sharedDurability == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -423,7 +429,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             }
         }
         return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof,
-            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) { oldRoot, graph ->
+            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.

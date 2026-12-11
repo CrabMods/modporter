@@ -37,6 +37,7 @@ internal class OriginalSourceRegistryComposite(
     private val trackingProof: TypedEntityJoinCallbackOptIn? = null,
     private val chunkLifetimeProof: TypedEntityJoinCallbackOptIn? = null,
     private val playerCloneProof: TypedEntityJoinCallbackOptIn? = null,
+    private val playerLogoutProof: TypedEntityJoinCallbackOptIn? = null,
     private val effectAddedProof: TypedEntityJoinCallbackOptIn? = null,
     private val fluidVolumeProof: TypedFluidVolumeOptIn? = null,
     private val entitySerializerProof: TypedEntitySerializerOptIn? = null,
@@ -79,6 +80,7 @@ internal class OriginalSourceRegistryComposite(
     private val finalDamageRule = "forge-typed-private-final-damage-actor"
     private val fluidVolumeRule = "forge-typed-native-fluid-bucket-volume"
     private val effectAddedRule = "forge-typed-private-native-effect-added-scalar"
+    private val playerLogoutRule = "forge-typed-private-native-logout-player"
     private val playerCloneRule = "forge-typed-private-native-clone-int-persistence"
     private val chunkLifetimeRule = "forge-typed-private-native-chunk-lifetime"
     private val trackingRule = "forge-typed-private-native-start-tracking-player"
@@ -107,6 +109,7 @@ internal class OriginalSourceRegistryComposite(
         if (trackingProof != null) add(trackingRule)
         if (chunkLifetimeProof != null) add(chunkLifetimeRule)
         if (playerCloneProof != null) add(playerCloneRule)
+        if (playerLogoutProof != null) add(playerLogoutRule)
         if (effectAddedProof != null) add(effectAddedRule)
         if (fluidVolumeProof != null) add(fluidVolumeRule)
         if (entitySerializerProof != null) add(entitySerializerRule)
@@ -142,7 +145,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null || anvilRepairProof != null || finalDamageProof != null || craftRemainderProof != null || blockPathProof != null || itemMaximumProof != null || freshModelDataProof != null || sharedLegacyToolProof != null || sharedPredicateProof != null || sharedDurabilityProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || playerLogoutProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null || anvilRepairProof != null || finalDamageProof != null || craftRemainderProof != null || blockPathProof != null || itemMaximumProof != null || freshModelDataProof != null || sharedLegacyToolProof != null || sharedPredicateProof != null || sharedDurabilityProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -260,6 +263,7 @@ internal class OriginalSourceRegistryComposite(
         val callbackRequests = listOfNotNull(
             callbackRequest(entityJoinCallbackRule, "Original private entity join callback not proved", entityJoinCallbackProof),
             callbackRequest(effectAddedRule, "Original private Forge Added effect scalar observer not proved", effectAddedProof),
+            callbackRequest(playerLogoutRule, "Original private Forge logout callback not proved", playerLogoutProof),
             callbackRequest(playerCloneRule, "Original private Forge clone int persistence callback not proved", playerCloneProof),
             callbackRequest(chunkLifetimeRule, "Original private Forge chunk lifetime callback not proved", chunkLifetimeProof),
             callbackRequest(trackingRule, "Original private Forge start tracking callback not proved", trackingProof),
@@ -275,6 +279,7 @@ internal class OriginalSourceRegistryComposite(
         val entityJoin = callbackPlans[entityJoinCallbackRule]
         val effectAdded = callbackPlans[effectAddedRule]
         val playerClone = callbackPlans[playerCloneRule]
+        val playerLogout = callbackPlans[playerLogoutRule]
         val chunkLifetime = callbackPlans[chunkLifetimeRule]
         val tracking = callbackPlans[trackingRule]
         val entityLeave = callbackPlans[entityLeaveRule]
@@ -290,6 +295,7 @@ internal class OriginalSourceRegistryComposite(
             Triple(trackingRule, trackingProof, tracking),
             Triple(chunkLifetimeRule, chunkLifetimeProof, chunkLifetime),
             Triple(playerCloneRule, playerCloneProof, playerClone),
+            Triple(playerLogoutRule, playerLogoutProof, playerLogout),
             Triple(effectAddedRule, effectAddedProof, effectAdded)
         )
         val callbackRefusals = nativeCallbacks.flatMap { (rule, _, plan) ->
@@ -321,6 +327,16 @@ internal class OriginalSourceRegistryComposite(
         }
         val enchantment = runCatching { committedEnchantmentProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original Forge enchantment registry context not proved: ${it.message}")
+        }
+        if (playerLogout != null && listOfNotNull(effectAdded, playerClone, chunkLifetime, tracking, entityLeave, levelTick, levelLifetime).any {
+                it.original != playerLogout.original || it.target != playerLogout.target
+            }) {
+            return fail("Player logout and selected actor/level phases require the same physical compiler roles and order")
+        }
+        if (enchantment != null && playerLogout != null &&
+            (!HistoricRegistryAndTickClasspath.complementary(enchantment.old, playerLogout.original) ||
+             !HistoricRegistryAndTickClasspath.complementary(enchantment.target, playerLogout.target))) {
+            return fail("Enchantment and logout require identical verified compiler operands with complementary named-role ordering")
         }
         if (effectAdded != null && listOfNotNull(playerClone, chunkLifetime, tracking, entityLeave, levelTick, levelLifetime).any {
                 it.original != effectAdded.original || it.target != effectAdded.target
