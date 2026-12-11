@@ -28,6 +28,7 @@ import com.modporter.rules.backport.ReviewedForge1192OwnedEnumDefault
 import com.modporter.rules.backport.ReviewedForge1192OwnedLootDisjunction
 import com.modporter.rules.backport.ReviewedForge1192GuardedChunkStatus
 import com.modporter.rules.backport.ReviewedForge1192PrivateStructureReference
+import com.modporter.rules.backport.ReviewedForge1192DetachedPackJsonPath
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -59,6 +60,10 @@ object MigrationEngine {
         if (ReviewedForge1192PrivateStructureReference.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native owned crafting snapshot only consumes reviewed compiler inputs" }
             return ReviewedForge1192PrivateStructureReference.load(manifest,source)
+        }
+        if (ReviewedForge1192DetachedPackJsonPath.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native detached pack JSON path only consumes reviewed compiler inputs" }
+            return ReviewedForge1192DetachedPackJsonPath.load(manifest,source)
         }
         if (ReviewedForge1192GuardedChunkStatus.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native owned crafting snapshot only consumes reviewed compiler inputs" }

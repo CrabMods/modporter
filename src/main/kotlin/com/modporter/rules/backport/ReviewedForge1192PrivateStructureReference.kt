@@ -42,7 +42,7 @@ internal class ReviewedForge1192PrivateStructureReference private constructor(
         val match = RuleExecution()
         match.match(RULE_ID,p.resolve(file),line).accept()
         return match.recordIn(PassResult(name,listOf(Change(p.resolve(file),line,
-            "Preserve native block-loot disjunction with a same-owner enum constant",
+            "Preserve the native private command structure-reference role",
             before,projected,Confidence.HIGH,RULE_ID)),notes=listOf(
             ReportNote("Native private command structure reference", "One unchanged native getStructure call and unchanged private static Holder.Reference<Structure> consumer. No public signature, fallback resolution, registry scope or command route changes.")
         )))

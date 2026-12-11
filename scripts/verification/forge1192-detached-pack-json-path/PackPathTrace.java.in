@@ -1,0 +1,29 @@
+import java.nio.file.*;
+import java.net.URI;
+import java.util.*;
+import net.minecraft.resources.ResourceLocation;
+
+class PackPathTrace {
+    static Path nativePath(Path r,String target,String folder,ResourceLocation id) {
+        @ROUTE@
+    }
+    public static void main(String[] xs)throws Exception {
+        Path archive=Path.of(xs[0]);
+        try(var fs=FileSystems.newFileSystem(URI.create("jar:"+archive.toUri()),Map.of("create","true"))) {
+            Path[] roots={Path.of("out"),Path.of("/out"),fs.getPath("out"),fs.getPath("/out")};
+            String[] targets={"data","assets","reports"};
+            String[] folders={"entries/stalactites","samples","sample dirs/unicode雪","../diagnostic",".",""};
+            String[] keys={"plain","foo/bar","foo/../x.y","v2.1","a//b","","/rooted","bare"};
+            String[] domains={"mod","minecraft","test-4_2"};
+            int n=0;
+            for(var root:roots)for(var target:targets)for(var folder:folders)for(var key:keys)for(var domain:domains){
+                var loc=new ResourceLocation(domain,key);
+                var result=nativePath(root,target,folder,loc);
+                if(result.getFileSystem()!=root.getFileSystem())throw new AssertionError();
+                // Do not normalize; dot segments and rooted resource paths are observable.
+                System.out.println((++n)+"|"+result.isAbsolute()+"|"+result.toString());
+            }
+        }
+        Files.delete(archive);
+    }
+}
