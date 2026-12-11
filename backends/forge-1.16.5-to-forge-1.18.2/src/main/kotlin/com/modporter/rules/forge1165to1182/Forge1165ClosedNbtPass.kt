@@ -1,0 +1,354 @@
+package com.modporter.rules.forge1165to1182
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleExecution
+import com.sun.source.tree.*
+import com.sun.source.util.JavacTask
+import com.sun.source.util.TreePath
+import com.sun.source.util.TreePathScanner
+import com.sun.source.util.Trees
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import javax.lang.model.element.ElementKind
+import javax.lang.model.element.ExecutableElement
+import javax.lang.model.element.Modifier
+import javax.lang.model.element.TypeElement
+import javax.lang.model.element.VariableElement
+import javax.lang.model.type.DeclaredType
+import javax.lang.model.type.TypeKind
+import javax.tools.Diagnostic
+import javax.tools.DiagnosticCollector
+import javax.tools.JavaFileObject
+import javax.tools.SimpleJavaFileObject
+import javax.tools.StandardLocation
+import javax.tools.ToolProvider
+
+/** Closed native NBT integer and UUID accesses; never changes a public save boundary. */
+internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
+    override val name="Forge typed closed integer and UUID NBT"
+    override val order=99
+    override val registeredRuleIds=setOf(profile)
+    override fun analyze(projectDir:Path)=run(projectDir,false)
+    override fun apply(projectDir:Path)=run(projectDir,true)
+
+    private data class Snapshot(val file:Path,val text:String) {
+        fun asInput()=object:SimpleJavaFileObject(file.toUri(),JavaFileObject.Kind.SOURCE) {
+            override fun getCharContent(ignoreEncodingErrors:Boolean)=text
+        }
+    }
+    private data class Edit(val from:Int,val to:Int,val replacement:String)
+    private data class Origin(val variable:VariableElement,val method:MethodTree,val edits:MutableList<Edit>) {
+        val uses=mutableListOf<String>()
+        var escaped=false
+    }
+    private data class Hit(val mark:RuleExecution.Match,val origin:Origin?)
+    private data class Result(val hits:List<Hit>,val imports:List<Edit>,val blocked:Boolean)
+    private fun label(m:javax.lang.model.type.TypeMirror?):String? =
+        ((m as? DeclaredType)?.asElement() as? TypeElement)?.qualifiedName?.toString() ?:m?.kind?.name
+    private fun ascent(p:TreePath)=generateSequence(p) { it.parentPath }.map { it.leaf }
+    private fun unwrap(path:TreePath):TreePath {
+        var p=path
+        while(p.leaf is ParenthesizedTree)p=TreePath(p,(p.leaf as ParenthesizedTree).expression)
+        return p
+    }
+
+    private fun check(source:List<Snapshot>,sdk:Path,old:Boolean,trace:RuleExecution):Pair<Map<Path,Result>,Boolean> {
+        val compiler=requireNotNull(ToolProvider.getSystemJavaCompiler()) { "NBT rule needs a full JDK" }
+        val d=DiagnosticCollector<JavaFileObject>()
+        compiler.getStandardFileManager(d,null,Charsets.UTF_8).use { fm ->
+            fm.setLocationFromPaths(StandardLocation.CLASS_PATH,listOf(sdk))
+            val byUri=source.associateBy { it.file.toUri() }
+            val task=compiler.getTask(null,fm,d,listOf("-proc:none","--release",if(old)"8" else "17"),null,source.map { it.asInput() }) as JavacTask
+            val units=task.parse().toList()
+            task.analyze()
+            require(units.map { it.sourceFile.toUri() }.toSet()==byUri.keys)
+            val trees=Trees.instance(task)
+            val owner=if(old)oldType else targetType
+            val spellings=setOf(owner,owner.substringAfterLast('.'))
+            val operations=if(old)legacyOperations else targetOperations
+            val results=linkedMapOf<Path,Result>()
+            for(u in units) {
+                val f=byUri.getValue(u.sourceFile.toUri())
+                val pos=trees.sourcePositions
+                val hits=mutableListOf<Hit>()
+                val imports=mutableListOf<Edit>()
+                var blocked=u.packageName?.toString()?.let { it=="net.minecraft" || it.startsWith("net.minecraft.") ||
+                    it=="java" || it.startsWith("java.") }==true
+                val ownTypes=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
+                val accepted=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
+                fun span(t:Tree):IntRange? {
+                    val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
+                    return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
+                }
+                fun edit(t:Tree, expected:Set<String>,replace:String):Edit?=span(t)?.let {
+                    if(f.text.substring(it) in expected) Edit(it.first,it.last+1,replace) else null
+                }
+                fun note(t:Tree)=trace.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun binary(m:ExecutableElement?,type:String):Boolean {
+                    if(m==null || trees.getPath(m)!=null || Modifier.PUBLIC !in m.modifiers || Modifier.STATIC in m.modifiers)return false
+                    val o=m.enclosingElement as? TypeElement ?:return false
+                    return o.qualifiedName.contentEquals(type) && trees.getPath(o)==null
+                }
+                fun op(p:TreePath):String? {
+                    val m=trees.getElement(p) as? ExecutableElement ?:return null
+                    if(!binary(m,owner) || m.kind!=ElementKind.METHOD || m.isVarArgs || m.typeParameters.isNotEmpty())return null
+                    val n=operations[m.simpleName.toString()] ?:return null
+                    val sig=m.parameters.map { label(it.asType()) }+label(m.returnType)
+                    return n.takeIf { sig==signatures[n] }
+                }
+                fun key(t:ExpressionTree?):String?=(t as? LiteralTree)?.value as? String
+                fun literalUuid(path:TreePath):Boolean {
+                    val p=unwrap(path)
+                    val node=p.leaf as? NewClassTree ?:return false
+                    val ctor=trees.getElement(p) as? ExecutableElement ?:return false
+                    return binary(ctor,uuidType) && ctor.kind==ElementKind.CONSTRUCTOR && node.classBody==null &&
+                        node.typeArguments.isEmpty() && node.enclosingExpression==null && node.arguments.size==2 &&
+                        ctor.parameters.map { it.asType().kind }==listOf(TypeKind.LONG,TypeKind.LONG) &&
+                        node.arguments.all { trees.getTypeMirror(TreePath(p,it))?.kind in integerTypes }
+                }
+                fun nonNullUuid(path:TreePath):Boolean {
+                    val p=unwrap(path)
+                    if(literalUuid(p))return true
+                    val leaf=p.leaf
+                    if(leaf !is IdentifierTree && (leaf !is MemberSelectTree ||
+                            (leaf.expression as? IdentifierTree)?.name?.contentEquals("this")!=true))return false
+                    val v=trees.getElement(p) as? VariableElement ?:return false
+                    if(Modifier.FINAL !in v.modifiers || label(v.asType())!=uuidType ||
+                        v.kind!=ElementKind.LOCAL_VARIABLE)return false
+                    val declaration=trees.getPath(v) ?:return false
+                    val init=(declaration.leaf as? VariableTree)?.initializer ?:return false
+                    return literalUuid(TreePath(declaration,init))
+                }
+                fun guarded(p:TreePath,orig:Origin,k:String):Boolean {
+                    val use=p.parentPath ?:return false
+                    val stmt=when(val t=use.leaf) {
+                        is ReturnTree -> use.takeIf { t.expression===p.leaf }
+                        is VariableTree -> use.takeIf { t.initializer===p.leaf }
+                        is AssignmentTree -> use.parentPath?.takeIf { t.expression===p.leaf &&
+                            (it.leaf as? ExpressionStatementTree)?.expression===t }
+                        else -> null
+                    } ?:return false
+                    val enclosing=stmt.parentPath ?:return false
+                    val thenPath=if(enclosing.leaf is BlockTree) {
+                        if((enclosing.leaf as BlockTree).statements.firstOrNull()!==stmt.leaf)return false
+                        enclosing
+                    } else stmt
+                    val branch=thenPath.parentPath ?:return false
+                    val node=branch.leaf as? IfTree ?:return false
+                    if(node.thenStatement!==thenPath.leaf)return false
+                    val cond=unwrap(TreePath(branch,node.condition))
+                    val call=cond.leaf as? MethodInvocationTree ?:return false
+                    val select=call.methodSelect as? MemberSelectTree ?:return false
+                    return call.typeArguments.isEmpty() && key(call.arguments.singleOrNull())==k &&
+                        op(cond)=="hasUUID" && trees.getElement(TreePath(TreePath(cond,select),select.expression))==orig.variable
+                }
+                object:TreePathScanner<Unit,Unit>() {
+                    override fun visitClass(t:ClassTree,x:Unit) {
+                        if(t.simpleName.contentEquals("net"))blocked=true
+                        super.visitClass(t,x)
+                    }
+                    override fun visitVariable(t:VariableTree,x:Unit) {
+                        if(t.name.contentEquals("net"))blocked=true
+                        super.visitVariable(t,x)
+                    }
+                    override fun visitTypeParameter(t:TypeParameterTree,x:Unit) {
+                        if(t.name.contentEquals("net"))blocked=true
+                        super.visitTypeParameter(t,x)
+                    }
+                    override fun visitImport(t:ImportTree,x:Unit) {
+                        val v=t.qualifiedIdentifier.toString()
+                        if(!t.isStatic && v.substringAfterLast('.')=="net")blocked=true
+                        if(old && !t.isStatic && v==owner) {
+                            val r=span(t)
+                            if(r==null || !f.text.substring(r).matches(Regex("import[ \\t]+"+Regex.escape(owner)+"[ \\t]*;")))blocked=true
+                            else imports.add(Edit(r.first,r.last+1,""))
+                        }
+                    }
+                    override fun visitNewClass(t:NewClassTree,x:Unit) {
+                        val p=currentPath
+                        val ctor=trees.getElement(p) as? ExecutableElement
+                        val nominal=(ctor?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
+                        if(nominal==owner || t.identifier.toString()==owner ||
+                            (ctor==null && t.identifier.toString() in spellings && imports.isNotEmpty())) {
+                            val matched=note(t)
+                            fun fresh():Origin? {
+                                if(ctor==null || !binary(ctor,owner) || ctor.kind!=ElementKind.CONSTRUCTOR ||
+                                    ctor.parameters.isNotEmpty() || t.arguments.isNotEmpty() || t.classBody!=null ||
+                                    t.enclosingExpression!=null || t.typeArguments.isNotEmpty())return null
+                                val parent=p.parentPath ?:return null
+                                val decl=parent.leaf as? VariableTree ?:return null
+                                val v=trees.getElement(parent) as? VariableElement ?:return null
+                                if(decl.initializer!==t || v.kind!=ElementKind.LOCAL_VARIABLE || label(v.asType())!=owner)return null
+                                val method=ascent(parent).filterIsInstance<MethodTree>().firstOrNull() ?:return null
+                                val edits=if(!old) emptyList() else listOf(
+                                    edit(decl.type,spellings,targetType) ?:return null,
+                                    edit(t.identifier,spellings,targetType) ?:return null,
+                                )
+                                ownTypes.add(decl.type);ownTypes.add(t.identifier)
+                                return Origin(v,method,edits.toMutableList())
+                            }
+                            hits.add(Hit(matched,fresh()))
+                        }
+                        super.visitNewClass(t,x)
+                    }
+                }.scan(u,Unit)
+                val locals=hits.mapNotNull { h->h.origin?.let { it.variable to it } }.toMap()
+                object:TreePathScanner<Unit,Unit>() {
+                    fun checkType(p:TreePath) {
+                        val t=trees.getElement(p) as? TypeElement ?:return
+                        if(old && t.qualifiedName.contentEquals(owner) && p.leaf !in ownTypes)blocked=true
+                    }
+                    override fun visitImport(t:ImportTree,x:Unit) {}
+                    override fun visitMemberSelect(t:MemberSelectTree,x:Unit) {
+                        checkType(currentPath)
+                        super.visitMemberSelect(t,x)
+                    }
+                    override fun visitIdentifier(t:IdentifierTree,x:Unit) {
+                        val p=currentPath
+                        checkType(p)
+                        val o=locals[trees.getElement(p)]
+                        if(o!=null) {
+                            fun observe():Boolean {
+                                if(ascent(p).takeWhile { it!==o.method }.any { it is LambdaExpressionTree || it is ClassTree || it is MethodTree })return false
+                                val sel=p.parentPath ?:return false
+                                val s=sel.leaf as? MemberSelectTree ?:return false
+                                val target=sel.parentPath ?:return false
+                                val call=target.leaf as? MethodInvocationTree ?:return false
+                                if(s.expression!==t || call.methodSelect!==s || call.typeArguments.isNotEmpty())return false
+                                val k=key(call.arguments.firstOrNull()) ?:return false
+                                val after=op(target) ?:return false
+                                when(after) {
+                                    "putInt" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.INT)return false
+                                    "putUUID" -> if(!nonNullUuid(TreePath(target,call.arguments[1])))return false
+                                    "getUUID" -> if(!guarded(target,o,k))return false
+                                }
+                                val before=s.identifier.toString()
+                                if(old && before!=after) {
+                                    val r=span(s) ?:return false
+                                    if(!f.text.substring(r).endsWith("."+before))return false
+                                    o.edits.add(Edit(r.last+1-before.length,r.last+1,after))
+                                }
+                                o.uses.add(after+":"+k)
+                                accepted.add(call)
+                                return true
+                            }
+                            if(!observe())o.escaped=true
+                        }
+                        super.visitIdentifier(t,x)
+                    }
+                }.scan(u,Unit)
+                object:TreePathScanner<Unit,Unit>() {
+                    override fun visitMethodInvocation(t:MethodInvocationTree,x:Unit) {
+                        if(op(currentPath)!=null && t !in accepted)hits.add(Hit(note(t),null))
+                        super.visitMethodInvocation(t,x)
+                    }
+                }.scan(u,Unit)
+                results[f.file]=Result(hits,imports,blocked)
+            }
+            return results to d.diagnostics.none { it.kind==Diagnostic.Kind.ERROR }
+        }
+    }
+
+    private fun cohort(root: Path): List<Snapshot> {
+        require(root.toRealPath() == root)
+        val src = root.resolve("src")
+        val java = src.resolve("main/java")
+        if (!Files.exists(src, NOFOLLOW_LINKS)) return emptyList()
+        require(src.toRealPath() == src)
+        var bytes = 0L
+        return Files.walk(src).use { p ->
+            p.sorted().filter { !it.startsWith(src.resolve("test")) }.map { f ->
+                require(!Files.isSymbolicLink(f)) { "Redirected production NBT source: $f" }
+                if (!Files.isRegularFile(f, NOFOLLOW_LINKS)) return@map null
+                val name = f.fileName.toString()
+                require(name != "module-info.java" && !name.endsWith(".kt") && (!name.endsWith(".java") || f.startsWith(java))) {
+                    "Unmodeled production NBT source: $f"
+                }
+                if (!name.endsWith(".java")) return@map null
+                bytes += Files.size(f)
+                require(bytes <= 12_582_912) { "NBT cohort exceeds inventory limit" }
+                Snapshot(f, Forge1165TranslatableConstructorPass.readNativeInput(f, 2_097_152))
+            }.filter { it != null }.map { requireNotNull(it) }.toList()
+        }
+    }
+
+
+
+
+
+
+    private fun run(projectDir:Path,write:Boolean):PassResult {
+        return try {
+            val raw=Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
+            val values=raw.removeSuffix("\n").split('\n')
+            require(values.size==3 && values[0]==profile) { "Expected native integer/UUID NBT profile plus two pinned SDKs" }
+            val a=Path.of(values[1]);val b=Path.of(values[2])
+            val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(a,b)
+            val root=projectDir.toAbsolutePath().normalize()
+            val before=cohort(root)
+            if(before.isEmpty())return PassResult(name,emptyList())
+            val trace=RuleExecution()
+            val (old,valid)=check(before,a,true,trace)
+            val hits=old.values.flatMap { it.hits }
+            fun held(reason:String):PassResult {
+                hits.forEach { it.mark.refuse(reason) }
+                return trace.recordIn(PassResult(name,emptyList(),skipped=listOf(reason)))
+            }
+            if(hits.isEmpty())return PassResult(name,emptyList())
+            if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
+                return held("NBT requires a fresh native local, literal keys, proven nonnull UUID writes and same-key hasUUID guards on reads")
+            val output=before.map { f->
+                val group=old.getValue(f.file)
+                val tags=group.hits.map { requireNotNull(it.origin) }
+                val imports=if(tags.isEmpty())emptyList() else group.imports
+                val edits=(imports+tags.flatMap { it.edits }).distinct().sortedByDescending { it.from }
+                require(edits.zipWithNext().all { (x,y)->y.to<=x.from }) { "Overlapping NBT source edits" }
+                f.copy(text=edits.fold(f.text) { s,e->s.replaceRange(e.from,e.to,e.replacement) })
+            }
+            val (now,targetValid)=check(output,b,false,RuleExecution())
+            fun sig(r:Result)=r.hits.map { h->h.origin?.uses?.toList() }
+            if(!targetValid || now.values.any { g->g.blocked || g.hits.any { it.origin?.escaped!=false } } ||
+                old.any { (p,s)->sig(s)!=sig(now.getValue(p)) })
+                return held("Target NBT operations or guard did not rebind to the exact native methods")
+            val plans=before.zip(output).filter { (x,y)->x.text!=y.text }
+                .map { (x,y)->Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
+            fun verify() {
+                verifySdk()
+                require(cohort(root)==before && Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)==raw) {
+                    "NBT input drift after verification"
+                }
+            }
+            verify()
+            val io=if(write)Forge1165NamespaceWriteback().publish(plans,::verify)
+                else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
+            old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
+            trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
+                Change(it.path,1,"Remap exact closed native integer and UUID NBT",it.before,it.after,Confidence.HIGH,profile)
+            },errors=io.errors))
+        } catch(e:Exception) {
+            PassResult(name,emptyList(),errors=listOf(e.message ?: "NBT source proof failed"))
+        }
+    }
+
+    companion object {
+        const val profile="forge-native-java-closed-nbt-int-uuid-v1"
+        private const val oldType="net.minecraft.nbt.CompoundNBT"
+        private const val targetType="net.minecraft.nbt.CompoundTag"
+        private const val uuidType="java.util.UUID"
+        private const val stringType="java.lang.String"
+        private val targetOperations=listOf("putInt","getInt","putUUID","getUUID","hasUUID").associateWith { it }
+        private val legacyOperations=targetOperations+mapOf("putUniqueId" to "putUUID","getUniqueId" to "getUUID","hasUniqueId" to "hasUUID")
+        private val signatures=mapOf(
+            "putInt" to listOf(stringType,"INT","VOID"),
+            "getInt" to listOf(stringType,"INT"),
+            "putUUID" to listOf(stringType,uuidType,"VOID"),
+            "getUUID" to listOf(stringType,uuidType),
+            "hasUUID" to listOf(stringType,"BOOLEAN"),
+        )
+        private val integerTypes=setOf(TypeKind.BYTE,TypeKind.SHORT,TypeKind.CHAR,TypeKind.INT,TypeKind.LONG)
+    }
+}
