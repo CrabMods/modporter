@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 
 class Forge1122ResourceLocationAccessorTest {
-    @Test fun rewritesOnlyExactMappedNativeOwner() {
+    @Test fun holdsBorrowedNativeOwnerWithoutClaimingAuthorMethods() {
         val abi = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV)
         assumeTrue(!abi.isNullOrBlank())
         val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(abi)), ReflectionTypeSolver())
@@ -29,7 +29,7 @@ class Forge1122ResourceLocationAccessorTest {
             }
         """.trimIndent()).result.orElseThrow()
         val plan = ResourceLocationAccessorCalls.inspect(unit)
-        assertEquals(listOf("getNamespace", "getPath"), plan.edits.map { it.target })
-        assertTrue(plan.skipped.isEmpty())
+        assertTrue(plan.edits.isEmpty())
+        assertEquals(2, plan.skipped.size)
     }
 }

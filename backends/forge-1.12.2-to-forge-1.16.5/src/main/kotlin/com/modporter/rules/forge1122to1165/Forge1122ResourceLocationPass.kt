@@ -4,6 +4,9 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
@@ -23,6 +26,23 @@ internal object ResourceLocationAccessorCalls {
     const val OWNER = "net.minecraft.util.ResourceLocation"
     const val RULE = "forge1122-1165.resource-location-accessors"
     private val names = mapOf("getResourceDomain" to "getNamespace", "getResourcePath" to "getPath")
+    private val namespace = Regex("[a-z0-9_.-]+")
+    private val path = Regex("[a-z0-9_./-]+")
+    // 1.12's combined constructor only activates a non-empty namespace at colon index > 1.
+    private fun sharedLiteralDomain(values: List<String>): Boolean = when (values.size) {
+        1 -> {
+            val id = values.single()
+            val colon = id.indexOf(':')
+            when {
+                colon < 0 -> path.matches(id)
+                colon == 0 -> path.matches(id.substring(1))
+                colon == 1 -> false
+                else -> namespace.matches(id.substring(0, colon)) && path.matches(id.substring(colon + 1))
+            }
+        }
+        2 -> (values[0].isEmpty() || namespace.matches(values[0])) && path.matches(values[1])
+        else -> false
+    }
     data class Edit(val call: MethodCallExpr, val target: String)
     data class Plan(val edits: List<Edit>, val skipped: List<Pair<MethodCallExpr, String>>)
     fun inspect(unit: CompilationUnit): Plan {
@@ -37,9 +57,19 @@ internal object ResourceLocationAccessorCalls {
             }
             if (method.declaringType().qualifiedName != OWNER || method.isStatic ||
                 method.numberOfParams != 0 || method.returnType.describe() != "java.lang.String") continue
-            val scope = call.scope.orElse(null)
-            if (scope == null || runCatching { scope.calculateResolvedType().describe() }.getOrNull() != OWNER) {
-                skipped += call to "direct native ResourceLocation receiver not proved"
+            var receiver = call.scope.orElse(null)
+            while (receiver is EnclosedExpr) receiver = receiver.inner
+            val creation = receiver as? ObjectCreationExpr
+            val constructor = creation?.let { runCatching { it.resolve() }.getOrNull() }
+            if (creation == null || creation.anonymousClassBody.isPresent || creation.scope.isPresent ||
+                constructor?.declaringType()?.qualifiedName != OWNER ||
+                (0 until constructor.numberOfParams).any { constructor.getParam(it).type.describe() != "java.lang.String" }) {
+                skipped += call to "fresh exact stock ResourceLocation receiver not proved; an open receiver may override this legacy accessor"
+                continue
+            }
+            val literals = creation.arguments.mapNotNull { (it as? StringLiteralExpr)?.asString() }
+            if (literals.size != creation.arguments.size || !sharedLiteralDomain(literals)) {
+                skipped += call to "ResourceLocation constructor input equivalence not proved on both versions"
                 continue
             }
             edits += Edit(call, target)
@@ -48,7 +78,7 @@ internal object ResourceLocationAccessorCalls {
     }
 }
 
-/** Only the two SRG-stable native field accessors. Constructors and validation remain untouched. */
+/** Only the two native field accessors on fresh stock literals common to both constructor contracts. */
 internal class Forge1122ResourceLocationPass(
     private val abi: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val dependencies: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV)
@@ -96,7 +126,8 @@ internal class Forge1122ResourceLocationPass(
                 plan.skipped.forEach { (call, reason) ->
                     skipped += "$file:${call.begin.map { it.line }.orElse(0)} $reason: $call"
                 }
-                if (plan.edits.isEmpty()) continue
+                // Never update a supported accessor beside a held accessor in the same file.
+                if (plan.edits.isEmpty() || plan.skipped.isNotEmpty()) continue
                 LexicalPreservingPrinter.setup(unit)
                 for ((call, target) in plan.edits) {
                     changes += Change(file, call.begin.map { it.line }.orElse(0), "Resolved native ResourceLocation accessor",
