@@ -52,6 +52,7 @@ import java.util.jar.JarFile;
  */
 public final class VerifiedJavaNativeSpans {
     // Separate proof kind without changing the legacy Probe record constructor or ordinary field behavior.
+    private static final List<String> NATIVE_TYPE_USE = List.of("<native-type-use>");
     private static final List<String> NATIVE_ENUM_CONSTANT = List.of("<native-enum-constant>");
 
     public record Artifact(Path path, String sha256) { }
@@ -81,6 +82,12 @@ public final class VerifiedJavaNativeSpans {
                                                  String binaryOwner, String field) {
             return new Probe(file, hash, begin, begin+expression.length(), expression,
                 binaryOwner, field, false, true, List.of(), true);
+        }
+
+        /** Certifies an explicit native binary type token, never its same-named source shadow. */
+        public static Probe qualifiedNativeType(String file,String hash,int begin,String expression,String binaryOwner) {
+            return new Probe(file,hash,begin,begin+expression.length(),expression,binaryOwner,"<type>",false,false,
+                NATIVE_TYPE_USE,false);
         }
 
         /** Certifies a real enum declaration member, never an ordinary same-typed field or value selector. */
@@ -301,6 +308,19 @@ public final class VerifiedJavaNativeSpans {
                                 "unsupported or non-this native bound method reference");
                         }
                         Element e = trees.getElement(getCurrentPath());
+                        if(expected.memberName().equals("<type>")) {
+                            demand(!expected.method() && !expected.requireStatic() && !expected.requireTypeQualifier() &&
+                                expected.erasedParameters().equals(NATIVE_TYPE_USE) && node instanceof MemberSelectTree &&
+                                e instanceof TypeElement && trees.getPath(e) == null,
+                                "not an approved native type token " + expected);
+                            var declared=(TypeElement)e;
+                            demand(task.getElements().getBinaryName(declared).contentEquals(expected.ownerBinaryName()) &&
+                                declared.getQualifiedName().contentEquals(expected.exactText()),
+                                "different scoped native type " + expected);
+                            proven.put(expected, new SpanProof(expected, types.erasure(declared.asType()).toString(),
+                                expectedOwners.get(expected.ownerBinaryName()), java.util.Optional.of(declared.asType().toString())));
+                            return;
+                        }
                         demand(e != null && e.getSimpleName().contentEquals(expected.memberName()) &&
                             e.getEnclosingElement() instanceof TypeElement &&
                             trees.getPath(e) == null && trees.getPath(e.getEnclosingElement()) == null, "unproved binary source member " + expected);
