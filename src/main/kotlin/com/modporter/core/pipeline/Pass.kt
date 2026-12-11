@@ -4,7 +4,7 @@ import java.nio.file.Path
 
 /**
  * Confidence level for a transformation.
- * HIGH = deterministic rename, guaranteed correct
+ * HIGH = transformation with a verified source-shape contract
  * MEDIUM = pattern-based, expected to validate under strict gates
  * LOW = heuristic/AI-based, blocks strict success until covered by an automated gate
  */
@@ -21,10 +21,26 @@ data class Change(
     val after: String,
     val confidence: Confidence,
     val ruleId: String
-)
+) {
+    init {
+        require(ruleId.isNotBlank()) { "A migration change must identify its rule" }
+    }
+}
 
 /** A report entry under a named section, for decisions that are not themselves file changes. */
 data class ReportNote(val section: String, val text: String)
+
+/** A rule matched a source construct but could not preserve its contract. */
+data class RuleRefusal(val ruleId: String, val file: Path, val line: Int, val reason: String) {
+    init {
+        require(ruleId.isNotBlank() && reason.isNotBlank())
+    }
+
+    override fun toString() = "$file:$line [$ruleId] $reason"
+}
+
+/** The rule emitted an explicit default when the source did not establish an exact mapping. */
+data class RuleFallback(val ruleId: String, val file: Path, val line: Int, val reason: String)
 
 /**
  * Result of running a pass on the entire project.
@@ -35,12 +51,30 @@ data class PassResult(
     val errors: List<String> = emptyList(),
     val skipped: List<String> = emptyList(),
     /** Decisions the report must show with their evidence (for example excluded integrations). */
-    val notes: List<ReportNote> = emptyList()
+    val notes: List<ReportNote> = emptyList(),
+    val refusals: List<RuleRefusal> = emptyList(),
+    val acceptedMatches: List<String> = emptyList(),
+    val registeredRuleIds: Set<String> = emptySet(),
+    val hiddenRuleChanges: Map<String, Int> = emptyMap(),
+    val fallbacks: List<RuleFallback> = emptyList()
 ) {
+    val errorCount get() = errors.size + refusals.size
     val changeCount get() = changes.size
     val highConfidence get() = changes.count { it.confidence == Confidence.HIGH }
     val mediumConfidence get() = changes.count { it.confidence == Confidence.MEDIUM }
     val lowConfidence get() = changes.count { it.confidence == Confidence.LOW }
+
+    fun ruleOutcomes(): List<RuleOutcome> {
+        val visible = changes.groupingBy { it.ruleId }.eachCount()
+        val accepted = acceptedMatches.groupingBy { it }.eachCount()
+        val refused = refusals.groupingBy { it.ruleId }.eachCount()
+        val fallbackCounts = fallbacks.groupingBy { it.ruleId }.eachCount()
+        return (registeredRuleIds + visible.keys + hiddenRuleChanges.keys + accepted.keys + refused.keys + fallbackCounts.keys)
+            .sorted().map { id ->
+                RuleOutcome(id, id in registeredRuleIds, visible[id] ?: 0, hiddenRuleChanges[id] ?: 0,
+                    accepted[id] ?: 0, refused[id] ?: 0, fallbackCounts[id] ?: 0)
+            }
+    }
 }
 
 /**
@@ -50,6 +84,8 @@ data class PassResult(
 interface Pass {
     val name: String
     val order: Int
+    /** IDs already known from this pass's rule definitions, even if this input produces no changes. */
+    val registeredRuleIds: Set<String> get() = emptySet()
 
     /**
      * Analyze the project and return proposed changes without applying them.

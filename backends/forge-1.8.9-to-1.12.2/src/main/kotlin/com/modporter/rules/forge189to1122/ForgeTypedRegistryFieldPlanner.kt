@@ -1,0 +1,191 @@
+package com.modporter.rules.forge189to1122
+
+import com.sun.source.tree.*
+import com.sun.source.util.JavacTask
+import com.sun.source.util.TreePath
+import com.sun.source.util.TreePathScanner
+import com.sun.source.util.Trees
+import java.nio.file.Path
+import javax.lang.model.element.*
+import javax.tools.*
+
+internal data class NativeRegistryField(
+    val old: String,
+    val target: String,
+    val descriptorType: String,
+    val srg: String,
+    val registryKey: String
+)
+
+internal data class TypedRegistryFieldSchema(
+    val owner: String,
+    val descriptorRoot: String,
+    val fields: List<NativeRegistryField>,
+    val held: Map<String, String> = emptyMap()
+) {
+    val label = owner.substringAfterLast('.')
+    val byOldName = fields.associateBy(NativeRegistryField::old)
+    init {
+        require(byOldName.size == fields.size && fields.map(NativeRegistryField::target).distinct().size == fields.size) {
+            "Duplicate native registry field mapping for $owner"
+        }
+    }
+}
+
+/** Shared two-SDK classifier for exact static-final vanilla registry field selections. */
+internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryFieldSchema) {
+    private val owner = schema.owner
+    private val label = schema.label
+    private val catalog = schema.byOldName
+    private data class Site(val start: Int, val end: Int, val field: NativeRegistryField, val line: Int)
+    data class Prepared(val text: String, val lines: List<Int> = emptyList())
+    class HeldField(val line: Int, message: String) : IllegalArgumentException(message)
+
+    fun prepare(path: Path, before: String, oldSdk: Path, targetSdk: Path): Prepared {
+        require("\\u" !in before) { "Escaped Java is not supported by the $label compiler proof" }
+        val planned = try {
+            analyze(path, before, oldSdk, "old") { graph -> select(graph, before) }.sortedBy(Site::end)
+        } catch (oldFailure: AttributionFailure) {
+            // A valid target-shaped file is a no-op, never justification for editing an unresolved old file.
+            try {
+                analyze(path, before, targetSdk, "target") { graph -> verifyAlreadyTarget(graph) }
+            } catch (newFailure: AttributionFailure) {
+                throw oldFailure
+            }
+            return Prepared(before)
+        }
+        if (planned.isEmpty()) return Prepared(before)
+        var shift = 0
+        val expected = sortedMapOf<Int, Pair<Int,NativeRegistryField>>()
+        for (site in planned) {
+            val start = site.start + shift
+            val end = site.end + shift + site.field.target.length - site.field.old.length
+            require(expected.put(end, start to site.field) == null) { "Conflicting $label edits" }
+            shift += site.field.target.length - site.field.old.length
+        }
+        val after = StringBuilder(before).apply {
+            planned.asReversed().forEach { s -> replace(s.end - s.field.old.length, s.end, s.field.target) }
+        }.toString()
+        analyze(path, after, targetSdk, "target") { graph -> checkFinal(graph, expected) }
+        return Prepared(after, planned.map(Site::line))
+    }
+
+    private class AttributionFailure(message: String) : IllegalArgumentException(message)
+    private data class Scope(val unit: CompilationUnitTree, val trees: Trees)
+    private fun <R> analyze(file: Path, text: String, sdk: Path, side: String, block: (Scope) -> R): R {
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for $label attribution" }
+        val diag = DiagnosticCollector<JavaFileObject>()
+        return compiler.getStandardFileManager(diag, null, Charsets.UTF_8).use { f ->
+            f.setLocationFromPaths(StandardLocation.SOURCE_PATH, emptyList<Path>())
+            f.setLocationFromPaths(StandardLocation.CLASS_PATH, listOf(sdk))
+            val src = object : SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
+                override fun getCharContent(ignore: Boolean): CharSequence = text
+            }
+            val task = compiler.getTask(null, f, diag, listOf("-proc:none", "-source", "8", "-target", "8"),
+                null, listOf(src)) as JavacTask
+            val unit = task.parse().single()
+            val pkg = unit.packageName?.toString().orEmpty()
+            require(pkg != "net.minecraft" && !pkg.startsWith("net.minecraft.") &&
+                pkg != "net.minecraftforge" && !pkg.startsWith("net.minecraftforge.")) {
+                "Authored stock namespace conflicts with $label ownership"
+            }
+            task.analyze()
+            val errors = diag.diagnostics.filter { it.kind == Diagnostic.Kind.ERROR }
+            if (errors.isNotEmpty()) throw AttributionFailure(
+                "$side javac attribution rejected the complete $label source (first error at line " + errors.first().lineNumber + ")"
+            )
+            block(Scope(unit, Trees.instance(task)))
+        }
+    }
+
+
+
+    private fun Scope.stockType(x: Element?): Boolean {
+        val t = x as? TypeElement ?: return false
+        return t.qualifiedName.contentEquals(owner) && trees.getPath(t) == null
+    }
+
+    private fun Scope.stockField(x: Element?, spec: NativeRegistryField, name: String): Boolean {
+        val v = x as? VariableElement ?: return false
+        return v.kind == ElementKind.FIELD && stockType(v.enclosingElement) &&
+            v.modifiers == setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL) &&
+            v.simpleName.contentEquals(name) && v.asType().toString() == schema.descriptorRoot + spec.descriptorType
+    }
+
+    private fun looksLikeOwner(tree: ExpressionTree): Boolean =
+        tree.toString() == label || tree.toString() == owner
+
+    private fun verifyAlreadyTarget(scope: Scope) {
+        object : TreePathScanner<Unit,Unit>() {
+            override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
+                require((node.identifier.toString() !in catalog && node.identifier.toString() !in schema.held) ||
+                    !looksLikeOwner(node.expression)) {
+                    "Legacy or shadowed $label selector cannot be treated as a migrated no-op"
+                }
+                super.visitMemberSelect(node,ignored)
+            }
+        }.scan(scope.unit,null)
+    }
+
+    private fun select(scope: Scope, source: String): List<Site> = with(scope) {
+        val sites = mutableListOf<Site>()
+        object : TreePathScanner<Unit,Unit>() {
+            override fun visitImport(node: ImportTree, ignored: Unit?) {
+                val name = node.qualifiedIdentifier.toString()
+                require(!node.isStatic || !name.startsWith(owner + ".") ||
+                    (name.substringAfterLast('.') !in catalog && name.substringAfterLast('.') !in schema.held && !name.endsWith(".*"))) {
+                    "Static $label imports are outside the explicit qualifier profile"
+                }
+                super.visitImport(node, ignored)
+            }
+
+            override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
+                val name = node.identifier.toString()
+                val element = trees.getElement(currentPath) as? VariableElement
+                schema.held[name]?.let { reason ->
+                    if (element?.kind == ElementKind.FIELD && stockType(element.enclosingElement)) {
+                        val start = trees.sourcePositions.getStartPosition(unit, node)
+                        require(start in 0L until source.length.toLong()) { "No exact held $label field source position" }
+                        throw HeldField(unit.lineMap.getLineNumber(start).toInt(), "Native $label.$name is held: $reason")
+                    }
+                }
+                val hit = catalog[name]
+                if (hit != null && (looksLikeOwner(node.expression) ||
+                    stockField(trees.getElement(currentPath), hit, hit.old))) {
+                    require(stockField(trees.getElement(currentPath), hit, hit.old)) {
+                        "Legacy $label selector does not belong to the native typed owner"
+                    }
+                    require(stockType(trees.getElement(TreePath(currentPath, node.expression)))) {
+                        "Only a selected stock $label type qualifier is supported; leave access through authored or evaluated qualifier held"
+                    }
+                    val start = trees.sourcePositions.getStartPosition(unit,node).toInt()
+                    val end = trees.sourcePositions.getEndPosition(unit,node).toInt()
+                    require(start >= 0 && end in (start+hit.old.length+1)..source.length &&
+                        source.substring(end-hit.old.length,end) == hit.old) { "No exact old $label field token at attributed source range" }
+                    sites.add(Site(start,end,hit,unit.lineMap.getLineNumber(start.toLong()).toInt()))
+                }
+                super.visitMemberSelect(node, ignored)
+            }
+        }.scan(unit, null)
+        sites
+    }
+
+    private fun checkFinal(scope: Scope, expected: Map<Int, Pair<Int,NativeRegistryField>>) = with(scope) {
+        val actual = mutableSetOf<Int>()
+        object : TreePathScanner<Unit,Unit>() {
+            override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
+                val end = trees.sourcePositions.getEndPosition(unit,node).toInt()
+                val match = expected[end]
+                if (match != null && trees.sourcePositions.getStartPosition(unit,node).toInt() == match.first) {
+                    require(stockField(trees.getElement(currentPath), match.second, match.second.target) &&
+                        stockType(trees.getElement(TreePath(currentPath, node.expression)))) {
+                        "Staged $label field does not match target stock owner/descriptor for ${match.second.srg} (stock key ${match.second.registryKey})"
+                    }
+                    actual.add(end)
+                }
+                super.visitMemberSelect(node, ignored)
+            }
+        }.scan(unit, null)
+        require(actual == expected.keys) { "Missing staged target $label field at an expected exact range" }
+    }
+}

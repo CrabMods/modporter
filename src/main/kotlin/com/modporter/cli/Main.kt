@@ -79,6 +79,7 @@ class PortCommand : CliktCommand(
 
     private val report by option("--report", help = "Write detailed report to file")
         .path()
+    private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     @Suppress("unused")
     private val verbose by option("--verbose", help = "Show detailed transformation log")
@@ -146,12 +147,7 @@ class PortCommand : CliktCommand(
         val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
         echo(result.summary())
 
-        val reportPath = report
-        if (reportPath != null) {
-            reportPath.parent?.createDirectories()
-            ReportGenerator().generate(result, reportPath)
-            echo("Report written to: $reportPath")
-        }
+        writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
     }
@@ -190,6 +186,7 @@ class AnalyzeCommand : CliktCommand(
 
     private val report by option("--report", help = "Write report to file")
         .path()
+    private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
@@ -201,12 +198,7 @@ class AnalyzeCommand : CliktCommand(
         val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates, routeRuleInputs = routeRuleInputs), dryRun = true)
         echo(result.summary())
 
-        val reportPath = report
-        if (reportPath != null) {
-            reportPath.parent?.createDirectories()
-            ReportGenerator().generate(result, reportPath)
-            echo("Report written to: $reportPath")
-        }
+        writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
     }
@@ -288,6 +280,20 @@ private fun resolvePipeline(pipelineId: String, projectDir: Path) =
         PipelineRegistry.get(pipelineId)
             ?: throw UsageError("Unknown pipeline: $pipelineId. Use 'modporter routes' to see available routes.")
     }
+
+private fun CliktCommand.writeMigrationReports(result: PipelineResult, report: Path?, ruleReport: Path?) {
+    val generator = ReportGenerator()
+    report?.let {
+        it.parent?.createDirectories()
+        generator.generate(result, it)
+        echo("Report written to: $it")
+    }
+    ruleReport?.let {
+        it.parent?.createDirectories()
+        generator.generateRuleReport(result, it)
+        echo("Rule report written to: $it")
+    }
+}
 
 private fun failOnBlockingMigrationResult(result: PipelineResult) {
     if (result.totalErrors == 0 && result.totalSkipped == 0) return
