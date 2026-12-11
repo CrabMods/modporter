@@ -1,0 +1,36 @@
+package example;
+import java.lang.reflect.Field;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.BiConsumer;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.GameRules;
+
+@net.minecraftforge.fml.common.Mod("modporter_gamerule_at_probe")
+public final class GameruleNativeWitness {
+    private static Field uniqueField(Class<?> owner, Class<?> type) throws Exception {
+        var fields=Arrays.stream(owner.getDeclaredFields()).filter(f -> f.getType()==type).toList();
+        if(fields.size()!=1)throw new AssertionError(fields);
+        var field=fields.get(0);
+        if(!field.trySetAccessible())throw new AssertionError("Cannot read the fixture's native callback receipt");
+        return field;
+    }
+    @SuppressWarnings("unchecked") // The two exact native generic declarations were verified by javac and the official mappings.
+    public static void afterNative() throws Exception {
+        var prior=new GameRules();
+        var key=RuleFixture.RULE;
+        if(prior.getRule(key)!=null)throw new AssertionError("Earlier native snapshot unexpectedly gained newly registered key");
+        var gameRules=new GameRules();
+        var value=gameRules.getRule(key);
+        if(!value.get() || !RuleFixture.events.isEmpty())throw new AssertionError("Registered rule default/callback startup");
+        value.set(false,null);
+        if(value.get() || !RuleFixture.events.isEmpty())throw new AssertionError("Native null-server guard changed");
+        var nativeType=uniqueField(GameRules.Value.class,GameRules.Type.class).get(value);
+        var callback=(BiConsumer<MinecraftServer,GameRules.BooleanValue>)uniqueField(GameRules.Type.class,BiConsumer.class).get(nativeType);
+        callback.accept(null,value);
+        value.set(true,null);
+        callback.accept(null,value);
+        if(!RuleFixture.events.equals(List.of(false,true)))throw new AssertionError(RuleFixture.events);
+        System.out.println("ACTUAL_FORGE_BOOLEAN_GAMERULE_ACCESS default=true null-server-not-fired callback=[false, true]");
+    }
+}
