@@ -35,11 +35,19 @@ internal object ForgeTypedLegacyNbtRuntime {
         HURT(ForgeTypedLegacyHurtRuntime.profile,ForgeTypedLegacyHurtRuntime.abi,"1.6.0",
             ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
         WORLD_EVENT(ForgeTypedLegacyWorldEventRuntime.profile,ForgeTypedLegacyWorldEventRuntime.abi,"1.7.0",
-            ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot");
+            ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot"),
+        ENTITY_EVENT(ForgeTypedLegacyEntityEventRuntime.profile,ForgeTypedLegacyEntityEventRuntime.abi,"1.8.0",
+            ForgeTypedLegacyEntityEventRuntime.runtime,ForgeTypedLegacyEntityEventRuntime.stock,"requireEntityEventSlots");
 
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
             NBT, NBT_ON_HURT -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
+            ENTITY_EVENT -> when(method) {
+                "entity" -> listOf("java.lang.String",slot) to ForgeTypedLegacyEntityEventRuntime.entity
+                "living" -> listOf("java.lang.String",ForgeTypedLegacyEntityEventRuntime.livingOwner) to
+                    ForgeTypedLegacyEntityEventRuntime.living
+                else -> null
+            }
             HURT -> when(method) {
                 "read" -> listOf("java.lang.String",slot) to "float"
                 "assign" -> listOf("java.lang.String",slot,"float") to "float"

@@ -93,7 +93,12 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyWorldEventRuntime.runtime}.requireWorldEventSlot(\"${ForgeTypedLegacyWorldEventRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterWorldEventLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy world event slot capability failed\", modporterWorldEventLinkage); }"
+        val entityEventCheck = "$newline$braceIndent\ttry { " +
+            "${ForgeTypedLegacyEntityEventRuntime.runtime}.requireEntityEventSlots(\"${ForgeTypedLegacyEntityEventRuntime.abi}\"); " +
+            "} catch (java.lang.LinkageError modporterEntityEventLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy entity event slots capability failed\", modporterEntityEventLinkage); }"
         val checks = when {
+            profile.entityEvent -> entityEventCheck
             profile.worldEvent -> worldEventCheck
             profile.nbt -> nbtCheck
             profile.hurt -> hurtCheck
