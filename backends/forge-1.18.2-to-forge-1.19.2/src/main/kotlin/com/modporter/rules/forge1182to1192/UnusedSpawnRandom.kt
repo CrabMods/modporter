@@ -127,6 +127,7 @@ internal class UnusedSpawnRandom : Pass {
                 .takeIf { it.before == method.parameters[4].nameAsString }
         }
         val planned = mutableMapOf<UnitFile, MutableList<Edit>>()
+        val skipped = mutableListOf<String>()
         for (unit in valid) {
             val ast = unit.unit
             if (owner !in unit.text || "::" !in unit.text || ast.imports.any { it.isStatic && it.isAsterisk }) continue
@@ -181,6 +182,12 @@ internal class UnusedSpawnRandom : Pass {
                 val out = "(${names.joinToString(", ")}) -> $invocation"
                 val replacement = edit(unit, ref, out)
                 if (replacement.before != "$receiver::${ref.identifier}") continue
+                // An inherited field with the same spelling can own this expression despite the Forge import.
+                if (hasUnprovedInheritedQualifier(call)) {
+                    skipped += "${project.relativize(unit.file)}:${replacement.line}: " +
+                        "SpawnPlacements expression may resolve to an inherited registration value"
+                    continue
+                }
                 planned.getOrPut(unit, ::mutableListOf).add(replacement)
                 if (forwarding != null) planned.getOrPut(source, ::mutableListOf).add(forwarding)
             }
@@ -196,6 +203,6 @@ internal class UnusedSpawnRandom : Pass {
                 it.before, it.after, Confidence.MEDIUM,
                 if (it.delegation) "forge-native-unused-mob-random" else "forge-native-unused-spawn-random") }
         }
-        return PassResult(name, changes)
+        return PassResult(name, changes, skipped = skipped)
     }
 }
