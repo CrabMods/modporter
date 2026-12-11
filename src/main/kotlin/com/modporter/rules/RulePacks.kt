@@ -37,6 +37,16 @@ object RulePacks {
         return declared.toSet()
     }
 
+    internal fun isAnalysisOnlyInputProfile(ids: List<String>, profile: String): Boolean {
+        val declared = ids.mapNotNull { provider(it) as? AnalysisOnlyRuleInputProfiles }
+        declared.forEach { pack ->
+            require(pack.routeRuleInputProfiles.containsAll(pack.analysisOnlyRouteRuleInputProfiles)) {
+                "Analysis-only profiles must be declared by the same provider"
+            }
+        }
+        return declared.any { profile in it.analysisOnlyRouteRuleInputProfiles }
+    }
+
     private fun provider(id: String): RulePackProvider {
         val providers = ServiceLoader.load(RulePackProvider::class.java).filter { it.id == id }.toList()
         require(providers.size == 1) {

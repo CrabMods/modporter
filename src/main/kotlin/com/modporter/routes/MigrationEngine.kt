@@ -47,12 +47,23 @@ object MigrationEngine {
         return profile
     }
 
+    /** Reject an explicitly read-only profile in APPLY, before CLI touches the destination. */
+    fun requireRouteRuleMode(context: MigrationContext, marker: Path?, dryRun: Boolean): String? {
+        val profile = requireRouteRuleInputs(context, marker)
+        if (!dryRun && profile != null) {
+            require(!RulePacks.isAnalysisOnlyInputProfile(context.route.rulePacks, profile)) {
+                "Route-rule input profile '$profile' is analysis-only. Use analyze or port --dry-run."
+            }
+        }
+        return profile
+    }
+
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
         require(context.route.status == RouteStatus.AVAILABLE ||
             (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
-        val activeProfile = requireRouteRuleInputs(context, options.routeRuleInputs)
+        val activeProfile = requireRouteRuleMode(context, options.routeRuleInputs, dryRun)
         val validatedOptions = options.copy(validatedRouteRuleInputProfile = activeProfile)
         options.portCandidates.verifyFor(context.target.coordinate)
         val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, validatedOptions) }

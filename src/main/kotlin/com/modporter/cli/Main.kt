@@ -100,7 +100,7 @@ class PortCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
-        migrationUsage { MigrationEngine.requireRouteRuleInputs(context, routeRuleInputs) }
+        migrationUsage { MigrationEngine.requireRouteRuleMode(context, routeRuleInputs, dryRun) }
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")

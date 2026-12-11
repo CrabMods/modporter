@@ -16,6 +16,11 @@ interface ProfiledRulePackProvider : RulePackProvider {
     val routeRuleInputProfiles: Set<String>
 }
 
+/** Optional mode restriction. A read-only profile cannot enter the APPLY pipeline. */
+interface AnalysisOnlyRuleInputProfiles : ProfiledRulePackProvider {
+    val analysisOnlyRouteRuleInputProfiles: Set<String>
+}
+
 /** Compatibility for callers that provide their own mappings to a mapping-backed pack. */
 internal interface MappedRulePackProvider : RulePackProvider {
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
