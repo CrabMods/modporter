@@ -61,13 +61,14 @@ internal class Forge1165NativeNamespacePass private constructor(
     private val voxelMode: Boolean,
     private val interactionMode: Boolean,
     private val interpolationMode: Boolean,
+    private val hsvMode: Boolean,
     private val jsonInputs: Forge1165To1182PinnedSdkPair.GsonAncestors?,
     private val observeProof: ((Forge1165NamespaceProofWork) -> Unit)?,
     private val observeMappingIO: ((Forge1165MappingIO) -> Unit)?,
 ) : Pass {
     private val jsonMode=jsonInputs!=null
-    override val name = modeName(cornerMode,angleMode,clampMode,scalarMode,voxelMode,interactionMode,jsonMode,interpolationMode)
-    private val mathMode = angleMode || clampMode || scalarMode || interpolationMode
+    override val name = modeName(cornerMode,angleMode,clampMode,scalarMode,voxelMode,interactionMode,jsonMode,interpolationMode,hsvMode)
+    private val mathMode = angleMode || clampMode || scalarMode || interpolationMode || hsvMode
     private val evidenceProfile = when {
         cornerMode -> cornerProfile
         angleMode -> angleProfile
@@ -77,10 +78,12 @@ internal class Forge1165NativeNamespacePass private constructor(
         interactionMode -> interactionProfile
         jsonMode -> jsonProfile
         interpolationMode -> interpolationProfile
+        hsvMode -> hsvProfile
         else -> null
     }
     private val mathSignatures=when {
         interpolationMode -> Forge1165NativeStaticMathContracts.interpolation
+        hsvMode -> Forge1165NativeStaticMathContracts.hsvPipeline
         scalarMode -> Forge1165NativeStaticMathContracts.scalars
         angleMode -> Forge1165NativeStaticMathContracts.angles
         clampMode -> Forge1165NativeStaticMathContracts.clamp
@@ -485,7 +488,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                             val simpleQualified=raw=="MathHelper.$methodName" && mathOldImport!=null
                             if (scope!=mathOld || !callBound || shape==null || at==null || raw==null || t.typeArguments.isNotEmpty() ||
                                 !(simpleQualified || raw=="$mathOld.$methodName")) unsupportedMath=true
-                            else edits.add(Edit(at.first,at.second,raw,"$mathTarget.${shape.name}",mathSignature=shape))
+                            else edits.add(Edit(at.first,at.second,raw,"$mathTarget.${targetMathName(shape)}",mathSignature=shape))
                             t.arguments.forEach { scan(it,withinImport) }
                             if(t.typeArguments.isNotEmpty()) t.typeArguments.forEach { scan(it,withinImport) }
                         }
@@ -817,8 +820,20 @@ internal class Forge1165NativeNamespacePass private constructor(
             binding.getPath(ctor)==null && binding.getPath(owner)==null && Modifier.PUBLIC in ctor.modifiers &&
             ctor.parameters.map { it.asType().kind }==listOf(TypeKind.INT,TypeKind.INT,TypeKind.INT)
     }
-    private fun verifiedMathSignature(m:ExecutableElement,owner:String,trees:Trees):Forge1165NativeStaticMathContracts.Signature? =
-        binaryMathSignature(m,owner,trees)?.takeIf { it in mathSignatures }
+    private fun targetMathName(source:Forge1165NativeStaticMathContracts.Signature):String =
+        if(hsvMode && source==Forge1165NativeStaticMathContracts.hsvToRgb.source)
+            Forge1165NativeStaticMathContracts.hsvToRgb.target.name else source.name
+
+    private fun verifiedMathSignature(m:ExecutableElement,owner:String,trees:Trees):Forge1165NativeStaticMathContracts.Signature? {
+        val actual=binaryMathSignature(m,owner,trees) ?: return null
+        if (!hsvMode) return actual.takeIf { it in mathSignatures }
+        val color=Forge1165NativeStaticMathContracts.hsvToRgb
+        return when(actual) {
+            color.target -> color.source
+            Forge1165NativeStaticMathContracts.floatClamp -> actual
+            else -> null
+        }
+    }
     private fun binaryMathSignature(m:ExecutableElement,owner:String,trees:Trees):Forge1165NativeStaticMathContracts.Signature? {
         val declaring=m.enclosingElement as? TypeElement ?: return null
         if(declaring.qualifiedName.toString()!=owner || trees.getPath(m)!=null ||
@@ -915,7 +930,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                             if(k!=null && callBound) {
                                 val select=call.methodSelect
                                 required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
-                                    "$mathTarget.${k.name}",mathSignature=k))
+                                    "$mathTarget.${targetMathName(k)}",mathSignature=k))
                             }
                         }
                         if(owner=="net.minecraft.world.level.levelgen.structure.BoundingBox" &&
@@ -972,6 +987,7 @@ internal class Forge1165NativeNamespacePass private constructor(
     companion object {
         const val profile="forge-native-java-namespace"
         const val cornerProfile="forge-native-java-geometry-corners-v1"
+        const val hsvProfile="forge-native-java-static-hsv-rgb-restored-v1"
         const val interpolationProfile="forge-native-java-static-interpolation-restored-v1"
         const val jsonProfile="forge-native-java-json-helpers-restored-v1"
         const val interactionProfile="forge-native-java-interaction-result-v1"
@@ -981,9 +997,10 @@ internal class Forge1165NativeNamespacePass private constructor(
         private const val mathTarget=Forge1165NativeStaticMathContracts.targetOwner
         const val clampProfile="forge-native-java-static-clamp-v1"
         const val scalarProfile="forge-native-java-static-scalar-v1"
-        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean,scalars:Boolean,voxels:Boolean,interaction:Boolean,json:Boolean,interpolation:Boolean)=when {
+        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean,scalars:Boolean,voxels:Boolean,interaction:Boolean,json:Boolean,interpolation:Boolean,hsv:Boolean)=when {
             json -> "Forge typed native JSON helpers"
             interpolation -> "Forge typed native double interpolation"
+            hsv -> "Forge typed native HSV color conversion"
             interaction -> "Forge typed native interaction results"
             voxels -> "Forge typed native voxel boxes"
             corners -> "Forge typed native bounding-box corners"
@@ -993,17 +1010,17 @@ internal class Forge1165NativeNamespacePass private constructor(
             else -> "Forge typed native Java namespace"
         }
         fun optIn(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false,
-            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false):Pass? =
-            optInObserved(marker,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation)
+            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false, selectHsv:Boolean=false):Pass? =
+            optInObserved(marker,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv)
 
         internal fun optInObserved(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false,
-            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false,
+            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false, selectInteraction:Boolean=false, selectJson:Boolean=false, selectInterpolation:Boolean=false, selectHsv:Boolean=false,
             observeProof: ((Forge1165NamespaceProofWork) -> Unit)?=null,
             observeMappingIO: ((Forge1165MappingIO) -> Unit)?=null):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
             object : Pass {
-                override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation)
+                override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv)
                 override val order=99
-                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); selectScalars -> setOf(scalarProfile); selectVoxelBoxes -> setOf(voxelProfile); selectInteraction -> setOf(interactionProfile); selectJson -> setOf(jsonProfile); selectInterpolation -> setOf(interpolationProfile); else -> emptySet() }
+                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); selectScalars -> setOf(scalarProfile); selectVoxelBoxes -> setOf(voxelProfile); selectInteraction -> setOf(interactionProfile); selectJson -> setOf(jsonProfile); selectInterpolation -> setOf(interpolationProfile); selectHsv -> setOf(hsvProfile); else -> emptySet() }
                 override fun analyze(projectDir:Path)=run(projectDir,false)
                 override fun apply(projectDir:Path)=run(projectDir,true)
                 private fun run(projectDir:Path,write:Boolean):PassResult = try {
@@ -1014,8 +1031,8 @@ internal class Forge1165NativeNamespacePass private constructor(
                         bytes.decodeToString(throwOnInvalidSequence=true)
                     }
                     val lines=raw.removeSuffix("\n").split('\n')
-                    require(listOf(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation).count { it }<=1) { "Exactly one native profile at a time" }
-                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; selectScalars -> scalarProfile; selectVoxelBoxes -> voxelProfile; selectInteraction -> interactionProfile; selectJson -> jsonProfile; selectInterpolation -> interpolationProfile; else -> profile }
+                    require(listOf(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectJson,selectInterpolation,selectHsv).count { it }<=1) { "Exactly one native profile at a time" }
+                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; selectScalars -> scalarProfile; selectVoxelBoxes -> voxelProfile; selectInteraction -> interactionProfile; selectJson -> jsonProfile; selectInterpolation -> interpolationProfile; selectHsv -> hsvProfile; else -> profile }
                     require(lines.size==(if(selectJson) 7 else 5) && lines[0]==expected) {
                         if(selectJson) "Expected native JSON profile, four pinned Forge files and two pinned Mojang Gson libraries"
                         else "Expected selected native profile and four pinned files"
@@ -1024,11 +1041,11 @@ internal class Forge1165NativeNamespacePass private constructor(
                     val a=Path.of(lines[1]); val b=Path.of(lines[2])
                     val reverify = when {
                         selectJson -> Forge1165To1182PinnedSdkPair.JsonNamedProducer.open(a,b)::revalidate
-                        selectInterpolation -> Forge1165To1182PinnedSdkPair.InterpolationProducer.open(a,b)::revalidate
+                        selectInterpolation || selectHsv -> Forge1165To1182PinnedSdkPair.RestoredNativeMathPair.open(a,b)::revalidate
                         else -> Forge1165To1182PinnedSdkPair.open(a,b)::revalidate
                     }
                     Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
-                        reverify,p,raw,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectInterpolation,json,observeProof,observeMappingIO).run(projectDir,write)
+                        reverify,p,raw,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,selectInteraction,selectInterpolation,selectHsv,json,observeProof,observeMappingIO).run(projectDir,write)
                 } catch(ex:Exception) {
                     PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
                 }

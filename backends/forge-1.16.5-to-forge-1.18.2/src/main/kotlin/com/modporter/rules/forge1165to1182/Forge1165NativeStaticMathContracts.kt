@@ -48,6 +48,15 @@ internal object Forge1165NativeStaticMathContracts {
         Signature("lerp2",List(6) { TypeKind.DOUBLE },TypeKind.DOUBLE),
         Signature("lerp3",List(11) { TypeKind.DOUBLE },TypeKind.DOUBLE),
     )
+    data class RenamedSignature(val source:Signature,val target:Signature)
+    val hsvToRgb = RenamedSignature(
+        Signature("hsvToRGB",List(3) { TypeKind.FLOAT },TypeKind.INT),
+        Signature("hsvToRgb",List(3) { TypeKind.FLOAT },TypeKind.INT),
+    )
+
+    val floatClamp=clamp.single { it.result==TypeKind.FLOAT }
+    val hsvPipeline=setOf(hsvToRgb.source,floatClamp)
+
     val scalars = angles + clamp + trigonometry + randomRanges + floating.flatMap {
         listOf(
             Signature("floor",listOf(it),TypeKind.INT),

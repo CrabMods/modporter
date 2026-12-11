@@ -19,7 +19,7 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
     override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile, Forge1182ExistingNativeMaterialPass.profile,
         Forge1182LegacyRgbPass.profile, Forge1165NativeRawLightAuditPass.profile,
         Forge1165PackedLightKeyPass.profile, Forge1165PackedLightKeyPass.directionProfile,
-        Forge1165PackedLightKeyPass.fluidProfile, Forge1165NativeNamespacePass.profile, Forge1165NativeNamespacePass.cornerProfile, Forge1165NativeNamespacePass.angleProfile, Forge1165NativeNamespacePass.clampProfile, Forge1165NativeNamespacePass.scalarProfile, Forge1165NativeNamespacePass.voxelProfile, Forge1165NativeNamespacePass.interactionProfile, Forge1165NativeNamespacePass.jsonProfile, Forge1165NativeNamespacePass.interpolationProfile)
+        Forge1165PackedLightKeyPass.fluidProfile, Forge1165NativeNamespacePass.profile, Forge1165NativeNamespacePass.cornerProfile, Forge1165NativeNamespacePass.angleProfile, Forge1165NativeNamespacePass.clampProfile, Forge1165NativeNamespacePass.scalarProfile, Forge1165NativeNamespacePass.voxelProfile, Forge1165NativeNamespacePass.interactionProfile, Forge1165NativeNamespacePass.jsonProfile, Forge1165NativeNamespacePass.interpolationProfile, Forge1165NativeNamespacePass.hsvProfile)
 
     override val analyzeOnlyRouteRuleInputProfiles = setOf(Forge1165NativeRawLightAuditPass.profile)
 
@@ -30,7 +30,8 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
                 requireNotNull(context.target.resourcePackFormat)
             ),
             Forge1165TypedStaticCallsPass(options.namedApiInputs,
-                exactClampProfileSelected = options.validatedRouteRuleInputProfile in setOf(Forge1165NativeNamespacePass.clampProfile, Forge1165NativeNamespacePass.scalarProfile)),
+                exactClampProfileSelected = options.validatedRouteRuleInputProfile in setOf(Forge1165NativeNamespacePass.clampProfile, Forge1165NativeNamespacePass.scalarProfile),
+                exactFloatClampProfileSelected = options.validatedRouteRuleInputProfile == Forge1165NativeNamespacePass.hsvProfile),
             Forge1165NativeArmorValuePass(options.namedApiInputs),
             Forge1165ThornsFactoryPass(options.namedApiInputs),
             Forge1165LastAttackTrackingPass(options.namedApiInputs),
@@ -50,6 +51,7 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
             Forge1165PackedLightKeyPass.directionProfile -> Forge1165PackedLightKeyPass.directionOptIn(options.routeRuleInputs)
             Forge1165PackedLightKeyPass.fluidProfile -> Forge1165PackedLightKeyPass.fluidOptIn(options.routeRuleInputs)
             Forge1165NativeNamespacePass.profile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs)
+            Forge1165NativeNamespacePass.hsvProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectHsv = true)
             Forge1165NativeNamespacePass.interpolationProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectInterpolation = true)
             Forge1165NativeNamespacePass.jsonProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectJson = true)
             Forge1165NativeNamespacePass.interactionProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectInteraction = true)

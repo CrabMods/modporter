@@ -31,6 +31,7 @@ import java.util.IdentityHashMap
 internal class Forge1165TypedStaticCallsPass(
     private val inputs: Path?,
     private val exactClampProfileSelected: Boolean = false,
+    private val exactFloatClampProfileSelected: Boolean = false,
 ) : Pass {
     override val name = "Forge 1.16.5 to 1.18.2 typed static API"
     override val order = 2
@@ -122,9 +123,19 @@ internal class Forge1165TypedStaticCallsPass(
                     }
                     // The explicit authoritative profile owns this method contract only. Keep any
                     // independently unsupported static imports and all other contracts visible.
-                    val active = if (exactClampProfileSelected) rules.filterNot {
-                        it.source == Forge1165NativeStaticMathContracts.sourceOwner && it.method == "clamp"
-                    } else rules
+                    val active = when {
+                        exactClampProfileSelected -> rules.filterNot {
+                            it.source == Forge1165NativeStaticMathContracts.sourceOwner && it.method == "clamp"
+                        }
+                        exactFloatClampProfileSelected -> {
+                            val exact = Forge1165NativeStaticMathContracts.floatClamp
+                            rules.filterNot {
+                                it.source == Forge1165NativeStaticMathContracts.sourceOwner &&
+                                    it.method == exact.name && it.descriptor == exact.descriptor()
+                            }
+                        }
+                        else -> rules
+                    }
                     if (active.isEmpty()) continue
                     var blockedDefaultOverload = false
                     val calls = unit.findAll(MethodCallExpr::class.java).mapNotNull { call ->

@@ -113,8 +113,8 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
         }
     }
 
-    /** Producer authentication used solely by the explicit three-method interpolation scope. */
-    internal class InterpolationProducer private constructor(private val old: Path, private val next: Path) {
+    /** Shared read-only MathHelper/Mth roles for explicitly selected, independently verified math contracts. */
+    internal class RestoredNativeMathPair private constructor(private val old: Path, private val next: Path) {
         fun revalidate() {
             role(old, oldInput, "net/minecraft/util/math/MathHelper.class", 16019,
                 "c919e0ac5d49098ec6f66c7e33de791c58260f66a9441c508a64ecda003c0fa3")
@@ -130,15 +130,15 @@ internal class Forge1165To1182PinnedSdkPair private constructor(
             private fun role(path: Path, pin: ProducerPin, name: String, size: Int, sha256: String) {
                 verify(path,pin)
                 JarFile(path.toFile(),false).use { jar ->
-                    val entry=requireNotNull(jar.getJarEntry(name)) { "Missing pinned interpolation class: " + name }
-                    require(!entry.isDirectory && entry.size==size.toLong()) { "Wrong interpolation role size: " + name }
+                    val entry=requireNotNull(jar.getJarEntry(name)) { "Missing pinned native math class: " + name }
+                    require(!entry.isDirectory && entry.size==size.toLong()) { "Wrong native math role size: " + name }
                     val data=jar.getInputStream(entry).use { it.readNBytes(size+1) }
                     require(data.size==size && HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data))==sha256) {
-                        "Wrong independently pinned interpolation role bytes: " + name
+                        "Wrong independently pinned native math role bytes: " + name
                     }
                 }
             }
-            fun open(old: Path, next: Path) = InterpolationProducer(old,next).also { it.revalidate() }
+            fun open(old: Path, next: Path) = RestoredNativeMathPair(old,next).also { it.revalidate() }
         }
     }
 
