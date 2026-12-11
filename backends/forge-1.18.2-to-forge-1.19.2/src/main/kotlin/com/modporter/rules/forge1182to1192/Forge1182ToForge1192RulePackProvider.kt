@@ -230,7 +230,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val sharedDurability = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.sharedDurabilityEvidence")?.let(::TypedSharedDurabilityOptIn) else null
-        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + selectedHudPostCallback(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
+        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
@@ -276,6 +276,13 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             context.source.platform != "forge@1.18.2" || context.target.platform != "forge@1.19.2") return emptyList()
         return System.getProperty("modporter.forge1182.craftTweakerIDataReviewEvidence")
             ?.let { listOf(ForgeOriginalCraftTweakerIDataReview(it)) }.orEmpty()
+    }
+
+    private fun selectedBlockPositionMenuOpen(context: MigrationContext): List<Pass> {
+        if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
+            context.source.platform != "forge@1.18.2" || context.target.platform != "forge@1.19.2") return emptyList()
+        return System.getProperty("modporter.forge1182.stockBlockPositionMenuOpenEvidence")
+            ?.let { listOf(ForgeBlockPositionMenuOpen(it)) }.orEmpty()
     }
 
     private fun selectedHudPostCallback(context: MigrationContext): List<Pass> {
