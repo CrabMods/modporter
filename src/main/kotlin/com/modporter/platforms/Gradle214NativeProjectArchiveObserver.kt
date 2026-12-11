@@ -48,13 +48,73 @@ internal object Gradle214NativeProjectArchiveObserver {
         val inputs: CompilerPlan
         fun verifyCurrent()
     }
+    private class CompilerRun(val archivePaths: Map<Archive,Path>)
     private class CurrentCompilerPlan(
+        val run: CompilerRun,
         override val root: Path,
         override val coordinate: PlatformCoordinate,
         override val inputs: CompilerPlan,
         private val recheck: () -> Unit,
     ) : VerifiedCompilerPlan {
         override fun verifyCurrent()=recheck()
+    }
+    /** Immutable authority for the actual unique nominal class bytes on the observed caller's project archive classpath. */
+    sealed interface LinkedCompilerClass {
+        val archive: Archive
+        val artifactPath: Path
+        val binaryName: String
+        val classSha256: String
+        fun readCurrent(): ByteArray
+    }
+
+    private class CurrentLinkedCompilerClass(
+        override val archive: Archive,
+        override val artifactPath: Path,
+        override val binaryName: String,
+        override val classSha256: String,
+        val readChecked: () -> ObservedArchiveClassIdentity.Evidence,
+    ) : LinkedCompilerClass {
+        override fun readCurrent(): ByteArray {
+            val evidence=readChecked()
+            require(evidence.sha256()==classSha256) {"Linked compiler class changed since attribution"}
+            return evidence.bytes()
+        }
+    }
+
+    /**
+     * Same-run compiler/archive attribution, not a claim that every archived member derived
+     * from a particular source file. Use the actual class bytes for a subsequent body proof,
+     * or prove that the selected producer compilation output equals this archive entry.
+     */
+    fun verifyLinkedCompilerClass(consumer: VerifiedCompilerPlan, producer: VerifiedCompilerPlan,
+        archive: Archive, binaryName: String): LinkedCompilerClass {
+        val caller=consumer as CurrentCompilerPlan
+        val owner=producer as CurrentCompilerPlan
+        require(caller.run===owner.run) {"Linked consumer and producer compiler plans are not from the same native run"}
+        require(caller!==owner && caller.root==owner.root && caller.coordinate==owner.coordinate &&
+            caller.inputs.link.module!=owner.inputs.link.module &&
+            archive.producerModule==owner.inputs.link.module &&
+            caller.inputs.link.sourceSet=="main" && owner.inputs.link.sourceSet=="main") {
+            "Native compiler link does not select the proposed producer module"
+        }
+        val link=caller.inputs.link.archives.singleOrNull{it.edge==archive}
+        require(link!=null) {"Native caller compiler did not consume the selected producer archive"}
+        val path=caller.run.archivePaths.getValue(archive)
+        require(caller.inputs.classpath.orderedFiles.count{it==path}==1 &&
+            path !in caller.inputs.classpath.approvedExternalSha256) {
+            "Native caller did not select the project archive component"
+        }
+        fun readChecked(): ObservedArchiveClassIdentity.Evidence {
+            caller.verifyCurrent()
+            owner.verifyCurrent()
+            require(Files.size(path)==link.byteCount && sha(path)==link.sha256) {"Linked archive bytes changed"}
+            val evidence=ObservedArchiveClassIdentity.inspect(caller.inputs.classpath.orderedFiles,path,binaryName)
+            caller.verifyCurrent()
+            owner.verifyCurrent()
+            return evidence
+        }
+        val evidence=readChecked()
+        return CurrentLinkedCompilerClass(archive,path,binaryName,evidence.sha256(),::readChecked)
     }
     private const val header = "modporter-native-gradle214-archive-v1"
     private const val observerResource = "/modporter/native-gradle/gradle214-project-archive-observer.gradle"
@@ -304,6 +364,7 @@ internal object Gradle214NativeProjectArchiveObserver {
                 }
                 plans.onObserved(snapshots)
                 if(onVerified!=null) {
+                    val run=CompilerRun(Collections.unmodifiableMap(placements.toMap()))
                     val verified=snapshots.map { snap ->
                         val frozen=snap.copy(
                             link=snap.link.copy(archives=Collections.unmodifiableList(snap.link.archives.toList())),
@@ -312,7 +373,7 @@ internal object Gradle214NativeProjectArchiveObserver {
                                 Collections.unmodifiableMap(snap.classpath.approvedExternalSha256.toMap())),
                             arguments=Collections.unmodifiableList(snap.arguments.toList()),
                         )
-                        CurrentCompilerPlan(root,selection.source,frozen) {
+                        CurrentCompilerPlan(run,root,selection.source,frozen) {
                             require(verifyInputs()==readyInputs) {"Observed compiler launch inputs changed"}
                             require(frozen.sourceSha256.all { (path,digest)->sha(path)==digest })
                             require(frozen.classpath.approvedExternalSha256.all { (path,digest)->sha(path)==digest })
