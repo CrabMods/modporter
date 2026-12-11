@@ -35,15 +35,23 @@ internal abstract class ForgeTypedRegistryFieldPass(
     private val stagedOwner: String = schema.owner,
     private val explicitDescription: Pair<String, String>? = null
 ) : ProjectScopedPass {
-    private val label = if (previewOnly) "client field union" else schema.label
+    protected data class InspectionOutcome(val file: Path, val line: Int, val refusal: String?)
+    protected open val inspectionTitle: String? get() = null
+    protected open fun inspect(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>, oldSdk: Path, targetSdk: Path
+    ): List<InspectionOutcome>? = null
+
+    private val label get() = inspectionTitle ?: if (previewOnly) "client field union" else schema.label
     private val planner = ForgeTypedRegistryFieldPlanner(schema)
-    override val name = "Forge compiler-bound vanilla $label fields (opt-in)"
+    override val name get() = inspectionTitle ?: "Forge compiler-bound vanilla $label fields (opt-in)"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(selectedProfile)
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = if (previewOnly)
-        PassResult(name, emptyList(), errors = listOf("The typed client field union is Analyze-only; no source edits are applied"))
+        PassResult(name, emptyList(), errors = listOf(inspectionTitle?.let {
+            "$it is Analyze-only; no source edits are applied"
+        } ?: "The typed client field union is Analyze-only; no source edits are applied"))
     else run(projectDir, true)
     override fun finishProject(projectDir: Path) = Unit
 
@@ -58,6 +66,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
             require((rows.size == 3 || previewOnly && rows.size in setOf(5,12)) && rows[0] == selectedProfile) {
                 "Expected selected $label profile, pinned SDKs, and optionally observed inventory and client support inputs"
             }
+            require(inspectionTitle == null || rows.size == 3) { "Inspection accepts only the explicit paired SDKs" }
             require(!commit || rows.size == 3) { "An observed Java inventory is Analyze-only and cannot authorize writes" }
             val pins = rows.subList(1,3).map(Path::of)
             val observed = if (rows.size >= 5) {
@@ -93,6 +102,20 @@ internal abstract class ForgeTypedRegistryFieldPass(
             val onOldMatches: ((Map<String, Int>) -> Unit)? = if (observed == null) null else { counts ->
                 oldMatches = ReportNote("Old SDK matches only",
                     "Not target-accepted. " + counts.toSortedMap().entries.joinToString { (owner, count) -> "$owner: $count" })
+            }
+            if (inspectionTitle != null) {
+                require(!commit && rows.size == 3) { "Inspection requires the explicit paired SDKs and cannot authorize writes" }
+                val findings = requireNotNull(inspect(planner, beforeCohort.sources, pins[0], pins[1]))
+                revalidate()
+                val decisions = RuleExecution()
+                findings.forEach { finding ->
+                    val match = decisions.match(selectedProfile, finding.file, finding.line)
+                    if (finding.refusal == null) match.accept() else match.refuse(finding.refusal)
+                }
+                return decisions.recordIn(PassResult(name, emptyList(), notes = notes() + ReportNote(
+                    "Spelling check only",
+                    "Accepted observations preserve the configured tile ID spelling in both pinned compilers; this is not a source edit, runtime save migration, pack-wide key uniqueness proof, or registration lifecycle acceptance."
+                )))
             }
             val prepared = try {
                 if (explicitPlanner != null) {
