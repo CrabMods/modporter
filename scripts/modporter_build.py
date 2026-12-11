@@ -47,6 +47,7 @@ def parse_cli(arguments: Sequence[str]) -> tuple[Path | None, BuildRequest]:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("ensure")
     commands.add_parser("version")
+    commands.add_parser("forge-test", help="run a preapproved exact stock Forge acceptance fixture")
     build = commands.add_parser("build")
     build.add_argument("arguments", nargs=argparse.REMAINDER)
     gradle = commands.add_parser("gradle")
@@ -235,6 +236,22 @@ def main(
     try:
         explicit_root, request = parse_cli(values)
         project_root = resolve_project_root(explicit_root, anchor.resolve())
+        if request.command == "forge-test":
+            if sys.platform != "linux":
+                raise BuildConfigurationError("Forge managed native acceptance is Linux-only")
+            from forge_native_test import ForgeAcceptanceError, ForgeNativeExit, ForgeNativeInterrupted, execute
+            try:
+                return execute(project_root, env)
+            except (ForgeNativeExit, ForgeNativeInterrupted) as exc:
+                print(f"modporter_build error={exc}", file=sys.stderr)
+                return exc.status
+            except KeyboardInterrupt:
+                return 130
+            except subprocess.TimeoutExpired:
+                print("modporter_build error=Forge test timed out; no result was cached", file=sys.stderr)
+                return 124
+            except (ForgeAcceptanceError, OSError, ValueError) as exc:
+                raise BuildConfigurationError(str(exc)) from exc
         plan = create_plan(project_root, request, env)
         return execute_plan(plan, env)
     except BuildConfigurationError as exc:

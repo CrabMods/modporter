@@ -111,3 +111,48 @@ and listening port. One multiplayer topology should be launched by one outer
 orchestrator and report the complete process and world counts in one harness
 receipt. Never point validation at a real save; copy a verified pristine
 fixture and prove the source fixture is unchanged after the run.
+
+## A managed offline stock Forge test on Linux
+
+The public adapter also offers `python3 scripts/run_gradle.py forge-test`
+for one explicitly enrolled offline Forge 43.5 stock pre-world CountPlacement
+codec check. This is not a cache for interactive `runServer`, generic
+ForgeGradle JavaExec, GameTest, Windows, or full Strict acceptance. The
+Gradle lease and all existing Gradle task behavior are unchanged.
+
+An operator selects a private local policy via the
+`MODPORTER_FORGE_TEST_PROFILE` environment variable. The file and its
+parent must be owner-only, physical paths outside the build checkout.
+The evidence store must be a separate owner-only directory. The profile
+is local process-execution approval, not a cryptographic signature or
+authority for publishing, changing a mod, or using a different test.
+
+    {
+      "schema": "forge1192-count-codec-v1",
+      "jdk": "/physical/official/jdk17",
+      "stock": "/physical/official/forge-43.5.0-server",
+      "fixture": "/physical/approved/forge-count-probe.jar",
+      "fixtureSha256": "<64-character SHA-256 of the approved probe JAR>",
+      "store": "/physical/private/forge-test-evidence",
+      "count": 4,
+      "acceptedEula": true
+    }
+
+The operator controls the exact fixture and checks its source and digest.
+See [the source-only CountPlacement probe and recipe](../scripts/verification/forge1192-managed-native/OPS.md).
+The runner supplies the effective Java process options itself; no command,
+success regex, inherited Java injection, or evidence-binding path comes
+from the checkout. The supported stage stops at native Forge mod loading
+before a world starts; success requires the correct live CountPlacement
+codec output and the stock startup/configuration markers, not just exit 0.
+
+Under the evidence-store lock, the runner fingerprints the ordered stock
+launcher inputs, installed libraries, exact probe JAR, JDK runtime files,
+seed configuration, fixed argv/environment, probe input, host scope, and
+verifier code. A hit audits the real saved log and codec output again and
+prints `modporter_forge_test=reused` plus historical digests; it does not
+start a JVM or invent new stdout. On a miss it starts an isolated native
+process, saves a new exact observation, and binds it only after both
+real validation and a second input measurement. Native failure,
+interrupts and timeouts produce no success binding. As with any owner-only
+local cache, do not share its files or user account with untrusted builds.
