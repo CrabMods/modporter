@@ -23,6 +23,7 @@ internal class OriginalSourceRegistryComposite(
     private val missingMappingsProof: TypedMissingMappingsOptIn? = null,
     private val preparedSoundProof: TypedPreparedSoundOptIn? = null,
     private val clientKeyBindingProof: TypedClientKeyBindingOptIn? = null,
+    private val entityJoinCallbackProof: TypedEntityJoinCallbackOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -33,6 +34,7 @@ internal class OriginalSourceRegistryComposite(
     private val professionRule = "forge-typed-villager-profession-registry-field"
     private val entityRegistryRule = "forge-typed-entity-registry-field"
     private val clientKeyBindingRule = "forge-typed-preserve-client-key-binding-phase"
+    private val entityJoinCallbackRule = "forge-typed-private-entity-join-callback"
     private val preparedSoundRule = "forge-typed-prepared-sound-registration"
     private val missingRule = "forge-typed-keyed-missing-mappings"
     override val registeredRuleIds: Set<String> = buildSet {
@@ -44,6 +46,7 @@ internal class OriginalSourceRegistryComposite(
         if (missingMappingsProof != null) add(missingRule)
         if (preparedSoundProof != null) add(preparedSoundRule)
         if (clientKeyBindingProof != null) add(clientKeyBindingRule)
+        if (entityJoinCallbackProof != null) add(entityJoinCallbackRule)
     }
     override fun finishProject(projectDir: Path) {}
 
@@ -59,7 +62,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -111,6 +114,13 @@ internal class OriginalSourceRegistryComposite(
         val clientKeys = runCatching { clientKeyBindingProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original client key binding phase not proved: ${it.message}")
         }
+        val entityJoin = runCatching { entityJoinCallbackProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original private entity join callback not proved: ${it.message}")
+        }
+        val joinRefusals = entityJoin?.callbacks.orEmpty().filterNot { it.closed() }.map {
+            RuleRefusal(entityJoinCallbackRule, root.resolve(it.path()), Math.toIntExact(it.line()), it.reason())
+        }
+        if (joinRefusals.isNotEmpty()) return PassResult(name, emptyList(), refusals = joinRefusals)
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
         fun bound(p: Path): String {
@@ -213,6 +223,18 @@ internal class OriginalSourceRegistryComposite(
                         edit.start(), edit.end(), edit.before(), edit.after(), clientKeyBindingRule)
                 }
             }
+            for (e in entityJoin?.callbacks.orEmpty().flatMap { it.shapeSpans() }) {
+                val rel = Path.of(e.path())
+                require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
+                    rel.none { it.toString() == ".." || it.toString() == "." })
+                val p = root.resolve(rel)
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == e.digest() &&
+                    e.start() >= 0 && e.end() > e.start() && e.end() <= text.length &&
+                    text.substring(e.start(), e.end()) == e.before())
+                changesByFile.getOrPut(p) { mutableListOf() } +=
+                    Segment(e.start(), e.end(), e.before(), e.after(), entityJoinCallbackRule)
+            }
             val phaseFiles = clientKeys?.files.orEmpty().flatMap { it.queueWitnessPaths() }.toSet()
             require(phaseFiles.all { path -> changesByFile[root.resolve(path)].orEmpty().all { it.rule == clientKeyBindingRule } }) {
                 "A separate change touched the original client setup scheduling witness"
@@ -261,6 +283,9 @@ internal class OriginalSourceRegistryComposite(
                 }
                 requireNotNull(clientKeyBindingProof).verify(root, exactGraph, clientKeys, targetPostimages(), sites)
             }
+            if (entityJoin != null && entityJoin.callbacks.isNotEmpty()) {
+                requireNotNull(entityJoinCallbackProof).verify(root, exactGraph, entityJoin, targetPostimages())
+            }
             val notes = a.notes + ReportNote("Original registry proof",
                 "Verified ${a.changes.size} dictionary spans and ${b.edits().size} Registrate spans across ${modifications.size} files.")
             val attributionNotes = if (pairedPlans == null) notes else notes + ReportNote("Shared historic compiler attribution",
@@ -281,14 +306,16 @@ internal class OriginalSourceRegistryComposite(
                 .mapValues { it.value.plan.iterableKeys.size }
             val preparedAccepted = prepared?.files.orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             val clientAccepted = clientKeys?.files.orEmpty().associate { Path.of(it.path()) to it.originalInvocationStarts().size }
+            val joinAccepted = entityJoin?.callbacks.orEmpty().groupingBy { Path.of(it.path()) }.eachCount()
             fun actualMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { chatRule } } + soundAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { soundRule } } + aliasAccepted.filter { (file, _) -> file in retained }
                 .map { it.second } + missingAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { missingRule } } +
                 preparedAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { preparedSoundRule } } +
-                clientAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { clientKeyBindingRule } }
+                clientAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { clientKeyBindingRule } } +
+                joinAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { entityJoinCallbackRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys))
+                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + joinAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"

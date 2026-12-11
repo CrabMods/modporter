@@ -23,7 +23,15 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Adapts direct access to the same event payload on exact typed Forge callback parameters. */
-internal class ForgeEventAccessors(private val supported: Set<String>? = null) : Pass {
+internal class ForgeEventAccessors private constructor(
+    private val supported: Set<String>?,
+    entityJoinOwnedByTypedProfile: Boolean,
+) : Pass {
+    constructor(supported: Set<String>? = null) : this(supported, false)
+    constructor() : this(null, false)
+    companion object {
+        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true)
+    }
     override val name = "Forge typed event accessors"
     override val order = 14
 
@@ -50,7 +58,8 @@ internal class ForgeEventAccessors(private val supported: Set<String>? = null) :
             setOf("LivingDeathEvent"), mapOf("getEntityLiving" to "getEntity")),
         Api("net.minecraftforge.event.entity.living.LivingDamageEvent", "net.minecraftforge.event.entity.living.LivingDamageEvent",
             setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity")),
-    ).filter { supported == null || it.source in supported }
+    ).filter { (supported == null || it.source in supported) &&
+        (!entityJoinOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.EntityJoinWorldEvent") }
 
     private data class Edit(val start: Int, val end: Int, val value: String)
     private class Refusal : IllegalArgumentException()
