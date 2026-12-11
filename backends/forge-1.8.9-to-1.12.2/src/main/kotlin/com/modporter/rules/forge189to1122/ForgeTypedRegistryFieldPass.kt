@@ -26,7 +26,8 @@ import java.util.HexFormat
 internal abstract class ForgeTypedRegistryFieldPass(
     private val inputs: Path,
     private val schema: TypedRegistryFieldSchema,
-    private val selectedProfile: String
+    private val selectedProfile: String,
+    private val targetSdkSha256: String = targetPin
 ) : ProjectScopedPass {
     private val label = schema.label
     private val planner = ForgeTypedRegistryFieldPlanner(schema)
@@ -147,7 +148,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
     }
 
     private fun checkPins(paths: List<Path>) {
-        val expected = listOf(oldPin, targetPin)
+        val expected = listOf(oldPin, targetSdkSha256)
         for ((i, path) in paths.withIndex()) {
             ensurePhysical(path)
             val digest = MessageDigest.getInstance("SHA-256")

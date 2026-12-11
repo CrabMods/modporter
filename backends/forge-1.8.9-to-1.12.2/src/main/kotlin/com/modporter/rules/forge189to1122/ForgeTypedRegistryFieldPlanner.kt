@@ -7,6 +7,7 @@ import com.sun.source.util.TreePathScanner
 import com.sun.source.util.Trees
 import java.nio.file.Path
 import javax.lang.model.element.*
+import javax.lang.model.util.Elements
 import javax.tools.*
 
 internal data class NativeRegistryField(
@@ -19,12 +20,15 @@ internal data class NativeRegistryField(
 
 internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_PUBLIC_MUTABLE }
 
+internal data class HeldNativeOverride(val name: String, val parameters: List<String>, val returns: String)
+
 internal data class TypedRegistryFieldSchema(
     val owner: String,
     val descriptorRoot: String,
     val fields: List<NativeRegistryField>,
     val held: Map<String, String> = emptyMap(),
-    val access: NativeFieldAccess = NativeFieldAccess.STATIC_FINAL_TYPE
+    val access: NativeFieldAccess = NativeFieldAccess.STATIC_FINAL_TYPE,
+    val heldOverrides: List<HeldNativeOverride> = emptyList()
 ) {
     val label = owner.substringAfterLast('.')
     val byOldName = fields.associateBy(NativeRegistryField::old)
@@ -50,8 +54,11 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         require(sources.values.none { "\\u" in it }) { "Escaped Java is not supported by the $label compiler proof" }
         val plannedByFile = try {
             analyze(sources, oldSdk, "old") { graph ->
-                graph.associate { scope -> scope.file to
+                val plans = graph.associate { scope -> scope.file to
                     select(scope, sources.getValue(scope.file)).sortedBy(Site::end) }
+                if (plans.values.any { it.isNotEmpty() } && schema.heldOverrides.isNotEmpty())
+                    graph.forEach(::verifyHeldOverrides)
+                plans
             }.filterValues { it.isNotEmpty() }
         } catch (oldFailure: AttributionFailure) {
             // Re-entry is a no-op only after attributing the complete target cohort.
@@ -82,7 +89,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     }
 
     private class AttributionFailure(message: String) : IllegalArgumentException(message)
-    private data class Scope(val file: Path, val unit: CompilationUnitTree, val trees: Trees)
+    private data class Scope(val file: Path, val unit: CompilationUnitTree, val trees: Trees, val elements: Elements)
     private fun <R> analyze(sources: Map<Path, String>, sdk: Path, side: String, block: (List<Scope>) -> R): R {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for $label attribution" }
         val diag = DiagnosticCollector<JavaFileObject>()
@@ -114,7 +121,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
                 "$side javac attribution rejected the complete $label source (first error at line " + errors.first().lineNumber + ")"
             )
             val trees = Trees.instance(task)
-            block(units.map { Scope(paths.getValue(it.sourceFile.toUri()), it, trees) })
+            block(units.map { Scope(paths.getValue(it.sourceFile.toUri()), it, trees, task.elements) })
         }
     }
 
@@ -128,6 +135,36 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         val modifiers = if (instance) setOf(Modifier.PUBLIC) else setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
         return v.kind == ElementKind.FIELD && stockType(v.enclosingElement) && v.modifiers == modifiers &&
             v.simpleName.contentEquals(name) && v.asType().toString() == schema.descriptorRoot + spec.descriptorType
+    }
+
+    private fun verifyHeldOverrides(scope: Scope) = with(scope) {
+        val nativeOwner = requireNotNull(elements.getTypeElement(owner)) { "Missing exact native $label callback owner" }
+        require(stockType(nativeOwner)) { "Callback owner is not the exact native $label declaration" }
+        val methods = nativeOwner.enclosedElements.filterIsInstance<ExecutableElement>()
+        val held = schema.heldOverrides.associateWith { spec ->
+            methods.singleOrNull { m -> m.simpleName.contentEquals(spec.name) &&
+                m.parameters.map { it.asType().toString() } == spec.parameters &&
+                m.returnType.toString() == spec.returns }
+                ?: throw IllegalArgumentException("Unverifiable native $label callback " + spec.name)
+        }
+        object : TreePathScanner<Unit,Unit>() {
+            override fun visitMethod(node: MethodTree, ignored: Unit?) {
+                val current = trees.getElement(currentPath) as? ExecutableElement
+                val declaring = current?.enclosingElement as? TypeElement
+                if (current != null && declaring != null) {
+                    val retained = held.entries.firstOrNull { (spec, stock) ->
+                        current.simpleName.contentEquals(spec.name) && elements.overrides(current, stock, declaring)
+                    }
+                    if (retained != null) {
+                        val start = trees.sourcePositions.getStartPosition(unit, node)
+                        require(start >= 0) { "No exact source position for the held $label override" }
+                        throw HeldField(file, unit.lineMap.getLineNumber(start).toInt(),
+                            "Native $label override ${retained.key.name} requires its separate callback migration")
+                    }
+                }
+                super.visitMethod(node, ignored)
+            }
+        }.scan(unit, null)
     }
 
     private fun looksLikeOwner(tree: ExpressionTree): Boolean =
