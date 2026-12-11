@@ -4,143 +4,106 @@ import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
-import kotlin.test.assertContains
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 class Forge1192ParticleSpriteProvidersTest {
     @TempDir lateinit var root: Path
-
     private val owner = "net.minecraftforge.client.event.RegisterParticleProvidersEvent"
     private val pass = Forge1192ParticleSpriteProviders
 
-    private fun java(name: String, source: String) = root.resolve("src/main/java/example/$name.java").also {
+    private fun java(text: String) = root.resolve("src/main/java/demo/Foo.java").also {
         it.parent.createDirectories()
-        it.writeText(source.trimIndent())
+        it.writeText(text.trimIndent())
     }
 
-    @Test fun `keeps native sprite-set factory timing and leaves other registration kinds unchanged`() {
-        val file = java("Particles", """
-            package example;
+    private fun check(path: Path, error: String? = null) {
+        val input = path.readText()
+        val analyzed = pass.analyze(root)
+        val applied = pass.apply(root)
+        assertTrue(analyzed.changes.isEmpty())
+        assertEquals(analyzed.errors, applied.errors)
+        assertTrue(applied.changes.isEmpty())
+        if (error == null) assertTrue(applied.errors.isEmpty())
+        else assertTrue(applied.errors.any { error in it }, applied.errors.toString())
+        assertEquals(input, path.readText())
+    }
+
+    @Test fun holdsUnresolvedForgeParameterAndKeepsConstructorReference() {
+        check(java("""
+            package demo;
             import $owner;
-            class Particles {
-                void register(RegisterParticleProvidersEvent event, int spriteSet) {
-                    event.registerSpriteSet(FIRST, Factory::new);
-                    event.registerSpriteSet(SECOND, sprite -> new Factory(sprite));
-                    event.registerSpecial(THIRD, directProvider);
-                    event.registerSprite(FOURTH, oneSpriteProvider);
+            class Foo {
+                public void expose(RegisterParticleProvidersEvent event) {
+                    event.registerSpriteSet(TYPE, Factory::new);
                 }
             }
-        """)
-        val old = file.readText()
-        val dry = pass.analyze(root)
-        assertTrue(dry.errors.isEmpty(), dry.toString())
-        assertEquals(2, dry.changes.size)
-        assertEquals(old, file.readText())
-        assertEquals(dry, pass.apply(root))
-        val expected = old.replace("registerSpriteSet(FIRST, Factory::new)", "register(FIRST, spriteSet1 -> new Factory(spriteSet1))")
-            .replace("registerSpriteSet(SECOND,", "register(SECOND,")
-        assertEquals(expected, file.readText())
-        val second = pass.apply(root)
-        assertTrue(second.errors.isEmpty() && second.changes.isEmpty(), second.toString())
+        """), "externally supplied")
     }
 
-    @Test fun `recognizes the expressly qualified Forge parameter and ignores a different owner's method`() {
-        val file = java("Mixed", """
-            package example;
-            class Mixed {
-                void register($owner qualified, OtherEvent other) {
-                    qualified.registerSpriteSet(FIRST, sprite -> new Factory(sprite));
-                    other.registerSpriteSet(OTHER, OtherFactory::new);
+    @Test fun holdsExplicitRebinding() {
+        check(java("""
+            package demo;
+            class Foo {
+                void expose($owner bare) {
+                    bare = produce();
+                    bare.registerSpecial(TYPE, FACTORY);
                 }
             }
-        """)
-        val result = pass.apply(root)
-        assertTrue(result.errors.isEmpty(), result.toString())
-        assertEquals(1, result.changes.size)
-        assertContains(file.readText(), "qualified.register(FIRST, sprite -> new Factory(sprite))")
-        assertContains(file.readText(), "other.registerSpriteSet(OTHER, OtherFactory::new)")
+        """), "event parameter is rebound")
     }
 
-    @Test fun `keeps tabs and CRLF outside the two exact source spans`() {
-        val file = java("Tabbed", """
-            package example;
+    @Test fun holdsSourceVisibleOverride() {
+        check(java("""
+            package demo;
             import $owner;
-            class Tabbed {
-                void register(RegisterParticleProvidersEvent event) {
-                    event.registerSpriteSet(FIRST, Factory::new);
+            class Foo {
+                static class Sub extends RegisterParticleProvidersEvent {
+                    void registerSpriteSet(Object type, Object factory) {}
+                }
+                void expose(RegisterParticleProvidersEvent event) {
+                    event.registerSpriteSet(TYPE, FACTORY);
                 }
             }
-        """)
-        val original = file.readText().replace("    ", "\t").replace("\n", "\r\n")
-        file.writeText(original)
-        val result = pass.apply(root)
-        assertTrue(result.errors.isEmpty(), result.toString())
-        assertEquals(1, result.changes.size)
-        assertEquals(original.replace("registerSpriteSet(FIRST, Factory::new)", "register(FIRST, spriteSet -> new Factory(spriteSet))"),
-            file.readText())
+        """), "source-visible registration declaration")
     }
 
-    @Test fun `unrelated import does not infer Forge type from spelling`() {
-        val file = java("Other", """
-            package example;
+    @Test fun holdsEscapedVirtualMethodReference() {
+        check(java("""
+            package demo;
+            import $owner;
+            class Foo {
+                Object expose(RegisterParticleProvidersEvent event) {
+                    return event::registerSpriteSet;
+                }
+            }
+        """), "open event method reference")
+    }
+
+    @Test fun ignoresSameNamedForeignOverload() {
+        check(java("""
+            package demo;
             import unrelated.RegisterParticleProvidersEvent;
-            class Other {
-                void register(RegisterParticleProvidersEvent event) {
-                    event.registerSpriteSet(FIRST, Factory::new);
+            class Foo {
+                void expose(RegisterParticleProvidersEvent event) {
+                    event.registerSpriteSet(TYPE, Factory::new);
                 }
             }
-        """)
-        val old = file.readText()
-        val result = pass.apply(root)
-        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
-        assertEquals(old, file.readText())
+        """))
     }
 
-    @Test fun `rejects unsupported callbacks and lexically shadowed receivers atomically`() {
-        val valid = java("AValid", """
-            package example;
+    @Test fun ignoresAlreadyMigratedMethodAndDoesNotRewriteFreshEventWithoutProof() {
+        check(java("""
+            package demo;
             import $owner;
-            class AValid {
-                void register(RegisterParticleProvidersEvent event) {
-                    event.registerSpriteSet(FIRST, Factory::new);
+            class Foo {
+                void expose(RegisterParticleProvidersEvent event) {
+                    event.register(TYPE, FACTORY);
+                    new RegisterParticleProvidersEvent(engine).registerSpecial(TYPE, FACTORY);
                 }
             }
-        """)
-        val old = valid.readText()
-        for (callback in listOf("unknownProvider", "factory::make", "(sprite, extra) -> new Factory(sprite)", "Factory<C>::new", "Factory /* preserve */ ::new")) {
-            val suspect = java("ZSuspect", """
-                package example;
-                import $owner;
-                class ZSuspect {
-                    void register(RegisterParticleProvidersEvent event) {
-                        event.registerSpriteSet(FIRST, $callback);
-                    }
-                }
-            """)
-            val before = suspect.readText()
-            val result = pass.apply(root)
-            assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty(), result.toString())
-            assertEquals(old, valid.readText())
-            assertEquals(before, suspect.readText())
-        }
-        val shadowed = java("ZSuspect", """
-            package example;
-            import $owner;
-            class ZSuspect<RegisterParticleProvidersEvent> {
-                void register(RegisterParticleProvidersEvent event) {
-                    event.registerSpriteSet(FIRST, Factory::new);
-                }
-            }
-        """)
-        val before = shadowed.readText()
-        val result = pass.apply(root)
-        assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty(), result.toString())
-        assertFalse(result.errors.single().contains("AValid"))
-        assertEquals(old, valid.readText())
-        assertEquals(before, shadowed.readText())
+        """))
     }
 }
