@@ -145,11 +145,13 @@ class Neo2612BatchA20ContractsTest {
         assertTrue(canopy.contains("return getOcclusionShape(s);"), canopy)
 
         val helper = project.resolve("src/main/java/example/HelperBehavior.java").readText()
-        assertTrue(helper.contains("new net.minecraft.client.input.CharacterEvent(codePoint)"), helper)
+        assertTrue(helper.contains("target.charTyped(com.modporter.generated.example.v2612.client.input.LegacyCharacterModifiers.event(codePoint, modifiers))"), helper)
 
         val screen = project.resolve("src/main/java/example/MyScreen.java").readText()
         assertTrue(screen.contains("charTyped(net.minecraft.client.input.CharacterEvent"), screen)
-        assertTrue(screen.contains("int modifiers = 0;"), screen)
-        assertTrue(screen.contains("CharacterEvent(modporterInput.codepoint())") || screen.contains(".charTyped(modporterInput)"), screen)
+        assertTrue(screen.contains("char codePoint = (char) modporterInput.codepoint();"), screen)
+        assertTrue(screen.contains("LegacyCharacterModifiers.modifiers(modporterInput)"), screen)
+        assertTrue(screen.contains("HelperBehavior.super.charTyped(this, codePoint, modifiers)"), screen)
+        assertTrue(screen.contains("GuiEventListener.super.charTyped(modporterInput)"), screen)
     }
 }

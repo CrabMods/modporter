@@ -63,6 +63,9 @@ class PortCommand : CliktCommand(
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
+    private val routeRuleInputs by option("--route-rule-inputs", help = "Explicit reviewed rule input manifest for the selected route")
+        .path(mustExist = true, canBeDir = false)
+
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
         .flag(default = false)
 
@@ -74,6 +77,7 @@ class PortCommand : CliktCommand(
 
     private val report by option("--report", help = "Write detailed report to file")
         .path()
+    private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     @Suppress("unused")
     private val verbose by option("--verbose", help = "Show detailed transformation log")
@@ -108,6 +112,13 @@ class PortCommand : CliktCommand(
             )
         }
 
+        val reviewedRule = routeRuleInputs?.let { manifest ->
+            if (!dryRun && (out == null || java.nio.file.Files.exists(projectDir))) {
+                throw UsageError("Reviewed rule apply requires a fresh explicit --out directory")
+            }
+            migrationUsage { MigrationEngine.reviewedRuleInput(context, manifest, src) }
+        }
+
         if (!dryRun && projectDir != src) {
             val sourcePath = src.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
@@ -136,15 +147,11 @@ class PortCommand : CliktCommand(
         echo("===========================================")
         echo()
 
-        val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        val result = if (reviewedRule == null) MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        else migrationUsage { MigrationEngine.runWithReviewedRule(targetDir, context, options, reviewedRule, dryRun, confidence) }
         echo(result.summary())
 
-        val reportPath = report
-        if (reportPath != null) {
-            reportPath.parent?.createDirectories()
-            ReportGenerator().generate(result, reportPath)
-            echo("Report written to: $reportPath")
-        }
+        writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
     }
@@ -178,6 +185,7 @@ class AnalyzeCommand : CliktCommand(
 
     private val report by option("--report", help = "Write report to file")
         .path()
+    private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
@@ -188,12 +196,7 @@ class AnalyzeCommand : CliktCommand(
         val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates), dryRun = true)
         echo(result.summary())
 
-        val reportPath = report
-        if (reportPath != null) {
-            reportPath.parent?.createDirectories()
-            ReportGenerator().generate(result, reportPath)
-            echo("Report written to: $reportPath")
-        }
+        writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
     }
@@ -275,6 +278,20 @@ private fun resolvePipeline(pipelineId: String, projectDir: Path) =
         PipelineRegistry.get(pipelineId)
             ?: throw UsageError("Unknown pipeline: $pipelineId. Use 'modporter routes' to see available routes.")
     }
+
+private fun CliktCommand.writeMigrationReports(result: PipelineResult, report: Path?, ruleReport: Path?) {
+    val generator = ReportGenerator()
+    report?.let {
+        it.parent?.createDirectories()
+        generator.generate(result, it)
+        echo("Report written to: $it")
+    }
+    ruleReport?.let {
+        it.parent?.createDirectories()
+        generator.generateRuleReport(result, it)
+        echo("Rule report written to: $it")
+    }
+}
 
 private fun failOnBlockingMigrationResult(result: PipelineResult) {
     if (result.totalErrors == 0 && result.totalSkipped == 0) return

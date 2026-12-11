@@ -1,0 +1,222 @@
+package com.modporter.rules.backport
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.PassResult
+import com.modporter.routes.ReviewedRouteRuleScope
+import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.core.provenance.VerifiedJavaNativeSpans
+import com.modporter.core.provenance.VerifiedJavaNativeSpans.Artifact
+import com.modporter.core.provenance.VerifiedJavaNativeSpans.Owner
+import com.modporter.core.provenance.VerifiedJavaNativeSpans.Probe
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.security.MessageDigest
+import java.util.HexFormat
+
+/** Closed Java roots with an exact static ForgeGradle envelope, not a general build-graph resolver. */
+internal class ReviewedForge1192DimensionKey private constructor(
+    private val original: Path,
+    private val reviewed: Map<String, String>,
+    private val modern: List<Artifact>,
+    private val legacy: List<Artifact>,
+) : ReviewedRouteRuleScope {
+    override val name = "Reviewed Forge 1.19.2 native dimension key"
+    override val order = Int.MIN_VALUE
+    override val migratesBuildRoot = true
+    override val registeredRuleIds = setOf(ID)
+    private var emittedHashes: Map<String, String>? = null
+
+    override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
+    override fun apply(projectDir: Path): PassResult = run(projectDir, true)
+    override fun finishProject(projectDir: Path) = Unit
+
+    override fun verifyFinalOutput(projectDir: Path) {
+        val expected = checkNotNull(emittedHashes) { "No reviewed dimension-key output was emitted" }
+        require(readClosedProject(physical(projectDir)).mapValues { sha(it.value) } == expected) {
+            "Later passes changed the certified output graph; this reviewed profile is not applicable"
+        }
+    }
+
+    private fun run(project: Path, write: Boolean): PassResult {
+        val execution = RuleExecution()
+        return try {
+            val target = physical(project)
+            val inputs = readClosedProject(target)
+            require(inputs.mapValues { sha(it.value) } == reviewed) { "Copied input differs from the reviewed Java graph" }
+            require(readClosedProject(original).mapValues { sha(it.value) } == reviewed) { "Original Java graph changed after review" }
+            val supported = inputs.filterKeys(JAVA_PATH::matches).mapNotNull { (file, bytes) ->
+                val before = String(bytes, UTF_8)
+                Forge1192CertifiedDimensionKey.analyze(PROFILE, file, before)
+                    .map { Triple(file, before, it) }.orElse(null)
+            }
+            require(supported.size == 1) { "Reviewed scope must contain exactly one supported native dimension-key site" }
+            val (file, before, edit) = supported.single()
+            val line = 1 + before.take(edit.originalQueries()[1].begin()).count { it == '\n' }
+            val matched = execution.match(ID, target.resolve(file), line)
+            try {
+                val beforeProof = prove(original, modern, edit.originalQueries())
+                require(beforeProof.exactJavaSourceHashes() == reviewed.filterKeys(JAVA_PATH::matches)) { "Original compiler snapshot differs from the reviewed graph" }
+                val staged = edit.stagedSourceForCompilerOnly().toByteArray(UTF_8)
+                val expected = reviewed + (file to sha(staged))
+                val tmp = Files.createTempDirectory("modporter-reviewed-key-")
+                val output = try {
+                    for ((rel, bytes) in inputs) {
+                        val p = tmp.resolve(rel)
+                        Files.createDirectories(p.parent)
+                        if (JAVA_PATH.matches(rel)) Files.write(p, if (rel == file) staged else bytes)
+                    }
+                    val targetProof = prove(tmp, legacy, edit.targetQueries())
+                    require(targetProof.exactJavaSourceHashes() == expected.filterKeys(JAVA_PATH::matches)) { "Unexpected target compiler source snapshot" }
+                    Forge1192CertifiedDimensionKey.releaseEdit(edit, before, beforeProof, targetProof)
+                        .orElseThrow { IllegalArgumentException("Source/target compiler proofs or ordered classpath do not admit this edit") }
+                } finally {
+                    Files.walk(tmp).use { paths ->
+                        paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                    }
+                }
+                require(sha(output.toByteArray(UTF_8)) == expected.getValue(file)) { "Emitted bytes differ from certified source" }
+                require(readClosedProject(original).mapValues { sha(it.value) } == reviewed) { "Original graph changed during attribution" }
+                require(readClosedProject(target).mapValues { sha(it.value) } == reviewed) { "Destination graph changed during attribution" }
+                if (write) {
+                    val destination = target.resolve(file)
+                    val replacement = Files.createTempFile(destination.parent, ".modporter-key-", ".tmp")
+                    try {
+                        Files.write(replacement, output.toByteArray(UTF_8))
+                        Files.move(replacement, destination, ATOMIC_MOVE, REPLACE_EXISTING)
+                    } finally {
+                        Files.deleteIfExists(replacement)
+                    }
+                    emittedHashes = expected + TARGET_ENVELOPE.mapValues { sha(it.value.toByteArray(UTF_8)) }
+                }
+                matched.accept()
+                execution.recordIn(PassResult(name, listOf(Change(target.resolve(file), line,
+                    "Keep the certified native dimension registry key", edit.originalQueries()[1].exactText(),
+                    edit.targetQueries()[1].exactText(), Confidence.HIGH, ID)), notes = listOf(ReportNote(
+                    "Reviewed compiler evidence", "One exact native registry role; original ${reviewed.getValue(file)}, " +
+                        "target ${expected.getValue(file)}; 2 original and 2 target ABI spans; no runtime parity claim."))))
+            } catch (e: IllegalArgumentException) {
+                matched.refuse(e.message ?: "Compiler proof refused the reviewed dimension-key match")
+                execution.recordIn(PassResult(name, emptyList()))
+            } catch (e: java.io.IOException) {
+                matched.refuse("Compiler staging or atomic target write failed: ${e.javaClass.simpleName}")
+                execution.recordIn(PassResult(name, emptyList()))
+            }
+        } catch (e: IllegalArgumentException) {
+            execution.recordIn(PassResult(name, emptyList(), errors = listOf(e.message ?: "Reviewed rule input rejected")))
+        } catch (e: java.io.IOException) {
+            execution.recordIn(PassResult(name, emptyList(), errors = listOf("Reviewed graph unavailable: ${e.javaClass.simpleName}")))
+        }
+    }
+
+    private fun prove(project: Path, classpath: List<Artifact>, probes: List<Probe>): VerifiedJavaNativeSpans.Result {
+        val owners = probes.map { it.ownerBinaryName() }.distinct().map { Owner(it, classpath.first().sha256()) }
+        return VerifiedJavaNativeSpans.prove(project, listOf(project.resolve(ROOT)), classpath, owners, probes)
+    }
+
+    companion object {
+        const val ID = "forge1192-reviewed-dimension-key"
+        private const val ROOT = "src/main/java"
+        private val PROFILE = Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY
+        private val HASH = Regex("[0-9a-f]{64}")
+        private val SOURCE_ENVELOPE = linkedMapOf(
+            "build.gradle" to ("""
+                plugins {
+                    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+                }
+                minecraft {
+                    mappings channel: mapping_channel, version: mapping_version
+                }
+                dependencies {
+                    minecraft "net.minecraftforge:forge:${'$'}{minecraft_version}-${'$'}{forge_version}"
+                }
+            """.trimIndent() + "\n"),
+            "gradle.properties" to "minecraft_version=1.20.1\nforge_version=47.3.0\nmapping_channel=official\nmapping_version=1.20.1\n",
+            "gradle/wrapper/gradle-wrapper.properties" to "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.12-bin.zip\n",
+        )
+        private val TARGET_ENVELOPE = SOURCE_ENVELOPE.mapValues { (name, text) ->
+            when (name) {
+                "build.gradle" -> text.replace("[6.0,6.2)", "6.0.54")
+                "gradle.properties" -> text.replace("1.20.1", "1.19.2").replace("47.3.0", "43.5.0")
+                else -> text.replace("8.12-bin.zip", "8.8-bin.zip")
+            }
+        }
+        private val JAVA_PATH = Regex("""src/main/java/(?:[A-Za-z0-9_$]+/)*[A-Za-z0-9_$]+[.]java""")
+        private fun sha(bytes: ByteArray): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+        private fun physical(path: Path): Path = path.toAbsolutePath().normalize().also {
+            require(it == it.toRealPath()) { "Symlinked reviewed rule path" }
+        }
+
+        private fun readClosedProject(project: Path): Map<String, ByteArray> {
+            val java = project.resolve(ROOT)
+            require(Files.isDirectory(java, NOFOLLOW_LINKS)) { "Expected explicit src/main/java root" }
+            val entries = sortedMapOf<String, ByteArray>()
+            Files.walk(project).use { paths ->
+                val iterator = paths.iterator()
+                var count = 0
+                while (iterator.hasNext()) {
+                    val p = iterator.next()
+                    require(++count <= 128 && !Files.isSymbolicLink(p)) { "Unsupported Java tree size or symlink" }
+                    if (Files.isDirectory(p, NOFOLLOW_LINKS)) {
+                        require(java.startsWith(p) || p.startsWith(java) ||
+                            p == project.resolve("gradle") || p == project.resolve("gradle/wrapper")) { "Custom build tree or generated source directory is outside the reviewed rule scope" }
+                        continue
+                    }
+                    val rel = project.relativize(p).joinToString("/")
+                    require(Files.isRegularFile(p, NOFOLLOW_LINKS) && (JAVA_PATH.matches(rel) || rel in SOURCE_ENVELOPE) &&
+                        Files.size(p) <= 256_000 && entries.size < 19) { "Only the closed Java graph and exact static ForgeGradle envelope are admitted" }
+                    val bytes = Files.readAllBytes(p)
+                    require(bytes.size <= 256_000) { "Oversized reviewed Java source" }
+                    entries[rel] = bytes
+                }
+            }
+            require(entries.keys.any(JAVA_PATH::matches) && entries.keys.containsAll(SOURCE_ENVELOPE.keys)) { "Incomplete static ForgeGradle and Java source envelope" }
+            return entries
+        }
+
+        fun load(path: Path, source: Path): ReviewedForge1192DimensionKey {
+            val project = physical(source)
+            val manifest = physical(path)
+            require(!manifest.startsWith(project) && Files.isRegularFile(manifest, NOFOLLOW_LINKS) && Files.size(manifest) <= 16_384) {
+                "Reviewed rule input must be an external bounded manifest"
+            }
+            val lines = Files.readAllLines(manifest, UTF_8)
+            require(lines.size in 11..27 && lines.firstOrNull() == "profile\t${PROFILE.name}") {
+                "Unknown or missing reviewed rule profile"
+            }
+            val sources = sortedMapOf<String, String>()
+            val modern = mutableListOf<Artifact>()
+            val legacy = mutableListOf<Artifact>()
+            for (line in lines.drop(1)) {
+                val cols = line.split('\t')
+                require(cols.size == 3 && HASH.matches(cols[1])) { "Invalid reviewed rule manifest record" }
+                val (kind, digest, value) = cols
+                when (kind) {
+                    "source" -> require((JAVA_PATH.matches(value) || value in SOURCE_ENVELOPE) && sources.putIfAbsent(value, digest) == null) {
+                        "Invalid or duplicate reviewed Java source"
+                    }
+                    "modern", "target" -> {
+                        val p = Path.of(value)
+                        require(p.isAbsolute && p == physical(p) && !p.startsWith(project)) { "Expected physical external SDK path" }
+                        (if (kind == "modern") modern else legacy) += Artifact(p, digest)
+                    }
+                    else -> throw IllegalArgumentException("Unknown reviewed rule record")
+                }
+            }
+            val discovered = readClosedProject(project)
+            require(SOURCE_ENVELOPE.all { (rel, text) -> discovered[rel]?.contentEquals(text.toByteArray(UTF_8)) == true }) {
+                "Reviewed rule admits only the exact static ForgeGradle build envelope, without sourceSets or custom build inputs"
+            }
+            require(modern.size == 5 && legacy.size == 1 && discovered.mapValues { sha(it.value) } == sources) {
+                "Reviewed Java hashes or exact compiler inputs are incomplete"
+            }
+            return ReviewedForge1192DimensionKey(project, sources.toMap(), modern.toList(), legacy.toList())
+        }
+    }
+}

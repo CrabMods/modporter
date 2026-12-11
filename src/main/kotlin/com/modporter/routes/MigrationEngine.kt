@@ -3,10 +3,16 @@ package com.modporter.routes
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.rules.RulePacks
+import com.modporter.rules.backport.ReviewedForge1192DimensionKey
 import java.nio.file.Path
+
+internal interface ReviewedRouteRuleScope : ProjectScopedPass {
+    fun verifyFinalOutput(projectDir: Path)
+}
 
 /** Executes registered semantic rules; planning alone never changes a project. */
 object MigrationEngine {
@@ -22,12 +28,33 @@ object MigrationEngine {
     }
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
-            dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
+            dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult = runConfigured(project, context, options, null, dryRun, confidence)
+
+    internal fun reviewedRuleInput(context: MigrationContext, manifest: Path, source: Path): ReviewedRouteRuleScope {
+        require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
+            MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
+        return ReviewedForge1192DimensionKey.load(manifest, source)
+    }
+
+    internal fun runWithReviewedRule(project: Path, context: MigrationContext, options: PipelineOptions,
+                                     review: ReviewedRouteRuleScope, dryRun: Boolean,
+                                     confidence: Confidence): PipelineResult {
+        require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192")) {
+            "Reviewed rule profile does not admit this route"
+        }
+        return runConfigured(project, context, options, review, dryRun, confidence)
+    }
+
+    private fun runConfigured(project: Path, context: MigrationContext, options: PipelineOptions,
+                              review: ReviewedRouteRuleScope?, dryRun: Boolean,
+                              confidence: Confidence): PipelineResult {
         require(context.route.status == RouteStatus.AVAILABLE ||
             (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
         options.portCandidates.verifyFor(context.target.coordinate)
-        val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, options) }
-        return Pipeline(passes, confidence, dryRun, "${context.source.platform} → ${context.target.platform}", context).run(project)
+        val passes = listOfNotNull(review) + context.route.rulePacks.flatMap { RulePacks.create(it, context, options) }
+        val result = Pipeline(passes, confidence, dryRun, "${context.source.platform} → ${context.target.platform}", context).run(project)
+        if (!dryRun && review != null && result.totalErrors == 0) review.verifyFinalOutput(project)
+        return result
     }
 }

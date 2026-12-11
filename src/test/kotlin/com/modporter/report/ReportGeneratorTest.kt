@@ -1,16 +1,62 @@
 package com.modporter.report
 
 import com.modporter.core.pipeline.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.*
 import kotlin.test.assertTrue
+import kotlin.test.assertEquals
 
 class ReportGeneratorTest {
 
     @TempDir
     lateinit var tempDir: Path
+
+    @Test
+    fun ruleRefusalRemainsVisibleWhenNothingWasChanged() {
+        val result = PipelineResult(listOf(PassResult("Callback migration", emptyList(), refusals = listOf(
+            RuleRefusal("legacy-callback", Path.of("src/Mod.java"), 14, "cannot prove the original callback")
+        ))), dryRun = true)
+        val reportPath = tempDir.resolve("refused.md")
+        ReportGenerator().generate(result, reportPath)
+        val report = reportPath.readText()
+        assertTrue("| Callback migration | `legacy-callback` | — | 0 | 0 | 0 | 0 | 1 |" in report)
+        assertTrue("14 [legacy-callback] cannot prove the original callback" in report)
+        assertTrue("**Total errors**: 1" in report)
+
+        val ruleReportPath = tempDir.resolve("rules.json")
+        ReportGenerator().generateRuleReport(result, ruleReportPath)
+        val pass = Json.parseToJsonElement(ruleReportPath.readText()).jsonObject.getValue("passes").jsonArray.single().jsonObject
+        val refusal = pass.getValue("refusals").jsonArray.single().jsonObject
+        assertEquals("legacy-callback", refusal.getValue("ruleId").jsonPrimitive.content)
+        assertEquals("14", refusal.getValue("line").jsonPrimitive.content)
+    }
+
+    @Test
+    fun selectedFallbackIsRecordedAsAnAcceptedRule() {
+        val file = Path.of("src/Mod.java")
+        val execution = RuleExecution()
+        execution.match("legacy-callback", file, 14).acceptFallback("Use native attacker dispatch")
+        val pass = execution.recordIn(PassResult("Callback migration", listOf(
+            Change(file, 14, "Carry callback", "before", "after", Confidence.MEDIUM, "legacy-callback")
+        )))
+        val result = PipelineResult(listOf(pass), dryRun = false)
+        val markdown = tempDir.resolve("fallback.md")
+        val json = tempDir.resolve("fallback.json")
+        ReportGenerator().generate(result, markdown)
+        ReportGenerator().generateRuleReport(result, json)
+        assertEquals(0, result.totalErrors)
+        assertTrue("## Applied Fallbacks" in markdown.readText())
+        assertTrue("Use native attacker dispatch" in markdown.readText())
+        val row = Json.parseToJsonElement(json.readText()).jsonObject.getValue("passes").jsonArray.single().jsonObject
+        assertEquals("legacy-callback", row.getValue("fallbacks").jsonArray.single().jsonObject.getValue("ruleId").jsonPrimitive.content)
+        assertTrue(row.getValue("refusals").jsonArray.isEmpty())
+    }
 
     private fun sampleResult(dryRun: Boolean = false): PipelineResult {
         val highChange = Change(
@@ -98,7 +144,7 @@ class ReportGeneratorTest {
         val content = reportPath.readText()
 
         assertTrue(content.contains("Changes Requiring Automated Validation"))
-        assertTrue(content.contains("blocks strict success until an automated gate covers it"))
+        assertTrue(content.contains("requires automated coverage for strict acceptance"))
         assertTrue(!Regex("""manual\s+review|manual\s+migration|manual\s+intervention|hand[- ]edit|human\s+verification|human\s+review""", RegexOption.IGNORE_CASE).containsMatchIn(content))
     }
 
@@ -124,12 +170,12 @@ class ReportGeneratorTest {
     }
 
     @Test
-    fun `report contains blocking migration work section`() {
+    fun `report contains unresolved strict validation section`() {
         val reportPath = tempDir.resolve("report.md")
         ReportGenerator().generate(sampleResult(), reportPath)
         val content = reportPath.readText()
 
-        assertTrue(content.contains("## Blocking Migration Work"))
+        assertTrue(content.contains("## Unresolved Strict Validation"))
         assertTrue(content.contains("LOW confidence changes"))
         assertTrue(content.contains("Skipped source shapes"))
         assertTrue(content.contains("Reported errors"))
@@ -163,7 +209,7 @@ class ReportGeneratorTest {
         // Errors section header may still appear but should be empty
         assertTrue(content.contains("**Total skipped**: 0"))
         assertTrue(content.contains("**Total errors**: 0"))
-        assertTrue(!content.contains("## Blocking Migration Work"))
+        assertTrue(!content.contains("## Unresolved Strict Validation"))
     }
 
     @Test

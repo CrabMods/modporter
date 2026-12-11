@@ -9476,23 +9476,18 @@ class MappingCompletenessTest {
         }
 
         val exclusiveSet = functionBody("deriveLegacyExclusiveSet")
-        val igniteEffect = functionBody("derivePostHurtIgniteEffect")
-        val mobEffect = functionBody("derivePostHurtMobEffect")
+        val mobEffect = functionBody("checkPostHurtEffectReference")
         val methodCalls = functionBody("legacyMethodCalls")
         val damageBonus = functionBody("deriveDamageBonusEffect")
-        val chance = functionBody("legacyRandomChancePerLevel")
         val forbidden = listOf(
             "raw exclusive-set reference scan" to (exclusiveSet to Regex("""\.findAll\(body\)""")),
-            "raw ignite effect containment" to (igniteEffect to Regex("""body\.contains\("setSecondsOnFire\("\)""")),
-            "raw ignite effect scan" to (igniteEffect to Regex("""\.find\(body\)""")),
             "raw helper body effect containment" to (mobEffect to Regex("""legacyMethodBody\(source,\s*call\.name\)[\s\S]{0,120}\?\.contains\("new MobEffectInstance\("\)""")),
             "raw helper effect reference scan" to (mobEffect to Regex("""\.find\(helperBody\)""")),
             "raw method call scan" to (methodCalls to Regex("""pattern\.findAll\(source\)""")),
             "raw method call open paren" to (methodCalls to Regex("""source\.indexOf\('\(',\s*match\.range\.first\)""")),
             "raw method call delimiter" to (methodCalls to Regex("""findMatchingDelimiter\(source""")),
             "raw method call argument extraction" to (methodCalls to Regex("""splitTopLevelArguments\(source\.substring""")),
-            "raw damage bonus return scan" to (damageBonus to Regex("""\.find\(body\)""")),
-            "raw random chance scan" to (chance to Regex("""\.find\(source\)"""))
+            "partial damage bonus return scan" to (damageBonus to Regex("""\.find\("""))
         )
         val offenders = forbidden
             .filter { (_, scoped) -> scoped.second.containsMatchIn(scoped.first) }
@@ -9501,25 +9496,18 @@ class MappingCompletenessTest {
         assertTrue(
             exclusiveSet.contains("val executableBody = maskJavaCommentsAndLiterals(body)") &&
                 exclusiveSet.contains(".findAll(executableBody)") &&
-                igniteEffect.contains("val executableBody = maskJavaCommentsAndLiterals(body)") &&
-                igniteEffect.contains("executableBody.contains(\"setSecondsOnFire(\")") &&
-                igniteEffect.contains(".find(executableBody)") &&
                 mobEffect.contains("call.executableArguments[3].contains(\"shouldHit\")") &&
                 mobEffect.contains("maskJavaCommentsAndLiterals(it).contains(\"new MobEffectInstance(\")") &&
                 mobEffect.contains("val executableHelperBody = maskJavaCommentsAndLiterals(helperBody)") &&
                 mobEffect.contains(".find(executableHelperBody)") &&
-                mobEffect.contains("helperCall.executableArguments[1].trim().toDoubleOrNull()") &&
-                mobEffect.contains("parseLegacyAmplifierExpression(helperCall.executableArguments[2].trim())") &&
                 methodCalls.contains("val executableSource = maskJavaCommentsAndLiterals(source)") &&
                 methodCalls.contains("pattern.findAll(executableSource)") &&
                 methodCalls.contains("executableSource.indexOf('(', match.range.first)") &&
                 methodCalls.contains("findMatchingDelimiter(executableSource, openParen, '(', ')')") &&
                 methodCalls.contains("executableArguments = splitTopLevelArguments(executableSource.substring(openParen + 1, closeParen))") &&
                 damageBonus.contains("val executableBody = maskJavaCommentsAndLiterals(body)") &&
-                damageBonus.contains(".find(executableBody)") &&
-                chance.contains("val executableSource = maskJavaCommentsAndLiterals(source)") &&
-                chance.contains(".find(executableSource)"),
-            "Custom enchantment effect derivation must prove helper calls, effects, chance, damage, and exclusions from executable Java"
+                damageBonus.contains(".matchEntire(executableBody.trim())"),
+            "Custom enchantment rules must bind source effect references and prove the entire damage expression"
         )
         assertTrue(
             offenders.isEmpty(),
