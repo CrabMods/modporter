@@ -1,0 +1,12 @@
+# Read-only evidence before a project copy
+
+The reusable primitive is src/main/kotlin/com/modporter/core/pipeline/PreCopyEvidenceReceipt.kt.
+It is not attached to the CLI and does not create an output directory or infer that a launcher ran.
+
+The caller independently approves the exact ordered evidence roles, their physical roots and the receipt SHA-256 before invoking this verifier. The receipt is LF ASCII and uses tab-separated role, relative path and SHA-256 records. Example ordered paths: Gradle JavaCompile invocation (gradle/compile-task.txt), complete resolved compiler/source inventory (gradle/source-inputs.txt), actual authorized launcher invocation (forge/launcher-arguments.txt), FML discovery output (forge/fml-discovery.txt), and singleton runtime CodeSource/ABI anchor (forge/runtime-anchor.txt). Each role resolves under its own authorized physical root; paths in the receipt do not authorize reading another root. The verifier checks stable physical bytes and identity, not whether the statements in an input were produced by their claimed processes.
+
+For the future Forge 1.8.9 to 1.12.2 installed runtime route, join those observations to the existing immutable 1.15 catalog and standalone runtime custody. A file in mods is not loader evidence. An authorized Forge discovery result and anchor must prove a single CodeSource, including paths outside the initial physical census. Preserve legacy event field reads via the verified nonvirtual helper, and leave the independent world/GUI callbacks held.
+
+Invoke the read-only check in cli/Main.kt before copyProject(src, projectDir) only for an explicit future profile. Existing ProjectScopedPass runs after the copy and cannot guarantee that rejection leaves no destination. Stage the authorized fields, native preInit capability check and exact FML dependency under a separately owned staging root; run the actual target checks, recheck receipts, and publish only through a verified output boundary. This helper does not reserve an output, stage edits or narrow the existing Analyze-only rule.
+
+Minimal metadata tests live in src/test/kotlin/com/modporter/core/pipeline/PreCopyEvidenceReceiptTest.kt. Run ./gradlew test --tests 'com.modporter.core.pipeline.PreCopyEvidenceReceiptTest'. They need no Forge SDK and cannot certify a runtime installation. Real Linux/Windows Gradle and Forge evidence and a nonexisting-output refusal test are still needed before opening Port.
