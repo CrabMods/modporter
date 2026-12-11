@@ -84,6 +84,15 @@ internal object ForgeTypedStockSqrt {
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
         prepare(planner, sources, oldSdk, targetSdk, writing, absoluteAndTrigonometry, "absolute value and trigonometry")
 
+    fun prepareVerifiedScalarCohort(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
+        prepare(planner, sources, oldSdk, targetSdk, writing,
+            absoluteAndTrigonometry + clamped + intClamp + rounded +
+                ("wrapAngleTo180_float" to angularAndRandom.getValue("wrapAngleTo180_float")),
+            "verified scalar math")
+
     fun prepareWorldCoordinateMotion(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
