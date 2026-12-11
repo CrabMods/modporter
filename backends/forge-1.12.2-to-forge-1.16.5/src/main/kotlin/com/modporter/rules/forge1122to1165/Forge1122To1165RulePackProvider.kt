@@ -16,6 +16,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 Forge1122NbtCompoundPass(), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
+                add(Forge1122NativeFacingPass())
                 add(Forge1122NativeEventAnnotationPass())
             }
         }

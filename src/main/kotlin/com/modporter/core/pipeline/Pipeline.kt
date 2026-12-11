@@ -49,22 +49,25 @@ class Pipeline(
         observedPhase: ObservedPhase? = null,
         upstreamResults: List<PassResult> = emptyList(),
     ): PipelineResult {
-        logger.info { "Starting $pipelineName pipeline on: $projectDir" }
+        val project = projectDir.toAbsolutePath().normalize()
+        logger.info { "Starting $pipelineName pipeline on: $project" }
         logger.info { "Mode: ${if (dryRun) "DRY RUN" else "APPLY"}, Min confidence: $minConfidence" }
 
         val sortedPasses = passes.filter { pass ->
             observedPhase == null || pass.migratesBuildRoot == (observedPhase == ObservedPhase.BUILD_ROOT)
         }.sortedBy { it.order }
         val results = mutableListOf<PassResult>()
+        val unrunPasses = mutableListOf<UnrunPass>()
         var pipelineFailure: Throwable? = null
         try {
-            val modDir = observedModule ?: GradleModLayout.modModule(projectDir)
-            if (modDir != projectDir) logger.info { "Multi-project build: migrating mod module $modDir" }
+            val modDir = observedModule ?: GradleModLayout.modModule(project)
+            if (modDir != project) logger.info { "Multi-project build: migrating mod module $modDir" }
             for ((index, pass) in sortedPasses.withIndex()) {
-                val passDir = if (pass.migratesBuildRoot) projectDir else modDir
+                val passDir = if (pass.migratesBuildRoot) project else modDir
                 val applicable = migrationContext?.let { pass.isApplicable(passDir, it) } ?: pass.isApplicable(passDir)
                 if (!applicable) {
                     logger.info { "Skipping pass '${pass.name}' (not applicable)" }
+                    unrunPasses += UnrunPass(pass.name, PassSkipReason.NOT_APPLICABLE, pass.registeredRuleIds)
                     continue
                 }
 
@@ -84,11 +87,7 @@ class Pipeline(
                     }
                 }
 
-                // Filter by confidence (lower ordinal = higher confidence)
-                // HIGH=0, MEDIUM=1, LOW=2 — keep changes with ordinal <= minConfidence ordinal
-                val filtered = result.copy(
-                    changes = result.changes.filter { it.confidence.ordinal <= minConfidence.ordinal }
-                )
+                val filtered = summarizePass(pass, result)
 
                 results.add(filtered)
                 logger.info {
@@ -96,31 +95,40 @@ class Pipeline(
                     "(${filtered.highConfidence} high, ${filtered.mediumConfidence} medium, ${filtered.lowConfidence} low)"
                 }
 
-                if (filtered.errors.isNotEmpty()) {
-                    logger.warn { "Pass '${pass.name}' had ${filtered.errors.size} errors" }
+                if (filtered.errorCount != 0) {
+                    logger.warn { "Pass '${pass.name}' had ${filtered.errorCount} blocking findings" }
                     filtered.errors.forEach { logger.warn { "  - $it" } }
+                    filtered.refusals.forEach { logger.warn { "  - $it" } }
                 }
                 if (filtered.skipped.isNotEmpty()) {
                     logger.warn { "Pass '${pass.name}' skipped ${filtered.skipped.size} source shapes" }
                     filtered.skipped.forEach { logger.warn { "  - $it" } }
                 }
-                if (pass is ProjectScopedPass && pass.abortOnErrors && filtered.errors.isNotEmpty()) {
+                if (pass is ProjectScopedPass && pass.abortOnErrors && filtered.errorCount != 0) {
                     // Outcome gates after the aborting pass still record that they did not run.
-                    for (gate in sortedPasses.drop(index + 1).filterIsInstance<OutcomeGatePass>()) {
-                        val gateDir = if (gate.migratesBuildRoot) projectDir else modDir
-                        if (!(migrationContext?.let { gate.isApplicable(gateDir, it) } ?: gate.isApplicable(gateDir))) continue
+                    for (gate in sortedPasses.drop(index + 1)) {
+                        if (gate !is OutcomeGatePass) {
+                            unrunPasses += UnrunPass(gate.name, PassSkipReason.EARLIER_FAILURE, gate.registeredRuleIds)
+                            continue
+                        }
+                        val gateDir = if (gate.migratesBuildRoot) project else modDir
+                        if (!(migrationContext?.let { gate.isApplicable(gateDir, it) } ?: gate.isApplicable(gateDir))) {
+                            unrunPasses += UnrunPass(gate.name, PassSkipReason.NOT_APPLICABLE, gate.registeredRuleIds)
+                            continue
+                        }
                         val outcome = recordTiming("pass", gate.name) {
                             if (dryRun) gate.analyze(gateDir, upstreamResults + results) else gate.apply(gateDir, upstreamResults + results)
                         }
-                        results.add(outcome.copy(changes = outcome.changes.filter { it.confidence.ordinal <= minConfidence.ordinal }))
+                        results.add(summarizePass(gate, outcome))
                         logger.info { "Outcome gate '${gate.name}' after the aborted pipeline: ${outcome.notes.joinToString("; ") { it.text }}" }
                         outcome.errors.forEach { logger.warn { "  - $it" } }
+                        outcome.refusals.forEach { logger.warn { "  - $it" } }
                     }
                     break
                 }
             }
 
-            return PipelineResult(results, dryRun, pipelineName, migrationContext)
+            return PipelineResult(results, dryRun, pipelineName, migrationContext, unrunPasses)
         } catch (failure: Throwable) {
             pipelineFailure = failure
             throw failure
@@ -129,7 +137,7 @@ class Pipeline(
             for (pass in sortedPasses.asReversed()) {
                 if (pass !is ProjectScopedPass) continue
                 try {
-                    pass.finishProject(if (pass.migratesBuildRoot) projectDir else observedModule ?: projectDir)
+                    pass.finishProject(if (pass.migratesBuildRoot) project else observedModule ?: project)
                 } catch (failure: Throwable) {
                     val previous = cleanupFailure
                     if (previous == null) cleanupFailure = failure
@@ -143,6 +151,15 @@ class Pipeline(
                 original.addSuppressed(failedCleanup)
             }
         }
+    }
+
+    private fun summarizePass(pass: Pass, result: PassResult): PassResult {
+        val (visible, hidden) = result.changes.partition { it.confidence.ordinal <= minConfidence.ordinal }
+        return result.copy(
+            changes = visible,
+            registeredRuleIds = result.registeredRuleIds + pass.registeredRuleIds,
+            hiddenRuleChanges = hidden.groupingBy { it.ruleId }.eachCount()
+        )
     }
 }
 
@@ -159,14 +176,19 @@ private inline fun <T> recordTiming(scope: String, name: String, run: () -> T): 
 /**
  * Aggregate result of the entire pipeline run.
  */
+enum class PassSkipReason { NOT_APPLICABLE, EARLIER_FAILURE }
+
+data class UnrunPass(val passName: String, val reason: PassSkipReason, val registeredRuleIds: Set<String>)
+
 data class PipelineResult(
     val passResults: List<PassResult>,
     val dryRun: Boolean,
     val pipelineName: String = "ModPorter",
-    val migrationContext: com.modporter.routes.MigrationContext? = null
+    val migrationContext: com.modporter.routes.MigrationContext? = null,
+    val unrunPasses: List<UnrunPass> = emptyList()
 ) {
     val totalChanges get() = passResults.sumOf { it.changeCount }
-    val totalErrors get() = passResults.sumOf { it.errors.size }
+    val totalErrors get() = passResults.sumOf { it.errorCount }
     val totalSkipped get() = passResults.sumOf { it.skipped.size }
 
     fun summary(): String = buildString {
