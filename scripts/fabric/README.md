@@ -9,6 +9,25 @@ Linux and Windows may invoke the isolated Python interface without configuring a
 - `python3 -B scripts/fabric_port.py chain --src INPUT --lock SDK.json --out NEW_DIR`: two source projections only.
 - `python3 -B -m unittest discover -s scripts/fabric_tests`: Fabric producer regression only.
 
+For a root without a build script, read-only inspection can identify one
+Fabric child from a literal direct Gradle include and its default descriptor
+path. It does not execute settings, conventions, or sibling build scripts.
+The reported includes are not the dependency graph; the effective source
+sets, shared project inputs, mappings and primary archive ownership remain
+unresolved. Such projects are still refused by plan, port, and chain. Do not
+move the child build to the root or drop any shared projects. This rule module
+revision changes the optional native handoff fingerprint; prior builder
+receipts remain bound to their original revision.
+
+For a child with an exact local convention plug-in declaration, inspection
+can identify a bounded matching pair of source and resource-copy declarations
+to another included project and uniquely locate referenced authored resources
+under the corresponding default roots. Results are source candidates, not
+effective Gradle or archive ownership. Missing/ambiguous resource candidates
+also appear in planning refusal. Arbitrary convention statements and the
+primary archive remain unverified, so the producer continues to refuse these
+multi-project inputs without moving, flattening or writing any files.
+
 Second-hop `plan` and `port` require `--original` and exact replay of the first-hop source. A source receipt does not prove
 an actual JAR was built. Use each application's authentic pinned Gradle project/wrapper and verify the primary JAR before any
 same-JAR runtime, headless GameTest or strict acceptance. None of those stages are run by this source producer.

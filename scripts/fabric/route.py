@@ -195,6 +195,363 @@ def loader_manifest_report(props, depends):
     return {"build_pin": build, "authored_predicate": predicate, "source_assessment": assessment}
 
 
+MULTIPROJECT_BLOCKER = (
+    "multi-project Gradle source and primary archive ownership require an explicit migration profile"
+)
+_MODULE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+_GROOVY_LITERAL = r"""(?:"[^"$\\\r\n]*"|'[^'$\\\r\n]*')"""
+_ROOT_NAME = r"""(?:"(?:[A-Za-z0-9_. -]|\$\{[A-Za-z_][A-Za-z0-9_]*\})+"|'[A-Za-z0-9_. -]+')"""
+# Match tokens, not stripped source: punctuation or text inside quoted strings
+# cannot become Gradle statements by concatenation.
+_INCLUDE_ARGUMENT = re.compile(r"""(['"])(:?[A-Za-z][A-Za-z0-9_-]{0,63})\1""")
+
+
+def _declared_projects(tree):
+    settings = decode(tree, SETTINGS)
+    require(len(settings) <= 32 * 1024 and
+            not any(path != SETTINGS and path.casefold() in {SETTINGS, SETTINGS + ".kts"} for path in tree),
+            "unsupported or ambiguous multi-project Gradle settings")
+    # Whitespace outside strings can be removed only after tokenization.
+    # Keep inter-token spaces for the complete bounded statement grammar.
+    lines = [atoms for line in settings.splitlines() if (atoms := shape(line))]
+    require(lines and lines[-1][:2] == ["include", "("],
+            "unsupported multi-project Gradle settings; expected one final literal include statement")
+    atoms = [atom for line in lines for atom in line]
+    include_start = len(atoms) - len(lines[-1])
+    cursor = 0
+
+    def consume(*expected):
+        nonlocal cursor
+        if atoms[cursor:cursor + len(expected)] != list(expected):
+            return False
+        cursor += len(expected)
+        return True
+
+    def need(*expected):
+        require(consume(*expected), "unsupported multi-project Gradle settings; expected literal direct includes")
+
+    def literal(pattern):
+        nonlocal cursor
+        require(cursor < len(atoms) and re.fullmatch(pattern, atoms[cursor]),
+                "unsupported literal in multi-project Gradle settings")
+        value = atoms[cursor]
+        cursor += 1
+        return value
+
+    if consume("pluginManagement"):
+        need("{", "repositories", "{")
+        while not consume("}"):
+            if consume("mavenCentral") or consume("gradlePluginPortal"):
+                need("(", ")")
+            else:
+                need("maven", "{")
+                if consume("name", "="):
+                    literal(_GROOVY_LITERAL)
+                need("url", "=")
+                literal(r"""(?:"https://[^"$\\\s]+"|'https://[^'$\\\s]+')""")
+                need("}")
+        need("}")
+    if consume("rootProject", ".", "name", "="):
+        # Read neither project identity nor interpolation values from Gradle.
+        literal(_ROOT_NAME)
+    require(cursor == include_start, "unsupported multi-project Gradle settings before literal includes")
+    projects = []
+    names = set()
+    need("include", "(")
+    while True:
+        name = _INCLUDE_ARGUMENT.fullmatch(literal(_INCLUDE_ARGUMENT))[2].removeprefix(":")
+        require(name.casefold() not in names and not WIN_DEVICE.fullmatch(name)
+                and name.casefold() not in SKIP | {"buildsrc"},
+                "duplicate or nonportable Gradle project name")
+        projects.append(name)
+        names.add(name.casefold())
+        require(len(projects) <= 32, "too many declared Gradle projects")
+        if not consume(","):
+            break
+    need(")")
+    require(cursor == len(atoms), "unsupported multi-project Gradle settings after literal includes")
+    # Parent paths (not individual project scripts) establish these default directories.
+    directories = {path.partition("/")[0] for path in tree if "/" in path}
+    require(directories.intersection(projects) == set(projects) and
+            sum(name.casefold() in names for name in directories) == len(projects) and
+            not any(name in tree for name in projects),
+            "missing or ambiguous default Gradle project directory")
+    return projects
+
+
+def _declared_module(tree, descriptor):
+    name, _, expected = descriptor.partition("/")
+    require(expected == MOD_FILE and _MODULE_NAME.fullmatch(name),
+            "missing build.gradle; unsupported Fabric descriptor project path")
+    require(not any(path.casefold() in {BUILD, BUILD + ".kts"} for path in tree),
+            "ambiguous or unsupported root Gradle build alongside Fabric child")
+    projects = _declared_projects(tree)
+    require(name in projects, "Fabric descriptor is outside a declared Gradle project")
+    child_build = f"{name}/{BUILD}"
+    require(not any(path != child_build and path.casefold() in {child_build.casefold(), child_build.casefold() + ".kts"}
+                    for path in tree), "ambiguous Fabric child build scripts")
+    build = decode(tree, child_build)
+    require(len(build) <= 256 * 1024, f"{child_build}: script exceeds static discovery limit")
+    # Match only an opening, literal plugin declaration block. Require a line
+    # break (or explicit semicolon) between declarations so invalid Groovy
+    # cannot masquerade as two sibling statements.
+    statements = []
+    lines = build.splitlines()
+    if lines and shape(lines[0]) == ["plugins", "{"]:
+        for line in lines[1:]:
+            atoms = shape(line)
+            if atoms == ["}"]:
+                break
+            if atoms:
+                statements.append(atoms)
+        else:
+            raise Refused(f"{child_build}: unfinished plugins block")
+    else:
+        atoms = shape(lines[0]) if lines else []
+        if atoms[:2] == ["plugins", "{"] and atoms[-1:] == ["}"]:
+            declarations = atoms[2:-1]
+            current = []
+            for atom in declarations:
+                if atom == ";":
+                    require(current, f"{child_build}: unsupported empty plugin declaration")
+                    statements.append(current)
+                    current = []
+                else:
+                    current.append(atom)
+            if current:
+                statements.append(current)
+    # Only direct plugin declarations in the opening plugins block are evidence.
+    # An arbitrary project body can still change effective sources and output.
+    loom = []
+    for declaration in statements:
+        require(len(declaration) in {2, 4} and declaration[0] == "id"
+                and re.fullmatch(_GROOVY_LITERAL, declaration[1]),
+                f"{child_build}: unsupported plugin declaration or application qualifier")
+        if len(declaration) == 4:
+            require(declaration[2] == "version" and re.fullmatch(_GROOVY_LITERAL, declaration[3]),
+                    f"{child_build}: unsupported literal plugin version")
+        plugin_id = declaration[1][1:-1]
+        if plugin_id in {"fabric-loom", REMAP, NATIVE}:
+            loom.append(NATIVE if plugin_id == NATIVE else REMAP)
+    require(len(loom) == 1, f"{child_build}: expected one literal Fabric Loom plugin")
+    return {
+        "status": "DECLARED_MODULE_ONLY",
+        "settings": SETTINGS,
+        "included_projects": [":" + project for project in projects],
+        "fabric_project": ":" + name,
+        "build_script": child_build,
+        "source_output_graph": "UNRESOLVED",
+    }, loom[0]
+
+
+# This is a declaration witness, never a Gradle effective-build proof.
+_CONVENTION_TOKENS = re.compile(
+    r"""(?P<space>[ \t\r\n]+)|(?P<comment>//[^\r\n]*)|(?P<literal>"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*')|(?P<identifier>[A-Za-z_$][A-Za-z0-9_$]*)|(?P<number>[0-9]+)|(?P<other>.)"""
+)
+
+
+def _convention_shape(line):
+    # Permit complete one-line quoted strings with ordinary escapes. Neither
+    # a slashy nor a multi-line string is supported by this declaration scan.
+    return [match.group() for match in _CONVENTION_TOKENS.finditer(line)
+            if match.lastgroup not in {"space", "comment"}]
+
+
+_LOCAL_PLUGIN = re.compile(r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*){0,5}")
+_SHARED_BRIDGE = {
+    "compile_sources": 'source(project(PROJECT).sourceSets.main.allSource)',
+    "copy_resources": 'from project(PROJECT).sourceSets.main.output.resourcesDir',
+    "copy_dependency": 'dependsOn project(PROJECT).processResources',
+    "compile_dependency": 'implementation project(PROJECT)',
+}
+
+
+def _convention_bridge(tree, ownership):
+    """Find literal cross-project source/copy declaration pairs, not effective ownership."""
+    build = decode(tree, ownership["build_script"])
+    lines = build.splitlines()
+    if not lines or shape(lines[0]) != ["plugins", "{"]:
+        return None
+    plugin_ids = []
+    for line in lines[1:]:
+        atoms = shape(line)
+        if atoms == ["}"]:
+            break
+        if len(atoms) == 2 and atoms[0] == "id" and re.fullmatch(_GROOVY_LITERAL, atoms[1]):
+            plugin_ids.append(atoms[1][1:-1])
+    if len(plugin_ids) != len(set(plugin_ids)):
+        return None
+    available = []
+    for plugin in plugin_ids:
+        if _LOCAL_PLUGIN.fullmatch(plugin):
+            file = f"buildSrc/src/main/groovy/{plugin}.gradle"
+            if file in tree:
+                available.append(file)
+    if len(available) != 1:
+        return None
+    convention = available[0]
+    bootstrap = "buildSrc/build.gradle"
+    if bootstrap not in tree or shape(decode(tree, bootstrap)) != shape("plugins { id 'groovy-gradle-plugin' }"):
+        return None
+    if any(p.casefold() in {"buildsrc/build.gradle.kts", "buildsrc/settings.gradle", "buildsrc/settings.gradle.kts"}
+           or (p.casefold() in {bootstrap.casefold(), convention.casefold()} and p not in {bootstrap, convention})
+           for p in tree):
+        return None
+    text = decode(tree, convention)
+    if len(text) > 128 * 1024 or "'''" in text or '"""' in text:
+        return None
+    if re.search(r"\\u+[a-fA-F0-9]{4}", text):
+        return None
+    atoms = _convention_shape(text)
+    # This tokenizer understands line comments and simple quoted literals, not
+    # Groovy's slashy/dollar-slashy strings or escaped quote continuations.
+    # A package declaration also changes a precompiled script's plug-in ID.
+    if any(atom in {"/", "\\", "'", '"', "package"} for atom in atoms):
+        return None
+
+    # Inspect only direct statements inside these exact top-level blocks.
+    # A match in a comment, a string, nested closure, or duplicate block
+    # cannot count. Retain line boundaries, rather than joining Groovy tokens.
+    blocks = {
+        tuple(shape("tasks.withType(JavaCompile) {")): "compile",
+        tuple(shape("dependencies {")): "dependency",
+        tuple(shape("processResources {")): "copy",
+    }
+    bodies = {}
+    current = None
+    depth = 0
+    operators = set(".=+-%*&|^!:?<>~,")
+    top_level_flow = {"if", "else", "while", "do", "for", "try", "catch", "finally", "switch",
+                      "synchronized", "return", "throw", "assert"}
+    delimiters = []
+    closes = {")": "(", "]": "[", "}": "{"}
+    for line in text.splitlines():
+        items = tuple(_convention_shape(line))
+        if not items:
+            continue
+        if depth == 0 and not delimiters and (items[0] in top_level_flow or items[-1] in operators):
+            return None  # Unbraced flow or a continued top-level expression.
+        if depth == 0 and not delimiters and items in blocks:
+            current = blocks[items]
+            if current in bodies:
+                return None
+            bodies[current] = []
+        elif depth == 1 and current is not None and items != ("}",):
+            bodies[current].append(items)
+        for atom in items:
+            if atom in closes.values():
+                delimiters.append(atom)
+            elif atom in closes:
+                if not delimiters or delimiters.pop() != closes[atom]:
+                    return None
+        depth += items.count("{") - items.count("}")
+        if depth < 0:
+            return None
+        if depth == 0:
+            current = None
+    if depth or delimiters or set(bodies) != set(blocks.values()):
+        return None
+
+    matched = []
+    for project in ownership["included_projects"]:
+        if project == ownership["fabric_project"]:
+            continue
+        names = ("'" + project + "'", '"' + project + '"')
+        def count(block, kind):
+            forms = {tuple(shape(_SHARED_BRIDGE[kind].replace("PROJECT", name))) for name in names}
+            return sum(stmt in forms for stmt in bodies[block])
+        # Compile extra ordering may reference the same project's task as a
+        # single literal dependsOn. Dependency block may add a single same-
+        # project runtime classes FileCollection. Never infer those outputs.
+        def auxiliary(statements, required_form, prefix_form, suffix_form):
+            primary = {tuple(shape(_SHARED_BRIDGE[required_form].replace("PROJECT", n))) for n in names}
+            extra = [st for st in statements if st not in primary]
+            if len(extra) > 1:
+                return False
+            for st in extra:
+                if not any(
+                    (front := tuple(shape(prefix_form.replace("PROJECT", n)))) == st[:len(front)]
+                    and len(st) == len(front) + 1 + len(suffix_form)
+                    and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", st[len(front)])
+                    and st[len(front) + 1:] == suffix_form for n in names
+                ):
+                    return False
+            return True
+        if (len(bodies["copy"]) == 2 and count("copy", "copy_resources") == 1
+                and count("copy", "copy_dependency") == 1
+                and count("dependency", "compile_dependency") == 1
+                and count("compile", "compile_sources") == 1
+                and auxiliary(bodies["compile"], "compile_sources", "dependsOn project(PROJECT).", ())
+                and auxiliary(bodies["dependency"], "compile_dependency",
+                              "runtimeOnly files(project(PROJECT).sourceSets.", (".", "java", ".", "outputDir", ")"))):
+            matched.append(project)
+    if len(matched) != 1:
+        return None
+    shared = matched[0]
+    return shared, convention
+
+
+def _convention_resource_evidence(tree, ownership, descriptor, doc):
+    try:
+        bridge = _convention_bridge(tree, ownership)
+    except Refused:
+        return None  # An unsupported optional declaration is not a new inspect failure.
+    if bridge is None:
+        return None
+    shared, convention = bridge
+    child = ownership["fabric_project"]
+    java_roots = [project[1:] + "/src/main/java" for project in (child, shared)]
+    resource_roots = [project[1:] + "/src/main/resources" for project in (child, shared)]
+    claims = {"fabric.mod.json"}
+    if isinstance(doc.get("icon"), str):
+        claims.add(doc["icon"])
+    elif "icon" in doc:
+        return None  # Icon maps are not part of this narrow witness.
+    mixins = doc.get("mixins", [])
+    if not isinstance(mixins, list) or any(not isinstance(p, str) for p in mixins):
+        return None  # Per-environment/config objects need their own admission.
+    claims.update(mixins)
+    if len(mixins) > 128 or len(claims) > 128:
+        return None
+
+    by_name = {}
+    for root in resource_roots:
+        prefix = root + "/"
+        for file in tree:
+            if file.startswith(prefix):
+                member = file[len(prefix):]
+                by_name.setdefault(member.casefold(), []).append((member, file))
+    mappings, errors = {}, []
+    for member in sorted(claims):
+        fragments = member.split("/")
+        if len(member) > 260 or any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", p)
+                                   or p.endswith(".") or WIN_DEVICE.fullmatch(p.split(".", 1)[0])
+                                   for p in fragments):
+            errors.append(f"invalid declared resource path {member!r}")
+            continue
+        found = by_name.get(member.casefold(), [])
+        if len(found) != 1 or found[0][0] != member:
+            errors.append(f"no unique exact resource source across the declared roots for {member!r}")
+            continue
+        path = found[0][1]
+        if member == "fabric.mod.json" and path != descriptor:
+            errors.append("selected descriptor has an unexpected source owner")
+            continue
+        mappings[member] = path
+    return {
+        "status": "DECLARED_CONVENTION_EDGES_ONLY",
+        "convention_script": convention,
+        "convention_bootstrap": "buildSrc/build.gradle",
+        "shared_project": shared,
+        "java_source_candidates": java_roots,
+        "resource_source_candidates": resource_roots,
+        "resource_declaration_sources": mappings,
+        "problems": errors,
+        "effective_compile_and_copy": "NOT_VERIFIED",
+        "primary_archive": "NOT_VERIFIED",
+    }
+
+
 def inspect(tree):
     """Build/resource shape discovery; never executes the source project's build."""
     props = properties(tree)
@@ -208,44 +565,60 @@ def inspect(tree):
     require(isinstance(mod_id, str) and MOD_ID.fullmatch(mod_id), f"{descriptor}: invalid mod ID")
     version = props.get("minecraft_version")
     require(version in JAVA, f"unrecognized exact minecraft_version: {version!r}")
-    build = decode(tree, BUILD)
-    if "net.fabricmc.fabric-loom-remap" in build or "'fabric-loom'" in build or '"fabric-loom"' in build:
+    # A child descriptor and literal settings can identify its declaring
+    # project, not the effective Java/resources or primary archive owner.
+    ownership = None
+    if BUILD not in tree and "/" in descriptor and descriptor != MOD_FILE:
+        ownership, plugin = _declared_module(tree, descriptor)
+    else:
+        build = decode(tree, BUILD)
+    if ownership is not None:
+        mode = "unknown"
+    elif "net.fabricmc.fabric-loom-remap" in build or "'fabric-loom'" in build or '"fabric-loom"' in build:
         plugin = REMAP
     elif "net.fabricmc.fabric-loom" in build:
         plugin = NATIVE
     else:
         raise Refused("build does not declare a recognized Fabric Loom plugin")
-    mode = ("yarn" if "net.fabricmc:yarn:" in build else
-            "mojang-mapped" if "officialMojangMappings()" in build else
-            "official-native" if plugin == NATIVE else "unknown")
+    if ownership is None:
+        mode = ("yarn" if "net.fabricmc:yarn:" in build else
+                "mojang-mapped" if "officialMojangMappings()" in build else
+                "official-native" if plugin == NATIVE else "unknown")
     entrypoints = doc.get("entrypoints", {})
     require(isinstance(entrypoints, dict), f"{descriptor}: entrypoint map must be an object")
     integrations = sorted(entrypoints)
     dependencies = doc.get("depends", {})
     require(isinstance(dependencies, dict), f"{descriptor}: dependency map must be an object")
-    layout = source_layout(build)
     entrypoint_report = {}
-    if "client" in entrypoints:
-        witness, _ = client_initializer_fact(tree, layout, entrypoints["client"])
-        entrypoint_report["client_entrypoint"] = witness
     layout_report = {}
-    build_shape, with_sources = source_build_policy(layout, version)
-    if with_sources:
-        layout_report["sources_archive"] = "AUTHOR_DECLARED_DEVELOPMENT_ONLY"
-    setting = settings_policy(tree, mod_id)
-    if setting == "directory-root-name":
-        archive = stable_archive_base(props)
-        layout_report["gradle_root_identity"] = {
-            "root_name": "DIRECTORY_NAME",
-            "declared_archive_base": archive,
-            "stable_archive_role": archive is not None and
-                                   build_shape in ARCHIVE_PROFILES,
-        }
-    if layout.declarations or layout.ambiguous:
-        layout_report["source_layout"] = {
-            "java_roots": list(layout.java), "resource_roots": list(layout.resources),
-            "status": "UNREVIEWED" if layout.ambiguous else "LITERAL_APPENDS_DISCOVERED",
-        }
+    if ownership is not None:
+        convention = _convention_resource_evidence(tree, ownership, descriptor, doc)
+        if convention is not None:
+            ownership["source_output_graph"] = convention["status"]
+            ownership["convention_graph"] = convention
+        layout_report["gradle_project_ownership"] = ownership
+    else:
+        layout = source_layout(build)
+        if "client" in entrypoints:
+            witness, _ = client_initializer_fact(tree, layout, entrypoints["client"])
+            entrypoint_report["client_entrypoint"] = witness
+        build_shape, with_sources = source_build_policy(layout, version)
+        if with_sources:
+            layout_report["sources_archive"] = "AUTHOR_DECLARED_DEVELOPMENT_ONLY"
+        setting = settings_policy(tree, mod_id)
+        if setting == "directory-root-name":
+            archive = stable_archive_base(props)
+            layout_report["gradle_root_identity"] = {
+                "root_name": "DIRECTORY_NAME",
+                "declared_archive_base": archive,
+                "stable_archive_role": archive is not None and
+                                       build_shape in ARCHIVE_PROFILES,
+            }
+        if layout.declarations or layout.ambiguous:
+            layout_report["source_layout"] = {
+                "java_roots": list(layout.java), "resource_roots": list(layout.resources),
+                "status": "UNREVIEWED" if layout.ambiguous else "LITERAL_APPENDS_DISCOVERED",
+            }
     return {
         **layout_report,
         **entrypoint_report,
@@ -803,6 +1176,17 @@ def check_authored_contributors(doc, path):
 
 
 def blockers(tree, facts):
+    if "gradle_project_ownership" in facts:
+        # Do not feed a child build or guessed resource roots to the
+        # single-project migration/receipt rules.
+        ownership = facts["gradle_project_ownership"]
+        bridge = ownership.get("convention_graph")
+        reasons = [MULTIPROJECT_BLOCKER]
+        if bridge is not None:
+            reasons.append(f"declared Gradle source/copy bridge {ownership['fabric_project']} <- "
+                           f"{bridge['shared_project']}; effective task input/output and archive still unverified")
+            reasons.extend(bridge["problems"])
+        return reasons
     layout = source_layout(decode(tree, BUILD))
     reasons = []
     for flag, detail in [
