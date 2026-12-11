@@ -1,0 +1,68 @@
+package example;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.level.Level;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.server.ServerStartedEvent;
+
+@net.minecraftforge.fml.common.Mod("modporter_armor_arms_at_probe")
+public final class ArmorArmsNativeWitness {
+    public ArmorArmsNativeWitness() { MinecraftForge.EVENT_BUS.addListener(ArmorArmsNativeWitness::check); }
+
+    static final class NativeSubclass extends ArmorStand {
+        final List<Boolean> virtualCalls = new ArrayList<>();
+        NativeSubclass(Level level) { super(EntityType.f_20529_, level); }
+        @Override public void m_31675_(boolean arms) {
+            virtualCalls.add(arms);
+            super.m_31675_(arms);
+        }
+    }
+    private static int flags(ArmorStand stand) { return stand.m_20088_().m_135370_(ArmorStand.f_31524_) & 255; }
+    private static boolean state(CompoundTag x,String flag) { return x.m_128471_(flag); }
+    private static void require(boolean b,String m) { if(!b)throw new AssertionError(m); }
+    public static void check(ServerStartedEvent event) {
+        var server=event.getServer();
+        try {
+            var level=server.m_129783_();
+            var input=new CompoundTag();
+            input.m_128379_("Small",true);
+            input.m_128379_("NoBasePlate",true);
+            input.m_128379_("Marker",true);
+            input.m_128379_("ShowArms",false);
+            var base=new ArmorStand(EntityType.f_20529_,level);
+            require(!base.m_31671_(),"Default native armor stand options changed");
+            base.m_7378_(input);
+            int initial=flags(base);
+            require(initial==25,"Untouched unrelated synced flags "+initial);
+            ArmsFixture.show(base);
+            int shown=flags(base);
+            require(shown==29 && base.m_31671_(),"Set must change only the original synced arms bit");
+            var persisted=new CompoundTag();
+            base.m_7380_(persisted);
+            require(state(persisted,"ShowArms") && state(persisted,"Small") && state(persisted,"NoBasePlate") && state(persisted,"Marker"),
+                    "Native NBT did not preserve the other flags");
+            var other=new ArmorStand(EntityType.f_20529_,level);
+            other.m_7378_(persisted);
+            require(flags(other)==29 && other.m_31671_(),"Native ShowArms NBT readback changed");
+            ArmsFixture.hide(other);
+            require(flags(other)==25 && !other.m_31671_(),"Clear must change only one native bit");
+            var child=new NativeSubclass(level);
+            child.m_7378_(input);
+            ArmsFixture.show(child);
+            require(child.virtualCalls.equals(List.of(false,true)) && flags(child)==29,
+                    "Native NBT load and explicit consumer must both keep virtual dispatch: "+child.virtualCalls);
+            Files.write(Path.of("armor-arms-scope.txt"),List.of("BASE_FLAGS "+initial+" "+shown+" "+flags(other),
+                "NBT ShowArms=true Small=true NoBasePlate=true Marker=true","SUBCLASS_NBT_AND_CONSUMER "+child.virtualCalls));
+            System.out.println("ACTUAL_NATIVE_ARMOR_ARMS_SYNC_NBT_VIRTUAL 3");
+        } catch(Exception e) {
+            throw new IllegalStateException(e);
+        } finally {
+            server.m_7570_(false);
+        }
+    }
+}

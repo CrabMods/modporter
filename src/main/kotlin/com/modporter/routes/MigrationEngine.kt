@@ -29,7 +29,7 @@ import com.modporter.rules.backport.ReviewedForge1192OwnedLootDisjunction
 import com.modporter.rules.backport.ReviewedForge1192GuardedChunkStatus
 import com.modporter.rules.backport.ReviewedForge1192PrivateStructureReference
 import com.modporter.rules.backport.ReviewedForge1192DetachedPackJsonPath
-import com.modporter.rules.backport.ReviewedForge1192BooleanGameruleCallback
+import com.modporter.rules.backport.ReviewedForge1192NativeAtAccess
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
 import java.nio.file.Path
@@ -66,9 +66,9 @@ object MigrationEngine {
             require(ownerNativeAuthority == null) { "Native detached pack JSON path only consumes reviewed compiler inputs" }
             return ReviewedForge1192DetachedPackJsonPath.load(manifest,source)
         }
-        if (ReviewedForge1192BooleanGameruleCallback.selects(manifest,source)) {
-            require(ownerNativeAuthority == null) { "Native Boolean gamerule callback access only consumes reviewed compiler inputs" }
-            return ReviewedForge1192BooleanGameruleCallback.load(manifest,source)
+        if (ReviewedForge1192NativeAtAccess.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native access restoration only consumes reviewed compiler inputs" }
+            return ReviewedForge1192NativeAtAccess.load(manifest,source)
         }
         if (ReviewedForge1192GuardedChunkStatus.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native owned crafting snapshot only consumes reviewed compiler inputs" }
