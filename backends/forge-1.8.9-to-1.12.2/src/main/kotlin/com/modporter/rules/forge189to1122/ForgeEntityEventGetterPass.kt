@@ -21,6 +21,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -80,6 +81,7 @@ internal class ForgeEntityEventGetterPass : Pass {
         if (declared.any { it in events || it == subscribe }) return PassResult(name, emptyList(),
             skipped = listOf("Project defines a competing native Forge event or subscriber annotation"))
         val getterConflicts = projectGetterConflicts(sources)
+        val refused = mutableListOf<RuleRefusal>()
         val changes = mutableListOf<Change>()
         for (source in sources) {
             val unit = source.unit
@@ -134,6 +136,12 @@ internal class ForgeEntityEventGetterPass : Pass {
                 val range = field.name.range.orElse(null) ?: continue
                 val old = field.nameAsString
                 val offset = source.exactOffset(range, old) ?: continue
+                if (fq == joinEvent && old in joinFields) {
+                    refused += RuleRefusal("forge189-entity-event-getter", source.file, range.begin.line,
+                        "Legacy EntityJoinWorldEvent.$old is a non-virtual field read; " +
+                            "target ${get.name}() may dispatch to an external subtype")
+                    continue
+                }
                 edits += Edit(offset, Change(source.file, range.begin.line,
                     "Read exact Forge event parameter $fq through direct getter ()${get.descriptor}",
                     old, "${get.name}()", Confidence.HIGH, "forge189-entity-event-getter"))
@@ -152,7 +160,7 @@ internal class ForgeEntityEventGetterPass : Pass {
             }
             changes += edits.map { it.change }
         }
-        return PassResult(name, changes, errors, skipped)
+        return PassResult(name, changes, errors, skipped, refusals = refused)
     }
 
     private fun writtenParameter(method: MethodDeclaration, parameter: String): Boolean =
@@ -222,6 +230,8 @@ internal class ForgeEntityEventGetterPass : Pass {
         val ignored = setOf(".git", ".gradle", "build")
         val increments = setOf(UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,
             UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT)
+        const val joinEvent = "net.minecraftforge.event.entity.EntityJoinWorldEvent"
+        val joinFields = setOf("world", "entity")
         val entity = mapOf("entity" to Getter("getEntity", "Lnet/minecraft/entity/Entity;"))
         val living = entity + ("entityLiving" to Getter("getEntityLiving", "Lnet/minecraft/entity/EntityLivingBase;"))
         val playerField = Getter("getEntityPlayer", "Lnet/minecraft/entity/player/EntityPlayer;")

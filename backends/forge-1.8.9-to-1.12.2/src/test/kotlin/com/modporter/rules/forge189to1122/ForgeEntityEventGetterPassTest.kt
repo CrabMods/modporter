@@ -144,6 +144,23 @@ class ForgeEntityEventGetterPassTest {
         assertEquals(pre, Files.readString(file))
     }
 
+    @Test
+    fun `both exact join field reads stay nonvirtual without changing another native event`() {
+        val join = handler("neutral.join", "EntityJoinWorldEvent", "net.minecraftforge.event.entity.EntityJoinWorldEvent",
+            "Object world = evt.world; Object entity = evt.entity;")
+        val nearby = handler("neutral.other", "LivingUpdateEvent", "net.minecraftforge.event.entity.living.LivingEvent.LivingUpdateEvent",
+            "Object entity = evt.entityLiving;")
+        val joinFile = put(temp, "Join.java", join)
+        val nearbyFile = put(temp, "Nearby.java", nearby)
+        for (report in listOf(pass.analyze(temp), pass.apply(temp))) {
+            assertEquals(1, report.changeCount)
+            assertEquals(2, report.refusals.size)
+            assertTrue(report.refusals.all { it.file == joinFile && "external subtype" in it.reason })
+            assertEquals(join, Files.readString(joinFile))
+        }
+        assertEquals(nearby.replace("evt.entityLiving","evt.getEntityLiving()"), Files.readString(nearbyFile))
+    }
+
     private fun put(dir: Path, name: String, body: String): Path {
         Files.createDirectories(dir)
         return Files.writeString(dir.resolve(name), body)
