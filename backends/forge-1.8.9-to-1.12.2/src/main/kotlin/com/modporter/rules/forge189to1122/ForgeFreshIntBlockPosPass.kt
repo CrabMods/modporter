@@ -23,10 +23,10 @@ import java.util.jar.JarFile
 import java.util.HexFormat
 
 /** Opt-in only, with one atomic Java file in the supported source cohort. */
-internal class ForgeFreshIntBlockPosPass(private val inputs: Path, private val directional: Boolean = false) : ProjectScopedPass {
-    override val name = if (directional) "Forge closed directional integer BlockPos (opt-in)" else "Forge closed fresh three-int BlockPos (opt-in)"
-    private val selected = if (directional) directionalProfile else profile
-    override val registeredRuleIds = if (directional) setOf(selected) else emptySet()
+internal class ForgeFreshIntBlockPosPass(private val inputs: Path, private val directional: Boolean = false, private val floating: Boolean = false) : ProjectScopedPass {
+    override val name = if (floating) "Forge closed fresh three-double BlockPos (opt-in)" else if (directional) "Forge closed directional integer BlockPos (opt-in)" else "Forge closed fresh three-int BlockPos (opt-in)"
+    private val selected = if (floating) floatingProfile else if (directional) directionalProfile else profile
+    override val registeredRuleIds = if (directional || floating) setOf(selected) else emptySet()
     override val order = Int.MIN_VALUE
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
@@ -45,7 +45,7 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path, private val d
             val sourceRoot = projectDir.toAbsolutePath().normalize()
             val source = oneJava(sourceRoot) ?: return PassResult(name, emptyList())
             val before = read(source, 1048576)
-            val after = ForgeFreshIntBlockPosPlanner.prepare(source, before, pins[0], pins[1], directional)
+            val after = ForgeFreshIntBlockPosPlanner.prepare(source, before, pins[0], pins[1], directional, floating)
             if (after == before) return PassResult(name, emptyList())
 
             fun revalidate() {
@@ -67,11 +67,11 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path, private val d
                     Files.deleteIfExists(tmp)
                 }
             }
-            val report = PassResult(name, listOf(Change(source, 1, "Relocate the exact fresh immutable integer BlockPos allocation and its closed primitive reads",
+            val report = PassResult(name, listOf(Change(source, 1, if (floating) "Relocate the native three-double allocation and closed primitive reads" else "Relocate the exact fresh immutable integer BlockPos allocation and its closed primitive reads",
                 before, after, Confidence.HIGH, selected)), notes = listOf(
-                ReportNote("BlockPos scope", "Both attributed SDKs verified each declaration, exact (int,int,int) allocation, and closed native coordinate reads/offsets. Other constructors, mutability, fields, and escaped values are held.")
+                ReportNote("BlockPos scope", if (floating) "Both named SDKs proved the exact (DDD) constructor, argument kinds and same-fence native coordinate getters. No World calls or position escapes are accepted." else "Both attributed SDKs verified each declaration, exact (int,int,int) allocation, and closed native coordinate reads/offsets. Other constructors, mutability, fields, and escaped values are held.")
             ))
-            if (directional) {
+            if (directional || floating) {
                 val decisions=RuleExecution()
                 decisions.match(selected,source,1).accept()
                 decisions.recordIn(report)
@@ -153,6 +153,7 @@ internal class ForgeFreshIntBlockPosPass(private val inputs: Path, private val d
 
     companion object {
         const val profile = "forge1122-fresh-int-blockpos-v1"
+        const val floatingProfile = "forge1122-fresh-double-blockpos-v1"
         const val directionalProfile = "forge1122-fresh-int-blockpos-direction-v1"
         private const val targetDirectionalPin = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
         private val sourceTopologyHolds=setOf(".kt",".kts",".groovy",".scala",".sbt",".gradle",".class",".jar",".clj")
