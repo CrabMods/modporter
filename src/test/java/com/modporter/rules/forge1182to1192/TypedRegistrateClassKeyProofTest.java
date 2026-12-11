@@ -1,5 +1,10 @@
 package com.modporter.rules.forge1182to1192;
 
+import com.sun.source.tree.*;
+import com.sun.source.util.*;
+import javax.tools.*;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
@@ -34,5 +39,42 @@ class TypedRegistrateClassKeyProofTest {
             source,manifest,actual,mockForge,mockRegistrate));
         assertTrue(extra.getMessage().contains("unreviewed target native consumer pair"));
         assertEquals("class Keep {}",Files.readString(original));
+    }
+
+    @Test void packagePrefixIsOnlyAdmittedWhenJavacFindsNoSourceShadow() throws Exception {
+        assertEquals(List.of(false), inspectPrefix("class Example { int use(){ return seam(); } int seam(){ return 1; } }"));
+        assertEquals(List.of(false), inspectPrefix("class Example { int use(){ /* net */ return seam(); } int seam(){ return 1; } }"));
+        assertEquals(List.of(true), inspectPrefix("class Example { int use(){ int net=0; return seam(); } int seam(){ return 1; } }"));
+        assertEquals(List.of(true), inspectPrefix("class Base { protected Object net; } class Example extends Base { int use(){ return seam(); } int seam(){ return 1; } }"));
+        assertEquals(List.of(true), inspectPrefix("class net {} class Example { int use(){ return seam(); } int seam(){ return 1; } }"));
+    }
+
+    private static List<Boolean> inspectPrefix(String authored) throws Exception {
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        var diagnostics = new DiagnosticCollector<JavaFileObject>();
+        var input = new SimpleJavaFileObject(URI.create("memory:///Example.java"), JavaFileObject.Kind.SOURCE) {
+            @Override public CharSequence getCharContent(boolean ignored) { return authored; }
+        };
+        try (var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
+            var task = (JavacTask) compiler.getTask(null, files, diagnostics,
+                    List.of("--release", "17", "-proc:none"), null, List.of(input));
+            var units = new ArrayList<CompilationUnitTree>();
+            task.parse().forEach(units::add);
+            task.analyze();
+            assertFalse(diagnostics.getDiagnostics().stream().anyMatch(d -> d.getKind() == Diagnostic.Kind.ERROR),
+                    () -> diagnostics.getDiagnostics().toString());
+            var trees = Trees.instance(task);
+            var results = new ArrayList<Boolean>();
+            for (var unit : units) {
+                new TreePathScanner<Void, Void>() {
+                    @Override public Void visitMethodInvocation(MethodInvocationTree call, Void ignored) {
+                        if (call.getMethodSelect() instanceof IdentifierTree selector && selector.getName().contentEquals("seam"))
+                            results.add(TypedRegistrateClassKeyProof.sourceMayShadowPackagePrefix(trees, task.getElements(), getCurrentPath(), "net"));
+                        return super.visitMethodInvocation(call, ignored);
+                    }
+                }.scan(unit, null);
+            }
+            return results;
+        }
     }
 }

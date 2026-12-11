@@ -4,6 +4,7 @@ import com.sun.source.tree.*;
 import com.sun.source.util.*;
 import javax.lang.model.element.*;
 import javax.lang.model.type.*;
+import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.*;
 import java.nio.charset.StandardCharsets;
@@ -43,6 +44,33 @@ public final class TypedRegistrateClassKeyProof {
     private static String sha(byte[] b)throws Exception{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));}
     private static String sha(Path p)throws Exception{var d=MessageDigest.getInstance("SHA-256");try(var f=Files.newInputStream(p)){var b=new byte[65536];for(int read;(read=f.read(b))>=0;)d.update(b,0,read);}return HexFormat.of().formatHex(d.digest());}
     private static String q(Element e){return e instanceof TypeElement t?t.getQualifiedName().toString():"";}
+    // A package-like prefix in an expression is reclassified as a value or type
+    // when javac finds a nearer declaration. Fully qualified spelling alone is
+    // not proof that a generated field access refers to the intended binary.
+    static boolean sourceMayShadowPackagePrefix(Trees trees, Elements elements, TreePath site, String prefix) {
+        var scope = trees.getScope(site);
+        if (scope == null) return true;
+        Set<TypeElement> inspected = new HashSet<>();
+        for (; scope != null; scope = scope.getEnclosingScope()) {
+            for (var element : scope.getLocalElements()) {
+                if (canShadowPackagePrefix(element, prefix)) return true;
+            }
+            var enclosing = scope.getEnclosingClass();
+            if (enclosing != null && inspected.add(enclosing)) {
+                for (var element : elements.getAllMembers(enclosing)) {
+                    if (canShadowPackagePrefix(element, prefix)) return true;
+                }
+                var pkg = elements.getPackageOf(enclosing).getQualifiedName();
+                if (elements.getTypeElement(pkg.length() == 0 ? prefix : pkg + "." + prefix) != null)
+                    return true;
+            }
+        }
+        return false;
+    }
+    private static boolean canShadowPackagePrefix(Element element, String prefix) {
+        return element.getSimpleName().contentEquals(prefix) && (element instanceof VariableElement
+                || element instanceof TypeElement || element instanceof TypeParameterElement);
+    }
     private static boolean binary(Trees t,Element e,String fqn){return fqn.equals(q(e))&&t.getPath(e)==null;}
     private static String erasure(Types model,TypeMirror ty){
         var erased=model.erasure(ty);return erased instanceof DeclaredType n?q(n.asElement()):erased.toString();
@@ -116,7 +144,7 @@ public final class TypedRegistrateClassKeyProof {
             var units=new ArrayList<CompilationUnitTree>();task.parse().forEach(units::add);task.analyze();
             boolean ok=d.getDiagnostics().stream().noneMatch(x->x.getKind()==Diagnostic.Kind.ERROR);
             require(ok,"original named source attribution did not close");
-            var t=Trees.instance(task);var model=task.getTypes();
+            var t=Trees.instance(task);var model=task.getTypes();var symbols=task.getElements();
             for(var unit:units){
                 var snapshot=files.get(Path.of(unit.getSourceFile().toUri()));var rel=root.relativize(snapshot.path).toString();
                 new TreePathScanner<Void,Void>(){
@@ -133,6 +161,11 @@ public final class TypedRegistrateClassKeyProof {
                         var fqn=q(type);
                         String field=targetKeyForKnownNativeClass(fqn).orElse(null);
                         if(field==null||!binary(t,type,fqn)){holds.add(rel+": unsupported registration class "+fqn);return super.visitMethodInvocation(node,unused);}
+                        if (sourceMayShadowPackagePrefix(t, symbols, location, "net") ||
+                                !binary(t, symbols.getTypeElement("net.minecraft.core.Registry"), "net.minecraft.core.Registry")) {
+                            holds.add(rel + ": generated native registry key qualifier may be shadowed");
+                            return super.visitMethodInvocation(node,unused);
+                        }
                         var pos=t.getSourcePositions();long b=pos.getStartPosition(unit,literal),e=pos.getEndPosition(unit,literal);
                         require(b>=0&&e>b&&e<=snapshot.text.length(),"registration literal lost authored span");
                         String old=snapshot.text.substring((int)b,(int)e);
