@@ -32,7 +32,8 @@ internal data class TypedConstructionContract(
     val parameters: List<String>,
     val connection: ConnectionConsumer,
     val targetParameters: List<String> = parameters,
-    val blockPosition: BlockPosition? = null
+    val blockPosition: BlockPosition? = null,
+    val systemTranslation: Boolean = false
 ) {
     data class ConnectionConsumer(
         val declaringType: String,
@@ -46,13 +47,17 @@ internal data class TypedConstructionContract(
     /** Optional strict position leaf; never a general BlockPos type migration. */
     data class BlockPosition(val oldOwner: String, val newOwner: String)
 
-    enum class Kind { IMPORT, CONSTRUCTOR, POSITION_IMPORT, POSITION_CONSTRUCTOR, POSITION_LOCAL }
+    enum class Kind {
+        IMPORT, CONSTRUCTOR, POSITION_IMPORT, POSITION_CONSTRUCTOR, POSITION_LOCAL,
+        TRANSLATION_IMPORT, TRANSLATION_CONSTRUCTOR, TRANSLATION_LOCAL, TRANSLATION_STYLE, FORMAT_IMPORT, FORMAT_OWNER
+    }
     data class Site(val start: Int, val end: Int, val replacement: String, val line: Int, val kind: Kind)
 
     fun select(file: Path, unit: CompilationUnitTree, trees: Trees, source: String, target: Boolean): List<Site> {
         val owner = if (target) targetOwner else oldOwner
         val replacementOwner = if (target) oldOwner else targetOwner
         val sites = mutableListOf<Site>()
+        val translation = if (systemTranslation) TypedChatTranslationOperand(file,unit,trees,source,target) else null
         val accepted = Collections.newSetFromMap(IdentityHashMap<Tree, Boolean>())
 
         fun native(e: Element?, name: String) =
@@ -204,6 +209,7 @@ internal data class TypedConstructionContract(
                             ?: held(node, "Stock block update requires its own position argument")
                         verifyPosition(TreePath(currentPath,arg))
                     }
+                    translation?.accept(TreePath(currentPath,node.arguments.single()))
                     record(id, Kind.CONSTRUCTOR)
                 }
                 super.visitNewClass(node, ignored)
@@ -235,6 +241,6 @@ internal data class TypedConstructionContract(
         if (sites.any { it.kind == Kind.POSITION_IMPORT } && sites.none { it.kind == Kind.POSITION_CONSTRUCTOR })
             throw ForgeTypedRegistryFieldPlanner.HeldField(file,sites.first().line,
                 "No checked position construction in source importing the stock BlockPos")
-        return sites
+        return sites + translation?.finish().orEmpty()
     }
 }
