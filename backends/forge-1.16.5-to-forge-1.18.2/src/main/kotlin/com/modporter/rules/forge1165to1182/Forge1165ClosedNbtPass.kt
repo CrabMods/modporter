@@ -30,11 +30,12 @@ import javax.tools.ToolProvider
 
 /** Closed native NBT accesses; never changes a public save boundary. */
 internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false, private val booleansOnly:Boolean = false, private val longsOnly:Boolean = false, private val intArraysOnly:Boolean = false,
-    private val mixedPrimitives:Boolean = false, private val mixedTree:Boolean = false, private val floatingOnly:Boolean = false):Pass {
+    private val mixedPrimitives:Boolean = false, private val mixedTree:Boolean = false, private val floatingOnly:Boolean = false, private val bytesOnly:Boolean = false):Pass {
     constructor(marker:Path):this(marker,false)
-    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives,mixedTree,floatingOnly).count { it }<=1) }
+    init { require(listOf(stringsOnly,nestedOnly,booleansOnly,longsOnly,intArraysOnly,mixedPrimitives,mixedTree,floatingOnly,bytesOnly).count { it }<=1) }
     private val nestedStructure get()=nestedOnly || mixedTree
     private val activeProfile=when {
+        bytesOnly -> byteProfile
         floatingOnly -> floatingProfile
         mixedTree -> mixedTreeProfile
         mixedPrimitives -> mixedProfile
@@ -46,6 +47,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         else -> profile
     }
     override val name=when {
+        bytesOnly -> "Forge typed closed signed Byte NBT"
         floatingOnly -> "Forge typed closed Float and Double NBT"
         mixedTree -> "Forge typed mixed primitive NBT tree"
         mixedPrimitives -> "Forge typed mixed closed primitive NBT"
@@ -99,6 +101,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
             val operations=when {
+                bytesOnly -> byteOperations
                 floatingOnly -> floatingOperations
                 mixedTree -> nestedOperations+stringOperations+longOperations+booleanOperations
                 mixedPrimitives -> (if(old)legacyOperations else targetOperations) +
@@ -150,7 +153,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     return n.takeIf { sig==expected }
                 }
                 fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
-                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedStructure || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives || floatingOnly) || fitsModifiedUtf(it) }
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedStructure || booleansOnly || longsOnly || intArraysOnly || mixedPrimitives || floatingOnly || bytesOnly) || fitsModifiedUtf(it) }
                 fun literalUuid(path:TreePath):Boolean {
                     val p=unwrap(path)
                     val node=p.leaf as? NewClassTree ?:return false
@@ -417,6 +420,9 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                         } else if(mixedPrimitives) {
                                             if(id !in mixedTagIds)return false
                                             useFingerprint+=":$id"
+                                        } else if(bytesOnly) {
+                                            if(id !in setOf(1,99))return false
+                                            useFingerprint+=":$id"
                                         } else if(floatingOnly) {
                                             if(id !in floatingTagIds)return false
                                             useFingerprint+=":$id"
@@ -427,6 +433,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                         if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=expected)return false
                                     }
                                     "putLong" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.LONG)return false
+                                    "putByte" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.BYTE)return false
                                     "putBoolean" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.BOOLEAN)return false
                                     "putInt" -> {
                                         if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.INT)return false
@@ -519,6 +526,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
                 return held(when {
+                    bytesOnly -> "Signed Byte NBT requires a fresh native local, literal Modified UTF keys, primitive byte writes and byte or numeric containment; escaping compounds and mixed shapes are held"
                     floatingOnly -> "Floating NBT requires a fresh native local, literal Modified UTF keys, exact primitive Float or Double writes and Float, Double or numeric containment; escaping compounds are held"
                     mixedTree -> "Mixed NBT trees require owned two-tier compounds, literal Modified UTF keys, single attachment and immediate typed child observations"
                     mixedPrimitives -> "Mixed NBT requires one closed native compound graph of primitive operations, exact tag IDs, literal Modified UTF keys, guarded UUID and bounded nonescaping array access"
@@ -556,6 +564,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
                 Change(it.path,1,when {
+                    bytesOnly -> "Remap closed signed Byte NBT while retaining native tag type and signed payload"
                     floatingOnly -> "Remap closed native Float and Double NBT without changing primitive widths, native conversion or persistence"
                     mixedTree -> "Move a closed mixed NBT tree while preserving native attachment, detached defaults and typed parent/child data"
                     mixedPrimitives -> "Atomically move mixed primitive NBT operations while preserving typed keys, guarded UUIDs and live arrays"
@@ -585,6 +594,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         const val stringProfile="forge-native-java-closed-nbt-string-v1"
         const val longProfile="forge-native-java-closed-nbt-long-v1"
         const val intArrayProfile="forge-native-java-closed-nbt-int-array-v1"
+        const val byteProfile="forge-native-java-closed-nbt-byte-v1"
         const val booleanProfile="forge-native-java-closed-nbt-boolean-v1"
         const val nestedProfile="forge-native-java-closed-nbt-nested-v1"
 
@@ -609,12 +619,15 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         private val targetOperations=listOf("putInt","getInt","putUUID","getUUID","hasUUID").associateWith { it }
         private val stringOperations=listOf("putString","getString","contains").associateWith { it }
         private val intArrayOperations=listOf("putIntArray","getIntArray","contains").associateWith { it }
+        private val byteOperations=listOf("putByte","getByte","contains").associateWith { it }
         private val floatingOperations=listOf("putFloat","getFloat","putDouble","getDouble","contains").associateWith { it }
         private val longOperations=listOf("putLong","getLong","contains").associateWith { it }
         private val booleanOperations=listOf("putBoolean","getBoolean","contains").associateWith { it }
         private val nestedOperations=listOf("put","getCompound","putInt","getInt").associateWith { it }
         private val legacyOperations=targetOperations+mapOf("putUniqueId" to "putUUID","getUniqueId" to "getUUID","hasUniqueId" to "hasUUID")
         private val signatures=mapOf(
+            "putByte" to listOf(stringType,"BYTE","VOID"),
+            "getByte" to listOf(stringType,"BYTE"),
             "putFloat" to listOf(stringType,"FLOAT","VOID"),
             "getFloat" to listOf(stringType,"FLOAT"),
             "putDouble" to listOf(stringType,"DOUBLE","VOID"),
