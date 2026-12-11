@@ -1,0 +1,425 @@
+package com.modporter.rules.forge1165to1182
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.sun.source.tree.ClassTree
+import com.sun.source.tree.CompilationUnitTree
+import com.sun.source.tree.IdentifierTree
+import com.sun.source.tree.ImportTree
+import com.sun.source.tree.MemberSelectTree
+import com.sun.source.tree.Tree
+import com.sun.source.tree.TypeParameterTree
+import com.sun.source.tree.VariableTree
+import com.sun.source.util.JavacTask
+import com.sun.source.util.TreePathScanner
+import com.sun.source.util.Trees
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.zip.ZipFile
+import javax.lang.model.element.Modifier
+import javax.lang.model.element.TypeElement
+import javax.lang.model.type.TypeKind
+import javax.tools.DiagnosticCollector
+import javax.tools.JavaFileObject
+import javax.tools.SimpleJavaFileObject
+import javax.tools.StandardLocation
+import javax.tools.ToolProvider
+
+/**
+ * Source namespace only. It never substitutes a removed class, a changed class kind,
+ * a member, or a new gameplay behavior. The target build remains a distinct gate.
+ */
+internal class Forge1165NativeNamespacePass private constructor(
+    private val sourceSdk: Path,
+    private val targetSdk: Path,
+    private val tsrg: Path,
+    private val official: Path,
+    private val authority: Forge1165To1182PinnedSdkPair,
+    private val marker: Path,
+    private val markerPreimage: String,
+) : Pass {
+    override val name = "Forge typed native Java namespace"
+    override val order = 99
+    override fun analyze(projectDir: Path) = run(projectDir, false)
+    override fun apply(projectDir: Path) = run(projectDir, true)
+
+    private data class Edit(val from: Int,val to: Int,val before: String,val after: String)
+    private data class Snapshot(val path: Path, val raw: String) {
+        val uri: URI = path.toUri()
+        fun source(): JavaFileObject = object : SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
+            override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence = raw
+        }
+    }
+    private val simple = Regex("[a-zA-Z_$][a-zA-Z0-9_$]*")
+    private val fullyNamed = Regex("[a-zA-Z_$][a-zA-Z0-9_$]*(\\.[a-zA-Z_$][a-zA-Z0-9_$]*)+")
+    private val pinTsrg = "8e6553b5c9136c83edae0d5eb1094a01b1a9c929b4cddf26e7c58dd664b88be8"
+    private val pinOfficial = "7931ed6d723eceb1d621d05a76e10ddf643bf468c6ecf1c4ecf377bd72cf8b8c"
+
+    private fun requirePhysical(path: Path) {
+        require(path.isAbsolute && path.toRealPath() == path && Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+            "Namespace authority is not a physical file"
+        }
+    }
+    private data class PhysicalIdentity(val key:Any,val size:Long,val modified:java.nio.file.attribute.FileTime)
+    private fun identity(file:Path):PhysicalIdentity {
+        requirePhysical(file)
+        val attr=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes::class.java,NOFOLLOW_LINKS)
+        return PhysicalIdentity(requireNotNull(attr.fileKey()) { "Native tool input lacks physical identity" },attr.size(),attr.lastModifiedTime())
+    }
+    private fun rejectIndirectClasspath(file:Path) {
+        java.util.jar.JarFile(file.toFile(),false).use { jar ->
+            val attrs=jar.manifest?.mainAttributes
+            require(attrs?.getValue(java.util.jar.Attributes.Name.CLASS_PATH)==null &&
+                attrs?.getValue(java.util.jar.Attributes.Name.MULTI_RELEASE)==null) {
+                "Native namespace SDK must not contain an indirect or multi-release classpath"
+            }
+        }
+    }
+    private fun readPhysical(path:Path,cap:Int):String {
+        requirePhysical(path)
+        return Files.newInputStream(path,java.nio.file.StandardOpenOption.READ,NOFOLLOW_LINKS).use {
+            val bytes=it.readNBytes(cap+1)
+            require(bytes.size<=cap) { "Physical source input exceeds byte limit" }
+            bytes.decodeToString(throwOnInvalidSequence=true)
+        }
+    }
+    private fun pinned(path: Path, expected: String): String {
+        requirePhysical(path)
+        val bytes=Files.newInputStream(path,java.nio.file.StandardOpenOption.READ,NOFOLLOW_LINKS).use { it.readNBytes(16_000_001) }
+        require(bytes.size<=16_000_000) { "Unexpected mapping inventory size" }
+        require(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)) == expected) {
+            "Namespace mapping does not match independently pinned producer bytes"
+        }
+        return bytes.decodeToString(throwOnInvalidSequence = true)
+    }
+    private fun catalog(): Map<String,String> {
+        val rawOld = pinned(tsrg, pinTsrg)
+        val rawOfficial = pinned(official, pinOfficial)
+        fun unique(rows: Sequence<Pair<String,String>>): Map<String,String> = buildMap {
+            rows.forEach { (a,b) -> require(put(a,b) == null) { "Ambiguous producer mapping" } }
+        }
+        val old = unique(rawOld.lineSequence().filter { it.isNotEmpty() && !it.first().isWhitespace() }
+            .map { line -> val (raw,named)=line.split(" "); named.replace('/','.') to raw })
+        val moj = unique(rawOfficial.lineSequence().filter { it.isNotEmpty() && !it.first().isWhitespace() && !it.startsWith('#') }
+            .map { line -> val (named,raw)=line.removeSuffix(":").split(" -> "); raw to named })
+        val result = ZipFile(sourceSdk.toFile()).use { a -> ZipFile(targetSdk.toFile()).use { b ->
+            old.mapNotNull { (from,obf) ->
+                val to = moj[obf] ?: return@mapNotNull null
+                if (from == to || anyInvalid(from) || anyInvalid(to)) return@mapNotNull null
+                if (a.getEntry(from.replace('.','/')+".class") == null ||
+                    b.getEntry(to.replace('.','/')+".class") == null) return@mapNotNull null
+                from to to
+            }.toMap()
+        } }
+        val collision = result.values.groupingBy { it }.eachCount().filterValues { it != 1 }.keys
+        return result.filterValues { it !in collision }
+    }
+    private fun anyInvalid(name: String) = !fullyNamed.matches(name) || '$' in name ||
+        !(name.startsWith("net.minecraft.") || name.startsWith("com.mojang.blaze3d."))
+
+    private fun run(projectDir: Path, write: Boolean): PassResult {
+        return try { inspect(projectDir, write) }
+        catch (ex: Exception) { PassResult(name, emptyList(), errors=listOf(ex.message ?: "Native namespace evidence failed")) }
+    }
+    private fun inspect(projectDir: Path, write: Boolean): PassResult {
+        val sdkSnapshot=listOf(sourceSdk,targetSdk,tsrg,official,marker).associateWith(::identity)
+        authority.revalidate(); rejectIndirectClasspath(sourceSdk); rejectIndirectClasspath(targetSdk)
+        require(readPhysical(marker,16384)==markerPreimage) { "Native namespace selection changed" }
+        val replacements=catalog()
+        val root=projectDir.toAbsolutePath().normalize()
+        require(root.toRealPath()==root) { "Project root has redirected identity" }
+        val src=root.resolve("src/main/java")
+        if (!Files.exists(src,NOFOLLOW_LINKS)) return PassResult(name,emptyList())
+        require(src.toRealPath()==src) { "Redirected author source root" }
+        checkSourceRootClosure(root,src)
+        var total=0L
+        val snapshots=Files.walk(src).use { paths -> paths.sorted().map { p ->
+            require(!Files.isSymbolicLink(p)) { "Project contains redirected source" }
+            p
+        }.filter { it.fileName.toString().endsWith(".java") && Files.isRegularFile(it,NOFOLLOW_LINKS) }
+            .map {
+                val n=Files.size(it); require(n<=2_097_152 && total+n<=12_582_912) { "Source attribution cohort exceeds limit" }
+                total+=n; Snapshot(it,readPhysical(it,2_097_152))
+            }.toList() }
+        if (snapshots.isEmpty()) return PassResult(name,emptyList())
+        val byUri=snapshots.associateBy { it.uri }
+        val compiler=requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for native symbol attribution" }
+        val stages=linkedMapOf<Snapshot,Pair<List<Edit>,String>>()
+        val held=linkedSetOf<String>()
+        fun skip(f: Snapshot, why: String) { held.add("${root.relativize(f.path)}: $why") }
+        val diagnostics=DiagnosticCollector<JavaFileObject>()
+        compiler.getStandardFileManager(diagnostics,null,Charsets.UTF_8).use { oldManager ->
+            oldManager.setLocationFromPaths(StandardLocation.CLASS_PATH,listOf(sourceSdk))
+            compiler.getStandardFileManager(DiagnosticCollector(),null,Charsets.UTF_8).use { newManager ->
+                newManager.setLocationFromPaths(StandardLocation.CLASS_PATH,listOf(targetSdk))
+                val targetProbe=object: SimpleJavaFileObject(URI.create("string:///ModPorterNamespaceTargetProbe.java"),JavaFileObject.Kind.SOURCE) {
+                    override fun getCharContent(ignoreEncodingErrors: Boolean): CharSequence = "final class ModPorterNamespaceTargetProbe {}"
+                }
+                val old=compiler.getTask(null,oldManager,diagnostics,listOf("-proc:none"),null,snapshots.map { it.source() }) as JavacTask
+                val new=compiler.getTask(null,newManager,DiagnosticCollector(),listOf("-proc:none"),null,listOf(targetProbe)) as JavacTask
+                val units=old.parse().toList()
+                old.analyze(); new.parse(); new.analyze()
+                val trees=Trees.instance(old)
+                val targetNames=new.elements
+                val shape=mutableMapOf<String,Boolean>()
+                val shadows=linkedSetOf<String>()
+                val lexicallyBlocked=linkedSetOf<URI>()
+                units.forEach { unit ->
+                    newScanner(unit,trees,shadows,lexicallyBlocked)
+                }
+                if (shadows.isNotEmpty()) return PassResult(name, emptyList(), skipped=listOf(
+                    "Source-declared native namespace symbols: ${shadows.sorted().joinToString()}"))
+                require(units.map { it.sourceFile.toUri() }.toSet()==byUri.keys) { "Original compilation-unit snapshot mismatch" }
+                for (unit in units) {
+                    val f=byUri.getValue(unit.sourceFile.toUri())
+                    if (unit.sourceFile.toUri() in lexicallyBlocked) {
+                        skip(f,"Package prefix is shadowed by authored Java"); continue
+                    }
+                    val pos=trees.sourcePositions
+                    val wildcardImports=unit.imports.filterNot { it.isStatic }.map { it.qualifiedIdentifier.toString() }
+                        .filter { it.endsWith(".*") }.map { it.dropLast(2) }
+                    val unknownWildcard=wildcardImports.any { !it.startsWith("java.") && !it.startsWith("javax.") &&
+                        !it.startsWith("net.minecraft.") && !it.startsWith("com.mojang.blaze3d.") }
+                    // Preserve the original wildcard import. Attribute supported references independently.
+                    // An old native package not present on target still requires a distinct import/ABI step.
+                    wildcardImports.filter { it.startsWith("net.minecraft.") || it.startsWith("com.mojang.blaze3d.") }
+                        .filter { targetNames.getPackageElement(it)==null }
+                        .forEach { skip(f,"Unchanged wildcard needs package/consumer migration: $it.*") }
+                    val edits=mutableSetOf<Edit>()
+                    val okImports=linkedSetOf<String>()
+                    var failed=false
+                    val dropped=linkedSetOf<String>()
+                    val oldNames=unit.imports.mapNotNull { declaration ->
+                        if (declaration.isStatic) null else declaration.qualifiedIdentifier.toString()
+                    }.filter { it in replacements }.associateBy { it.substringAfterLast('.') }
+                    fun span(t: Tree): Pair<Int,Int>? {
+                        val start=pos.getStartPosition(unit,t); val end=pos.getEndPosition(unit,t)
+                        if (start < 0 || end < start || end > f.raw.length) return null
+                        return start.toInt() to end.toInt()
+                    }
+                    object: TreePathScanner<Unit,Boolean>() {
+                        override fun visitImport(t: ImportTree, withinImport: Boolean) {
+                            if (!t.isStatic && t.qualifiedIdentifier.toString() in replacements) {
+                                val fq=t.qualifiedIdentifier.toString()
+                                val element=trees.getElement(com.sun.source.util.TreePath(currentPath,t.qualifiedIdentifier)) as? TypeElement
+                                val to=replacements.getValue(fq)
+                                if (element==null || !valid(element,fq,to,trees,targetNames,shape)) {
+                                    dropped.add(fq);return
+                                }
+                                val (s,e)=span(t) ?: run { failed=true;return }
+                                val text=f.raw.substring(s,e)
+                                if (text!="import $fq;") { failed=true;return }
+                                edits.add(Edit(s,e,text,""))
+                                okImports.add(fq)
+                                return
+                            }
+                            super.visitImport(t,true)
+                        }
+                        override fun visitIdentifier(t: IdentifierTree, withinImport: Boolean) {
+                            val elem=trees.getElement(currentPath)
+                            val ty=elem as? TypeElement
+                            if (ty==null || ty.asType().kind==TypeKind.ERROR) {
+                                if (t.name.toString() in oldNames &&
+                                    (elem==null || elem.asType().kind==TypeKind.ERROR)) failed=true
+                                return
+                            }
+                            offer(ty,t,withinImport)
+                        }
+                        override fun visitMemberSelect(t: MemberSelectTree, withinImport: Boolean) {
+                            val ty=trees.getElement(currentPath) as? TypeElement
+                            if (ty!=null && offer(ty,t,withinImport)) return
+                            super.visitMemberSelect(t,withinImport)
+                        }
+                        private fun offer(ty: TypeElement,t: Tree,importContext: Boolean): Boolean {
+                            val from=ty.qualifiedName.toString()
+                            val to=replacements[from] ?: return false
+                            if (!valid(ty,from,to,trees,targetNames,shape)) {
+                                dropped.add(from);return false
+                            }
+                            val (s,e)=span(t) ?: return false
+                            val token=f.raw.substring(s,e)
+                            if (token!=from && (importContext || !simple.matches(token) || token!=ty.simpleName.toString())) return false
+                            if (t is IdentifierTree && unknownWildcard && from !in oldNames.values) {
+                                dropped.add(from)
+                                return false
+                            }
+                            if (t is IdentifierTree && from in oldNames.values && from !in okImports) {
+                                // Imports are visited before type/expression references.
+                                failed=true; return false
+                            }
+                            edits.add(Edit(s,e,token,to))
+                            return true
+                        }
+                    }.scan(unit,false)
+                    if (failed) { skip(f,"Unproven type reference, source span or ambiguous import");continue }
+                    if (dropped.isNotEmpty()) skip(f,"Native type kind/access/arity differs or is unresolved: ${dropped.sorted().joinToString()}")
+                    val list=edits.sortedBy { it.from }
+                    if (list.isEmpty()) continue
+                    var last=0
+                    val after=buildString {
+                        for (edit in list) {
+                            require(edit.from>=last && f.raw.substring(edit.from,edit.to)==edit.before) { "Overlapping or stale namespace plan" }
+                            append(f.raw,last,edit.from); append(edit.after); last=edit.to
+                        }
+                        append(f.raw,last,f.raw.length)
+                    }
+                    if (after!=f.raw) stages[f]=list to after
+                }
+            }
+        }
+        var verificationRounds=0
+        while(stages.isNotEmpty()) {
+            val unresolved=targetUnproven(compiler,snapshots,stages)
+            if(unresolved.isEmpty()) break
+            for(s in unresolved) {
+                stages.remove(s)
+                skip(s,"Postimage has unproven target type attribution; write withheld")
+            }
+            if(++verificationRounds==3 && stages.isNotEmpty()) {
+                stages.keys.forEach { skip(it,"Target attribution cohort did not stabilize") }
+                stages.clear()
+            }
+        }
+        val result=stages.map { (f, staged) ->
+            Change(f.path,1,"Remap ${staged.first.size} native Java type source spans",f.raw,staged.second,Confidence.HIGH,profile)
+        }
+        val verify = {
+            authority.revalidate(); rejectIndirectClasspath(sourceSdk); rejectIndirectClasspath(targetSdk)
+            pinned(tsrg,pinTsrg); pinned(official,pinOfficial)
+            require(sdkSnapshot.all { (p,before)->identity(p)==before } && readPhysical(marker,16384)==markerPreimage) {
+                "Native namespace input snapshot changed"
+            }
+            checkSourceRootClosure(root,src)
+            Files.walk(src).use { walk ->
+                val live=walk.filter { Files.isRegularFile(it,NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }.toList()
+                require(live.toSet()==snapshots.map { it.path }.toSet()) { "Native namespace source cohort changed" }
+            }
+            snapshots.forEach { require(readPhysical(it.path,2_097_152)==it.raw) { "Native Java source changed" } }
+        }
+        verify()
+        if (!write) return PassResult(name,result,skipped=held.toList())
+        val io=Forge1165NamespaceWriteback().publish(stages.map { (f,p) ->
+            Forge1165NamespaceWriteback.Plan(f.path,f.raw,p.second)
+        },verify)
+        return PassResult(name,result.filterIndexed { i,_-> stages.keys.elementAt(i).path in io.written },
+            skipped=held.toList(),errors=io.errors)
+    }
+    /** The opt-in applies only to the complete standard production Java root. */
+    private fun checkSourceRootClosure(project:Path, runtime:Path) {
+        val src=project.resolve("src")
+        val tests=src.resolve("test")
+        require(runtime.toRealPath()==runtime && Files.isDirectory(runtime,NOFOLLOW_LINKS)) { "Runtime Java root changed" }
+        Files.walk(src).use { all ->
+            all.filter { !it.startsWith(tests) }.forEach {
+                require(!Files.isSymbolicLink(it)) { "Redirected path in declared production source tree: ${src.relativize(it)}" }
+                if(Files.isRegularFile(it,NOFOLLOW_LINKS)) {
+                    val name=it.fileName.toString()
+                    require(!name.endsWith(".kt") && !name.equals("module-info.java") &&
+                        (!name.endsWith(".java") || it.startsWith(runtime))) {
+                        "Unmodeled production source root or language: ${src.relativize(it)}"
+                    }
+                }
+            }
+        }
+    }
+    private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String)
+    private fun targetUnproven(
+        compiler: javax.tools.JavaCompiler,
+        original: List<Snapshot>,
+        stages: Map<Snapshot, Pair<List<Edit>,String>>,
+    ): Set<Snapshot> {
+        val pending=stages.mapValues { (_,stage) ->
+            var delta=0
+            stage.first.mapNotNull { op ->
+                val begin=op.from+delta
+                delta+=op.after.length-op.before.length
+                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it) }
+            }.toMutableSet()
+        }
+        val channel=DiagnosticCollector<JavaFileObject>()
+        compiler.getStandardFileManager(channel,null,Charsets.UTF_8).use { fm ->
+            fm.setLocationFromPaths(StandardLocation.CLASS_PATH,listOf(targetSdk))
+            val rewritten=original.map { s -> stages[s]?.let { Snapshot(s.path,it.second) } ?: s }
+            val sourceByUri=original.associateBy { it.uri }
+            val j=compiler.getTask(null,fm,channel,listOf("-proc:none"),null,rewritten.map { it.source() }) as JavacTask
+            val units=j.parse().toList()
+            j.analyze()
+            val binding=Trees.instance(j)
+            for (unit in units) {
+                val s=sourceByUri[unit.sourceFile.toUri()] ?: continue
+                val required=pending[s] ?: continue
+                val p=binding.sourcePositions
+                object:TreePathScanner<Unit,Unit>() {
+                    override fun visitMemberSelect(t:MemberSelectTree,extra:Unit) {
+                        val e=binding.getElement(currentPath) as? TypeElement
+                        if (e!=null && e.asType().kind!=TypeKind.ERROR && binding.getPath(e)==null) {
+                            required.remove(RequiredType(p.getStartPosition(unit,t).toInt(),p.getEndPosition(unit,t).toInt(),
+                                e.qualifiedName.toString()))
+                        }
+                        super.visitMemberSelect(t,extra)
+                    }
+                }.scan(unit,Unit)
+            }
+        }
+        return pending.filterValues { it.isNotEmpty() }.keys
+    }
+    private fun valid(type: TypeElement,from: String,to: String,tree: Trees,targetNames: javax.lang.model.util.Elements,
+        cache: MutableMap<String,Boolean>): Boolean =
+        type.qualifiedName.toString()==from && type.asType().kind!=TypeKind.ERROR && tree.getPath(type)==null &&
+            cache.getOrPut(from) {
+                val dst=targetNames.getTypeElement(to) ?: return@getOrPut false
+                Modifier.PUBLIC in type.modifiers && Modifier.PUBLIC in dst.modifiers &&
+                    type.kind==dst.kind && type.typeParameters.size==dst.typeParameters.size &&
+                    (Modifier.FINAL in type.modifiers)==(Modifier.FINAL in dst.modifiers)
+            }
+    private fun newScanner(unit: CompilationUnitTree,tree: Trees,shadows: MutableSet<String>,blocked: MutableSet<URI>) {
+        val roots=setOf("net","com")
+        object: TreePathScanner<Unit,Unit>() {
+            private fun prefix(n: String) { if(n in roots) blocked.add(unit.sourceFile.toUri()) }
+            override fun visitClass(t: ClassTree, x: Unit) {
+                prefix(t.simpleName.toString())
+                val fq=(tree.getElement(currentPath) as? TypeElement)?.qualifiedName?.toString().orEmpty()
+                if(fq.startsWith("net.minecraft.") || fq.startsWith("com.mojang.blaze3d.")) shadows.add(fq)
+                super.visitClass(t,x)
+            }
+            override fun visitVariable(t:VariableTree,x: Unit) { prefix(t.name.toString()); super.visitVariable(t,x) }
+            override fun visitTypeParameter(t:TypeParameterTree,x: Unit) { prefix(t.name.toString());super.visitTypeParameter(t,x) }
+            override fun visitImport(t:ImportTree,x: Unit) {
+                if(!t.isStatic) prefix(t.qualifiedIdentifier.toString().substringAfterLast('.'))
+                super.visitImport(t,x)
+            }
+        }.scan(unit,Unit)
+    }
+    companion object {
+        const val profile="forge-native-java-namespace"
+        fun optIn(marker:Path?):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
+            object : Pass {
+                override val name="Forge typed native Java namespace"
+                override val order=99
+                override fun analyze(projectDir:Path)=run(projectDir,false)
+                override fun apply(projectDir:Path)=run(projectDir,true)
+                private fun run(projectDir:Path,write:Boolean):PassResult = try {
+                    require(p.toRealPath()==p && Files.isRegularFile(p,NOFOLLOW_LINKS)) { "Expected a physical namespace marker" }
+                    val raw=Files.newInputStream(p, java.nio.file.StandardOpenOption.READ,NOFOLLOW_LINKS).use {
+                        val bytes=it.readNBytes(16385)
+                        require(bytes.size<=16384) { "Native namespace marker exceeds limit" }
+                        bytes.decodeToString(throwOnInvalidSequence=true)
+                    }
+                    val lines=raw.removeSuffix("\n").split('\n')
+                    require(lines.size==5 && lines[0]==profile) { "Expected native Java namespace marker and four pinned files" }
+                    val a=Path.of(lines[1]); val b=Path.of(lines[2])
+                    Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
+                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw).run(projectDir,write)
+                } catch(ex:Exception) {
+                    PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
+                }
+            }
+        }
+    }
+}
