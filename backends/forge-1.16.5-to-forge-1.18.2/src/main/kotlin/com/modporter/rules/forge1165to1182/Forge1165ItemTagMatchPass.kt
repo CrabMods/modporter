@@ -27,10 +27,13 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind closed native ItemStack tag comparison, retaining Forge capability policy. */
-internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
-    override val name="Forge typed native stack tag matching"
+internal class Forge1165ItemTagMatchPass(private val marker:Path, private val fullStack:Boolean=false):Pass {
+    private val selectedProfile=if(fullStack)fullProfile else profile
+    private val targetOperation=if(fullStack)"matches" else "tagMatches"
+    private val legacyOperation=if(fullStack)"areItemStacksEqual" else "areItemStackTagsEqual"
+    override val name=if(fullStack)"Forge typed native complete stack matching" else "Forge typed native stack tag matching"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(selectedProfile)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -67,8 +70,8 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
             val roles=setOf(stack,items,item,like)
             require(roles.all { tr.getPath(it)==null } && Modifier.FINAL in stack.modifiers &&
                 task.types.isSubtype(item.asType(),like.asType()))
-            val operation=if(old && stack.enclosedElements.any { it.simpleName.contentEquals("areItemStackTagsEqual") })
-                "areItemStackTagsEqual" else "tagMatches"
+            val operation=if(old && stack.enclosedElements.any { it.simpleName.contentEquals(legacyOperation) })
+                legacyOperation else targetOperation
             val result=linkedMapOf<Path,Result>()
             for(u in units) {
                 val f=index.getValue(u.sourceFile.toUri())
@@ -83,7 +86,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(selectedProfile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun unwrap(t:TreePath):TreePath {
                     var p=t
                     while(p.leaf is ParenthesizedTree)p=TreePath(p,(p.leaf as ParenthesizedTree).expression)
@@ -117,7 +120,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
                         !task.types.isSameType(params[0],like.asType()) ||
                         (params.size==2 && (params[1].kind!=TypeKind.INT ||
                             tr.getTypeMirror(TreePath(p,c.arguments[1]))?.kind !in integers)))return null
-                    val stock=field(unwrap(TreePath(p,c.arguments[0])),items,item,stockItems,destItems) ?:return null
+                    val stock=field(unwrap(TreePath(p,c.arguments[0])),items,item,if(fullStack)fullItems else stockItems,destItems) ?:return null
                     val rename=edit(c.identifier,namesOf(stack),destStack) ?:return null
                     return Fact("stock:${stock.kind}:${params.size}",stock.nodes+listOf(c.identifier),stock.edits+rename)
                 }
@@ -166,7 +169,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
                                     val proof=ins.filterNotNull()
                                     allowed.add(s.expression);proof.forEach { allowed.addAll(it.nodes) }
                                     hits.add(Hit(mark(t),proof.joinToString(":"){it.kind},
-                                        if(old)listOf(Edit(r.first,r.last+1,"$destStack.tagMatches"))+proof.flatMap { it.edits } else emptyList()))
+                                        if(old)listOf(Edit(r.first,r.last+1,"$destStack.$targetOperation"))+proof.flatMap { it.edits } else emptyList()))
                                 } else hits.add(Hit(mark(t),null,emptyList()))
                             }
                         }
@@ -227,7 +230,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected item-tag-matching profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==selectedProfile) { "Expected item-tag-matching profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -242,7 +245,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("ItemStack tag matching requires proven nonnull, native fresh stack or EMPTY operands; dynamic or escaped stacks are not moved")
+                return held("ItemStack $targetOperation requires proven nonnull, native fresh stack or EMPTY operands; dynamic or escaped stacks are not moved")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -254,7 +257,7 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held("Emitted comparison did not bind native ItemStack.tagMatches with the same proven stack operands")
+                return held("Emitted comparison did not bind native ItemStack.$targetOperation with the same proven stack operands")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
             fun verify() {
@@ -268,7 +271,8 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind closed native stack tag comparison without dropping Forge capability checks",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(fullStack)"Rebind native full stack matching without dropping count, item, NBT or Forge compatibility"
+                    else "Rebind closed native stack tag comparison without dropping Forge capability checks",it.before,it.after,Confidence.HIGH,selectedProfile)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed item-tag-matching proof failed"))
@@ -277,10 +281,12 @@ internal class Forge1165ItemTagMatchPass(private val marker:Path):Pass {
 
     companion object {
         const val profile="forge-native-java-item-tag-match-v1"
+        const val fullProfile="forge-native-java-item-stack-match-v1"
         private const val destStack="net.minecraft.world.item.ItemStack"
         private const val destItems="net.minecraft.world.item.Items"
         private val integers=setOf(TypeKind.BYTE,TypeKind.SHORT,TypeKind.CHAR,TypeKind.INT)
         // Exact inert vanilla items covered by the native witness. Other choices may supply their own capability behavior.
         private val stockItems=setOf("STICK","PAPER")
+        private val fullItems=stockItems+setOf("IRON_SWORD","DIAMOND_SWORD")
     }
 }
