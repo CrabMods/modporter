@@ -29,6 +29,7 @@ import com.modporter.rules.backport.ReviewedForge1192OwnedLootDisjunction
 import com.modporter.rules.backport.ReviewedForge1192GuardedChunkStatus
 import com.modporter.rules.backport.ReviewedForge1192PrivateStructureReference
 import com.modporter.rules.backport.ReviewedForge1192DetachedPackJsonPath
+import com.modporter.rules.backport.ReviewedForge1192EntityGroundAccessor
 import com.modporter.rules.backport.ReviewedForge1192ConstantBonemealBridge
 import com.modporter.rules.backport.ReviewedForge1192NativeAtAccess
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
@@ -66,6 +67,10 @@ object MigrationEngine {
         if (ReviewedForge1192DetachedPackJsonPath.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native detached pack JSON path only consumes reviewed compiler inputs" }
             return ReviewedForge1192DetachedPackJsonPath.load(manifest,source)
+        }
+        if (ReviewedForge1192EntityGroundAccessor.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native Entity ground accessor only consumes reviewed compiler inputs" }
+            return ReviewedForge1192EntityGroundAccessor.load(manifest,source)
         }
         if (ReviewedForge1192ConstantBonemealBridge.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native constant bonemeal ABI bridge only consumes reviewed compiler inputs" }
