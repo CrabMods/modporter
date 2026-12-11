@@ -57,6 +57,15 @@ internal object Forge1165NativeStaticMathContracts {
     val floatClamp=clamp.single { it.result==TypeKind.FLOAT }
     val hsvPipeline=setOf(hsvToRgb.source,floatClamp)
 
+    val doubleClamp=clamp.single { it.result==TypeKind.DOUBLE }
+    // Existing witnessed exact contracts, plus independently checked native sqrt(F)F and fastInvSqrt(D)D.
+    val terrain = interpolation.filter { it.name!="lerp2" }.toSet() + setOf(
+        doubleClamp,
+        Signature("lerp",List(3) { TypeKind.DOUBLE },TypeKind.DOUBLE),
+        Signature("sqrt",listOf(TypeKind.FLOAT),TypeKind.FLOAT),
+        Signature("fastInvSqrt",listOf(TypeKind.DOUBLE),TypeKind.DOUBLE),
+    )
+
     val scalars = angles + clamp + trigonometry + randomRanges + floating.flatMap {
         listOf(
             Signature("floor",listOf(it),TypeKind.INT),
