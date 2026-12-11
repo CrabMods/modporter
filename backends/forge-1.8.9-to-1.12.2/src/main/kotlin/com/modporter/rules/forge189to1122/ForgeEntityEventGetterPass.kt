@@ -116,6 +116,13 @@ internal class ForgeEntityEventGetterPass : Pass {
                         "select ${ForgeTypedLegacyPlayerCloneRuntime.profile} with its verified runtime"
                     continue
                 }
+                // An externally defined subtype can return a different list from the target getter.
+                if (fq == livingDropsEvent && field.nameAsString == "drops" && !isWrite(field)) {
+                    val line = field.begin.map { it.line }.orElse(0)
+                    skipped += "Legacy LivingDropsEvent.drops at ${source.file}:$line requires the original non-virtual list read; " +
+                        "select ${ForgeTypedLegacyLivingDropsRuntime.profile} with its verified runtime"
+                    continue
+                }
                 if (get.name in getterConflicts) {
                     skipped += "Project event subtype already defines ${get.name}(); kept original field access in ${source.file}"
                     continue
@@ -209,6 +216,7 @@ internal class ForgeEntityEventGetterPass : Pass {
     private companion object {
         const val prefix = "net.minecraftforge.event.entity."
         const val cloneEvent = prefix + "player.PlayerEvent.Clone"
+        const val livingDropsEvent = prefix + "living.LivingDropsEvent"
         val cloneNonVirtualReads = setOf("original", "entityPlayer")
         const val subscribe = "net.minecraftforge.fml.common.eventhandler.SubscribeEvent"
         val ignored = setOf(".git", ".gradle", "build")

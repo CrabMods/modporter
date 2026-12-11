@@ -12,20 +12,39 @@ class ForgeEntityEventGetterPassTest {
     private val pass = ForgeEntityEventGetterPass()
 
     @Test
-    fun `exact typed living subscriber sees original entity and live drops list`() {
+    fun `typed living subscriber preserves independent entity changes but holds the live drops list`() {
         val pre = handler("forest.growth", "LivingDropsEvent", "net.minecraftforge.event.entity.living.LivingDropsEvent",
             "Object a = evt.entity; Object b = evt.entityLiving; evt.drops.clear();\n" +
                 "// evt.entity or evt.drops\nString literal = \"evt.entity\";")
             .replace("\n", "\r\n")
         val file = put(temp, "Handlers.java", pre)
-        assertEquals(3, pass.analyze(temp).changeCount)
+        val analyzed = pass.analyze(temp)
+        assertEquals(2, analyzed.changeCount)
+        assertEquals(1, analyzed.skipped.count { "LivingDropsEvent.drops" in it })
         assertEquals(pre, Files.readString(file))
-        assertEquals(3, pass.apply(temp).changeCount)
+        val result = pass.apply(temp)
+        assertEquals(2, result.changeCount)
+        assertTrue(result.skipped.single().contains(ForgeTypedLegacyLivingDropsRuntime.profile))
         val expected = pre.replace("evt.entity;", "evt.getEntity();")
             .replace("evt.entityLiving;", "evt.getEntityLiving();")
-            .replace("evt.drops.clear();", "evt.getDrops().clear();")
         assertEquals(expected, Files.readString(file))
         assertEquals(0, pass.apply(temp).changeCount)
+    }
+
+    @Test
+    fun `the living drops hold does not rewrite any neighboring subtype or unrelated fields`() {
+        val original = handler("storage.drops", "LivingDropsEvent", "net.minecraftforge.event.entity.living.LivingDropsEvent",
+            "use(evt.source, evt.recentlyHit, evt.lootingLevel, evt.drops);")
+        val player = handler("storage.player", "PlayerDropsEvent", "net.minecraftforge.event.entity.player.PlayerDropsEvent",
+            "use(evt.source, evt.recentlyHit, evt.lootingLevel, evt.drops);")
+        val a = put(temp.resolve("living"), "Handlers.java", original)
+        val b = put(temp.resolve("player"), "Handlers.java", player)
+        val result = pass.apply(temp)
+        assertEquals(1, result.changeCount)
+        assertEquals(1, result.skipped.size)
+        assertTrue("LivingDropsEvent.drops" in result.skipped.single())
+        assertEquals(original, Files.readString(a))
+        assertEquals(player.replace("evt.drops", "evt.getDrops()"), Files.readString(b))
     }
 
     @Test
