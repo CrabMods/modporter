@@ -28,15 +28,19 @@ internal class ForgeEventAccessors private constructor(
     entityJoinOwnedByTypedProfile: Boolean,
     private val placementOwnedByTypedProfile: Boolean,
     private val placeDryReceipt: TypedBlockPlaceDryReceipt?,
+    livingDeathOwnedByTypedProfile: Boolean,
 ) : Pass {
-    constructor(supported: Set<String>? = null) : this(supported, false, false, null)
-    constructor() : this(null, false, false, null)
+    constructor(supported: Set<String>? = null) : this(supported, false, false, null, false)
+    constructor() : this(null, false, false, null, false)
     companion object {
-        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true, false, null)
+        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true, false, null, false)
         fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean) =
             withPrivateCallbackProfiles(entityJoin, placement, null)
         fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?) =
-            ForgeEventAccessors(null, entityJoin, placement, receipt)
+            withVerifiedCallbackProfiles(entityJoin, placement, receipt, false)
+        fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
+                                         livingDeath: Boolean) =
+            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath)
     }
     override val name = "Forge typed event accessors"
     override val order = 14
@@ -65,7 +69,8 @@ internal class ForgeEventAccessors private constructor(
         Api("net.minecraftforge.event.entity.living.LivingDamageEvent", "net.minecraftforge.event.entity.living.LivingDamageEvent",
             setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity")),
     ).filter { (supported == null || it.source in supported) &&
-        (!entityJoinOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.EntityJoinWorldEvent") }
+        (!entityJoinOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.EntityJoinWorldEvent") &&
+        (!livingDeathOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.living.LivingDeathEvent") }
         .map { api ->
             if (placementOwnedByTypedProfile && api.source == "net.minecraftforge.event.world.BlockEvent")
                 api.copy(parameterTypes = api.parameterTypes - "BlockEvent.EntityPlaceEvent")

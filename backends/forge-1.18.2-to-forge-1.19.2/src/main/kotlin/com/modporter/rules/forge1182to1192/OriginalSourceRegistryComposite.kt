@@ -26,6 +26,7 @@ internal class OriginalSourceRegistryComposite(
     private val entityJoinCallbackProof: TypedEntityJoinCallbackOptIn? = null,
     private val blockPlaceCallbackProof: TypedEntityJoinCallbackOptIn? = null,
     private val blockPlaceDryReceipt: TypedBlockPlaceDryReceipt? = null,
+    private val livingDeathGetterProof: TypedLivingDeathGetterOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -38,6 +39,7 @@ internal class OriginalSourceRegistryComposite(
     private val clientKeyBindingRule = "forge-typed-preserve-client-key-binding-phase"
     private val entityJoinCallbackRule = "forge-typed-private-entity-join-callback"
     private val blockPlaceCallbackRule = "forge-typed-private-block-place-callback"
+    private val livingDeathRule = "forge-typed-native-living-death-getter"
     private val preparedSoundRule = "forge-typed-prepared-sound-registration"
     private val missingRule = "forge-typed-keyed-missing-mappings"
     override val registeredRuleIds: Set<String> = buildSet {
@@ -51,6 +53,7 @@ internal class OriginalSourceRegistryComposite(
         if (clientKeyBindingProof != null) add(clientKeyBindingRule)
         if (entityJoinCallbackProof != null) add(entityJoinCallbackRule)
         if (blockPlaceCallbackProof != null) add(blockPlaceCallbackRule)
+        if (livingDeathGetterProof != null) add(livingDeathRule)
     }
     override fun finishProject(projectDir: Path) { blockPlaceDryReceipt?.clear(projectDir) }
 
@@ -67,7 +70,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -134,7 +137,14 @@ internal class OriginalSourceRegistryComposite(
                 RuleRefusal(rule, root.resolve(it.path()), Math.toIntExact(it.line()), it.reason())
             }
         }
-        if (callbackRefusals.isNotEmpty()) return PassResult(name, emptyList(), refusals = callbackRefusals)
+        val livingDeath = runCatching { livingDeathGetterProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original living-death getter not proved: ${it.message}")
+        }
+        val deathRefusals = livingDeath?.reads.orEmpty().filterNot { it.admitted() }.map {
+            RuleRefusal(livingDeathRule, root.resolve(it.path()), Math.toIntExact(it.line()), it.reason())
+        }
+        if (callbackRefusals.isNotEmpty() || deathRefusals.isNotEmpty())
+            return PassResult(name, emptyList(), refusals = callbackRefusals + deathRefusals)
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
         fun bound(p: Path): String {
@@ -249,6 +259,18 @@ internal class OriginalSourceRegistryComposite(
                 changesByFile.getOrPut(p) { mutableListOf() } +=
                     Segment(e.start(), e.end(), e.before(), e.after(), rule)
             }
+            for (e in livingDeath?.reads.orEmpty().flatMap { it.edits() }) {
+                val rel = Path.of(e.path())
+                require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
+                    rel.none { it.toString() == ".." || it.toString() == "." })
+                val p = root.resolve(rel)
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == e.sha() &&
+                    e.start() >= 0 && e.end() > e.start() && e.end() <= text.length &&
+                    text.substring(e.start(), e.end()) == e.before())
+                changesByFile.getOrPut(p) { mutableListOf() } +=
+                    Segment(e.start(), e.end(), e.before(), e.after(), livingDeathRule)
+            }
             val phaseFiles = clientKeys?.files.orEmpty().flatMap { it.queueWitnessPaths() }.toSet()
             require(phaseFiles.all { path -> changesByFile[root.resolve(path)].orEmpty().all { it.rule == clientKeyBindingRule } }) {
                 "A separate change touched the original client setup scheduling witness"
@@ -300,6 +322,8 @@ internal class OriginalSourceRegistryComposite(
             for ((_, proof, plan) in nativeCallbacks) if (plan != null && plan.callbacks.isNotEmpty()) {
                 requireNotNull(proof).verify(root, exactGraph, plan, targetPostimages())
             }
+            if (livingDeath != null && livingDeath.reads.isNotEmpty())
+                requireNotNull(livingDeathGetterProof).verify(root, exactGraph, livingDeath, targetPostimages())
             if (!write && blockPlace != null && blockPlace.callbacks.isNotEmpty()) {
                 requireNotNull(blockPlaceDryReceipt).mark(projectDir,
                     changesByFile.filterValues { pieces -> pieces.any { it.rule == blockPlaceCallbackRule } }
@@ -328,15 +352,17 @@ internal class OriginalSourceRegistryComposite(
             val callbackAccepted = nativeCallbacks.flatMap { (rule, _, plan) ->
                 plan?.callbacks.orEmpty().map { Path.of(it.path()) to rule }
             }
+            val deathAccepted = livingDeath?.reads.orEmpty().groupingBy { Path.of(it.path()) }.eachCount()
             fun actualMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { chatRule } } + soundAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { soundRule } } + aliasAccepted.filter { (file, _) -> file in retained }
                 .map { it.second } + missingAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { missingRule } } +
                 preparedAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { preparedSoundRule } } +
                 clientAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { clientKeyBindingRule } } +
-                callbackAccepted.filter { (file, _) -> file in retained }.map { it.second }
+                callbackAccepted.filter { (file, _) -> file in retained }.map { it.second } +
+                deathAccepted.filterKeys { it in retained }.values.flatMap { count -> List(count) { livingDeathRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first }))
+                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + deathAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"
