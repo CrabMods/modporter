@@ -1,0 +1,44 @@
+# Ordered native AABB corners (Forge 1.20.1 → 1.19.2)
+
+The explicit, default-off `PUBLISHER_1201_TO_FORGE_435_ORDERED_AABB_BLOCKPOS`
+profile replaces certain direct local variable initializers using
+`BlockPos.containing(box.minX, box.minY, box.minZ)` or the ordered maximum
+corner. It stages exactly three double field reads in the same caller, in
+the same order, before the legacy `BlockPos(DDD)` allocation. Moving the
+reads directly into `new` would permit native class initialization before
+the reads, including before an original null field access. No helper call,
+runtime library, or additional field evaluation is introduced.
+
+Admission requires a single standalone Java declaration in a block, a
+preceding AABB local or direct method parameter, matching native binary
+field owners on both immutable compiler classpaths, the exact legacy
+constructor descriptor, the complete reviewed Java/build graph, and an
+independently staged byte-exact target. Deferred or anonymous owners, fields
+used as receiver instead of a local, mixed boxes, renamed/reordered axes,
+arbitrary computations, comments in the replaced call, and unresolved
+additional selected uses are not admitted. This does not normalize other
+coordinate APIs or unrelated overloads and does not claim whole authored
+files compile. The genuine Aerbunny lower/upper corner calls motivated the
+shape; the portable fixture contains no author content.
+
+## Replay
+
+1. Use the original verified Forge 47.3 official server mapping at
+   SHA-256 `9fde234239f3935d123001562044e0f1af40b9c4812d911b451cf95a96bbca06`.
+   Run `derive-ordered-aabb-closure.py JDK_BIN FORGE473_INSTALL FART MAPPING FRESH_OUT`
+   to reconstruct the one-class named proof JAR
+   (`a7f17ba752d4716ea884a061fc7f1b1727c1f04902ae9b810ffd1b04beaf7fc6`).
+   No publisher class bytes are included here.
+2. Prepend its digest/path line to the ordered compiler manifest for
+   [owned crafting snapshot](../forge1192-owned-craft-snapshot/OPS.md).
+   The next original entry is the verified closure
+   `ab9189cdae65eae48281832ec2ad28435d5bffa7c4aa195fe092ff21344927a2`;
+   use the exact named target closure
+   `17413559bdc5cd006b16bc5f7e9ba120e4dc278cbd98e5ea42c844f5babc997b`.
+   Both manifests contain SHA-256, tab, absolute physical path.
+3. Run `verify-ordered-block-bounds.py JAVA MODPORTER_CP MODERN_TSV LEGACY_TSV FRESH_OUTPUT`
+   for ordinary Port, Analyze, dry/default, and pre-copy refusal checks. Run
+   `verify-emitted-ordered-block-bounds.py` with the same manifests and
+   ordinary output for strict independent javac, actual SRG remapping and a
+   small publisher Minecraft JVM check of three corner pairs and the original
+   first-field null failure. No Forge game process, client, or world is needed.

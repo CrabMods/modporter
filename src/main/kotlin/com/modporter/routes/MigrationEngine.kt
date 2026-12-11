@@ -33,6 +33,7 @@ import com.modporter.rules.backport.ReviewedForge1192PrivateGridConstructor
 import com.modporter.rules.backport.ReviewedForge1192OwnedLanguageKey
 import com.modporter.rules.backport.ReviewedForge1192PlayerDimensionCriterion
 import com.modporter.rules.backport.ReviewedForge1192PrimitiveBlockCoordinates
+import com.modporter.rules.backport.ReviewedForge1192OrderedBlockBounds
 import com.modporter.rules.backport.ReviewedForge1192GuardedBlockPosition
 import com.modporter.rules.backport.ReviewedForge1192BiomePrecipitationRead
 import com.modporter.rules.backport.ReviewedForge1192ArmorSlotAccessor
@@ -90,6 +91,10 @@ object MigrationEngine {
         if (ReviewedForge1192PrimitiveBlockCoordinates.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native primitive BlockPos coordinates only consume reviewed compiler inputs" }
             return ReviewedForge1192PrimitiveBlockCoordinates.load(manifest,source)
+        }
+        if (ReviewedForge1192OrderedBlockBounds.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native ordered BlockPos AABB corners only consume reviewed compiler inputs" }
+            return ReviewedForge1192OrderedBlockBounds.load(manifest,source)
         }
         if (ReviewedForge1192GuardedBlockPosition.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native guarded BlockPos Position factory only consumes reviewed compiler inputs" }
