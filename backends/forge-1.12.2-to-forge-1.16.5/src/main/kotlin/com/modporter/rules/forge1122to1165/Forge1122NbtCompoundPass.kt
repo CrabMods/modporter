@@ -19,6 +19,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.RuleExecution
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -31,10 +32,13 @@ import java.nio.file.Path
 internal class Forge1122NbtCompoundPass(
     private val sdk: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val dependencyManifest: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
-    private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV)
+    private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV),
+    private val coordinateTarget: String? = null,
+    private val coordinateGuava: String? = System.getenv(Forge1122CoordinateNbtStage.GUAVA_ENV),
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 typed NBT compound access"
     override val order = 86
+    override val registeredRuleIds = if(coordinateTarget!=null) setOf(Forge1122CoordinateNbtStage.RULE) else emptySet()
     override fun finishProject(projectDir: Path) = Unit
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
@@ -44,6 +48,7 @@ internal class Forge1122NbtCompoundPass(
         val errors = mutableListOf<String>()
         val skipped = mutableListOf<String>()
         val output = mutableListOf<Pair<Path, String>>()
+        val positionMatches=RuleExecution()
         val solverCaches = Forge1122ScopedSolverCaches()
         try {
             val project = projectDir.toRealPath()
@@ -57,6 +62,7 @@ internal class Forge1122NbtCompoundPass(
             dependencies.forEach { elements += solverCaches.source(it.root) }
             elements += ReflectionTypeSolver()
             val solver = solverCaches.root(elements)
+            val position=coordinateTarget?.let { Forge1122CoordinateNbtStage(sdk,it,coordinateGuava,dependencyManifest,sources) }
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
             val target = lazy { targetAbi?.let { Forge1165NativeNbtListAbi.verify(it) } == true }
@@ -65,6 +71,26 @@ internal class Forge1122NbtCompoundPass(
             }.sorted().toList() }
             for (file in files) {
                 require(file.toRealPath().startsWith(sources))
+                if(position!=null) {
+                    val bytes=Files.readAllBytes(file)
+                    val raw=bytes.decodeToString(throwOnInvalidSequence=true)
+                    if(Forge1122CoordinateNbtStage.candidate(raw)) {
+                        val match=positionMatches.match(Forge1122CoordinateNbtStage.RULE,file,1)
+                        val made=runCatching { position.plan(file,bytes,raw) }
+                        val local=made.getOrNull()
+                        if(local==null) match.refuse(made.exceptionOrNull()?.message ?: "native coordinate codec proof failed")
+                        else {
+                            val done=runCatching { if(write)position.install(local) }
+                            if(done.isSuccess) {
+                                match.accept()
+                                changes+=Change(file,1,"Closed three-key native position codec",
+                                    "NBTUtil.getPosFromTag/createPosTag","NBTUtil.readBlockPos/writeBlockPos",
+                                    Confidence.HIGH,Forge1122CoordinateNbtStage.RULE)
+                            } else match.refuse(done.exceptionOrNull()?.message ?: "native coordinate codec install failed")
+                        }
+                        continue
+                    }
+                }
                 val parsed = parser.parse(file)
                 if (!parsed.isSuccessful || parsed.result.isEmpty) {
                     errors += "$file: ${parsed.problems}"
@@ -208,7 +234,8 @@ internal class Forge1122NbtCompoundPass(
         } finally {
             solverCaches.close()
         }
-        return PassResult(name, if (errors.isEmpty()) changes else emptyList(), errors, skipped)
+        return positionMatches.recordIn(PassResult(name,if(errors.isEmpty())changes
+            else changes.filter {it.ruleId==Forge1122CoordinateNbtStage.RULE},errors,skipped))
     }
 
     companion object {
