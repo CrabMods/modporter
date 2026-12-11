@@ -143,7 +143,7 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
-    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH, ITEM_MAXIMUM }
+    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH, ITEM_MAXIMUM, FRESH_MODEL_DATA }
 
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
     static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
@@ -172,6 +172,10 @@ final class HistoricRegistryAndTickClasspath {
 
     static List<Path> admitItemStackLimitBridge(Path manifest,String expected,boolean historical)throws Exception {
         return admitGuardedEventActor(manifest,expected,historical,ActorManifest.ITEM_MAXIMUM);
+    }
+
+    static List<Path> admitFreshModelData(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.FRESH_MODEL_DATA);
     }
 
     private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,ActorManifest mode)throws Exception {
@@ -206,6 +210,12 @@ final class HistoricRegistryAndTickClasspath {
             patchNames=new HashSet<>(patchNames);patchNames.addAll(nativeBlocks);
             baseNames.addAll(nativeBlocks);baseNames.add("net/minecraft/core/BlockPos.class");
             forgeNames.add("net/minecraftforge/common/extensions/IForgeBlock.class");
+        }
+        if(mode==ActorManifest.FRESH_MODEL_DATA){
+            var model="net/minecraftforge/client/model/data/";
+            forgeNames.add(model+"ModelProperty.class");
+            if(historical)forgeNames.addAll(classes(model+"ModelDataMap",model+"ModelDataMap$Builder",model+"IModelData"));
+            else forgeNames.addAll(classes(model+"ModelData",model+"ModelData$Builder"));
         }
         if(mode==ActorManifest.ITEM_MAXIMUM){
             patchNames=new HashSet<>(patchNames);patchNames.add("net/minecraft/world/item/Item.class");
