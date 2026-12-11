@@ -30,10 +30,10 @@ object MigrationEngine {
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult = runConfigured(project, context, options, null, dryRun, confidence)
 
-    internal fun reviewedRuleInput(context: MigrationContext, manifest: Path, source: Path): ReviewedRouteRuleScope {
+    internal fun reviewedRuleInput(context: MigrationContext, manifest: Path, source: Path, allowAnalysisOnly: Boolean = false): ReviewedRouteRuleScope {
         require(context.allowExperimental && context.route.rulePacks == listOf("forge1201-forge1192") &&
             MigrationRoutes.get(context.route.id) == context.route) { "This route does not admit the supplied reviewed rule input" }
-        return ReviewedForge1192DimensionKey.load(manifest, source)
+        return ReviewedForge1192DimensionKey.load(manifest, source, allowAnalysisOnly)
     }
 
     internal fun runWithReviewedRule(project: Path, context: MigrationContext, options: PipelineOptions,

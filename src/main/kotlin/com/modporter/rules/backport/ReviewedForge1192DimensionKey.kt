@@ -20,22 +20,24 @@ import java.util.HexFormat
 /** Closed Java roots with an exact static ForgeGradle envelope, not a general build-graph resolver. */
 internal class ReviewedForge1192DimensionKey private constructor(
     private val profile: Forge1192CertifiedDimensionKey.Profile?,
+    private val combinedAnalysis: Boolean,
     private val original: Path,
     private val reviewed: Map<String, String>,
     private val modern: List<Artifact>,
     private val legacy: List<Artifact>,
 ) : ReviewedRouteRuleScope {
     private val nominal = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY
-    private val coordinates = profile == null
-    private val ruleId = if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
-    override val name = if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
+    private val coordinates = profile == null && !combinedAnalysis
+    private val ruleId = if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
+    override val name = if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(ruleId)
     private var emittedHashes: Map<String, String>? = null
 
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, true)
+    override fun analyze(projectDir: Path): PassResult = if (combinedAnalysis) analyzeCombined(projectDir) else run(projectDir, false)
+    override fun apply(projectDir: Path): PassResult = if (combinedAnalysis)
+        PassResult(name, emptyList(), errors = listOf("The combined reviewed profile is analysis-only")) else run(projectDir, true)
     override fun finishProject(projectDir: Path) = Unit
 
     override fun verifyFinalOutput(projectDir: Path) {
@@ -65,6 +67,75 @@ internal class ReviewedForge1192DimensionKey private constructor(
         return ReviewedEdit(draft.inputQueries(), draft.outputQueries(), draft.stagedForTargetCompiler(), 0,
             { cp, _ -> listOf(VerifiedJavaNativeSpans.Owner("net.minecraft.core.BlockPos", cp.first().sha256())) },
             { code, original, target -> Forge1192CertifiedCoordinateFactories.release(draft, code, original, target).orElse(null) })
+    }
+
+    private fun analyzeCombined(project: Path): PassResult {
+        val execution = RuleExecution()
+        return try {
+            val actual = physical(project)
+            val inputs = readClosedProject(actual)
+            val javaInputs = inputs.filterKeys(JAVA_PATH::matches)
+            val reviewedJava = reviewed.filterKeys(JAVA_PATH::matches)
+            require(actual == original && inputs.mapValues { sha(it.value) } == reviewed) { "Input changed after review" }
+            val candidates = javaInputs.mapValues { String(it.value, UTF_8) }
+            val coords = candidates.mapNotNull { (file, before) -> Forge1192CertifiedCoordinateFactories.analyze(file, before)
+                .map { file to it }.orElse(null) }
+            val keys = candidates.mapNotNull { (file, before) -> Forge1192CertifiedDimensionKey.analyze(
+                Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY, file, before)
+                .map { file to it }.orElse(null) }
+            require(coords.size == 1 && keys.size == 1 && coords[0].first != keys[0].first) {
+                "Expected coordinate and nominal-key drafts in different Java files"
+            }
+            val (coordFile, position) = coords.single()
+            val (keyFile, key) = keys.single()
+            val path = actual.resolve(coordFile)
+            val line = 1 + candidates.getValue(coordFile).take(position.inputQueries().first().begin()).count { it == '\n' }
+            val match = execution.match(ruleId, path, line)
+            try {
+                val originalResult = Forge1192CoordinateNominalAnalysis.prove(actual, modern,
+                    position.inputQueries(), key.originalQueries(), true)
+                require(originalResult.exactJavaSourceHashes() == reviewedJava) { "Original compiler graph differs from the reviewed inputs" }
+                val staged = mapOf(coordFile to position.stagedForTargetCompiler().toByteArray(UTF_8),
+                    keyFile to key.stagedSourceForCompilerOnly().toByteArray(UTF_8))
+                val predicted = reviewedJava + staged.mapValues { sha(it.value) }
+                val tmp = Files.createTempDirectory("modporter-composed-analysis-")
+                try {
+                    for ((rel, bytes) in javaInputs) {
+                        val p = tmp.resolve(rel)
+                        Files.createDirectories(p.parent)
+                        Files.write(p, staged[rel] ?: bytes)
+                    }
+                    val targetResult = Forge1192CoordinateNominalAnalysis.prove(tmp, legacy,
+                        position.outputQueries(), key.targetQueries(), false)
+                    require(targetResult.exactJavaSourceHashes() == predicted) { "Composed compiler graph differs from the two exact drafts" }
+                } finally {
+                    Files.walk(tmp).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+                }
+                require(readClosedProject(actual).mapValues { sha(it.value) } == reviewed) { "Input changed during composition analysis" }
+                val keyProbe = key.originalQueries()[1]
+                val keyLine = 1 + candidates.getValue(keyFile).take(keyProbe.begin()).count { it == '\n' }
+                match.accept()
+                // The existing ordinary coordinate preview may describe these same calls.
+                // Keep the stronger group certificate in notes and outcomes, not duplicate Changes.
+                execution.recordIn(PassResult(name, emptyList(), notes = listOf(
+                    ReportNote("Reviewed compiler analysis",
+                        "Two Java files, one verified staged target graph; no output was written and no apply is supported."),
+                    ReportNote("Certified coordinate plan",
+                        "$coordFile:$line: ${position.inputQueries().size} native constructor spans; target ${predicted.getValue(coordFile)}."),
+                    ReportNote("Certified nominal key plan",
+                        "$keyFile:$keyLine: ${keyProbe.exactText()} → ${key.targetQueries()[1].exactText()}; target ${predicted.getValue(keyFile)}."))))
+            } catch (e: IllegalArgumentException) {
+                match.refuse(e.message ?: "Combined compiler proof refused")
+                execution.recordIn(PassResult(name, emptyList()))
+            } catch (e: java.io.IOException) {
+                match.refuse("Combined compiler staging failed: ${e.javaClass.simpleName}")
+                execution.recordIn(PassResult(name, emptyList()))
+            }
+        } catch (e: IllegalArgumentException) {
+            execution.recordIn(PassResult(name, emptyList(), errors = listOf(e.message ?: "Reviewed analysis rejected")))
+        } catch (e: java.io.IOException) {
+            execution.recordIn(PassResult(name, emptyList(), errors = listOf("Reviewed graph unavailable: ${e.javaClass.simpleName}")))
+        }
     }
 
     private fun run(project: Path, write: Boolean): PassResult {
@@ -149,6 +220,8 @@ internal class ReviewedForge1192DimensionKey private constructor(
 
     companion object {
         const val ID = "forge1192-reviewed-dimension-key"
+        private const val COMBINED_ID = "forge1192-reviewed-coordinate-nominal-analysis"
+        private const val COMBINED_PROFILE = "PUBLISHER_1201_TO_FORGE_435_COORDINATE_LEVEL_STEM_ANALYSIS"
         private const val COORDINATE_ID = "forge1192-reviewed-blockpos-coordinate-factories"
         private const val COORDINATE_PROFILE = "PUBLISHER_1201_TO_FORGE_435_BLOCKPOS_COORDINATE_FACTORIES"
         private const val ROOT = "src/main/java"
@@ -209,7 +282,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
             return entries
         }
 
-        fun load(path: Path, source: Path): ReviewedForge1192DimensionKey {
+        fun load(path: Path, source: Path, allowAnalysisOnly: Boolean = false): ReviewedForge1192DimensionKey {
             val project = physical(source)
             val manifest = physical(path)
             require(!manifest.startsWith(project) && Files.isRegularFile(manifest, NOFOLLOW_LINKS) && Files.size(manifest) <= 16_384) {
@@ -221,7 +294,9 @@ internal class ReviewedForge1192DimensionKey private constructor(
                 "Unknown or missing reviewed rule profile"
             }
             val profile = Forge1192CertifiedDimensionKey.Profile.values().singleOrNull { it.name == header[1] }
-            require(profile != null || header[1] == COORDINATE_PROFILE) { "Unknown or missing reviewed rule profile" }
+            val combined = header[1] == COMBINED_PROFILE
+            require(profile != null || header[1] == COORDINATE_PROFILE || combined) { "Unknown or missing reviewed rule profile" }
+            require(!combined || allowAnalysisOnly) { "Combined reviewed profile is analysis-only; use analyze or port --dry-run" }
             val sources = sortedMapOf<String, String>()
             val modern = mutableListOf<Artifact>()
             val legacy = mutableListOf<Artifact>()
@@ -245,12 +320,12 @@ internal class ReviewedForge1192DimensionKey private constructor(
             require(SOURCE_ENVELOPE.all { (rel, text) -> discovered[rel]?.contentEquals(text.toByteArray(UTF_8)) == true }) {
                 "Reviewed rule admits only the exact static ForgeGradle build envelope, without sourceSets or custom build inputs"
             }
-            val targetCount = if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
-            val modernCount = if (profile == null) 2 else 5
+            val targetCount = if (combined) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
+            val modernCount = if (combined) 6 else if (profile == null) 2 else 5
             require(modern.size == modernCount && legacy.size == targetCount && discovered.mapValues { sha(it.value) } == sources) {
                 "Reviewed Java hashes or exact compiler inputs are incomplete"
             }
-            return ReviewedForge1192DimensionKey(profile, project, sources.toMap(), modern.toList(), legacy.toList())
+            return ReviewedForge1192DimensionKey(profile, combined, project, sources.toMap(), modern.toList(), legacy.toList())
         }
     }
 }

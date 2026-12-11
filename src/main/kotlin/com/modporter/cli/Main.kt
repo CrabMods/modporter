@@ -116,7 +116,7 @@ class PortCommand : CliktCommand(
             if (!dryRun && (out == null || java.nio.file.Files.exists(projectDir))) {
                 throw UsageError("Reviewed rule apply requires a fresh explicit --out directory")
             }
-            migrationUsage { MigrationEngine.reviewedRuleInput(context, manifest, src) }
+            migrationUsage { MigrationEngine.reviewedRuleInput(context, manifest, src, allowAnalysisOnly = dryRun) }
         }
 
         if (!dryRun && projectDir != src) {
@@ -183,6 +183,8 @@ class AnalyzeCommand : CliktCommand(
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
+    private val routeRuleInputs by option("--route-rule-inputs", help = "Analyze one explicit reviewed route profile")
+        .path(mustExist = true, canBeDir = false)
     private val report by option("--report", help = "Write report to file")
         .path()
     private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
@@ -193,7 +195,12 @@ class AnalyzeCommand : CliktCommand(
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         echo("Analyzing mod at: $src (route: ${context.route.id})")
-        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates), dryRun = true)
+        val opts = PipelineOptions(portCandidates = candidates)
+        val reviewed = routeRuleInputs?.let { manifest ->
+            migrationUsage { MigrationEngine.reviewedRuleInput(context, manifest, src, allowAnalysisOnly = true) }
+        }
+        val result = if (reviewed == null) MigrationEngine.run(src, context, opts, dryRun = true)
+        else migrationUsage { MigrationEngine.runWithReviewedRule(src, context, opts, reviewed, true, Confidence.LOW) }
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
