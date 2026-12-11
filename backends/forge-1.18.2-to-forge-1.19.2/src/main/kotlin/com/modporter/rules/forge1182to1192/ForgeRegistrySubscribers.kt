@@ -129,7 +129,8 @@ internal class ForgeRegistrySubscribers : Pass {
                 (if ("\r\n" in text) "\r\n" else "\n") + lineIndent
             } else " "
             modifications += edit(type, next)
-            modifications += Edit(at, at, "${separator}if ($event.getRegistryKey() != $keys.$key) return;")
+            // Forge supplies a real event; a direct Java null must still reach the event-unused old body.
+            modifications += Edit(at, at, "${separator}if ($event != null && $event.getRegistryKey() != $keys.$key) return;")
             changes += Change(file, type.begin.orElseThrow().line, "Keep registry-specific dispatch before the old body",
                 type.asString(), "$next with $key filter", Confidence.MEDIUM, "forge-filtered-registry-subscriber")
         }
