@@ -329,6 +329,9 @@ class Neo2612EntityContractsTest {
                 @Override public boolean canCollideWith(Entity peer) {
                     return peer instanceof OwnCollision && canBeCollidedWith() && super.canCollideWith(peer);
                 }
+                void syncPeer(Entity peer) {
+                    if (peer instanceof OwnCollision checked) checked.hasImpulse = true;
+                }
             }
         """)
         val api = oldPhysicalApi().toMutableMap()
@@ -341,6 +344,7 @@ class Neo2612EntityContractsTest {
         candidate.units.flatMap(rule::lateActions).forEach { it() }
         val text = print(candidate).getValue(path)
         assertContains(text, "peer instanceof OwnCollision && canBeCollidedWith(peer) && super.canCollideWith(peer)")
+        assertContains(text, "checked.needsSync = true")
     }
 
     @Test fun `non-empty checkInsideBlocks overrides and entity calls rename to applyEffectsFromBlocks`() {
