@@ -28,6 +28,15 @@ object RulePacks {
 
     fun descriptor(id: String) = descriptors[id] ?: error("Unknown rule pack: $id")
 
+    fun analyzeOnlyRouteRuleInputProfiles(ids: List<String>): Set<String> =
+        ids.flatMap { id ->
+            val pack = provider(id) as? AnalyzeOnlyProfiledRulePackProvider ?: return@flatMap emptySet()
+            require(pack.routeRuleInputProfiles.containsAll(pack.analyzeOnlyRouteRuleInputProfiles)) {
+                "Analyze-only rule input profile is not declared by its pack"
+            }
+            pack.analyzeOnlyRouteRuleInputProfiles
+        }.toSet()
+
     /** Capabilities are chosen from the already selected route packs, not a route-ID switch. */
     fun routeRuleInputProfiles(ids: List<String>): Set<String> {
         val declared = ids.flatMap { id ->

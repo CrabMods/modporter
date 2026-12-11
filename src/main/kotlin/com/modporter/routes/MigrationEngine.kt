@@ -47,12 +47,21 @@ object MigrationEngine {
         return profile
     }
 
+    fun requireApplicableRouteRuleInputs(context: MigrationContext, marker: Path?): String? {
+        val profile = requireRouteRuleInputs(context, marker)
+        require(profile == null || profile !in RulePacks.analyzeOnlyRouteRuleInputProfiles(context.route.rulePacks)) {
+            "Route-rule input profile $profile is Analyze only; Port is not allowed"
+        }
+        return profile
+    }
+
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
         require(context.route.status == RouteStatus.AVAILABLE ||
             (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
-        val activeProfile = requireRouteRuleInputs(context, options.routeRuleInputs)
+        val activeProfile = if (dryRun) requireRouteRuleInputs(context, options.routeRuleInputs)
+            else requireApplicableRouteRuleInputs(context, options.routeRuleInputs)
         val validatedOptions = options.copy(validatedRouteRuleInputProfile = activeProfile)
         options.portCandidates.verifyFor(context.target.coordinate)
         val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, validatedOptions) }

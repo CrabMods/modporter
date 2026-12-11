@@ -6,7 +6,7 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
-import com.modporter.rules.ProfiledRulePackProvider
+import com.modporter.rules.AnalyzeOnlyProfiledRulePackProvider
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -14,10 +14,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-class Forge1165ToForge1182RulePackProvider : ProfiledRulePackProvider {
+class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider {
     override val id = "forge1165-forge1182"
     override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile, Forge1182ExistingNativeMaterialPass.profile,
-        Forge1182LegacyRgbPass.profile)
+        Forge1182LegacyRgbPass.profile, Forge1165NativeRawLightAuditPass.profile)
+
+    override val analyzeOnlyRouteRuleInputProfiles = setOf(Forge1165NativeRawLightAuditPass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
         listOf(
@@ -40,6 +42,7 @@ class Forge1165ToForge1182RulePackProvider : ProfiledRulePackProvider {
             Forge1165NativeTooltipTextPass.profile -> Forge1165NativeTooltipTextPass.optIn(options.routeRuleInputs)
             Forge1182ExistingNativeMaterialPass.profile -> Forge1182ExistingNativeMaterialPass.optIn(options.routeRuleInputs)
             Forge1182LegacyRgbPass.profile -> Forge1182LegacyRgbPass.optIn(options.routeRuleInputs)
+            Forge1165NativeRawLightAuditPass.profile -> Forge1165NativeRawLightAuditPass.optIn(options.routeRuleInputs)
             else -> null
         })
 }

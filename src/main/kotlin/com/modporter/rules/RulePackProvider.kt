@@ -16,6 +16,11 @@ interface ProfiledRulePackProvider : RulePackProvider {
     val routeRuleInputProfiles: Set<String>
 }
 
+/** Optional sub-capability, preserving the original provider interface for writable rules. */
+interface AnalyzeOnlyProfiledRulePackProvider : ProfiledRulePackProvider {
+    val analyzeOnlyRouteRuleInputProfiles: Set<String>
+}
+
 /** Compatibility for callers that provide their own mappings to a mapping-backed pack. */
 internal interface MappedRulePackProvider : RulePackProvider {
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
