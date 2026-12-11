@@ -31,10 +31,16 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Closed textual observation of a fresh native translatable component, never API/class migration. */
-internal class Forge1165TranslatableConstructorPass(private val marker: Path) : Pass {
-    override val name = "Forge typed native translatable constructor"
+internal class Forge1165TranslatableConstructorPass(
+    private val marker: Path,
+    private val resourceId: Boolean = false,
+) : Pass {
+    override val name = if (resourceId) "Forge typed native resource identifier observation" else "Forge typed native translatable constructor"
+    private val oldOwner = if (resourceId) oldResourceType else oldType
+    private val targetOwner = if (resourceId) targetResourceType else targetType
+    private val selectedProfile = if (resourceId) resourceProfile else profile
     override val order = 99
-    override val registeredRuleIds = setOf(profile)
+    override val registeredRuleIds = setOf(selectedProfile)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
@@ -65,7 +71,7 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
         }
     }
 
-    private fun nativeJar(p: Path, authorized: String) {
+    private fun nativeJar(p: Path, vararg authorized: String) {
         val stamp = identity(p)
         require(stamp.size < 40_000_000) { "Translation SDK exceeds inventory limit" }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -81,7 +87,7 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
             }
             require(count == stamp.size)
         }
-        require(HexFormat.of().formatHex(digest.digest()) == authorized && identity(p) == stamp) {
+        require(HexFormat.of().formatHex(digest.digest()) in authorized && identity(p) == stamp) {
             "Translation SDK does not match independently pinned official producer"
         }
         JarFile(p.toFile(), false).use {
@@ -123,6 +129,7 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
         val type = e.enclosingElement as? TypeElement ?: return false
         if (!type.qualifiedName.contentEquals(owner) || trees.getPath(type) != null || trees.getPath(e) != null) return false
         val p = e.parameters.map { it.asType() }
+        if (resourceId) return count in 1..2 && !e.isVarArgs && p.size == count && p.all { typeName(it) == "java.lang.String" }
         return when {
             count == 1 -> !e.isVarArgs && p.size == 1 && typeName(p[0]) == "java.lang.String"
             count >= 2 -> e.isVarArgs && p.size == 2 && typeName(p[0]) == "java.lang.String" &&
@@ -142,6 +149,41 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
         }
     }
 
+    private fun constantString(path: TreePath, trees: Trees): String? =
+        when (val expression = path.leaf) {
+            is LiteralTree -> expression.value as? String
+            is IdentifierTree, is MemberSelectTree -> (trees.getElement(path) as? VariableElement)?.constantValue as? String
+            is ParenthesizedTree -> constantString(TreePath(path, expression.expression), trees)
+            else -> null
+        }
+
+    private data class PathAlphabet(val nonempty: Boolean)
+    private fun safeResourcePath(p: TreePath, trees: Trees, allowDecimal: Boolean): PathAlphabet? {
+        constantString(p, trees)?.let { return if (validResourcePath.matches(it)) PathAlphabet(it.isNotEmpty()) else null }
+        val ty = trees.getTypeMirror(p)
+        if (allowDecimal && ty?.kind in decimalPrimitiveTypes) return PathAlphabet(true)
+        if (typeName(ty) != "java.lang.String") return null
+        return when (val x = p.leaf) {
+            is ParenthesizedTree -> safeResourcePath(TreePath(p, x.expression), trees, allowDecimal)
+            is BinaryTree -> if (x.kind != Tree.Kind.PLUS) null else {
+                val a = safeResourcePath(TreePath(p, x.leftOperand), trees, true) ?: return null
+                val b = safeResourcePath(TreePath(p, x.rightOperand), trees, true) ?: return null
+                PathAlphabet(a.nonempty || b.nonempty)
+            }
+            else -> null
+        }
+    }
+
+    private fun safeResourceArguments(path: TreePath, cls: NewClassTree, trees: Trees): Boolean {
+        val parts = cls.arguments.map { TreePath(path, it) }
+        return when (parts.size) {
+            1 -> constantString(parts.single(), trees)?.let { validCompleteResource.matches(it) } ?: false
+            2 -> constantString(parts[0], trees)?.let { validResourceNamespace.matches(it) } == true &&
+                safeResourcePath(parts[1], trees, false)?.nonempty == true
+            else -> false
+        }
+    }
+
     private fun observer(at: TreePath, trees: Trees, old: Boolean): String? {
         var p = at
         while (p.parentPath?.leaf is ParenthesizedTree) p = p.parentPath
@@ -154,7 +196,10 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
         val m = trees.getElement(parent) as? ExecutableElement ?: return null
         val owner = m.enclosingElement as? TypeElement ?: return null
         val method = t.identifier.toString()
-        val expected = when (method) {
+        val expected = if (resourceId) {
+            if (method !in setOf("toString", "getNamespace", "getPath")) return null
+            if (old) oldOwner else targetOwner
+        } else when (method) {
             "getKey" -> if (old) oldType else targetType
             "getString" -> if (old) "net.minecraft.util.text.ITextComponent" else "net.minecraft.network.chat.Component"
             else -> return null
@@ -184,7 +229,7 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
                 val found = mutableListOf<Found>()
                 val imports = mutableListOf<Edit>()
                 var blocked = u.packageName?.toString()?.let { it == "net.minecraft" || it.startsWith("net.minecraft.") } ?: false
-                val fq = if (old) oldType else targetType
+                val fq = if (old) oldOwner else targetOwner
                 val simple = fq.substringAfterLast('.')
                 val pos = trees.sourcePositions
                 fun span(t: Tree): IntRange? {
@@ -192,9 +237,9 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
                     val b = pos.getEndPosition(u, t)
                     return if (a < 0 || b <= a || b > f.text.length) null else a.toInt() until b.toInt()
                 }
-                if (old) for (i in u.imports.filter { !it.isStatic && it.qualifiedIdentifier.toString() == oldType }) {
+                if (old) for (i in u.imports.filter { !it.isStatic && it.qualifiedIdentifier.toString() == oldOwner }) {
                     val range = span(i)
-                    if (range == null || !f.text.substring(range).matches(Regex("import[ \\t]+" + Regex.escape(oldType) + "[ \\t]*;"))) blocked = true
+                    if (range == null || !f.text.substring(range).matches(Regex("import[ \\t]+" + Regex.escape(oldOwner) + "[ \\t]*;"))) blocked = true
                     else imports.add(Edit(range.first, range.last + 1, ""))
                 }
                 object : TreePathScanner<Unit, Unit>() {
@@ -221,10 +266,11 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
                             val valid = r != null && f.text.substring(r) in setOf(simple, fq) &&
                                 t.classBody == null && t.enclosingExpression == null && t.typeArguments.isEmpty() &&
                                 nativeCtor(e, trees, fq, t.arguments.size) && reader != null &&
-                                t.arguments.all { nonnullString(TreePath(currentPath, it), trees) }
+                                (if (resourceId) safeResourceArguments(currentPath, t, trees) else
+                                    t.arguments.all { nonnullString(TreePath(currentPath, it), trees) })
                             val line = u.lineMap.getLineNumber(pos.getStartPosition(u, t).coerceAtLeast(0)).toInt()
-                            found.add(Found(r?.takeIf { valid }?.let { Edit(it.first, it.last + 1, targetType) },
-                                t.arguments.size, reader, execution.match(profile, f.file, line)))
+                            found.add(Found(r?.takeIf { valid }?.let { Edit(it.first, it.last + 1, targetOwner) },
+                                t.arguments.size, reader, execution.match(selectedProfile, f.file, line)))
                         }
                         super.visitNewClass(t, x)
                     }
@@ -239,7 +285,7 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
         return try {
         val selection = read(marker, 16_384)
         val lines = selection.removeSuffix("\n").split('\n')
-        require(lines.size == 5 && lines[0] == profile) { "Expected translation profile with two independently pinned SDKs and two stock Brigadier libraries" }
+        require(lines.size == 5 && lines[0] == selectedProfile) { "Expected translation profile with two independently pinned SDKs and two stock Brigadier libraries" }
         val old = Path.of(lines[1])
         val target = Path.of(lines[2])
         val oldBrigadier = Path.of(lines[3])
@@ -249,7 +295,7 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
             require(read(marker, 16_384) == selection && identities.all { (p, s) -> identity(p) == s }) {
                 "Translation SDK or profile selection drifted"
             }
-            nativeJar(old, oldSha)
+            if (resourceId) nativeJar(old, oldSha, restoredMcpSha) else nativeJar(old, oldSha)
             nativeJar(target, targetSha)
             nativeJar(oldBrigadier, oldBrigadierSha)
             nativeJar(targetBrigadier, targetBrigadierSha)
@@ -270,7 +316,8 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
             return held("Original translation source cohort fails exact Java attribution or shadows a native package")
         }
         if (matches.any { it.edit == null }) {
-            return held("Translation constructor requires a proven nonnull String key and String operands, followed immediately by a native textual observer")
+            return held(if (resourceId) "Resource identifier requires a proven legal nonnull namespace/path and an immediate native String observer"
+                else "Translation constructor requires a proven nonnull String key and String operands, followed immediately by a native textual observer")
         }
         val output = before.map { f ->
             val group = original.getValue(f.file)
@@ -297,7 +344,8 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
             else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(), emptyList())
         original.filterKeys { it in io.written }.values.flatMap { it.constructors }.forEach { it.match.accept() }
         val changes = plans.filter { it.path in io.written }.map {
-            Change(it.path, 1, "Remap closed native translatable constructor", it.before, it.after, Confidence.HIGH, profile)
+            Change(it.path, 1, if (resourceId) "Remap closed native resource identifier" else "Remap closed native translatable constructor",
+                it.before, it.after, Confidence.HIGH, selectedProfile)
         }
         execution.recordIn(PassResult(name, changes, errors = io.errors))
     } catch (e: Exception) {
@@ -308,6 +356,17 @@ internal class Forge1165TranslatableConstructorPass(private val marker: Path) : 
 
     companion object {
         const val profile = "forge-native-java-translatable-constructor-v1"
+        const val resourceProfile = "forge-native-java-resource-id-observation-v1"
+        private const val oldResourceType = "net.minecraft.util.ResourceLocation"
+        private const val targetResourceType = "net.minecraft.resources.ResourceLocation"
+        private const val restoredMcpSha = "148f6c10939834d5668c5a1f4272446227704b89b7b34027521908f0502f7cb0"
+        private val validResourceNamespace = Regex("[a-z0-9_.-]+")
+        private val validResourcePath = Regex("[a-z0-9_./-]*")
+        private val validCompleteResource = Regex("(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+")
+        private val decimalPrimitiveTypes = setOf(
+            javax.lang.model.type.TypeKind.BYTE, javax.lang.model.type.TypeKind.SHORT,
+            javax.lang.model.type.TypeKind.INT, javax.lang.model.type.TypeKind.LONG,
+        )
         private const val oldType = "net.minecraft.util.text.TranslationTextComponent"
         private const val targetType = "net.minecraft.network.chat.TranslatableComponent"
         private const val oldSha = "f5a7d9495860c44d6c33e54d3251b91f861994ec999f14fe4b4298e49c2fe88c"
