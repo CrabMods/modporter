@@ -143,7 +143,7 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
-    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER }
+    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH }
 
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
     static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
@@ -164,6 +164,10 @@ final class HistoricRegistryAndTickClasspath {
 
     static List<Path> admitPrivateCraftRemainder(Path manifest,String expected,boolean historical)throws Exception {
         return admitGuardedEventActor(manifest,expected,historical,ActorManifest.REMAINDER);
+    }
+
+    static List<Path> admitBlockPathBridge(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.BLOCK_PATH);
     }
 
     private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,ActorManifest mode)throws Exception {
@@ -192,6 +196,13 @@ final class HistoricRegistryAndTickClasspath {
             "net/minecraftforge/event/entity/player/PlayerEvent$ItemCraftedEvent"));
         var busNames=classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event",
             "net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus");
+        if(mode==ActorManifest.BLOCK_PATH){
+            var nativeBlocks=classes("net/minecraft/world/level/block/Block","net/minecraft/world/level/block/state/BlockState",
+                "net/minecraft/world/level/BlockGetter","net/minecraft/world/entity/Mob","net/minecraft/world/level/pathfinder/BlockPathTypes");
+            patchNames=new HashSet<>(patchNames);patchNames.addAll(nativeBlocks);
+            baseNames.addAll(nativeBlocks);baseNames.add("net/minecraft/core/BlockPos.class");
+            forgeNames.add("net/minecraftforge/common/extensions/IForgeBlock.class");
+        }
         if(mode==ActorManifest.REMAINDER){
             patchNames=new HashSet<>(patchNames);patchNames.add("net/minecraft/world/item/Item.class");
             baseNames.add("net/minecraft/world/item/Item.class");
