@@ -16,8 +16,10 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 System.getenv(Forge1122ClosedSnowStateStage.TARGET_ENV) else null
             val nativeCoordinates=if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
                 System.getenv(Forge1122CoordinateNbtStage.TARGET_ENV) else null
+            val borrowedCoordinates=if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
+                System.getenv(Forge1122CoordinateNbtStage.BORROWED_TARGET_ENV) else null
             addAll(listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(snowTarget = stockSnow),
-                Forge1122NbtCompoundPass(coordinateTarget = nativeCoordinates), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
+                Forge1122NbtCompoundPass(coordinateTarget = nativeCoordinates, borrowedPositionTarget = borrowedCoordinates), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
                 add(Forge1122NativeItemStackTagReadPass())

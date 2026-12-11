@@ -21,7 +21,7 @@ internal class Forge1122CoordinateNbtStage(
     private val extraRootSetting: String?,
     private val sourceRoot: Path,
 ) {
-    data class Plan(val file: Path, val before: ByteArray, val after: String)
+    data class Plan(val file: Path, val before: ByteArray, val after: String, val borrowed: Boolean = false)
     private data class Pins(val source: Path,val target: Path,val guava: Path, val extraRoots: List<PinnedSourceRoots>)
     private val pins by lazy {
         val original = Path.of(requireNotNull(sourceSetting) { "exact original Forge ABI required" })
@@ -52,8 +52,39 @@ internal class Forge1122CoordinateNbtStage(
         return Plan(file,before,after)
     }
 
+    fun planBorrowed(file: Path,before: ByteArray,raw: String): Plan {
+        require(file.toRealPath()==file && Files.isRegularFile(file,NOFOLLOW_LINKS))
+        require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(raw)) {"Escaped borrowed coordinate tokens are held"}
+        val p=pins
+        guardBorrowed(p)
+        val legacy=BorrowedCoordinateNbtJavacPair.inspect(listOf(p.source,p.guava),file.fileName.toString(),raw,true)
+        val patch=legacy.edits().sortedByDescending { it.start() }
+        require(patch.isNotEmpty())
+        var ceiling=raw.length
+        val out=StringBuilder(raw)
+        for(edit in patch) {
+            require(edit.end()<=ceiling && raw.substring(edit.start(),edit.end())==edit.original())
+            out.replace(edit.start(),edit.end(),edit.replacement())
+            ceiling=edit.start()
+        }
+        val body=out.toString()
+        val target=BorrowedCoordinateNbtJavacPair.inspect(listOf(p.target,p.guava),file.fileName.toString(),body,false)
+        require(legacy.sites()==target.sites() && legacy.unchanged()==target.unchanged()) {
+            "Borrowed coordinate caller type, operand or boundary changed"
+        }
+        return Plan(file,before,body,true)
+    }
+
+    private fun guardBorrowed(p: Pins) {
+        val owners=mapOf("net.minecraft.item" to setOf("ItemStack"),
+            "net.minecraftforge.common.util" to setOf("Constants"))
+        Forge1122NativeOwnerSourceGuard.check(sourceRoot,owners)
+        p.extraRoots.forEach { it.verify();Forge1122NativeOwnerSourceGuard.check(it.root,owners) }
+    }
+
     fun install(plan: Plan) {
         verify(pins)
+        if(plan.borrowed)guardBorrowed(pins)
         val file=plan.file
         fun unchanged()=file.toRealPath()==file && Files.readAllBytes(file).contentEquals(plan.before)
         require(unchanged()) { "original NBT coordinate source changed" }
@@ -95,6 +126,9 @@ internal class Forge1122CoordinateNbtStage(
 
     companion object {
         const val RULE="forge1122-1165.closed-native-nbt-position"
+        const val BORROWED_RULE="forge1122-1165.borrowed-stack-coordinate-read"
+        const val BORROWED_TARGET_ENV="MODPORTER_FORGE1122_NBT_STACK_POS_TARGET_ABI"
+        const val BORROWED_GUAVA_ENV="MODPORTER_FORGE1122_NBT_STACK_POS_GUAVA_ABI"
         const val TARGET_ENV="MODPORTER_FORGE1122_NBTPOS_TARGET_ABI"
         const val GUAVA_ENV="MODPORTER_FORGE1122_NBTPOS_GUAVA_ABI"
         private const val TARGET_SHA="895431a2b602762601c5fd051d201a18e6da7c87c81cc60740d9da1861e486b5"
@@ -102,6 +136,17 @@ internal class Forge1122CoordinateNbtStage(
 
         // Discovery only. Typed original and target compilation prove authority; lexical
         // suspicion routes through HOLD rather than the older unpaired compound-name rewrite.
+        fun candidateBorrowed(raw:String):Boolean {
+            if(Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(raw))return true
+            val coordinate=setOf("getPosFromTag","createPosTag")
+            val attached=setOf("getTagCompound","setTagCompound","getOrCreateTag")
+            if(coordinate.none {it in raw} || attached.none {it in raw})return false
+            val unit=runCatching { StaticJavaParser.parse(raw) }.getOrNull() ?: return true
+            val calls=unit.findAll(MethodCallExpr::class.java).map {it.nameAsString}.toSet() +
+                unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).map {it.identifier}
+            return calls.any {it in coordinate} && calls.any {it in attached}
+        }
+
         fun candidate(raw:String):Boolean {
             if (Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(raw)) return true
             val names=setOf("getPosFromTag","createPosTag")

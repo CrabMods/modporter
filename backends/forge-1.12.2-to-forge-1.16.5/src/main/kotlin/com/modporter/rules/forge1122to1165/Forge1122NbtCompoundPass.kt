@@ -35,10 +35,15 @@ internal class Forge1122NbtCompoundPass(
     private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV),
     private val coordinateTarget: String? = null,
     private val coordinateGuava: String? = System.getenv(Forge1122CoordinateNbtStage.GUAVA_ENV),
+    private val borrowedPositionTarget: String? = null,
+    private val borrowedGuava: String? = System.getenv(Forge1122CoordinateNbtStage.BORROWED_GUAVA_ENV),
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 typed NBT compound access"
     override val order = 86
-    override val registeredRuleIds = if(coordinateTarget!=null) setOf(Forge1122CoordinateNbtStage.RULE) else emptySet()
+    override val registeredRuleIds = buildSet {
+        if(coordinateTarget!=null)add(Forge1122CoordinateNbtStage.RULE)
+        if(borrowedPositionTarget!=null)add(Forge1122CoordinateNbtStage.BORROWED_RULE)
+    }
     override fun finishProject(projectDir: Path) = Unit
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
@@ -63,6 +68,7 @@ internal class Forge1122NbtCompoundPass(
             elements += ReflectionTypeSolver()
             val solver = solverCaches.root(elements)
             val position=coordinateTarget?.let { Forge1122CoordinateNbtStage(sdk,it,coordinateGuava,dependencyManifest,sources) }
+            val borrowed=borrowedPositionTarget?.let { Forge1122CoordinateNbtStage(sdk,it,borrowedGuava,dependencyManifest,sources) }
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
             val target = lazy { targetAbi?.let { Forge1165NativeNbtListAbi.verify(it) } == true }
@@ -71,21 +77,33 @@ internal class Forge1122NbtCompoundPass(
             }.sorted().toList() }
             for (file in files) {
                 require(file.toRealPath().startsWith(sources))
-                if(position!=null) {
+                if(position!=null || borrowed!=null) {
                     val bytes=Files.readAllBytes(file)
                     val raw=bytes.decodeToString(throwOnInvalidSequence=true)
-                    if(Forge1122CoordinateNbtStage.candidate(raw)) {
-                        val match=positionMatches.match(Forge1122CoordinateNbtStage.RULE,file,1)
-                        val made=runCatching { position.plan(file,bytes,raw) }
+                    val branch=when {
+                        borrowed!=null && Forge1122CoordinateNbtStage.candidateBorrowed(raw) ->
+                            Forge1122CoordinateNbtStage.BORROWED_RULE to borrowed
+                        position!=null && Forge1122CoordinateNbtStage.candidate(raw) ->
+                            Forge1122CoordinateNbtStage.RULE to position
+                        else -> null
+                    }
+                    if(branch!=null) {
+                        val (rule,stage)=branch
+                        val isBorrowed=rule==Forge1122CoordinateNbtStage.BORROWED_RULE
+                        val match=positionMatches.match(rule,file,1)
+                        val made=runCatching { if(isBorrowed)stage.planBorrowed(file,bytes,raw)
+                            else stage.plan(file,bytes,raw) }
                         val local=made.getOrNull()
                         if(local==null) match.refuse(made.exceptionOrNull()?.message ?: "native coordinate codec proof failed")
                         else {
-                            val done=runCatching { if(write)position.install(local) }
+                            val done=runCatching { if(write)stage.install(local) }
                             if(done.isSuccess) {
                                 match.accept()
-                                changes+=Change(file,1,"Closed three-key native position codec",
-                                    "NBTUtil.getPosFromTag/createPosTag","NBTUtil.readBlockPos/writeBlockPos",
-                                    Confidence.HIGH,Forge1122CoordinateNbtStage.RULE)
+                                changes+=Change(file,1,if(isBorrowed)"Guarded borrowed ItemStack coordinate read"
+                                    else "Closed three-key native position codec",
+                                    if(isBorrowed)"ItemStack.getTagCompound + NBTUtil.getPosFromTag" else "NBTUtil.getPosFromTag/createPosTag",
+                                    if(isBorrowed)"ItemStack.getTag + NBTUtil.readBlockPos" else "NBTUtil.readBlockPos/writeBlockPos",
+                                    Confidence.HIGH,rule)
                             } else match.refuse(done.exceptionOrNull()?.message ?: "native coordinate codec install failed")
                         }
                         continue
@@ -235,7 +253,7 @@ internal class Forge1122NbtCompoundPass(
             solverCaches.close()
         }
         return positionMatches.recordIn(PassResult(name,if(errors.isEmpty())changes
-            else changes.filter {it.ruleId==Forge1122CoordinateNbtStage.RULE},errors,skipped))
+            else changes.filter {it.ruleId in registeredRuleIds},errors,skipped))
     }
 
     companion object {
