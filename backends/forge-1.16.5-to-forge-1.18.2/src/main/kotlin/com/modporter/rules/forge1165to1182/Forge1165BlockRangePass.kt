@@ -28,10 +28,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Remap only direct boxed enhanced-for traversal while preserving native cursor semantics. */
-internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
-    override val name = "Forge typed closed BlockPos range"
+internal class Forge1165BlockRangePass(private val marker: Path, private val streamMode: Boolean=false) : Pass {
+    override val name = if(streamMode) "Forge typed bounded BlockPos stream" else "Forge typed closed BlockPos range"
+    private val active=if(streamMode) streamProfile else profile
     override val order = 99
-    override val registeredRuleIds = setOf(profile)
+    override val registeredRuleIds = setOf(active)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
@@ -50,6 +51,7 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
         val endpoints: List<Endpoint> = emptyList(),
         var reads: Int = 0,
         var escaped: Boolean = false,
+        val streamShape: String? = null,
     )
     private data class FileResult(val hits: List<Hit>, val imports: List<Edit>, val blocked: Boolean)
 
@@ -87,12 +89,15 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
             val owner = if (old) oldType else targetType
             val vecOwner = if (old) oldVec else targetVec
             val spellings = setOf("BlockPos", owner)
-            val rangeNames = if (old) setOf("getAllInBoxMutable", "betweenClosed") else setOf("betweenClosed")
+            val rangeNames = if(streamMode) {
+                if(old) setOf("getAllInBox","betweenClosedStream") else setOf("betweenClosedStream")
+            } else if (old) setOf("getAllInBoxMutable", "betweenClosed") else setOf("betweenClosed")
             val offsetNames = if (old) setOf("add", "offset") else setOf("offset")
             val result = linkedMapOf<Path, FileResult>()
             for (u in units) {
                 val f = byUri.getValue(u.sourceFile.toUri())
                 val matches = mutableListOf<Hit>()
+                val streamAllowed=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 val imports = mutableListOf<Edit>()
                 val position = binding.sourcePositions
                 var blocked = u.packageName?.toString()?.let { it == "net.minecraft" || it.startsWith("net.minecraft.") } == true
@@ -157,7 +162,120 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
                     }
                     override fun visitImport(t: ImportTree, x:Unit) {
                         if (!t.isStatic && t.qualifiedIdentifier.toString().substringAfterLast('.') == "net") blocked = true
+                        if(streamMode && !t.isStatic && t.qualifiedIdentifier.toString()==owner) return
                         super.visitImport(t,x)
+                    }
+                    fun stream(p:TreePath,t:MethodInvocationTree,sel:MemberSelectTree,spelling:String,m:ExecutableElement,mark:RuleExecution.Match):Hit? {
+                        val ownerName="java.util.stream.Stream"
+                        val r=m.returnType as? DeclaredType ?:return null
+                        if(qn(r)!=ownerName || r.typeArguments.map(::qn)!=listOf(owner) ||
+                            Modifier.STATIC !in m.modifiers || m.isVarArgs || m.typeParameters.isNotEmpty() || t.typeArguments.isNotEmpty())return null
+                        val spec=m.parameters.map { it.asType() }
+                        val edits=mutableListOf<Edit>()
+                        val allowed=mutableListOf<Tree>(sel.expression)
+                        fun literal(n:ExpressionTree):Int? {
+                            if(n is LiteralTree)return n.value as? Int
+                            if(n is UnaryTree && n.kind==Tree.Kind.UNARY_MINUS) {
+                                val positive=(n.expression as? LiteralTree)?.value as? Int ?:return null
+                                return -positive
+                            }
+                            return null
+                        }
+                        val bounds=when {
+                            spec.map(::qn)==listOf(owner,owner) && t.arguments.size==2 -> t.arguments.flatMap {
+                                val c=constructor(TreePath(p,it),binding,owner) ?:return null
+                                val values=c.arguments.map { a -> literal(a) ?:return null }
+                                allowed.add(c.identifier)
+                                if(old)edits.add(edit(c.identifier,spellings,targetType) ?:return null)
+                                values
+                            }
+                            spec.size==6 && spec.all { it.kind==TypeKind.INT } && t.arguments.size==6 ->
+                                t.arguments.map { literal(it) ?:return null }
+                            else ->return null
+                        }
+                        for(i in 0..2) {
+                            val order=bounds[i+3].toLong()-bounds[i].toLong()
+                            if((spec.size==6 && order<0) || kotlin.math.abs(order)>31L)return null
+                        }
+                        fun consume(receiver:TreePath):Triple<MethodInvocationTree,TreePath,ExecutableElement>? {
+                            val selected=receiver.parentPath ?:return null
+                            val t1=selected.leaf as? MemberSelectTree ?:return null
+                            if(t1.expression!==receiver.leaf)return null
+                            val called=selected.parentPath ?:return null
+                            val t2=called.leaf as? MethodInvocationTree ?:return null
+                            if(t2.methodSelect!==t1 || t2.typeArguments.isNotEmpty())return null
+                            val e=memberAt(called) ?:return null
+                            return Triple(t2,called,e)
+                        }
+                        val (main,mainPath,fn)=consume(p) ?:return null
+                        var form=""
+                        var n=0
+                        if(fn.simpleName.contentEquals("count")) {
+                            if(!binary(fn,binding,ownerName) || fn.parameters.isNotEmpty() || main.arguments.isNotEmpty() ||
+                                fn.returnType.kind!=TypeKind.LONG || Modifier.STATIC in fn.modifiers)return null
+                            form="count"
+                        } else {
+                            val mapper=fn.simpleName.toString()
+                            if(mapper !in setOf("mapToInt","mapToLong"))return null
+                            val resultKind=if(mapper=="mapToInt")TypeKind.INT else TypeKind.LONG
+                            val fnClass=if(resultKind==TypeKind.INT)"java.util.function.ToIntFunction" else "java.util.function.ToLongFunction"
+                            val streamClass=if(resultKind==TypeKind.INT)"java.util.stream.IntStream" else "java.util.stream.LongStream"
+                            val param=fn.parameters.singleOrNull()?.asType() as? DeclaredType ?:return null
+                            if(!binary(fn,binding,ownerName) || Modifier.STATIC in fn.modifiers || qn(param)!=fnClass ||
+                                qn(fn.returnType)!=streamClass || main.arguments.size!=1)return null
+                            val (terminal,_,sum)=consume(mainPath) ?:return null
+                            if(!binary(sum,binding,streamClass) || !sum.simpleName.contentEquals("sum") ||
+                                Modifier.STATIC in sum.modifiers || sum.parameters.isNotEmpty() || terminal.arguments.isNotEmpty() ||
+                                sum.returnType.kind!=resultKind)return null
+                            val lambda=main.arguments.single() as? LambdaExpressionTree ?: return null
+                            val lambdaPath=TreePath(mainPath,lambda)
+                            val paramTree=lambda.parameters.singleOrNull() ?:return null
+                            if(paramTree.type?.let { span(it)!=null }==true || !paramTree.modifiers.flags.isEmpty() ||
+                                paramTree.modifiers.annotations.isNotEmpty())return null
+                            paramTree.type?.let { allowed.add(it) }
+                            val v=binding.getElement(TreePath(lambdaPath,paramTree)) as? VariableElement ?:return null
+                            if(v.kind!=ElementKind.PARAMETER || qn(v.asType())!=owner)return null
+                            if(lambda.bodyKind!=LambdaExpressionTree.BodyKind.EXPRESSION)return null
+                            fun expression(x:TreePath,depth:Int=0):Boolean {
+                                if(depth>32)return false
+                                return when(val leaf=x.leaf) {
+                                    is ParenthesizedTree -> expression(TreePath(x,leaf.expression),depth+1)
+                                    is BinaryTree -> leaf.kind in setOf(Tree.Kind.PLUS,Tree.Kind.MINUS,Tree.Kind.MULTIPLY) &&
+                                        expression(TreePath(x,leaf.leftOperand),depth+1) && expression(TreePath(x,leaf.rightOperand),depth+1)
+                                    is LiteralTree -> leaf.value is Int || leaf.value is Long
+                                    is MethodInvocationTree -> {
+                                        val ms=leaf.methodSelect as? MemberSelectTree ?:return false
+                                        val method=memberAt(x) ?:return false
+                                        val q=TreePath(TreePath(x,ms),ms.expression)
+                                        if(q.leaf !is IdentifierTree || binding.getElement(q)!=v ||
+                                            method.simpleName.toString() !in coordinateNames || !binary(method,binding,vecOwner) ||
+                                            Modifier.STATIC in method.modifiers || method.parameters.isNotEmpty() ||
+                                            method.returnType.kind!=TypeKind.INT || leaf.typeArguments.isNotEmpty() || leaf.arguments.isNotEmpty())false
+                                        else { n++;true }
+                                    }
+                                    else -> false
+                                }
+                            }
+                            if(!expression(TreePath(lambdaPath,lambda.body)) || n==0)return null
+                            form=mapper
+                        }
+                        if(old)edits.add(edit(sel,spellings.map { it+"."+spelling }.toSet(),targetType+".betweenClosedStream") ?:return null)
+                        streamAllowed.addAll(allowed)
+                        return Hit(mark,changed=edits,reads=n,streamShape=spec.size.toString()+":"+bounds.joinToString(",")+":"+form)
+                    }
+                    override fun visitIdentifier(t:IdentifierTree,x:Unit) {
+                        if(streamMode) {
+                            val bindingType=binding.getElement(currentPath) as? TypeElement
+                            if(bindingType?.qualifiedName?.contentEquals(owner)==true && t !in streamAllowed)blocked=true
+                        }
+                        super.visitIdentifier(t,x)
+                    }
+                    override fun visitMemberSelect(t:MemberSelectTree,x:Unit) {
+                        if(streamMode) {
+                            val bindingType=binding.getElement(currentPath) as? TypeElement
+                            if(bindingType?.qualifiedName?.contentEquals(owner)==true && t !in streamAllowed)blocked=true
+                        }
+                        super.visitMemberSelect(t,x)
                     }
                     override fun visitMethodInvocation(t: MethodInvocationTree, x: Unit) {
                         val p = currentPath
@@ -167,9 +285,15 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
                         val exact = binary(m,binding,owner)
                         if (spelling in rangeNames && (exact || selector?.expression?.toString() in spellings ||
                             (old && selector?.expression?.toString() == "BlockPos.Mutable"))) {
-                            val mark = execution.match(profile,f.file,u.lineMap.getLineNumber(
+                            val mark = execution.match(active,f.file,u.lineMap.getLineNumber(
                                 position.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                             fun admitted(): Hit? {
+                                if(streamMode) {
+                                    if(m==null || !exact || selector==null || spelling==null)return null
+                                    val qualifier=binding.getElement(TreePath(TreePath(p,selector),selector.expression)) as? TypeElement ?:return null
+                                    if(!qualifier.qualifiedName.contentEquals(owner) || binding.getPath(qualifier)!=null)return null
+                                    return stream(p,t,selector,spelling,m,mark)
+                                }
                                 if (m == null || !exact || Modifier.STATIC !in m.modifiers || m.typeParameters.isNotEmpty() ||
                                     m.parameters.map { qn(it.asType()) } != listOf(owner,owner) || t.arguments.size != 2 ||
                                     t.typeArguments.isNotEmpty() || selector == null) return null
@@ -257,7 +381,7 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected range profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==active) { "Expected range profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -271,8 +395,8 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
                 return execution.recordIn(PassResult(name,emptyList(),skipped=listOf(reason)))
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
-            if (!oldValid || a.values.any { it.blocked } || hits.any { it.cursor==null || it.escaped || it.reads==0 })
-                return held("Range must be a direct enhanced-for over exact fresh endpoints or closed final local integer offsets, with only native cursor-coordinate reads")
+            if (!oldValid || a.values.any { it.blocked } || hits.any { if(streamMode)it.streamShape==null else it.cursor==null || it.escaped || it.reads==0 })
+                return held(if(streamMode)"BlockPos stream must have bounded literal native endpoints and a direct count or closed native primitive sum; cursor/stream escape and world callbacks are held" else "Range must be a direct enhanced-for over exact fresh endpoints or closed final local integer offsets, with only native cursor-coordinate reads")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.changed })
@@ -281,9 +405,9 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
                 file.copy(text=edits.fold(file.text) { s,e -> s.replaceRange(e.start,e.end,e.replacement) })
             }
             val (b,targetValid)=check(output,new,false,RuleExecution())
-            if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.cursor==null || r.escaped } } ||
-                a.any { (p,u) -> u.hits.map { h -> h.reads to h.endpoints.map { it.origin!=null } } !=
-                    b.getValue(p).hits.map { h -> h.reads to h.endpoints.map { it.origin!=null } } })
+            if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> if(streamMode)r.streamShape==null else r.cursor==null || r.escaped } } ||
+                a.any { (p,u) -> u.hits.map { h -> Triple(h.reads,h.endpoints.map { it.origin!=null },h.streamShape) } !=
+                    b.getValue(p).hits.map { h -> Triple(h.reads,h.endpoints.map { it.origin!=null },h.streamShape) } })
                 return held("Exact target range, endpoint binding or closed loop consumer is unproven; no source was rewritten")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
@@ -298,7 +422,7 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Remap typed inclusive mutable BlockPos traversal",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(streamMode)"Remap bounded native BlockPos stream without replacing its traversal or mutable cursor" else "Remap typed inclusive mutable BlockPos traversal",it.before,it.after,Confidence.HIGH,active)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed block range proof failed"))
@@ -306,6 +430,7 @@ internal class Forge1165BlockRangePass(private val marker: Path) : Pass {
     }
 
     companion object {
+        const val streamProfile="forge-native-java-blockpos-stream-v1"
         const val profile="forge-native-java-blockpos-range-v1"
         private const val oldType="net.minecraft.util.math.BlockPos"
         private const val targetType="net.minecraft.core.BlockPos"
