@@ -16,6 +16,8 @@ data class OptInPortStage(val id: String, val input: java.nio.file.Path, val out
 
 interface OptInPortStageProvider : RulePackProvider {
     val optInPortStages: Set<String>
+    /** Emits only external stage artifacts; ordinary Port root selection is unchanged. */
+    fun acceptsHomogeneousSourceRoot(stageId: String): Boolean = false
     fun createOptInPortStage(context: MigrationContext, request: OptInPortStage): List<Pass>
 }
 

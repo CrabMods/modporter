@@ -64,6 +64,64 @@ object ProjectInspector {
         return ProjectInspection(project, modules.ifEmpty { listOf(inspectModule(project, project)) })
     }
 
+    /** Direct file evidence only: a stage may not borrow root props for a child module. */
+    internal fun inspectCanonicalStageModule(directory: Path): ModuleFacts {
+        require(directory.isAbsolute && directory.toRealPath()==directory)
+        val local=inspectModule(directory,directory)
+        val legacy=legacyForgeStageVersion(directory) ?: return local
+        return local.copy(minecraftVersions=local.minecraftVersions+legacy,
+            evidence=local.evidence+"build.gradle + local gradle.properties: legacy Forge minecraft=$legacy")
+    }
+
+    /** Resolve the direct old ForgeGradle version composition, including nonstandard property names. */
+    private fun legacyForgeStageVersion(directory: Path): String? {
+        val build=directory.resolve("build.gradle")
+        val props=directory.resolve("gradle.properties")
+        if (!Files.isRegularFile(build,java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            !Files.isRegularFile(props,java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            build.toRealPath()!=build || props.toRealPath()!=props) return null
+        val text=SourceMask.mask(build.readText(),literals=false)
+        if (!Regex("""(?m)^\s*apply\s+plugin:\s*['"]net\.minecraftforge\.gradle\.forge['"]\s*$""").containsMatchIn(text) ||
+            !Regex("""(?m)^\s*classpath\s+['"]net\.minecraftforge\.gradle:ForgeGradle:2\.[^'"]+['"]\s*$""").containsMatchIn(text)) return null
+        val body=Regex("""(?ms)^\s*minecraft\s*\{([^{}]*)^\s*\}""").findAll(text).singleOrNull()?.groupValues?.get(1) ?: return null
+        val composed=Regex("""(?m)^\s*version\s*=\s*([A-Za-z_][A-Za-z_0-9]*)\s*\+\s*['"]-['"]\s*\+\s*([A-Za-z_][A-Za-z_0-9]*)\s*$""")
+            .findAll(body).singleOrNull() ?: return null
+        val original=props.readText()
+        fun value(key: String): String? = Regex("""(?m)^\s*${Regex.escape(key)}\s*=\s*([0-9.]+)\s*$""")
+            .findAll(original).singleOrNull()?.groupValues?.get(1)
+        val minecraft=value(composed.groupValues[1])?.takeIf {it.matches(Regex("""[0-9]+\.[0-9]+(?:\.[0-9]+)?"""))} ?: return null
+        value(composed.groupValues[2])?.takeIf {it.matches(Regex("""[0-9]+(?:\.[0-9]+){2,4}"""))} ?: return null
+        return minecraft
+    }
+
+    /** No evaluated or computed Gradle graph is presumed to be covered by a static root stage. */
+    internal fun canonicalStaticStageGraph(root: Path): Set<Path> {
+        require(root.toRealPath()==root)
+        val present=listOf("settings.gradle","settings.gradle.kts").map(root::resolve)
+            .filter { Files.exists(it,java.nio.file.LinkOption.NOFOLLOW_LINKS) }
+        require(present.size<=1) { "Opt-in source root has multiple Gradle settings files" }
+        val members=linkedSetOf(root)
+        val settings=present.singleOrNull() ?: return members
+        require(Files.isRegularFile(settings,java.nio.file.LinkOption.NOFOLLOW_LINKS) && settings.toRealPath()==settings)
+        val include=Regex("""^include(?:\s+(.+)|\((.*)\))$""")
+        val projectName=Regex("""^rootProject\.name\s*=\s*(?:"[^"\\]+"|'[^'\\]+')$""")
+        val path=Regex("""^(?:"(:[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)*)"|'(:[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)*)')$""")
+        for (raw in SourceMask.mask(settings.readText(),literals=false).lineSequence()) {
+            val line=raw.trim()
+            if (line.isEmpty() || projectName.matches(line)) continue
+            val expr=requireNotNull(include.matchEntire(line)) { "Opt-in source root requires a static explicit Gradle graph" }
+            val args=expr.groupValues[1].ifEmpty {expr.groupValues[2]}
+            for (arg in args.split(',')) {
+                val literal=requireNotNull(path.matchEntire(arg.trim())) { "Unproved included module in opt-in source root" }
+                val dir=root.resolve(literal.groupValues[1].ifEmpty {literal.groupValues[2]}.drop(1).replace(':','/'))
+                require(dir.toRealPath()==dir && dir.startsWith(root) && members.add(dir)) {
+                    "Opt-in source root has an aliased or repeated included module"
+                }
+            }
+        }
+        return members
+    }
+
     private fun inspectModule(root: Path, dir: Path): ModuleFacts {
         val loaders = linkedSetOf<String>()
         val versions = linkedSetOf<String>()

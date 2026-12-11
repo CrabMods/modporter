@@ -97,8 +97,10 @@ class PortCommand : CliktCommand(
         .flag(default = false)
 
     override fun run() {
-        val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
-        val context = request.context
+        val rootStage = if (stageId != null && from != null && from != "auto" && to != null && pipelineId == null)
+            migrationUsage { MigrationEngine.resolveExplicitRootStage(src,from!!,to!!,stageId!!,experimental) } else null
+        val request = if (rootStage == null) resolveMigrationRequest(src, from, to, pipelineId, experimental) else null
+        val context = rootStage ?: requireNotNull(request).context
         if (stageId == null && stageInput != null) throw UsageError("--stage-input requires --stage.")
         val stage = stageId?.let { id ->
             migrationUsage { MigrationEngine.requireOptInStage(context, id) }
@@ -116,9 +118,9 @@ class PortCommand : CliktCommand(
             OptInPortStage(id,input,destination)
         }
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
-        val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
+        val suffix = if (request?.legacy == true) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
-        if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
+        if (request?.legacy == true) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
 
         if (!dryRun && confidence != Confidence.LOW) {

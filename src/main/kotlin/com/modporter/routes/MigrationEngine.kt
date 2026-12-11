@@ -35,10 +35,40 @@ object MigrationEngine {
         OptInPortStages.provider(context,stageId)
     }
 
+    fun resolveExplicitRootStage(project: Path, from: String, to: String, stageId: String,
+                                 experimental: Boolean): MigrationContext? {
+        val source = com.modporter.platforms.PlatformCoordinate.parse(from)
+        val target = com.modporter.platforms.PlatformCoordinate.parse(to)
+        val plan = MigrationRoutes.planner.plan(source,target)
+        val preliminary = context(plan, allowExperimental=experimental)
+        if (!OptInPortStages.provider(preliminary,stageId).acceptsHomogeneousSourceRoot(stageId)) return null
+        return context(plan, inspectHomogeneousRoot(project,source), experimental)
+    }
+
+    private fun inspectHomogeneousRoot(project: Path, source: com.modporter.platforms.PlatformCoordinate): List<String> {
+        val root = project.toRealPath()
+        val inspection = com.modporter.platforms.ProjectInspector.inspect(root)
+        require(inspection.modules.isNotEmpty() && inspection.modules.any { it.directory==root } &&
+            inspection.modules.all { it.directory.startsWith(root) && it.directory.toRealPath()==it.directory } &&
+            inspection.modules.map {it.directory}.toSet()==com.modporter.platforms.ProjectInspector.canonicalStaticStageGraph(root)) {
+            "Opt-in source root lacks a canonical included build graph"
+        }
+        val local=inspection.modules.map { com.modporter.platforms.ProjectInspector.inspectCanonicalStageModule(it.directory) }
+        require(local.all { fact ->
+            fact.loaders==setOf(source.loader) && fact.minecraftVersions==setOf(source.minecraft) &&
+                fact.evidence.any { it == "build.gradle: loader=${source.loader}" ||
+                    it == "build.gradle.kts: loader=${source.loader}" }
+        }) {
+            "Opt-in source root requires homogeneous explicit loader and Minecraft evidence in each participating module"
+        }
+        return local.flatMap { fact -> fact.evidence.map { "${root.relativize(fact.directory)}: $it" } }
+    }
+
     fun runOptInStage(project: Path, context: MigrationContext, request: OptInPortStage,
                       dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
         requireRegisteredRoute(context)
         val capability=OptInPortStages.provider(context,request.id)
+        if (capability.acceptsHomogeneousSourceRoot(request.id)) inspectHomogeneousRoot(project,context.source.coordinate)
         val passes=capability.createOptInPortStage(context,request)
         require(passes.isNotEmpty()) { "Selected opt-in stage produced no execution passes" }
         return Pipeline(passes,confidence,dryRun,"Opt-in stage ${request.id}",context).run(project)
