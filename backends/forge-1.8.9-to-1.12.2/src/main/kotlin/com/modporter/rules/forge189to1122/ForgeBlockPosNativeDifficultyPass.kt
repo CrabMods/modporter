@@ -33,7 +33,7 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
     override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON) "Forge shared legacy raw ItemStack item/tag comparison"
-        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY) "Forge shared legacy stack tag equality"
+        else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY, ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115)) "Forge shared legacy stack tag equality"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL) "Forge shared legacy enchantment level"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS) "Forge shared legacy living drops list"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK, ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112)) "Forge shared legacy living attack slots"
@@ -102,8 +102,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             when(cap) {
                 ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON ->
                     ForgeTypedLegacyStackItemTagRuntime.plan(snapshot,typedRuntimeInputs,runtime)
-                ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY ->
-                    ForgeTypedLegacyStackTagEqualityRuntime.plan(snapshot,typedRuntimeInputs,runtime)
+                ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY, ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115 ->
+                    ForgeTypedLegacyStackTagEqualityRuntime.plan(snapshot,typedRuntimeInputs,runtime,cap)
                 ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL ->
                     ForgeTypedLegacyEnchantmentRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS ->
@@ -257,6 +257,7 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         val scaffoldRule = if (nbtPlan == null) rule else optRule
         val bootstrapEdits = Forge189LegacyRuntimeBootstrap.plan(bootstrapSource.unit, bootstrapSource.text,
             when(typedCapability) {
+                ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115 -> selected.copy(stackItemTagComparison=false)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112 -> selected.copy(playerClone=true,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112 -> selected.copy(livingAttack=true,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111 -> selected.copy(playerClone=true,livingAttack=false)

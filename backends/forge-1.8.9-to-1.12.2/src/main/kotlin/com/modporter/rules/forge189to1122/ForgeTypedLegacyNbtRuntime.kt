@@ -42,6 +42,8 @@ internal object ForgeTypedLegacyNbtRuntime {
             ForgeTypedLegacyLivingAttackRuntime.runtime,ForgeTypedLegacyLivingAttackRuntime.stock,"requireLivingAttackSlots"),
         STACK_ITEM_TAG_COMPARISON(ForgeTypedLegacyStackItemTagRuntime.profile,ForgeTypedLegacyStackItemTagRuntime.abi,"1.15.0",
             ForgeTypedLegacyStackItemTagRuntime.runtime,ForgeTypedLegacyStackItemTagRuntime.stack,"requireStackItemTagComparison"),
+        STACK_TAG_EQUALITY_ON_V115(ForgeTypedLegacyStackTagEqualityRuntime.onV115Profile,ForgeTypedLegacyStackTagEqualityRuntime.abi,"1.15.0",
+            ForgeTypedLegacyStackTagEqualityRuntime.runtime,ForgeTypedLegacyStackTagEqualityRuntime.stack,"requireStackTagEquality"),
         STACK_TAG_EQUALITY(ForgeTypedLegacyStackTagEqualityRuntime.profile,ForgeTypedLegacyStackTagEqualityRuntime.abi,"1.14.0",
             ForgeTypedLegacyStackTagEqualityRuntime.runtime,ForgeTypedLegacyStackTagEqualityRuntime.stack,"requireStackTagEquality"),
         ENCHANTMENT_LEVEL(ForgeTypedLegacyEnchantmentRuntime.profile,ForgeTypedLegacyEnchantmentRuntime.abi,"1.13.0",
@@ -74,7 +76,7 @@ internal object ForgeTypedLegacyNbtRuntime {
             NBT, NBT_ON_HURT, NBT_ON_V18 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
             STACK_ITEM_TAG_COMPARISON -> if(method in setOf("sameItem","sameTags")) listOf("java.lang.String",slot,slot) to "boolean" else null
-            STACK_TAG_EQUALITY -> if(method=="same") listOf("java.lang.String",slot,slot) to "boolean" else null
+            STACK_TAG_EQUALITY, STACK_TAG_EQUALITY_ON_V115 -> if(method=="same") listOf("java.lang.String",slot,slot) to "boolean" else null
             ENCHANTMENT_LEVEL -> if(method=="read") listOf("java.lang.String","int",slot) to "int" else null
             LIVING_DROPS -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyLivingDropsRuntime.listType else null
             LIVING_ATTACK, LIVING_ATTACK_ON_V112 -> when(method) {

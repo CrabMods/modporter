@@ -104,6 +104,21 @@ internal object Forge189LegacyRuntimePin {
         "nativeV18V17MixedRejection" to "c22f5dde76b353abb3dad09ac2db9b3c81bcf2f2b1d13043d45da0ecb9255414"
     )
 
+    fun verifyStackTagsOnV115(pin: PinnedPortCandidate) {
+        require(pin.entry.coordinate == stackItemTagCoordinate && pin.entry.sha256.equals(frozenV115, ignoreCase = true)) {
+            "The tag-only co-install profile requires the exact 1.15.0 artifact"
+        }
+        pin.verify()
+        val receipt=Properties()
+        Files.newInputStream(pin.receipt).use(receipt::load)
+        require(receipt.getProperty("runtimeSha256")==frozenV115 &&
+            receipt.getProperty("stackTagEqualityAbi")==ForgeTypedLegacyStackTagEqualityRuntime.abi &&
+            receipt.getProperty("nativeStackItemTagMixedLoad")=="6a666a679b5aa9844ac2be9452ce5a8dabc279f6acba61d7477ec0854e89ebb8" &&
+            receipt.getProperty("nativeStackItemTagMixedConflictingVersion")=="fe281e17ccfe207627b8f25a305708ccb88f2c7d0678537f3c8fe1e5969eebe5") {
+            "Pinned 1.15.0 artifact lacks the exact tag-only and joint mixed-load capability receipts"
+        }
+    }
+
     fun verifyV112Cohabitation(pin: PinnedPortCandidate) {
         require(pin.entry.coordinate == livingDropsCoordinate && pin.entry.sha256.equals(frozenV112, ignoreCase = true)) {
             "The 1.12.0 co-install profile requires the exact 1.12.0 runtime artifact"

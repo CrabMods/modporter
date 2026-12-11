@@ -20,6 +20,7 @@ import javax.lang.model.element.TypeElement
 
 /** Isolate the old tag-only predicate from the modern empty-stack and capability checks. */
 internal object ForgeTypedLegacyStackTagEqualityRuntime {
+    const val onV115Profile = "forge1122-typed-shared-legacy-stack-tag-equality-on-v115-v1"
     const val profile = "forge1122-typed-shared-legacy-stack-tag-equality-v1"
     const val abi = "forge1122-legacy-stack-tag-equality/1"
     const val runtime = "com.modporter.runtime.forge1122.legacy.LegacyStackTagEquality"
@@ -27,17 +28,20 @@ internal object ForgeTypedLegacyStackTagEqualityRuntime {
     private const val predicate = "areItemStackTagsEqual"
     private val planner=ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stack,"",emptyList()))
 
-    fun plan(sources:Map<Path,String>, selector:Path, pin:PinnedPortCandidate):ForgeTypedLegacyNbtRuntime.Planned {
-        val cap=ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY
+    fun plan(sources:Map<Path,String>, selector:Path, pin:PinnedPortCandidate,
+        cap:ForgeTypedLegacyNbtRuntime.Capability=ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY
+    ):ForgeTypedLegacyNbtRuntime.Planned {
+        require(cap in setOf(ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY,
+            ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115))
         val inputs=ForgeTypedLegacyNbtRuntime.Inputs(selector.toAbsolutePath().normalize(),cap)
         inputs.verify()
         val edits=planner.analyze(sources,listOf(inputs.old),"old"){ graph ->
-            graph.associate{ it.file to inspect(it,sources.getValue(it.file)) }
+            graph.associate{ it.file to inspect(it,sources.getValue(it.file),cap.selector) }
         }.filterValues{ it.isNotEmpty() }
         return ForgeTypedLegacyNbtRuntime.Planned(edits,inputs,pin,cap)
     }
 
-    private fun inspect(scope:ForgeTypedRegistryFieldPlanner.Scope,text:String):List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope){
+    private fun inspect(scope:ForgeTypedRegistryFieldPlanner.Scope,text:String,ruleId:String):List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope){
         require("\\u" !in text) { "Escaped Java is outside the legacy ItemStack tag comparison selector" }
         fun start(t:Tree)=trees.sourcePositions.getStartPosition(unit,t).toInt()
         fun end(t:Tree)=trees.sourcePositions.getEndPosition(unit,t).toInt()
@@ -90,7 +94,7 @@ internal object ForgeTypedLegacyStackTagEqualityRuntime {
                         hold(t,"Cannot preserve exact ItemStack comparison call prefix and arguments")
                     edits+=ForgeTypedLegacyNbtRuntime.Edit(a,Change(file,line(t),
                         "Compare the old nullable attached tags without the target empty/capability policy",
-                        text.substring(a,first),"$runtime.same(\"$abi\", ",Confidence.HIGH,profile))
+                        text.substring(a,first),"$runtime.same(\"$abi\", ",Confidence.HIGH,ruleId))
                 }
                 super.visitMethodInvocation(t,v)
             }
