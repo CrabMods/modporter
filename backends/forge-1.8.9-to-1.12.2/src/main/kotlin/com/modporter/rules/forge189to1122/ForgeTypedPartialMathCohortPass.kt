@@ -30,9 +30,10 @@ import javax.lang.model.util.Elements
 import javax.tools.*
 
 /** Closed primitive stock methods, verified independently of unresolved target calls elsewhere. */
-internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false, private val registry: Boolean = false) : Pass {
+internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false, private val experience: Boolean = false, private val registry: Boolean = false, private val screenFont: Boolean = false) : Pass {
     override val order = Int.MIN_VALUE
     override val name = when {
+        screenFont -> "Forge independently verified fields, registry, XP and screen font (scoped)"
         registry -> "Forge independently verified fields, stock registry constants and XP (scoped)"
         experience -> "Forge independently verified primitive fields and direct XP packet (scoped)"
         buttons -> "Forge pinned primitive math, slot, world and button coordinates (scoped)"
@@ -40,14 +41,16 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         slots -> "Forge pinned primitive math and slot coordinates (scoped)"
         else -> "Forge pinned primitive math cohort (scoped)"
     }
-    private val selected = when { registry -> registryProfile; experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
-    private val includesExperience = experience || registry
+    private val selected = when { screenFont -> screenFontProfile; registry -> registryProfile; experience -> experienceProfile; buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
+    private val includesRegistry = registry || screenFont
+    private val includesExperience = experience || includesRegistry
     private val includesButtons = buttons || includesExperience
     private val includesWorlds = worlds || includesButtons
     private val fieldGroups = (if (slots || includesWorlds) listOf(slotGroup) else emptyList()) +
         (if (includesWorlds) listOf(clientGroup,entityGroup) else emptyList()) +
         (if (includesButtons) listOf(buttonGroup) else emptyList()) +
-        (if (registry) listOf(itemsGroup,blocksGroup) else emptyList())
+        (if (includesRegistry) listOf(itemsGroup,blocksGroup) else emptyList()) +
+        (if (screenFont) listOf(screenFontGroup) else emptyList())
     override val registeredRuleIds = setOf(selected)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
@@ -137,8 +140,19 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             fun counts(errors: List<Diagnostic<out JavaFileObject>>) = errors.groupingBy(::key).eachCount()
             val beforeErrors = counts(beforeTarget.errors)
             val afterErrors = counts(target.errors)
+            val selectedFontDiagnostics = if (screenFont) counts(beforeTarget.errors.filter { d ->
+                d.code == "compiler.err.cant.resolve" && chosen.entries.any { (path, uses) ->
+                    d.source?.toUri() == path.toUri() && uses.any {
+                        it.method.startsWith("screenfont:") &&
+                            d.position in (it.selector.from - 1).toLong() until it.selector.to.toLong()
+                    }
+                }
+            }) else emptyMap()
             require(afterErrors.all { (id,n) -> n <= (beforeErrors[id] ?: 0) } &&
-                beforeErrors.all { (id,n) -> afterErrors[id] == n || id.second in allowedErrors }) {
+                beforeErrors.all { (id,n) ->
+                    val removed=n-(afterErrors[id]?:0)
+                    removed==0 || id.second in allowedErrors || removed in 1..(selectedFontDiagnostics[id]?:0)
+                }) {
                 "Staging the partial math changes introduced or altered unrelated target diagnostics"
             }
             // A diagnostic may span a larger broken constructor while its preferred position identifies
@@ -339,6 +353,10 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                                 trees.getPath(memberOwner)==null &&
                                 t.expression.toString() in setOf(group.owner,group.owner.substringAfterLast('.'))
                         }
+                        group.protectedThis -> t.expression is IdentifierTree &&
+                            (t.expression as IdentifierTree).name.contentEquals("this") &&
+                            receiverType != null && !receiverName.isNullOrEmpty() &&
+                            trees.getPath(receiverType) != null
                         !group.inherited -> receiverName==group.owner
                         else -> receiverName?.startsWith("net.minecraft.entity.")==true && trees.getPath(receiverType)==null
                     }
@@ -365,8 +383,12 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                         else -> "read"
                     }
                     val from=raw.to-member.length
-                    val access=if (group.static) setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)
-                        else setOf(Modifier.PUBLIC)
+                    val access=when {
+                        group.static -> setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)
+                        group.protectedThis -> setOf(Modifier.PROTECTED)
+                        else -> setOf(Modifier.PUBLIC)
+                    }
+                    if (group.protectedThis && role != "read") hold(t,"Screen font fields are only relocated for a protected read")
                     if (field.modifiers != access || field.asType().toString() != group.descriptorRoot+spec.descriptorType ||
                         !admittedReceiver || !unchangedReceiver || from <= raw.from ||
                         text.substring(from-1,raw.to)!=".$member")
@@ -498,10 +520,14 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
 
     private data class FieldGroup(val name:String,val owner:String,val fields:List<NativeRegistryField>,
                                   val inherited:Boolean = false,val static:Boolean = false,
-                                  val descriptorRoot:String = "",val held:Map<String,String> = emptyMap())
+                                  val descriptorRoot:String = "",val held:Map<String,String> = emptyMap(),val protectedThis:Boolean = false)
 
     companion object {
         const val slotProfile="forge1122-typed-primitive-math-slot-cohort-v1"
+        const val screenFontProfile="forge1122-typed-incremental-screen-font-v1"
+        private val screenFontGroup=ForgeTypedGuiScreenFontPass.screenFont.let {
+            FieldGroup("screenfont",it.owner,it.fields,protectedThis=true)
+        }
         const val registryProfile="forge1122-typed-incremental-primitive-registry-experience-v1"
         private val itemsGroup=ForgeVanillaItemsFields.schema.let {
             FieldGroup("items",it.owner,it.fields,static=true,descriptorRoot=it.descriptorRoot,held=it.held)
