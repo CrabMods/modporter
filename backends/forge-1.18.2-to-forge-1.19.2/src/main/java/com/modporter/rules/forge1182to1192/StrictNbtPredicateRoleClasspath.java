@@ -7,6 +7,7 @@ import java.util.jar.JarFile;
 
 final class StrictNbtPredicateRoleClasspath {
     private static final String NAMED="3b569a197857bccfca94bd130905ff3970a526de2004e0261540c1eb44f7d3bb";
+    private static final String NAMED_STACK="96958045ff3f181966bd9d41789fe8e3ddc92ffe259e3fa09cc338d2c9bfdf42";
     private static final String PATCH="92de04b82205209189d6e501516d0cb1ec72a97e9779a4f11d058940de04c3c1";
     private static final String BASE="483126784d3736fc9863135f9409b5497b3a5c89f73f590a82875202bc148d29";
     private static final String FORGE="8a355283d1b35c994a2176ffef03e8b59ec9be3bfeb641ee31fcede17e249f17";
@@ -36,6 +37,13 @@ final class StrictNbtPredicateRoleClasspath {
         require(Arrays.equals(raw,body.getBytes(utf8)),"Invalid strict NBT compile manifest encoding");
         var roles=historical?OLD:NEW;
         var first=historical?List.of(NAMED,PATCH,BASE,FORGE):List.of(TARGET);
+        var entries=body.lines().toList();
+        if(historical&&entries.size()>1&&entries.get(1).startsWith(NAMED_STACK+"\t")){
+            var withStack=new HashMap<>(roles);
+            withStack.put(NAMED_STACK,classes(STACK));
+            roles=Map.copyOf(withStack);
+            first=List.of(NAMED,NAMED_STACK,PATCH,BASE,FORGE);
+        }
         var out=new ArrayList<Path>();var seen=new HashSet<String>();long bytes=0;
         for(String row:body.lines().toList()){
             var parts=row.split("\\t",-1);

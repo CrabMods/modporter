@@ -101,6 +101,65 @@ final class TypedStrictNbtPredicateReview {
     }
 
     private static boolean stock(HistoricJavaAttribution.Unit u,TreePath parent,ExpressionTree expression) {
+        if(expression instanceof IdentifierTree)
+            return preparedLocal(u,parent,expression);
+        return allocation(u,parent,expression);
+    }
+
+    private static boolean preparedLocal(HistoricJavaAttribution.Unit u,TreePath caller,ExpressionTree read) {
+        var address=new TreePath(caller,read);
+        if(!(u.trees().getElement(address) instanceof VariableElement local)||local.getKind()!=ElementKind.LOCAL_VARIABLE||
+            !named(u,local.asType(),STACK))return false;
+        var declaration=u.trees().getPath(local);
+        if(declaration==null||!(declaration.getLeaf() instanceof VariableTree variable)||
+            !(declaration.getParentPath().getLeaf() instanceof BlockTree block)||
+            !allocation(u,declaration,variable.getInitializer()))return false;
+        var blockPath=declaration.getParentPath();
+        Tree statement=directBlockChild(address,blockPath);
+        var statements=block.getStatements();
+        int end=statements.indexOf(statement),start=statements.indexOf(variable);
+        if(start<0||end<=start||!(statement instanceof ReturnTree returned))return false;
+        var outer=caller.getParentPath().getParentPath();
+        if(returned.getExpression()!=caller.getLeaf() &&
+            (outer==null||returned.getExpression()!=outer.getLeaf()))return false;
+        boolean[] safe={true};
+        int[] mutations={0};
+        new TreePathScanner<Void,Void>() {
+            @Override public Void visitIdentifier(IdentifierTree id,Void unused) {
+                if(read==id||!local.equals(u.trees().getElement(getCurrentPath())))return super.visitIdentifier(id,unused);
+                var p=getCurrentPath().getParentPath();
+                var call=p.getParentPath();
+                var expr=call==null?null:call.getParentPath();
+                if(!(p.getLeaf() instanceof MemberSelectTree member)||member.getExpression()!=id||call==null||
+                    !(call.getLeaf() instanceof MethodInvocationTree invocation)||invocation.getMethodSelect()!=member||
+                    invocation.getArguments().size()!=1||!invocation.getTypeArguments().isEmpty()||expr==null||
+                    !(expr.getLeaf() instanceof ExpressionStatementTree e)||e.getExpression()!=invocation||
+                    expr.getParentPath().getLeaf()!=block||statements.indexOf(e)<=start||statements.indexOf(e)>=end||
+                    !preparedMutation(u,p)){
+                    safe[0]=false;
+                } else mutations[0]++;
+                return super.visitIdentifier(id,unused);
+            }
+        }.scan(blockPath,null);
+        return safe[0]&&mutations[0]>0;
+    }
+
+    private static Tree directBlockChild(TreePath p,TreePath block) {
+        for(var x=p;x.getParentPath()!=null;x=x.getParentPath())
+            if(x.getParentPath().getLeaf()==block.getLeaf())return x.getLeaf();
+        return null;
+    }
+
+    private static boolean preparedMutation(HistoricJavaAttribution.Unit u,TreePath p) {
+        if(!(u.trees().getElement(p) instanceof ExecutableElement x)||!owner(u,x,STACK)||
+            x.getModifiers().contains(Modifier.STATIC)||x.getReturnType().getKind()!=TypeKind.VOID||
+            x.getParameters().size()!=1)return false;
+        var arg=x.getParameters().get(0).asType();
+        return x.getSimpleName().contentEquals("setTag")&&named(u,arg,"net.minecraft.nbt.CompoundTag")||
+            x.getSimpleName().contentEquals("setDamageValue")&&arg.getKind()==TypeKind.INT;
+    }
+
+    private static boolean allocation(HistoricJavaAttribution.Unit u,TreePath parent,ExpressionTree expression) {
         if(!(expression instanceof NewClassTree alloc) || alloc.getClassBody()!=null || alloc.getEnclosingExpression()!=null ||
             alloc.getArguments().size()!=1 || !alloc.getTypeArguments().isEmpty())return false;
         var p=new TreePath(parent,expression);

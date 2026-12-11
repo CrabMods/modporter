@@ -61,6 +61,78 @@ final class ForgeStrictNbtPredicateProfileTest {
         }
     }
 
+    @Test void localPreparationRequiresDominatingNativeMutationsAndNoEscape() throws Exception {
+        // Synthetic declarations are for the AST lifetime proof only. The physical
+        // compiler-role test above independently rejects non-publisher operands.
+        var compiler=ToolProvider.getSystemJavaCompiler();
+        var types=Files.createDirectory(temp.resolve("closed-scope-test-binaries"));
+        var fixture=List.of(
+            source("net/minecraft/world/level/ItemLike",
+                "package net.minecraft.world.level; public interface ItemLike {}"),
+            source("net/minecraft/nbt/CompoundTag",
+                "package net.minecraft.nbt; public final class CompoundTag {}"),
+            source("net/minecraft/world/item/Item",
+                "package net.minecraft.world.item; public final class Item implements net.minecraft.world.level.ItemLike {}"),
+            source("net/minecraft/world/item/Items",
+                "package net.minecraft.world.item; public final class Items { public static final Item TEST=new Item(); }"),
+            source("net/minecraft/world/item/ItemStack",
+                "package net.minecraft.world.item; public final class ItemStack { public ItemStack(net.minecraft.world.level.ItemLike i) {} public void setTag(net.minecraft.nbt.CompoundTag t) {} public void setDamageValue(int n) {} }"),
+            source("net/minecraftforge/common/crafting/NBTIngredient",
+                "package net.minecraftforge.common.crafting; public final class NBTIngredient { public static NBTIngredient of(net.minecraft.world.item.ItemStack s){return null;} public boolean test(net.minecraft.world.item.ItemStack s){return false;} }")
+        );
+        var errors=new DiagnosticCollector<JavaFileObject>();
+        try(var manager=compiler.getStandardFileManager(errors,null,null)) {
+            assertTrue(compiler.getTask(null,manager,errors,List.of("--release","17","-proc:none","-d",types.toString()),null,fixture).call(),
+                errors.getDiagnostics().toString());
+        }
+        var positive="""
+            import net.minecraftforge.common.crafting.NBTIngredient;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.nbt.CompoundTag;
+            class Probe {
+                boolean matches(CompoundTag required, CompoundTag present) {
+                    var first=new ItemStack(Items.TEST);
+                    first.setTag(required);
+                    var second=new ItemStack(Items.TEST);
+                    second.setTag(present);
+                    second.setDamageValue(4);
+                    return NBTIngredient.of(first).test(second);
+                }
+            }
+            """;
+        var good=inspectTestScope(compiler,types,positive);
+        assertEquals(1,good.size());
+        assertTrue(good.get(0).accepted());
+        assertEquals(2,good.get(0).edits().size());
+        for(var bad:List.of(positive.replace("first.setTag(required);","if(present!=null) first.setTag(required);"),
+            positive.replace("return NBTIngredient","ItemStack escaped=second; return NBTIngredient"),
+            positive.replace("return NBTIngredient.of(first).test(second);",
+                "return java.util.Optional.of(required).map(t->NBTIngredient.of(first).test(second)).orElse(false);"))) {
+            var held=inspectTestScope(compiler,types,bad);
+            assertEquals(1,held.size());
+            assertFalse(held.get(0).accepted());
+            assertTrue(held.get(0).edits().isEmpty());
+        }
+    }
+
+    private static List<TypedStrictNbtPredicateReview.Finding> inspectTestScope(
+        JavaCompiler compiler,Path types,String text)throws Exception {
+        var errors=new DiagnosticCollector<JavaFileObject>();
+        try(var manager=compiler.getStandardFileManager(errors,null,null)) {
+            var task=(JavacTask)compiler.getTask(null,manager,errors,
+                List.of("--release","17","-proc:none","-classpath",types.toString()),null,List.of(source("Probe",text)));
+            var parsed=task.parse();
+            task.analyze();
+            assertTrue(errors.getDiagnostics().stream().noneMatch(d->d.getKind()==Diagnostic.Kind.ERROR),
+                errors.getDiagnostics().toString());
+            var units=new ArrayList<HistoricJavaAttribution.Unit>();
+            for(var tree:parsed)units.add(new HistoricJavaAttribution.Unit(tree,Trees.instance(task),task.getTypes(),
+                task.getElements(),"Probe.java","unit-test",text));
+            return TypedStrictNbtPredicateReview.inspect(units,false);
+        }
+    }
+
     private static JavaFileObject source(String name,String body) {
         return new SimpleJavaFileObject(URI.create("mem:///"+name+".java"), JavaFileObject.Kind.SOURCE) {
             @Override public CharSequence getCharContent(boolean ignore){return body;}

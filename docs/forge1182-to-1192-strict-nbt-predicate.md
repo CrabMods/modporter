@@ -1,11 +1,14 @@
 # Explicit strict-NBT predicate profile: Forge 1.18.2 → 1.19.2
 
 This opt-in rewrites the disappearing Forge `NBTIngredient.of(...).test(...)`
-to the native `StrictNBTIngredient` when attribution proves that both operands
-are fresh ItemStacks allocated over exact native `Items` fields and the ingredient
-instance is used only by the immediately enclosing Boolean predicate. It changes
-neither ingredient data nor item selection. If the file also uses the concrete
-ingredient type elsewhere, the explicit source transaction refuses the input.
+to the native `StrictNBTIngredient` when attribution proves the operands originate from fresh ItemStacks allocated
+over exact native `Items` fields and the ingredient instance is used only by the
+immediately enclosing Boolean predicate. An inline stack or an unescaped local
+stack may qualify. Local preparation is limited to straight-line, preceding
+native `setTag` and `setDamageValue` statements in the same block as the returned
+predicate. The rule leaves the preparation and original ingredient data
+unchanged. Conditional writes, aliases, reassignment, captured stack references,
+and concrete type use elsewhere refuse the explicit source transaction.
 
 Brewing registrations, custom factories, subclassing, method references and
 ingredient objects returned to or registered with other code are outside this
@@ -34,6 +37,16 @@ java "-Dmodporter.forge1182.strictNbtPredicateEvidence=$evidence" \
   --src "$MOD_SOURCE" --out "$OUTPUT" --experimental --offline \
   --dry-run --rule-report "$REPORT_JSON"
 ```
+
+For the local preparation profile, use the same script and pass `ItemStack`
+as the final argument with a separate output directory, `$STACK_ROLE`. Start the
+historical manifest with the reviewed named `Items` row, then the reviewed named
+`ItemStack` row, then append the installed 40.3.10 classpath rows from the original
+manifest (without its initial named `Items` row). For a joint run with the
+LivingDeath and LivingChangeTarget rules, append the historical manifest from
+`scripts/forge1192_prepare_40_3_10_living_target_classpath.py` instead; it contains
+the extra Forge loader/event roles. Use the resulting manifest with each
+selected property so the original and target Java graph can be checked together.
 
 Use canonical absolute paths. The target is the reviewed Forge **43.5.0**
 named attribution classpath, described by ordered `sha256<TAB>absolute path`

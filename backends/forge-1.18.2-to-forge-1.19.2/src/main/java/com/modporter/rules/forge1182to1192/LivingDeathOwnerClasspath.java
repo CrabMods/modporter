@@ -38,6 +38,8 @@ final class LivingDeathOwnerClasspath {
     private static final String CHANGE_LOADER="3dd6e75363f44cfb41efaf19e8f0973cd7f0b1d711cf7dd65f284f2abef329fd";
     private static final String STOCK_ITEMS_CLASS="net/minecraft/world/item/Items.class";
     private static final String STOCK_ITEMS_PROJECTION="3b569a197857bccfca94bd130905ff3970a526de2004e0261540c1eb44f7d3bb";
+    private static final String STOCK_STACK_CLASS="net/minecraft/world/item/ItemStack.class";
+    private static final String STOCK_STACK_PROJECTION="96958045ff3f181966bd9d41789fe8e3ddc92ffe259e3fa09cc338d2c9bfdf42";
     private static final String CHANGE="net/minecraftforge/event/entity/living/LivingChangeTargetEvent";
     private static final Set<String> CHANGE_EVENTS=classes(CHANGE,CHANGE+"$LivingTargetType",CHANGE+"$ILivingTargetType",ENTITY_EVENT,LIVING_EVENT);
     private static final Map<String,Set<String>> CHANGE_OLD=Map.of(
@@ -83,8 +85,15 @@ final class LivingDeathOwnerClasspath {
             shared.put(STOCK_ITEMS_PROJECTION,Set.of(STOCK_ITEMS_CLASS));
             shared.put(CHANGE_PATCH,withClass(shared.get(CHANGE_PATCH),STOCK_ITEMS_CLASS));
             shared.put(CHANGE_BASE,withClass(shared.get(CHANGE_BASE),STOCK_ITEMS_CLASS));
+            var rows=body.lines().toList();
+            if(rows.size()>1&&rows.get(1).startsWith(STOCK_STACK_PROJECTION+"\t")){
+                watched=withClass(watched,STOCK_STACK_CLASS);
+                shared.put(STOCK_STACK_PROJECTION,Set.of(STOCK_STACK_CLASS));
+                shared.put(CHANGE_PATCH,withClass(shared.get(CHANGE_PATCH),STOCK_STACK_CLASS));
+                shared.put(CHANGE_BASE,withClass(shared.get(CHANGE_BASE),STOCK_STACK_CLASS));
+                first=List.of(STOCK_ITEMS_PROJECTION,STOCK_STACK_PROJECTION,CHANGE_PATCH,CHANGE_BASE,CHANGE_FORGE);
+            } else first=List.of(STOCK_ITEMS_PROJECTION,CHANGE_PATCH,CHANGE_BASE,CHANGE_FORGE);
             roles=Map.copyOf(shared);
-            first=List.of(STOCK_ITEMS_PROJECTION,CHANGE_PATCH,CHANGE_BASE,CHANGE_FORGE);
         }
         var out=new ArrayList<Path>();var seen=new HashSet<String>();long bytes=0;
         for(String row:body.lines().toList()){

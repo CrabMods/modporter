@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Rebuild the reviewed Forge 40.3.10 named Items class from the official installed dedicated SDK.
+"""Rebuild a reviewed Forge 40.3.10 named stock item class from the official installed dedicated SDK.
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=6:
-    raise SystemExit("usage: <new output dir> <official Forge 40.3.10 server root> <jdk17 java> <ForgeAutoRenamingTool-fatjar> <srgutils-jar>")
-r,installed,j,fart,util=(Path(arg).resolve() for arg in sys.argv[1:])
+if len(sys.argv) not in (6,7):
+    raise SystemExit("usage: <new output dir> <official Forge 40.3.10 server root> <jdk17 java> <ForgeAutoRenamingTool-fatjar> <srgutils-jar> [Items|ItemStack]")
+r,installed,j,fart,util=(Path(arg).resolve() for arg in sys.argv[1:6])
+owner = sys.argv[6] if len(sys.argv)==7 else 'Items'
+roles = {'Items': ('stock-items-named-server-compile.jar','3b569a197857bccfca94bd130905ff3970a526de2004e0261540c1eb44f7d3bb'),
+         'ItemStack': ('stock-stack-named-server-compile.jar','96958045ff3f181966bd9d41789fe8e3ddc92ffe259e3fa09cc338d2c9bfdf42')}
+if owner not in roles:raise SystemExit('Unsupported stock class projection')
+output_name,expected=roles[owner]
 assert r.parent.is_dir() and not r.exists() and shutil.disk_usage(r.parent).free>=12_000_000
 old=True
 libs=installed/'libraries'
@@ -43,7 +48,7 @@ def writezip(z,n,b):
 def run(name,*argv):
  with (r/(name+'.raw')).open('xb') as f:
   subprocess.run(list(map(str,argv)),cwd=r,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=300)
-surface={'net/minecraft/world/item/Items.class'}
+surface={'net/minecraft/world/item/'+owner+'.class'}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}
  zips={'patch':p,'universal':u,'srg':b}
@@ -82,19 +87,22 @@ for name in indexed:
  new=classmap.get(name,name)
  assert new not in reverse,(name,reverse.get(new))
  reverse[new]=name
-with zipfile.ZipFile(r/'named-raw.jar') as raw,zipfile.ZipFile(r/'stock-items-named-server-compile.jar','x') as out:
+with zipfile.ZipFile(r/'named-raw.jar') as raw,zipfile.ZipFile(r/output_name,'x') as out:
  names=zipclasses(raw)
  assert set(names)==set(reverse),(len(names),len(reverse),list(sorted(set(names)^set(reverse)))[:12])
  for n in names:
   data=raw.read(n)
   indexed[reverse[n]].update({'namedPath':n,'named':bsha(data)})
   writezip(out,n,data)
-named=r/'stock-items-named-server-compile.jar'
+named=r/output_name
 with zipfile.ZipFile(named) as z:assert z.testzip() is None
 run('canary',j.with_name('javap'),'-p','-classpath',named,
-      'net.minecraft.world.item.Items')
+      'net.minecraft.world.item.'+owner)
 proof=(r/'canary.raw').read_text()
-assert 'DIAMOND_SWORD;' in proof and 'IRON_SWORD;' in proof and 'POTION;' in proof
+if owner=='Items':
+ assert 'DIAMOND_SWORD;' in proof and 'IRON_SWORD;' in proof and 'POTION;' in proof
+else:
+ assert 'setDamageValue(int);' in proof and 'getOrCreateTag();' in proof and 'setTag(net.minecraft.nbt.CompoundTag);' in proof
 if old:
  run('old_name',j.with_name('javap'),'-p','-classpath',os.pathsep.join(map(str,[named,*picked])),'net.minecraftforge.registries.ForgeRegistryEntry')
  assert 'getRegistryName();' in (r/'old_name.raw').read_text()
@@ -106,7 +114,7 @@ receipt={'route':'old','scope':'server-only attribution ABI; no full client ABI,
 (r/'sdk-receipt.json.gz').write_bytes(__import__('gzip').compress(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode(),mtime=0))
 with (r/'raw-verified-attribution-classpath.tsv').open('x') as f:
  for p in [named,*picked]:print(sha(p),str(p),sep='\t',file=f)
-assert sha(named)=="3b569a197857bccfca94bd130905ff3970a526de2004e0261540c1eb44f7d3bb"
+assert sha(named)==expected
 print('SCOPED_NAMED_SERVER_SDK_EXIT0','old',sha(named),sha(r/'srg-to-official.tsrg'),sha(r/'sdk-receipt.json.gz'),len(indexed))
 for tmp in ('overlay-srg.jar','named-raw.jar'):
  (r/tmp).unlink()
