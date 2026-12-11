@@ -17,15 +17,18 @@ internal class OriginalSourceRegistryComposite(
     private val chat: ((Path, String) -> TypedChatSourceProfile.Plan)? = null,
     private val paired: ((Path, String) -> SharedChatRegistrateProof.Plans)? = null,
     private val stockSound: ((Path, String) -> TypedStockSoundName.Plan)? = null,
+    private val menuField: ((Path, String) -> TypedMenuRegistryField.Plan)? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
     override val order = 0
     private val chatRule = "forge-chat-typed-list-insertion"
     private val soundRule = "forge-typed-stock-sound-name-string"
+    private val menuRule = "forge-typed-menu-registry-field"
     override val registeredRuleIds: Set<String> = buildSet {
         if (chat != null) add(chatRule)
         if (stockSound != null) add(soundRule)
+        if (menuField != null) add(menuRule)
     }
     override fun finishProject(projectDir: Path) {}
 
@@ -41,7 +44,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null
+        val anchored = usePaired || stockSound != null || menuField != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -70,6 +73,11 @@ internal class OriginalSourceRegistryComposite(
         }
         if (sound != null && sound.holds().isNotEmpty()) return PassResult(name, emptyList(),
             refusals = sound.holds().map { h -> RuleRefusal(soundRule, root.resolve(h.path()), h.line(), h.reason()) })
+        val menu = runCatching { menuField?.invoke(root, exactGraph) }.getOrElse {
+            return fail("Original menu registry source proof failed: ${it.message}")
+        }
+        if (menu != null && menu.holds().isNotEmpty()) return PassResult(name, emptyList(),
+            refusals = menu.holds().map { h -> RuleRefusal(menuRule, root.resolve(h.file()), h.line(), h.reason()) })
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
         fun bound(p: Path): String {
@@ -130,6 +138,16 @@ internal class OriginalSourceRegistryComposite(
                   e.end() > e.start() && e.end() <= text.length && text.substring(e.start(), e.end()) == e.oldText())
                 changesByFile.getOrPut(f) { mutableListOf() } += Segment(e.start(), e.end(), e.oldText(), e.projectedName(), soundRule)
             }
+            for (e in menu?.edits().orEmpty()) {
+                val rel = Path.of(e.file())
+                require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
+                    rel.none { it.toString() == ".." || it.toString() == "." })
+                val f = root.resolve(rel)
+                val text = bound(f)
+                require(e.sha() == TypedDictionaryProof.textSha(text) && e.start() >= 0 &&
+                    e.end() > e.start() && e.end() <= text.length && text.substring(e.start(), e.end()) == e.before())
+                changesByFile.getOrPut(f) { mutableListOf() } += Segment(e.start(), e.end(), e.before(), e.after(), menuRule)
+            }
             val modifications = changesByFile.map { (p, pieces) ->
                 val pre = snapshot.getValue(p)
                 val post = StringBuilder(pre)
@@ -154,11 +172,13 @@ internal class OriginalSourceRegistryComposite(
             val holds = a.skipped + b.unsupported()
             val chatAccepted = c?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             val soundAccepted = sound?.candidates().orEmpty().groupingBy { Path.of(it.relativePath()) }.eachCount()
+            val menuAccepted = menu?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             fun actualMatches(retained: Set<Path>) = chatAccepted.filterKeys { it in retained }
                 .values.flatMap { List(it) { chatRule } } + soundAccepted.filterKeys { it in retained }
-                .values.flatMap { List(it) { soundRule } }
+                .values.flatMap { List(it) { soundRule } } + menuAccepted.filterKeys { it in retained }
+                .values.flatMap { List(it) { menuRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys))
+                PassResult(name, modifications, skipped = holds, notes = allNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + menuAccepted.keys))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"

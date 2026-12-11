@@ -107,7 +107,8 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val registrate = System.getProperty("modporter.forge1182.registrateClassKeyEvidence")
         val chat = System.getProperty("modporter.forge1182.chatListInsertEvidence")
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
-        if (registrate == null && chat == null && stockSound == null)
+        val menuRegistry = System.getProperty("modporter.forge1182.menuRegistryEvidence")
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -143,7 +144,17 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 TypedStockSoundStringProfile(Path.of(fields[1]), fields[0], Path.of(fields[2])).inspect(oldRoot, graph)
             }
         }
-        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof) { oldRoot, graph ->
+        val menuProof: ((Path, String) -> TypedMenuRegistryField.Plan)? = menuRegistry?.let { evidence ->
+            { oldRoot, graph ->
+                require(context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+                val fields = evidence.split('\t')
+                require(fields.size == 3 && fields[0].matches(Regex("[0-9a-f]{64}"))) {
+                    "Invalid explicit typed menu registry evidence"
+                }
+                TypedMenuRegistryProfile(Path.of(fields[1]), fields[0], Path.of(fields[2])).inspect(oldRoot, graph)
+            }
+        }
+        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.
