@@ -129,6 +129,14 @@ internal class Forge1122NbtCompoundPass(
                         "legacy write/close failure ordering requires the validated GZIP rewrite"
                     continue
                 }
+                // Like the writer, the InputStream reader changed from finally to
+                // try-with-resources. A compound-only rewrite would change the primary error.
+                val legacyGzipRead = unit.findFirst(MethodCallExpr::class.java, ::isLegacyGzipRead).orElse(null)
+                if (legacyGzipRead != null) {
+                    skipped += "$file:${legacyGzipRead.begin.map { it.line }.orElse(0)} native gzip read held: " +
+                        "legacy read/close failure ordering requires a validated GZIP reader rewrite"
+                    continue
+                }
                 val packageName = unit.packageDeclaration.map { it.nameAsString }.orElse("")
                 if (unit.types.any {
                         val fqn = "$packageName.${it.nameAsString}"
@@ -277,6 +285,14 @@ internal class Forge1122NbtCompoundPass(
             method.numberOfParams == 2 && method.returnType.describe() == "void" &&
             method.getParam(0).type.describe() == "net.minecraft.nbt.NBTTagCompound" &&
             method.getParam(1).type.describe() == "java.io.OutputStream"
+    }
+
+    private fun isLegacyGzipRead(call: MethodCallExpr): Boolean {
+        if (call.nameAsString != "readCompressed" || call.arguments.size != 1) return false
+        val method = runCatching { call.resolve() }.getOrNull() ?: return false
+        return method.isStatic && method.declaringType().qualifiedName == "net.minecraft.nbt.CompressedStreamTools" &&
+            method.numberOfParams == 1 && method.returnType.describe() == "net.minecraft.nbt.NBTTagCompound" &&
+            method.getParam(0).type.describe() == "java.io.InputStream"
     }
 
     companion object {
