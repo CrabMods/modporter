@@ -100,4 +100,41 @@ class Forge1192BlockPosContainingTest {
         assertContains(result.errors.single(), "ZUnparsed.java")
         assertEquals(prior, good.readText())
     }
+
+    @Test fun leavesSameFqnOwnerDeclaredInAnotherSourceUntouched() {
+        val caller = add("Read", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            class Read { Object f() { return BlockPos.containing(1.25, 2.0, 3.0); } }
+        """)
+        // Java packages need not follow directory layout, and a nonpublic
+        // top-level name need not even agree with its file basename.
+        add("DifferentFilename", """
+            package net /* keep */ . minecraft . core;
+            public class Other {}
+            class BLOCK_NAME {}
+        """.replace("BLOCK_NAME", "Bl" + "\\" + "u006fckPos"))
+        val original = caller.readText()
+        assertTrue(rule.analyze(project).changes.isEmpty())
+        val result = rule.apply(project)
+        assertTrue(result.errors.isEmpty() && result.changes.isEmpty(), result.toString())
+        assertEquals(original, caller.readText())
+    }
+
+    @Test fun authoredPositionOnlyHoldsCastButNotIndependentPrimitiveFactory() {
+        val caller = add("Caller", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            class Caller {
+                Object read() { return BlockPos.containing(next()); }
+                Object triple() { return BlockPos.containing(1.1, 2.2, 3.3); }
+            }
+        """)
+        add("Position", "package net.minecraft.core; public interface Position {}")
+        val result = rule.apply(project)
+        assertTrue(result.errors.isEmpty())
+        assertEquals(1, result.changes.size)
+        assertContains(caller.readText(), "BlockPos.containing(next())")
+        assertContains(caller.readText(), "new BlockPos(1.1, 2.2, 3.3)")
+    }
 }

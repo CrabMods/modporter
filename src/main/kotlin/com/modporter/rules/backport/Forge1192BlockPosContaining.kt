@@ -48,7 +48,7 @@ internal object Forge1192BlockPosContaining : Pass {
     // The only inherited lexical scope used by the authored particle callers is
     // the inspected native TextureSheetParticle -> SingleQuadParticle -> Particle
     // ancestry, with no field/type named BlockPos. Do not guess external fields.
-    private fun clearContainingScopes(call: MethodCallExpr, unit: CompilationUnit, names: Set<String>): Boolean {
+    private fun clearContainingScopes(call: MethodCallExpr, unit: CompilationUnit, names: Set<String>, authored: Set<String>): Boolean {
         var parent = call.parentNode.orElse(null)
         while (parent != null) {
             when (parent) {
@@ -56,7 +56,7 @@ internal object Forge1192BlockPosContaining : Pass {
                     if (parent.isInterface || parent.implementedTypes.isNotEmpty()) return false
                     if (parent.extendedTypes.isNotEmpty() &&
                         !(parent.extendedTypes.singleOrNull()?.nameWithScope == "TextureSheetParticle" &&
-                            "TextureSheetParticle" !in names && exactlyImported(unit, textureParticle))) return false
+                            textureParticle !in authored && "TextureSheetParticle" !in names && exactlyImported(unit, textureParticle))) return false
                 }
                 is TypeDeclaration<*>, is EnumConstantDeclaration -> return false
                 is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent) return false
@@ -66,16 +66,45 @@ internal object Forge1192BlockPosContaining : Pass {
         return true
     }
 
+    // Imports alone cannot prove the declaring class: current main source units
+    // can define the very same package and top-level name. This is an exclusion
+    // check for the normal source root, not a claim about external or generated roots.
+    private fun authoredNativeNames(files: List<Path>): Set<String> {
+        val declared = mutableSetOf<String>()
+        val guardedTypes = setOf(blockPos, position, textureParticle)
+        val interestingNames = guardedTypes.map { it.substringAfterLast('.') }
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setPreprocessUnicodeEscapes(true))
+        for (file in files) {
+            val text = Files.readString(file)
+            // Unicode escapes may spell any part of a declaration; do not let the
+            // literal prefilter accidentally admit their alternate spelling.
+            if ("\\u" !in text && ("minecraft" !in text || interestingNames.none { it in text })) continue
+            val unit = parser.parse(text).result.orElse(null) ?: continue
+            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: continue
+            for (type in unit.types) {
+                val name = "$pkg.${type.nameAsString}"
+                if (name in guardedTypes) declared += name
+            }
+        }
+        return declared
+    }
+
     private data class Edit(val start: Int, val end: Int, val replacement: String)
 
     private fun run(projectDir: Path, write: Boolean): PassResult {
         val source = projectDir.resolve("src/main/java")
         if (!Files.isDirectory(source, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        val files = Files.walk(source).use { paths ->
+            paths.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()
+        }
+        val authored = authoredNativeNames(files)
+        if (blockPos in authored) return PassResult(name, emptyList())
         val changes = mutableListOf<Change>()
         val outputs = linkedMapOf<Path, String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
-        Files.walk(source).use { paths ->
-            for (file in paths.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()) {
+        run {
+            for (file in files) {
                 val before = Files.readString(file)
                 if (blockPos !in before || "containing" !in before) continue
                 fun fail() = PassResult(name, emptyList(), errors = listOf("Unproved native BlockPos factory tokens: $file"))
@@ -105,14 +134,14 @@ internal object Forge1192BlockPosContaining : Pass {
                     if (call.nameAsString != "containing" || call.typeArguments.isPresent ||
                         call.arguments.size !in setOf(1, 3)) continue
                     val owner = call.scope.orElse(null) as? NameExpr ?: continue
-                    if (owner.nameAsString != "BlockPos" || !clearContainingScopes(call, unit, names)) continue
+                    if (owner.nameAsString != "BlockPos" || !clearContainingScopes(call, unit, names, authored)) continue
                     val start = offsets(owner)?.first ?: return fail()
                     val end = offsets(call.name)?.second ?: return fail()
                     // Unknown spelling or intervening trivia is left intact.
                     if (start >= end || before.substring(start, end) != "BlockPos.containing") continue
                     val line = call.name.begin.orElse(null)?.line ?: return fail()
                     if (call.arguments.size == 1) {
-                        if (!safeQualifiedName) continue
+                        if (!safeQualifiedName || position in authored) continue
                         val (argStart, argEnd) = offsets(call.arguments.single()) ?: return fail()
                         if (end >= argStart) return fail()
                         // Force old Position, never the more-specific Vec3 overload
