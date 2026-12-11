@@ -65,7 +65,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Prepare verified build dependencies
-        uses: CrabMods/modporter-dependencies@0b6f07f4583380455e99849932077a25eeebc3df
+        uses: CrabMods/modporter-dependencies@f5d36bcb7a4b65a8374673095a883bc93a9a07bb
         with:
           pipeline: fabric-1.20.1-to-26.1.2
           wrapper: gradle/wrapper/gradle-wrapper.properties

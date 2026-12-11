@@ -356,6 +356,8 @@ class Neo2612BatchA22ContractsTest {
         assertTrue(miscOut.contains("dye.components().getOrDefault(net.minecraft.core.component.DataComponents.DYE, net.minecraft.world.item.DyeColor.WHITE)"), miscOut)
 
         val screenOut = project.resolve("src/main/java/example/CustomScreen.java").readText()
-        assertTrue(screenOut.contains("widget.charTyped((char) codePoint, modifiers)"), screenOut)
+        assertTrue(screenOut.contains("char codePoint = (char) modporterInput.codepoint();"), screenOut)
+        assertTrue(screenOut.contains("LegacyCharacterModifiers.modifiers(modporterInput)"), screenOut)
+        assertTrue(screenOut.contains("widget.charTyped(codePoint, modifiers)"), screenOut)
     }
 }

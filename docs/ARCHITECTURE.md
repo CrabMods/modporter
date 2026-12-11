@@ -74,6 +74,11 @@ preserving existing `ProjectScopedPass` and `PlannedChangesAwarePass` contracts.
 Reports record the route, profile, rule-pack revisions, and source evidence.
 A named validation profile describes a separate native gate, not a passing test.
 
+`port` and `analyze` accept `--rule-report <file.json>` for per-rule changes,
+accepted matches, fallbacks, and unresolved source contracts. A defined
+fallback is selected during analysis and applied during conversion. Strict
+acceptance still checks unresolved contracts and the resulting artifact.
+
 ## Adding a migration route
 
 1. Define any new endpoint profiles in `platforms/profiles.json`.
