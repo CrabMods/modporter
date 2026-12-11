@@ -17,11 +17,14 @@ internal data class NativeRegistryField(
     val registryKey: String
 )
 
+internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_INT }
+
 internal data class TypedRegistryFieldSchema(
     val owner: String,
     val descriptorRoot: String,
     val fields: List<NativeRegistryField>,
-    val held: Map<String, String> = emptyMap()
+    val held: Map<String, String> = emptyMap(),
+    val access: NativeFieldAccess = NativeFieldAccess.STATIC_FINAL_TYPE
 ) {
     val label = owner.substringAfterLast('.')
     val byOldName = fields.associateBy(NativeRegistryField::old)
@@ -37,7 +40,9 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     private val owner = schema.owner
     private val label = schema.label
     private val catalog = schema.byOldName
+    private val instance = schema.access == NativeFieldAccess.INSTANCE_INT
     private data class Site(val start: Int, val end: Int, val field: NativeRegistryField, val line: Int)
+    private data class Expected(val start: Int, val site: Site)
     data class Prepared(val text: String, val lines: List<Int> = emptyList())
     class HeldField(val line: Int, message: String) : IllegalArgumentException(message)
 
@@ -56,11 +61,11 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         }
         if (planned.isEmpty()) return Prepared(before)
         var shift = 0
-        val expected = sortedMapOf<Int, Pair<Int,NativeRegistryField>>()
+        val expected = sortedMapOf<Int, Expected>()
         for (site in planned) {
             val start = site.start + shift
             val end = site.end + shift + site.field.target.length - site.field.old.length
-            require(expected.put(end, start to site.field) == null) { "Conflicting $label edits" }
+            require(expected.put(end, Expected(start, site)) == null) { "Conflicting $label edits" }
             shift += site.field.target.length - site.field.old.length
         }
         val after = StringBuilder(before).apply {
@@ -107,8 +112,8 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
 
     private fun Scope.stockField(x: Element?, spec: NativeRegistryField, name: String): Boolean {
         val v = x as? VariableElement ?: return false
-        return v.kind == ElementKind.FIELD && stockType(v.enclosingElement) &&
-            v.modifiers == setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL) &&
+        val modifiers = if (instance) setOf(Modifier.PUBLIC) else setOf(Modifier.PUBLIC, Modifier.STATIC, Modifier.FINAL)
+        return v.kind == ElementKind.FIELD && stockType(v.enclosingElement) && v.modifiers == modifiers &&
             v.simpleName.contentEquals(name) && v.asType().toString() == schema.descriptorRoot + spec.descriptorType
     }
 
@@ -139,6 +144,19 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
                 super.visitImport(node, ignored)
             }
 
+            override fun visitIdentifier(node: IdentifierTree, ignored: Unit?) {
+                if (instance) {
+                    val hit = catalog[node.name.toString()]
+                    if (hit != null && stockField(trees.getElement(currentPath), hit, hit.old)) {
+                        val start = trees.sourcePositions.getStartPosition(unit, node)
+                        require(start in 0L until source.length.toLong()) { "No exact held $label field source position" }
+                        throw HeldField(unit.lineMap.getLineNumber(start).toInt(),
+                            "Native $label.${hit.old} is held: this profile requires an explicit instance receiver")
+                    }
+                }
+                super.visitIdentifier(node, ignored)
+            }
+
             override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
                 val name = node.identifier.toString()
                 val element = trees.getElement(currentPath) as? VariableElement
@@ -150,12 +168,12 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
                     }
                 }
                 val hit = catalog[name]
-                if (hit != null && (looksLikeOwner(node.expression) ||
+                if (hit != null && ((!instance && looksLikeOwner(node.expression)) ||
                     stockField(trees.getElement(currentPath), hit, hit.old))) {
                     require(stockField(trees.getElement(currentPath), hit, hit.old)) {
                         "Legacy $label selector does not belong to the native typed owner"
                     }
-                    require(stockType(trees.getElement(TreePath(currentPath, node.expression)))) {
+                    require(instance || stockType(trees.getElement(TreePath(currentPath, node.expression)))) {
                         "Only a selected stock $label type qualifier is supported; leave access through authored or evaluated qualifier held"
                     }
                     val start = trees.sourcePositions.getStartPosition(unit,node).toInt()
@@ -170,16 +188,19 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         sites
     }
 
-    private fun checkFinal(scope: Scope, expected: Map<Int, Pair<Int,NativeRegistryField>>) = with(scope) {
+    private fun checkFinal(scope: Scope, expected: Map<Int, Expected>) = with(scope) {
         val actual = mutableSetOf<Int>()
         object : TreePathScanner<Unit,Unit>() {
             override fun visitMemberSelect(node: MemberSelectTree, ignored: Unit?) {
                 val end = trees.sourcePositions.getEndPosition(unit,node).toInt()
                 val match = expected[end]
-                if (match != null && trees.sourcePositions.getStartPosition(unit,node).toInt() == match.first) {
-                    require(stockField(trees.getElement(currentPath), match.second, match.second.target) &&
-                        stockType(trees.getElement(TreePath(currentPath, node.expression)))) {
-                        "Staged $label field does not match target stock owner/descriptor for ${match.second.srg} (stock key ${match.second.registryKey})"
+                if (match != null && trees.sourcePositions.getStartPosition(unit,node).toInt() == match.start) {
+                    val field = match.site.field
+                    if (!(stockField(trees.getElement(currentPath), field, field.target) &&
+                        (instance || stockType(trees.getElement(TreePath(currentPath, node.expression)))))) {
+                        val reason = "Staged $label field does not match target stock owner/descriptor for ${field.srg}"
+                        if (instance) throw HeldField(match.site.line, reason)
+                        throw IllegalArgumentException("$reason (stock key ${field.registryKey})")
                     }
                     actual.add(end)
                 }
