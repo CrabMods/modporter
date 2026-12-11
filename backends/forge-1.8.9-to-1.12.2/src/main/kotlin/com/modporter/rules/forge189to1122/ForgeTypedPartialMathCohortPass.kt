@@ -26,19 +26,23 @@ import java.util.jar.JarFile
 import javax.lang.model.element.*
 import javax.lang.model.type.TypeKind
 import javax.lang.model.type.DeclaredType
+import javax.lang.model.util.Elements
 import javax.tools.*
 
 /** Closed primitive stock methods, verified independently of unresolved target calls elsewhere. */
-internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false) : Pass {
+internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, private val slots: Boolean = false, private val worlds: Boolean = false, private val buttons: Boolean = false) : Pass {
     override val order = Int.MIN_VALUE
     override val name = when {
+        buttons -> "Forge pinned primitive math, slot, world and button coordinates (scoped)"
         worlds -> "Forge pinned primitive math, slot and world references (scoped)"
         slots -> "Forge pinned primitive math and slot coordinates (scoped)"
         else -> "Forge pinned primitive math cohort (scoped)"
     }
-    private val selected = when { worlds -> worldProfile; slots -> slotProfile; else -> profile }
-    private val fieldGroups = (if (slots || worlds) listOf(slotGroup) else emptyList()) +
-        (if (worlds) listOf(clientGroup,entityGroup) else emptyList())
+    private val selected = when { buttons -> buttonProfile; worlds -> worldProfile; slots -> slotProfile; else -> profile }
+    private val includesWorlds = worlds || buttons
+    private val fieldGroups = (if (slots || includesWorlds) listOf(slotGroup) else emptyList()) +
+        (if (includesWorlds) listOf(clientGroup,entityGroup) else emptyList()) +
+        (if (buttons) listOf(buttonGroup) else emptyList())
     override val registeredRuleIds = setOf(selected)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
@@ -104,7 +108,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             val beforeTarget = scan(originals, inputs.target, false, inspect = false)
             var target = scan(after, inputs.target, false)
             val heldReceivers = linkedMapOf<Path,List<Use>>()
-            if (worlds) {
+            if (includesWorlds) {
                 // An obsolete public producer can hide a target access error until its enclosing old
                 // field name is tentatively resolved. This rejection applies to that field site only.
                 expected.forEach { (file, rows) ->
@@ -260,7 +264,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
             val trees = Trees.instance(task)
             Graph(if (!inspect || old && errors.isNotEmpty()) emptyMap() else units.associate { u ->
                 val file = keys.getValue(u.sourceFile.toUri())
-                file to inspectUnit(file, u, trees, sources.getValue(file), old)
+                file to inspectUnit(file, u, trees, task.elements, sources.getValue(file), old)
             }, errors)
         }
     }
@@ -276,7 +280,7 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         if (':' in role) targetRole(role).substringAfterLast(':')
         else "MathHelper.${targetRole(role)}"
 
-    private fun inspectUnit(file:Path, unit:CompilationUnitTree, trees:Trees,text:String, old:Boolean):UnitProof {
+    private fun inspectUnit(file:Path, unit:CompilationUnitTree, trees:Trees,elements:Elements,text:String, old:Boolean):UnitProof {
         val owner = if (old) oldOwner else newOwner
         val uses = mutableListOf<Use>()
         val imports = mutableListOf<Edit>()
@@ -325,8 +329,13 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
                     }
                     val p=chain?.leaf
                     val role=when {
-                        p is CompoundAssignmentTree && p.variable === operand ->
-                            hold(t,"Compound selected stock field assignment is outside this selector")
+                        p is CompoundAssignmentTree && p.variable === operand -> {
+                            val rhs = trees.getTypeMirror(TreePath(chain,p.expression))
+                            if (group.name != "button" || rhs?.kind != TypeKind.INT ||
+                                p.kind !in setOf(Tree.Kind.PLUS_ASSIGNMENT,Tree.Kind.MINUS_ASSIGNMENT))
+                                hold(t,"Only exact int GuiButton plus/minus compound assignment is supported")
+                            p.kind.name
+                        }
                         p is UnaryTree && p.kind in mutationKinds ->
                             hold(t,"Increment/decrement of a selected stock field is outside this selector")
                         p is AssignmentTree && p.variable === operand -> "write"
@@ -390,6 +399,25 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
         }
         if (old && uses.any { ':' !in it.method } && imports.size!=1)
             throw Held(file,uses.first().line,"Native math calls must have the exact canonical import")
+        if (old && buttons && uses.any { it.method.startsWith("button:") }) {
+            val spec = ForgeTypedGuiButtonPositionPass.buttonPositions.heldOverrides.single()
+            val native = requireNotNull(elements.getTypeElement(buttonGroup.owner))
+            require(trees.getPath(native)==null) { "GuiButton callback owner is not stock" }
+            val callback = native.enclosedElements.filterIsInstance<ExecutableElement>().single {
+                it.simpleName.contentEquals(spec.name) && it.returnType.toString()==spec.returns &&
+                    it.parameters.map { p -> p.asType().toString() }==spec.parameters
+            }
+            object:TreePathScanner<Unit,Unit>() {
+                override fun visitMethod(t:MethodTree,v:Unit?) {
+                    val method=trees.getElement(currentPath) as? ExecutableElement
+                    val declaring=method?.enclosingElement as? TypeElement
+                    if (method != null && declaring != null && method.simpleName.contentEquals(spec.name) &&
+                        elements.overrides(method,callback,declaring))
+                        hold(t,"Legacy GuiButton override requires separate callback migration")
+                    super.visitMethod(t,v)
+                }
+            }.scan(unit,null)
+        }
         return UnitProof(imports,uses)
     }
 
@@ -430,7 +458,9 @@ internal class ForgeTypedPartialMathCohortPass(private val profileFile: Path, pr
 
     companion object {
         const val slotProfile="forge1122-typed-primitive-math-slot-cohort-v1"
+        const val buttonProfile="forge1122-typed-primitive-math-slot-world-button-cohort-v1"
         const val worldProfile="forge1122-typed-primitive-math-slot-world-cohort-v1"
+        private val buttonGroup=ForgeTypedGuiButtonPositionPass.buttonPositions.let { FieldGroup("button",it.owner,it.fields) }
         private val slotGroup=ForgeTypedSlotPositionPass.slotPositions.let { FieldGroup("slot",it.owner,it.fields) }
         private val clientGroup=ForgeTypedMinecraftClientFieldPass.clientReferences.let { FieldGroup("client",it.owner,it.fields) }
         private val entityGroup=ForgeTypedEntityWorldFieldPass.worldField.let { FieldGroup("entity",it.owner,it.fields,inherited=true) }
