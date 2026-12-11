@@ -335,6 +335,9 @@ gate builds its library and test mod before checking for a hit. The ledger
 records the reused receipt and both producer identities. Use `-Fresh` when
 investigating a flaky run. Cache entries live under
 `validation/build/strict-case-cache` in the 26.1.2 backend.
+Standalone `Invoke-Validation.ps1` runs also reuse exact receipts for their
+requested lane under `validation/build/strict-lane-cache`, with the same
+`-Fresh` override.
 
 The 1.21.1 benchmark defaults to reusing passing native suites for the same
 source, compiled outputs, resolved launch inputs, fixture world, and requested

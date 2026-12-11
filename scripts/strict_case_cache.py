@@ -16,6 +16,7 @@ SCHEMA = "modporter.strict-case-cache.v1"
 ACCEPTANCE = "modporter.neo2612-candidate-strict-checkpoint.v1"
 CHECKPOINT = "modporter.neo2612-candidate-checkpoint.v1"
 LIBRARY = "modporter.neo2612-library-gate.v1"
+NATIVE_LANE = "modporter.neo2612-native-lane-cache.v1"
 LANES = {"server", "gametest", "client"}
 SOURCE_SCRATCH = {".git", ".gradle", ".modporter", ".minecraft-mod-testing", "build", "__pycache__"}
 NATIVE_EVIDENCE = {"gameLog", "harnessReceipt", "runtimeSessionReceipt", "logAuditReceipt", "harnessSourceManifest"}
@@ -133,6 +134,17 @@ def check_artifact(record):
 
 def validate_acceptance(scope, accepted):
     gate = scope["profile"].get("gate", "strict")
+    if gate in LANES:
+        if (accepted["schema"] != NATIVE_LANE or accepted["passed"] is not True
+                or accepted["target"] != scope["target"] or accepted["modId"] != scope["case"]
+                or accepted["lane"] != gate or accepted["sourceModule"] != scope["sourceModule"]
+                or accepted["candidate"]["sha256"] != scope["files"]["candidate"]):
+            raise ValueError("Receipt does not bind this native lane and candidate")
+        check_artifact(accepted["candidate"])
+        check_artifact(accepted["run"])
+        result = verify_lane(Path(accepted["run"]["path"]).parent, gate, accepted["candidate"]["sha256"], scope["case"])
+        check_runtime_pins(scope, result)
+        return
     if gate in {"candidate", "headless"}:
         required = {"server"} if gate == "candidate" else {"server", "gametest"}
         if (accepted["schema"] != CHECKPOINT or accepted["passed"] is not True

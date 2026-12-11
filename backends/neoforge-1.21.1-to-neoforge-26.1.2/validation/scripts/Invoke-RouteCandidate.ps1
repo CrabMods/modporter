@@ -367,7 +367,7 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
             try {
                 $outcome = & (Join-Path $PSScriptRoot 'Invoke-Validation.ps1') -Lane $lane -TargetConfig $targetConfig -OriginalSourceRoot $OriginalSourceRoot -SourceModule $SourceModule `
                     -AcceptedGameTestLog $AcceptedGameTestLog -AcceptedGameTestSourceRoot $AcceptedGameTestSourceRoot -AcceptedClientLog $AcceptedClientLog `
-                    -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup -Offline:$Offline
+                    -InputRoot $InputRoot -PortCatalog $PortCatalog -RuntimeGroup $RuntimeGroup -Offline:$Offline -Fresh:($Fresh -or [bool]$strictReuse)
             } catch {
                 $attempt = @(Get-ChildItem -LiteralPath (Join-Path $validationRoot 'build\validation-evidence') -Directory -Filter "$lane-*" |
                     Where-Object { $_.CreationTimeUtc -ge $laneStarted.AddSeconds(-1) } | Sort-Object CreationTimeUtc | Select-Object -Last 1)
@@ -439,24 +439,7 @@ function Get-RouteReuse($NativeJar, $LibraryBuild = $null) {
         $files.library = $LibraryBuild.library.path
         $files.libraryRuntime = Join-Path $libraryGateDirectory 'runtime-classpath.txt'
     }
-    if ($env:MODPORTER_PRIVATE_FRAMEWORK_ROOT) {
-        $privateRoot = (Resolve-Path -LiteralPath $env:MODPORTER_PRIVATE_FRAMEWORK_ROOT).Path
-        $install = Join-Path $privateRoot '.minecraft-mod-testing/install.json'
-        $manifest = Get-Content -LiteralPath $install -Raw | ConvertFrom-Json -AsHashtable
-        if (!$manifest.managed_files -or $manifest.managed_files -isnot [Collections.IDictionary]) {
-            throw 'Private framework manifest does not pin managed files'
-        }
-        $files.privateInstall = $install
-        foreach ($relative in $manifest.managed_files.Keys) {
-            $managed = [IO.Path]::GetFullPath((Join-Path $privateRoot $relative))
-            $inside = [IO.Path]::GetRelativePath($privateRoot, $managed).Replace('\', '/')
-            if ($inside -eq '..' -or $inside.StartsWith('../') -or [IO.Path]::IsPathRooted($inside) -or
-                    (Get-Sha256 $managed) -cne $manifest.managed_files[$relative]) {
-                throw "Private framework file differs from its verified manifest: $relative"
-            }
-            $files["private:$inside"] = $managed
-        }
-    }
+    Add-PrivateCacheBindings $files
     $optionalFiles = @{
         dependencyCatalog = $DependencyCatalog; portCatalog = $PortCatalog
         dataBaseline = $DatagenBaseline; baselineArchive = $BaselineArchiveRecord
@@ -492,31 +475,7 @@ function Get-RouteReuse($NativeJar, $LibraryBuild = $null) {
             vmOptions = [string]$env:_JAVA_OPTIONS; host = [System.Net.Dns]::GetHostName()
         }
     })
-    $script = Join-Path $PSScriptRoot '../../../../scripts/strict_route_cache.py'
-    $result = & $python -B $script $scopePath $cacheRoot $snapshot | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache lookup failed ($LASTEXITCODE)" }
-    if ($result -and $result.PSObject.Properties.Name -contains 'unavailable') { throw $result.unavailable }
-    New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
-    $lock = Join-Path $cacheRoot "$(Get-Sha256 $snapshot).lock"
-    $deadline = [DateTime]::UtcNow.AddHours(4)
-    while ($true) {
-        try {
-            $lease = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-            break
-        } catch [IO.IOException] {
-            if ([DateTime]::UtcNow -ge $deadline) { throw }
-            Start-Sleep -Seconds 2
-        }
-    }
-    try {
-        $hit = & $python -B $script $scopePath $cacheRoot $snapshot --recheck | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache recheck failed ($LASTEXITCODE)" }
-        if ($hit -and $hit.PSObject.Properties.Name -contains 'unavailable') { throw $hit.unavailable }
-        [pscustomobject]@{ scope = $scopePath; cache = $cacheRoot; snapshot = $snapshot; script = $script; hit = $hit; lease = $lease }
-    } catch {
-        $lease.Dispose()
-        throw
-    }
+    Open-StrictReceiptCache $python $scopePath $cacheRoot $snapshot
 }
 
 function Find-RouteReuse($NativeJar, $LibraryBuild = $null) {

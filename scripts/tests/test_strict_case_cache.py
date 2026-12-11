@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from strict_case_cache import ACCEPTANCE, CHECKPOINT, LIBRARY, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember, run_case
+from strict_case_cache import ACCEPTANCE, CHECKPOINT, LIBRARY, NATIVE_LANE, LANES, NATIVE_EVIDENCE, artifact, fingerprint, lookup, remember, run_case
 
 
 class StrictCaseCacheTests(unittest.TestCase):
@@ -164,6 +164,20 @@ class StrictCaseCacheTests(unittest.TestCase):
         self.record()
         self.assertIsNotNone(lookup(fingerprint(self.scope), self.entry))
         Path(self.scope["files"]["library"]).write_bytes(b"different library")
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
+    def test_standalone_receipt_reuse_checks_exact_lane_and_native_evidence(self):
+        self.scope["profile"]["gate"] = "gametest"
+        accepted = {
+            **self.accepted, "schema": NATIVE_LANE, "lane": "gametest",
+            "run": self.accepted["lanes"]["gametest"]["receipt"],
+        }
+        self.receipt.write_text(json.dumps(accepted), encoding="utf-8")
+        with patch("strict_case_cache.verify_lane", return_value=self.accepted["lanes"]["gametest"]) as verify:
+            self.record()
+            self.assertIsNotNone(lookup(fingerprint(self.scope), self.entry))
+            verify.assert_called_with(self.root, "gametest", self.accepted["candidate"]["sha256"], "example")
+        self.scope["profile"]["gate"] = "client"
         self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
 
     def test_verifier_dependency_drift_invalidates_native_reuse(self):

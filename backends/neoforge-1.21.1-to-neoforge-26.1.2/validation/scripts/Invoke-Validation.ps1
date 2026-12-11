@@ -28,7 +28,8 @@ param(
     [ValidatePattern('(?-i)^(?:[a-z0-9][a-z0-9._-]{0,38})?$')]
     [string]$RuntimeGroup = '',
 
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$Fresh
 )
 
 Set-StrictMode -Version Latest
@@ -364,6 +365,100 @@ Write-JsonImmutable $sourceManifestReceipt ([ordered]@{
     capturedAtUtc = [DateTime]::UtcNow.ToString('o')
 })
 
+. (Join-Path $PSScriptRoot 'RouteCandidateSupport.ps1')
+$nativeCache = $null
+$cacheLease = $null
+try {
+    if (!$Fresh) {
+        try {
+            $config = @{}
+            foreach ($line in [IO.File]::ReadAllLines($configPath)) {
+                if ($line -match '^\s*([^#!][^=]*?)=(.*)$') { $config[$Matches[1].Trim()] = $Matches[2].Trim() }
+            }
+            function Get-ValidationInputPath([string]$Value) {
+                if ([IO.Path]::IsPathRooted($Value)) { return $Value }
+                return Join-Path (Split-Path -Parent $configPath) $Value
+            }
+            $archive = Get-ArtifactOrNull (Get-ValidationInputPath $config.targetJarPath)
+            if (!$archive -or $archive.sha256 -cne $config.targetJarSha256) { throw 'Runtime target artifact differs' }
+            $pythonExe = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application | Select-Object -First 1).Source
+            $inventory = Join-Path $evidenceDirectory 'runtime-classpaths.json'
+            $properties = @("--project-prop", "validationTargetConfig=$($configPath.Replace('\', '/'))",
+                "--project-prop", "validationRuntimeInputs=$($inventory.Replace('\', '/'))")
+            $cacheArguments = @(if ($Offline) { '--offline' })
+            Push-Location -LiteralPath $projectRoot
+            try {
+                & $pythonExe -B (Join-Path $PSScriptRoot 'run_gradle.py') gradle -- writeValidationRuntimeInputs `
+                    @properties @cacheArguments *> (Join-Path $evidenceDirectory 'cache-gradle.log')
+                if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve test classpaths for receipt reuse' }
+            } finally { Pop-Location }
+            $classpath = Get-Content $inventory -Raw | ConvertFrom-Json -AsHashtable
+            $launcher = @{ client = 'runValidationClient'; server = 'runValidationServer'; gametest = 'runValidationGameTest' }[$Lane]
+            $java = $classpath.runs[$launcher].java
+            $verifier = Join-Path $PSScriptRoot '../../../../scripts/verify_neo2612_acceptance.py'
+            $files = [ordered]@{
+                candidate = $archive.path; targetConfig = $configPath; java = $java
+                javaModules = Join-Path (Split-Path -Parent (Split-Path -Parent $java)) 'lib/modules'
+                expectedContent = $baselineDocument.expectedContentManifest.path
+                verifier = $verifier; runtimePolicy = Join-Path $projectRoot 'config/known-log-conditions.json'
+            }
+            foreach ($item in @(@('acceptedGameTestLog', $AcceptedGameTestLog), @('acceptedClientLog', $AcceptedClientLog), @('portCatalog', $PortCatalog))) {
+                if ($item[1]) { $files[$item[0]] = $item[1] }
+            }
+            Add-PrivateCacheBindings $files
+            $trees = [ordered]@{
+                originalSource = $OriginalSourceRoot; validation = $projectRoot
+                input = if ($InputRoot) { $InputRoot } else { $OriginalSourceRoot }
+            }
+            if ($AcceptedGameTestSourceRoot) { $trees.acceptedGameTestSource = $AcceptedGameTestSourceRoot }
+            if ($Lane -eq 'client') {
+                $world = (Resolve-Path -LiteralPath (Get-ValidationInputPath $config.pristineWorldPath)).Path
+                if ($world.Replace('\','/') -match '(?i)/\.minecraft/saves(?:/|$)') { throw 'Client world must be an owned fixture' }
+                $trees.pristineWorld = $world
+            }
+            if ($Lane -eq 'gametest' -and $config['gameTestDatapackRoot']) {
+                $trees.gameTestDatapack = Get-ValidationInputPath $config.gameTestDatapackRoot
+            }
+            $pins = [ordered]@{}
+            foreach ($dependency in [string]$config['runtimeDependencies'] -split ';') {
+                if ($dependency -cmatch '^file:(.+)#sha256=([a-f0-9]{64})$') { $pins[$Matches[2]] = $Matches[1] }
+            }
+            $scope = Join-Path $evidenceDirectory 'strict-cache-scope.json'
+            Write-JsonImmutable $scope ([ordered]@{
+                case = $baselineDocument.targetModId; mode = 'native'; target = 'neoforge@26.1.2'; sourceModule = $SourceModule
+                files = $files; trees = $trees; runtimeClasspaths = $inventory; runtimeDependencies = $pins
+                profile = [ordered]@{
+                    gate = $Lane; offline = [bool]$Offline; mode = $gameTestMode; namespace = $gameTestNamespace
+                    os = [Runtime.InteropServices.RuntimeInformation]::OSDescription
+                    host = [Net.Dns]::GetHostName(); javaOptions = [string]$env:JAVA_TOOL_OPTIONS
+                    jdkOptions = [string]$env:JDK_JAVA_OPTIONS; vmOptions = [string]$env:_JAVA_OPTIONS
+                }
+            })
+            $snapshot = Join-Path $evidenceDirectory 'strict-cache-fingerprint.json'
+            $cache = Join-Path $projectRoot 'build/strict-lane-cache'
+            $attempt = Open-StrictReceiptCache $pythonExe $scope $cache $snapshot
+            $cacheLease = $attempt.lease
+            $hit = $attempt.hit
+            $nativeCache = @{ scope = $scope; cache = $cache; snapshot = $snapshot; tool = $attempt.script; python = $pythonExe; archive = $archive }
+        } catch { Write-Warning "Native lane reuse unavailable: $($_.Exception.Message)" }
+        if ($nativeCache -and $hit) {
+            $previous = Get-Content -Raw -LiteralPath $hit.path | ConvertFrom-Json
+            $run = Get-Content -Raw -LiteralPath $previous.run.path | ConvertFrom-Json
+            Write-JsonImmutable (Join-Path $evidenceDirectory 'reused-native-lane.json') @{ reused = $true; receipt = $hit; run = $previous.run }
+            [pscustomobject]@{
+                runId = $run.runId; lane = $Lane; reused = $true
+                evidenceDirectory = Split-Path -Parent $previous.run.path; runReceipt = $previous.run.path
+                harnessReceipt = $run.artifacts.harnessReceipt.path; stagingReceipt = $run.artifacts.stagingReceipt.path
+                originalSourceBaselineReceipt = $run.artifacts.originalSourceBaselineReceipt.path
+                harnessSourceManifest = $run.artifacts.harnessSourceManifest.path
+                sessionReceipt = $run.artifacts.runtimeSessionReceipt.path; runtimeLog = $run.artifacts.runtimeLog.path
+                logAuditReceipt = $run.artifacts.logAuditReceipt.path
+                pristineWorldPostRunReceipt = if ($Lane -eq 'client') { $run.artifacts.pristineWorldPostRunReceipt.path } else { $null }
+            }
+            return
+        }
+    }
+
 $oldLane = $env:EXACT_JAR_VALIDATION_LANE
 $oldRuntimeGroup = $env:EXACT_JAR_VALIDATION_RUNTIME_GROUP
 $oldTargetConfig = $env:EXACT_JAR_VALIDATION_TARGET_CONFIG
@@ -564,6 +659,19 @@ if ($worldAuditExitCode -ne 0) {
     throw "Pristine client world post-run audit failed: $worldAuditFailure; see $worldAuditReceipt"
 }
 
+if ($nativeCache) {
+    $sealedLane = Join-Path $evidenceDirectory 'native-lane-cache-receipt.json'
+    Write-JsonImmutable $sealedLane ([ordered]@{
+        schema = 'modporter.neo2612-native-lane-cache.v1'; passed = $true; target = 'neoforge@26.1.2'
+        modId = $baselineDocument.targetModId; lane = $Lane; sourceModule = $SourceModule
+        candidate = $nativeCache.archive; run = Get-ArtifactOrNull $runReceipt
+    })
+    $retained = & $nativeCache.python -B $nativeCache.tool $nativeCache.scope $nativeCache.cache $nativeCache.snapshot --receipt $sealedLane | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or ($retained -and $retained.PSObject.Properties.Name -contains 'unavailable')) {
+        Write-Warning "Native lane receipt was not cached: $($retained.unavailable)"
+    }
+}
+
 [pscustomobject]@{
     runId = $runId
     lane = $Lane
@@ -581,6 +689,9 @@ if ($worldAuditExitCode -ne 0) {
         $null
     }
     runReceipt = $runReceipt
+}
+} finally {
+    if ($cacheLease) { $cacheLease.Dispose() }
 }
 
 

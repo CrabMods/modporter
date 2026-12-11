@@ -31,6 +31,54 @@ function Get-Artifact([string]$PathValue) {
     return [ordered]@{ path = $resolved; sha256 = Get-Sha256 $resolved; bytes = (Get-Item -LiteralPath $resolved).Length }
 }
 
+function Add-PrivateCacheBindings([Collections.IDictionary]$Files) {
+    if (!$env:MODPORTER_PRIVATE_FRAMEWORK_ROOT) { return }
+    $root = (Resolve-Path -LiteralPath $env:MODPORTER_PRIVATE_FRAMEWORK_ROOT).Path
+    $install = Join-Path $root '.minecraft-mod-testing/install.json'
+    $manifest = Get-Content -LiteralPath $install -Raw | ConvertFrom-Json -AsHashtable
+    if (!$manifest.managed_files -or $manifest.managed_files -isnot [Collections.IDictionary]) {
+        throw 'Private framework manifest does not pin managed files'
+    }
+    $Files.privateInstall = $install
+    foreach ($relative in $manifest.managed_files.Keys) {
+        $managed = [IO.Path]::GetFullPath((Join-Path $root $relative))
+        $inside = [IO.Path]::GetRelativePath($root, $managed).Replace('\', '/')
+        if ($inside -eq '..' -or $inside.StartsWith('../') -or [IO.Path]::IsPathRooted($inside) -or
+                (Get-Sha256 $managed) -cne $manifest.managed_files[$relative]) {
+            throw "Private framework file differs from its verified manifest: $relative"
+        }
+        $Files["private:$inside"] = $managed
+    }
+}
+
+function Open-StrictReceiptCache([string]$Python, [string]$Scope, [string]$Cache, [string]$Snapshot) {
+    $script = Join-Path $PSScriptRoot '../../../../scripts/strict_route_cache.py'
+    $result = & $Python -B $script $Scope $Cache $Snapshot | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache fingerprint failed ($LASTEXITCODE)" }
+    if ($result -and $result.PSObject.Properties.Name -contains 'unavailable') { throw $result.unavailable }
+    New-Item -ItemType Directory -Path $Cache -Force | Out-Null
+    $lock = Join-Path $Cache "$(Get-Sha256 $Snapshot).lock"
+    $deadline = [DateTime]::UtcNow.AddHours(4)
+    while ($true) {
+        try {
+            $lease = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            break
+        } catch [IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+    try {
+        $hit = & $Python -B $script $Scope $Cache $Snapshot --recheck | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache recheck failed ($LASTEXITCODE)" }
+        if ($hit -and $hit.PSObject.Properties.Name -contains 'unavailable') { throw $hit.unavailable }
+        [pscustomobject]@{ scope = $Scope; cache = $Cache; snapshot = $Snapshot; script = $script; hit = $hit; lease = $lease }
+    } catch {
+        $lease.Dispose()
+        throw
+    }
+}
+
 # Canonical tree digest: SHA-256 over one "path<TAB>sha256<TAB>bytes<LF>" line per file (every file, ordinal path
 # order, UTF-8). Runtime registry receipts record it for the 1.21.1 input they were produced from.
 function Get-TreeDigest([string]$Root) {
