@@ -310,3 +310,17 @@ commit containing the catalog alone. Add `-AddPublicWebsiteEntry` for a
 job with publicly listed inputs to register a new mod from its publicly
 readable upstream commit. Each mod keeps the latest result for each route
 and input kind. Identical inputs and artifacts leave the catalog unchanged.
+
+## Second strict batch
+
+The [second strict batch](strict-batch2.json) requires all 17 named cases. Each
+case records its migration route, prerequisite ports, and runtime profiles.
+The Forge-to-NeoForge result for Urushi supplies the 1.21.1 input for its
+26.1.2 migration once the first hop passes strict acceptance.
+
+Use the same hashed ModPorter package for the batch. Record the input revision,
+candidate hash, and three-lane runtime receipt for each run. For a profile with
+an integration dependency, pass its mod ID to `Invoke-RouteCandidate.ps1
+-IntegrationRuntimeMods` and supply its verified artifact in the dependency or
+port catalog. Test the feature the dependency enables as well as the base run.
+Loading the dependency alone establishes the runtime setup for the feature test.

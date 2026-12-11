@@ -82,6 +82,11 @@ param(
     # {"jar": "<absolute path>", "sha256": "<hex>"}}}.
     [string]$DependencyCatalog = '',
 
+    # Dependencies required by this integration scenario, including source-declared optional mods.
+    # Resolution and the runtime lanes apply the same exact JAR and loaded-mod checks as for required dependencies.
+    [ValidatePattern('^[a-z][a-z0-9_]{1,63}$')]
+    [string[]]$IntegrationRuntimeMods = @(),
+
     # Reviewed recycle-only helper. Only with it may this runner recycle an existing owned lane runtime,
     # always audited first and bound to the audited tree hash.
     [string]$RecycleHelper = '',
@@ -289,7 +294,8 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
     # --- target config --------------------------------------------------------------------------------------------
     $targetConfig = Join-Path $evidenceRoot "$modId.properties"
     Invoke-Step 'target-config' {
-        $mods = @(Get-RequiredRuntimeMods $(if ($SourceModule) { Join-Path $InputRoot $SourceModule.Replace('/', '\') } else { $InputRoot }) $modId $sourceSet)
+        $required = @(Get-RequiredRuntimeMods $(if ($SourceModule) { Join-Path $InputRoot $SourceModule.Replace('/', '\') } else { $InputRoot }) $modId $sourceSet)
+        $mods = @(($required + $IntegrationRuntimeMods) | Sort-Object -Unique)
         $resolution = Resolve-RouteRuntimeDependencies -Python $python -CatalogScript (Join-Path $PSScriptRoot 'port_catalog.py') `
             -RequiredMods $mods -CandidateJar $jarPath -DependencyCatalog $DependencyCatalog -PortCatalog $PortCatalog `
             -EvidencePrefix (Join-Path $evidenceRoot 'runtime-dependencies')
@@ -337,7 +343,8 @@ function Invoke-RouteLanes($NativeJar, [string]$ArchiveRecordPath, [string[]]$La
             }
         }
         [IO.File]::WriteAllLines($targetConfig, [string[]]$lines, [Text.UTF8Encoding]::new($false))
-        [ordered]@{ config = Get-Artifact $targetConfig; requiredRuntimeMods = $mods; providedByCandidate = $resolution.providedByCandidate
+        [ordered]@{ config = Get-Artifact $targetConfig; requiredRuntimeMods = $required; integrationRuntimeMods = $IntegrationRuntimeMods
+            providedByCandidate = $resolution.providedByCandidate
             candidateMods = $resolution.candidateMods; portCatalogResolution = $resolution.portCatalogResolution; runtimeDependencies = $dependencies }
     } | Out-Null
 

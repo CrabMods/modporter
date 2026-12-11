@@ -1,0 +1,514 @@
+{
+  "schemaVersion": 1,
+  "options": {
+    "strict": true,
+    "lanes": [
+      "server",
+      "gametest",
+      "client"
+    ],
+    "requireExactProducer": true,
+    "requireFeatureEvidence": true
+  },
+  "cases": [
+    {
+      "id": "algocraft",
+      "name": "AlgoCraft",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        }
+      ],
+      "source": {
+        "commit": "75b194846fa6aa28f9400e765aec047df85571aa",
+        "tree": "b4b5952dca145e58764a89938a8f1c42d5e3508c",
+        "module": "",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "parcool",
+      "name": "ParCool!",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "patchouli",
+          "installedMods": [
+            "patchouli"
+          ]
+        }
+      ],
+      "source": {
+        "commit": "4d8d2643f11e3c7aab28f525b88643e3aca618cf",
+        "tree": "2e3192870996006832db9f517b4901542652ef6c",
+        "module": "",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "tanukidecor",
+      "name": "Tanuki Decor",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "jei",
+          "installedMods": [
+            "jei"
+          ]
+        }
+      ],
+      "source": {
+        "commit": "dd24341f3e2b774ae8ba38bfac114b2a01c876be",
+        "tree": "a0f2688216eeaa717d7aa35f8fd786f0621ba108",
+        "module": "",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "extragolems",
+      "name": "Extra-Golems",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "jade",
+          "installedMods": [
+            "jade"
+          ]
+        },
+        {
+          "id": "theoneprobe",
+          "installedMods": [
+            "theoneprobe"
+          ]
+        }
+      ],
+      "source": {
+        "commit": "097c99f2e27b001405ccb8d76cd4032c25ff87d4",
+        "tree": "0c3cf2b32837d32cf288d0fd9797079426295c85",
+        "module": "",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "leaf-decay-stopper",
+      "name": "Leaf Decay Stopper",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        }
+      ],
+      "source": {
+        "commit": "306a1a55c5ae344c649f45d0f74143a82f66f6b5",
+        "tree": "756c6d15d0a71a840399ed699a96f8a9ba66f768",
+        "module": "",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "pelagic",
+      "name": "Pelagic Prehistory",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "jei",
+          "installedMods": [
+            "jei"
+          ]
+        }
+      ],
+      "source": {
+        "commit": "446c46a1f37aade5caeb3aaf79754e8b6acfd902",
+        "tree": "8667e61a94aebfe604b1fca42f470e01c4593272",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredRuntimeMods": [
+        "geckolib"
+      ]
+    },
+    {
+      "id": "farmersdelight",
+      "name": "Farmer's Delight",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "jei",
+          "installedMods": [
+            "jei"
+          ]
+        },
+        {
+          "id": "emi",
+          "installedMods": [
+            "emi"
+          ]
+        }
+      ],
+      "source": {
+        "commit": "dd8b9b0bfec916a2da88a6d64e3a37f4a02c3259",
+        "tree": "3f8a162e11eb2e491adf632816220a082680eef0",
+        "module": "",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "capsulearena",
+      "name": "CapsuleArena",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "journeymap",
+          "installedMods": [
+            "journeymap"
+          ]
+        }
+      ],
+      "source": {
+        "commit": "b5f96d2b689f5995705872c08a162db0a0a08c32",
+        "tree": "18f21c4f861361c6bb21d2195feb1289d5a7dc27",
+        "module": "",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "playeranimator",
+      "name": "Player Animator",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        }
+      ],
+      "source": {
+        "commit": "cb3227efc19ec46065597332ae265076d0f2b495",
+        "tree": "1edf9b5c2302b2134f9d74bcda7c249fb5fc00e6",
+        "module": "minecraft/forge",
+        "version": "1.21.1"
+      }
+    },
+    {
+      "id": "urushi",
+      "name": "Urushi",
+      "route": [
+        "forge@1.20.1 -> neoforge@1.21.1",
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "jei",
+          "installedMods": [
+            "jei"
+          ]
+        },
+        {
+          "id": "jade",
+          "installedMods": [
+            "jade"
+          ]
+        },
+        {
+          "id": "patchouli",
+          "installedMods": [
+            "patchouli"
+          ]
+        },
+        {
+          "id": "effortlessbuilding",
+          "installedMods": [
+            "effortlessbuilding"
+          ]
+        }
+      ],
+      "source": {
+        "commit": "6ec79841f0719b3dc553b1485838439cd1e179b1",
+        "tree": "d950f3a66d5a9d910af1aed8caa88cf3f8156107",
+        "module": "",
+        "version": "1.20.1"
+      }
+    },
+    {
+      "id": "constructionwand",
+      "name": "Construction Wand",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "botania",
+          "installedMods": [
+            "botania"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aether",
+      "name": "The Aether",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "crafttweaker",
+          "installedMods": [
+            "crafttweaker"
+          ]
+        },
+        {
+          "id": "quark",
+          "installedMods": [
+            "quark"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "twilightforest",
+      "name": "The Twilight Forest",
+      "route": [
+        "forge@1.20.1 -> neoforge@1.21.1",
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "museumcurator",
+          "installedMods": [
+            "museumcurator"
+          ],
+          "route": "forge@1.20.1 -> neoforge@1.21.1"
+        }
+      ]
+    },
+    {
+      "id": "hotbath",
+      "name": "Hot Bath",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "twilightforest",
+        "farmersdelight"
+      ],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "cold-sweat",
+          "installedMods": [
+            "cold_sweat"
+          ]
+        },
+        {
+          "id": "legendarysurvivaloverhaul",
+          "installedMods": [
+            "legendarysurvivaloverhaul"
+          ]
+        },
+        {
+          "id": "alexsmobs",
+          "installedMods": [
+            "alexsmobs"
+          ]
+        },
+        {
+          "id": "alexscaves",
+          "installedMods": [
+            "alexscaves"
+          ]
+        },
+        {
+          "id": "twilightforest",
+          "installedMods": [
+            "twilightforest"
+          ]
+        },
+        {
+          "id": "farmersdelight",
+          "installedMods": [
+            "farmersdelight"
+          ]
+        },
+        {
+          "id": "epicfight",
+          "installedMods": [
+            "epicfight"
+          ]
+        },
+        {
+          "id": "create",
+          "installedMods": [
+            "create"
+          ]
+        },
+        {
+          "id": "toughasnails",
+          "installedMods": [
+            "toughasnails"
+          ]
+        },
+        {
+          "id": "sereneseasons",
+          "installedMods": [
+            "sereneseasons"
+          ]
+        },
+        {
+          "id": "entity-model-features",
+          "installedMods": [
+            "entity_model_features"
+          ]
+        },
+        {
+          "id": "patchouli",
+          "installedMods": [
+            "patchouli"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sakura",
+      "name": "Sakura",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "farmersdelight"
+      ],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "farmersdelight",
+          "installedMods": [
+            "farmersdelight"
+          ]
+        }
+      ],
+      "requiredRuntimeMods": [
+        "mysterious_mountain_lib"
+      ]
+    },
+    {
+      "id": "starmeowcraft",
+      "name": "StarMeowCraft",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "farmersdelight"
+      ],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        },
+        {
+          "id": "farmersdelight",
+          "installedMods": [
+            "farmersdelight"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "showercore",
+      "name": "ShowerCore",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "hotbath"
+      ],
+      "testProfiles": [
+        {
+          "id": "base",
+          "installedMods": []
+        }
+      ],
+      "requiredRuntimeMods": [
+        "hotbath"
+      ]
+    }
+  ]
+}
