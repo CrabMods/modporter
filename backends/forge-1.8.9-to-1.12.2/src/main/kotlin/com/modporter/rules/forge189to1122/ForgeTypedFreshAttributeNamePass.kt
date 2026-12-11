@@ -6,6 +6,7 @@ import com.sun.source.tree.MemberSelectTree
 import com.sun.source.tree.MethodInvocationTree
 import com.sun.source.tree.NewClassTree
 import com.sun.source.tree.Tree
+import com.sun.source.tree.TypeCastTree
 import com.sun.source.tree.VariableTree
 import com.sun.source.util.TreePath
 import com.sun.source.util.TreePathScanner
@@ -16,27 +17,28 @@ import javax.lang.model.element.Modifier
 import javax.lang.model.element.TypeElement
 import javax.lang.model.element.VariableElement
 
-internal class ForgeTypedFreshAttributeNamePass(inputs:Path) : ForgeTypedRegistryFieldPass(
-    inputs, TypedRegistryFieldSchema(base,"constructor-bound attribute name",emptyList()), profile,
+internal class ForgeTypedFreshAttributeNamePass(inputs:Path, allowWatched: Boolean = false) : ForgeTypedRegistryFieldPass(
+    inputs, TypedRegistryFieldSchema(base,"constructor-bound attribute name",emptyList()), if (allowWatched) watchedProfile else profile,
     "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1",
-    explicitPlanner=::prepare, stagedOwner=base,
+    explicitPlanner={ planner, sources, old, target, write -> prepare(planner,sources,old,target,write,allowWatched) }, stagedOwner=base,
     explicitDescription="Preserve the name of an exactly allocated stock RangedAttribute" to
         "The static final source field, concrete allocation, literal key and String descriptor are verified on both sides."
 ) {
     companion object {
         const val profile = "forge1122-typed-fresh-ranged-attribute-name-v1"
+        const val watchedProfile = "forge1122-typed-fresh-watched-attribute-name-v1"
         private const val base = "net.minecraft.entity.ai.attributes.BaseAttribute"
         private const val type = "net.minecraft.entity.ai.attributes.RangedAttribute"
         private const val attr = "net.minecraft.entity.ai.attributes.IAttribute"
         private const val before = "getAttributeUnlocalizedName"
         private const val after = "getName"
-        private data class Match(val at: Int,val line: Int,val owner: String,val field: String,val key: String)
+        private data class Match(val at: Int,val line: Int,val owner: String,val field: String,val key: String,val watch: Boolean?)
         private fun prepare(planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path,String>, old: Path,
-            target: Path, writing: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+            target: Path, writing: Boolean, allowWatched: Boolean): List<ForgeTypedRegistryFieldPlanner.Prepared> {
             require(sources.values.none { "\\u" in it }) { "Escaped Java is outside the exact attribute name cohort" }
             val selected=try {
                 planner.analyze(sources,listOf(old),"old") { graph ->
-                    graph.associate { scope -> scope.file to scan(scope,sources.getValue(scope.file),false,sources.keys) }
+                    graph.associate { scope -> scope.file to scan(scope,sources.getValue(scope.file),false,sources.keys,allowWatched) }
                 }
             } catch (e: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
                 try { planner.analyze(sources,listOf(target),"target") {} }
@@ -56,14 +58,14 @@ internal class ForgeTypedFreshAttributeNamePass(inputs:Path) : ForgeTypedRegistr
             }
             planner.analyze(stage,listOf(target),"target") { graph ->
                 require(graph.filter { it.file in expected }.associate { scope ->
-                    scope.file to scan(scope,stage.getValue(scope.file),true,stage.keys).filter{ m ->
+                    scope.file to scan(scope,stage.getValue(scope.file),true,stage.keys,allowWatched).filter{ m ->
                         expected.getValue(scope.file).any{it.at==m.at}
                     }.sortedBy(Match::at)
                 }==expected) { "Target did not preserve exact callers, owner, field, and literal name" }
             }
             return selected.map{ (p,rows) -> ForgeTypedRegistryFieldPlanner.Prepared(p,stage.getValue(p),rows.map(Match::line)) }
         }
-        private fun scan(scope:ForgeTypedRegistryFieldPlanner.Scope, s:String, target:Boolean, cohort:Set<Path>):List<Match> = with(scope){
+        private fun scan(scope:ForgeTypedRegistryFieldPlanner.Scope, s:String, target:Boolean, cohort:Set<Path>, allowWatched:Boolean):List<Match> = with(scope){
             val name=if(target)after else before
             val result=mutableListOf<Match>()
             fun stock(e:Any?,fqn:String)=e is TypeElement && e.qualifiedName.contentEquals(fqn) && trees.getPath(e)==null
@@ -81,8 +83,27 @@ internal class ForgeTypedFreshAttributeNamePass(inputs:Path) : ForgeTypedRegistr
                         val field=trees.getElement(receiver) as? VariableElement
                         val declaration=field?.let(trees::getPath)
                         val tree=declaration?.leaf as? VariableTree
-                        val construct=tree?.initializer as? NewClassTree
-                        val ctor=if(construct!=null)trees.getElement(TreePath(declaration,construct)) as? ExecutableElement else null
+                        var initializer = tree?.initializer?.let { TreePath(declaration,it) }
+                        var watch: Boolean? = null
+                        val cast = initializer?.leaf as? TypeCastTree
+                        if (allowWatched && cast != null &&
+                            stock(trees.getElement(TreePath(initializer,cast.type)),type)) {
+                            val maybe = cast.expression as? MethodInvocationTree
+                            val invokePath = maybe?.let { TreePath(initializer,it) }
+                            val selector = maybe?.methodSelect as? MemberSelectTree
+                            val getter = invokePath?.let { trees.getElement(it) as? ExecutableElement }
+                            val literal = (maybe?.arguments?.singleOrNull() as? LiteralTree)?.value as? Boolean
+                            if (selector != null && getter != null && literal != null &&
+                                stock(getter.enclosingElement,base) && getter.simpleName.contentEquals("setShouldWatch") &&
+                                getter.modifiers == setOf(Modifier.PUBLIC) && !getter.isVarArgs &&
+                                getter.parameters.singleOrNull()?.asType()?.toString() == "boolean" &&
+                                getter.returnType.toString()==base && maybe.typeArguments.isEmpty()) {
+                                initializer=TreePath(TreePath(invokePath,selector),selector.expression)
+                                watch=literal
+                            }
+                        }
+                        val construct=initializer?.leaf as? NewClassTree
+                        val ctor=if(construct!=null)trees.getElement(initializer) as? ExecutableElement else null
                         val key=(construct?.arguments?.getOrNull(1) as? LiteralTree)?.value as? String
                         val qualifier = when(val expression=select.expression){
                             is IdentifierTree -> true
@@ -101,7 +122,7 @@ internal class ForgeTypedFreshAttributeNamePass(inputs:Path) : ForgeTypedRegistr
                             val at=end-name.length
                             require(at>=0 && end<=s.length && s.startsWith(name,at)) { "Cannot locate exact original lookup token" }
                             result+=Match(at,unit.lineMap.getLineNumber(at.toLong()).toInt(),
-                                (field.enclosingElement as TypeElement).qualifiedName.toString(),field.simpleName.toString(),key)
+                                (field.enclosingElement as TypeElement).qualifiedName.toString(),field.simpleName.toString(),key,watch)
                         } else if(!target) {
                             val pos=trees.sourcePositions.getStartPosition(unit,t).toInt()
                             throw ForgeTypedRegistryFieldPlanner.HeldField(file,unit.lineMap.getLineNumber(pos.toLong()).toInt(),
