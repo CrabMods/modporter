@@ -10,7 +10,7 @@ parser.add_argument('--vanilla-inputs',type=Path,help='verified same Minecraft 1
 parser.add_argument('--fart',required=True,type=Path)
 parser.add_argument('--srgutils',required=True,type=Path)
 parser.add_argument('--java',required=True,type=Path)
-parser.add_argument('--projection',choices=['level-tick','entity-leave','chunk-lifetime','clone-persistent','effect-added'],default='level-tick')
+parser.add_argument('--projection',choices=['level-tick','entity-leave','chunk-lifetime','clone-persistent','effect-added','entity-data-serializer'],default='level-tick')
 parser.add_argument('--out',required=True,type=Path,help='nonexistent output directory')
 a=parser.parse_args()
 old=a.side=='old'
@@ -70,6 +70,8 @@ if a.projection=='clone-persistent':
  surface={'net/minecraft/nbt/CompoundTag.class'}
 if a.projection=='effect-added':
  surface={'net/minecraft/world/effect/MobEffectInstance.class'}
+if a.projection=='entity-data-serializer':
+ surface={'net/minecraft/network/syncher/EntityDataSerializer.class'}
 named_file=('tick' if a.projection=='level-tick' else a.projection)+'-named-server-compile.jar'
 
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
@@ -138,10 +140,14 @@ elif a.projection=='clone-persistent':
  run('canary',j.with_name('javap'),'-p','-classpath',named,'net.minecraft.nbt.CompoundTag')
  proof=(r/'canary.raw').read_text()
  assert 'int getInt(java.lang.String);' in proof and 'void putInt(java.lang.String, int);' in proof
-else:
+elif a.projection=='effect-added':
  run('canary',j.with_name('javap'),'-p','-classpath',named,'net.minecraft.world.effect.MobEffectInstance')
  proof=(r/'canary.raw').read_text()
  assert 'int getDuration();' in proof and 'int getAmplifier();' in proof
+else:
+ run('canary',j.with_name('javap'),'-p','-classpath',named,'net.minecraft.network.syncher.EntityDataSerializer')
+ proof=(r/'canary.raw').read_text()
+ assert 'void write(net.minecraft.network.FriendlyByteBuf, T);' in proof and 'T read(net.minecraft.network.FriendlyByteBuf);' in proof and 'T copy(T);' in proof
 manifest={k:[str(p),sha(p)] for k,(p,*_) in cans.items()}
 receipt={'route':a.side,'scope':'server-only attribution ABI; no full client ABI, no source remap of installed runtime; not previous named profile',
  'inputs':manifest,'unixArgs':[str(args),sha(args)],'classOverlap':collision,'classes':indexed,

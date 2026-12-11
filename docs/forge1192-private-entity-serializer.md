@@ -1,0 +1,9 @@
+# Forge 1.18.2 → 1.19.2: private entity data serializer enrollment
+
+The optional rule migrates a closed, private `DeferredRegister<DataSerializerEntry>` for Forge entity data serializers to the target registry of direct `EntityDataSerializer<?>`. It preserves literal entry names, mod namespace, enrollment point, supplier execution, and the author's serializer read/write/copy implementation. A direct non-null construction inside the original supplier is required; the supplier or old wrapper handle must not escape. No public wrapper, old key lookup, escaped handle, reflection, nullable factory, generic diamond inference, or different event bus is inferred.
+
+Use reviewed physical Forge 40.2/43.5 compiler manifests and the exact one-class `EntityDataSerializer` role from `scripts/rebuild-forge1192-level-tick-sdk.py --projection entity-data-serializer`. Place this role after the other independently supported named projections and before the patched native/SRG/Forge libraries. Each UTF-8 manifest row is a lower-case artifact SHA-256, literal tab and physical absolute JAR path.
+
+Supply `-Dmodporter.forge1182.privateEntityDataSerializerEvidence=<old-manifest-sha256>\t<old-manifest-path>\t<target-manifest-sha256>\t<target-manifest-path>` as one JVM argument with literal tabs and run ordinary `port --experimental` for Forge 1.18.2 to 1.19.2. Full original and prospective Java are independently attributed before this atomic transaction. The default is unchanged.
+
+The released registry identifier changes from `minecraft:data_serializers` to `forge:entity_data_serializers`. The native builders disable saving this registry in both releases; that does not establish whole-world migration. The controlled stock pre-world test exercised two custom IDs and exact local metadata framing through vanilla packing and unpacking, not arbitrary pack ordering, cross-version clients, or save/reopen.
