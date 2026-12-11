@@ -4,6 +4,9 @@ import com.sun.source.tree.CompilationUnitTree
 import com.sun.source.tree.IdentifierTree
 import com.sun.source.tree.ImportTree
 import com.sun.source.tree.MemberSelectTree
+import com.sun.source.tree.MethodTree
+import com.sun.source.tree.LambdaExpressionTree
+import com.sun.source.tree.VariableTree
 import com.sun.source.tree.MethodInvocationTree
 import com.sun.source.tree.NewClassTree
 import com.sun.source.tree.Tree
@@ -27,7 +30,9 @@ internal data class TypedConstructionContract(
     val oldOwner: String,
     val targetOwner: String,
     val parameters: List<String>,
-    val connection: ConnectionConsumer
+    val connection: ConnectionConsumer,
+    val targetParameters: List<String> = parameters,
+    val blockPosition: BlockPosition? = null
 ) {
     data class ConnectionConsumer(
         val declaringType: String,
@@ -38,20 +43,33 @@ internal data class TypedConstructionContract(
         val targetReceiverField: String
     )
 
-    enum class Kind { IMPORT, CONSTRUCTOR }
+    /** Optional strict position leaf; never a general BlockPos type migration. */
+    data class BlockPosition(val oldOwner: String, val newOwner: String)
+
+    enum class Kind { IMPORT, CONSTRUCTOR, POSITION_IMPORT, POSITION_CONSTRUCTOR, POSITION_LOCAL }
     data class Site(val start: Int, val end: Int, val replacement: String, val line: Int, val kind: Kind)
 
     fun select(file: Path, unit: CompilationUnitTree, trees: Trees, source: String, target: Boolean): List<Site> {
         val owner = if (target) targetOwner else oldOwner
         val replacementOwner = if (target) oldOwner else targetOwner
-        val name = owner.substringAfterLast('.')
-        val nextName = replacementOwner.substringAfterLast('.')
         val sites = mutableListOf<Site>()
         val accepted = Collections.newSetFromMap(IdentityHashMap<Tree, Boolean>())
 
         fun native(e: Element?, name: String) =
             e is TypeElement && e.qualifiedName.contentEquals(name) && trees.getPath(e) == null
         fun stock(e: Element?) = native(e, owner)
+        val positionOwner = blockPosition?.let { if (target) it.newOwner else it.oldOwner }
+        val newPositionOwner = blockPosition?.let { if (target) it.oldOwner else it.newOwner }
+        val localDefinitions = mutableMapOf<VariableElement, TreePath>()
+        val usedLocals = mutableSetOf<VariableElement>()
+        val positionReads = Collections.newSetFromMap(IdentityHashMap<Tree, Boolean>())
+        if (positionOwner != null) object : TreePathScanner<Unit, Unit>() {
+            override fun visitVariable(node: VariableTree, ignored: Unit?) {
+                val variable = trees.getElement(currentPath) as? VariableElement
+                if (variable?.kind == ElementKind.LOCAL_VARIABLE) localDefinitions[variable] = currentPath
+                super.visitVariable(node, ignored)
+            }
+        }.scan(unit, null)
         fun nativeDirectConsumer(path: TreePath, node: NewClassTree): Boolean {
             val parent = path.parentPath ?: return false
             val call = parent.leaf as? MethodInvocationTree ?: return false
@@ -79,18 +97,83 @@ internal data class TypedConstructionContract(
         fun held(node: Tree, reason: String): Nothing =
             throw ForgeTypedRegistryFieldPlanner.HeldField(file, line(node), reason)
 
-        fun record(node: Tree, kind: Kind) {
+        fun record(node: Tree, kind: Kind, from: String = owner, to: String = replacementOwner) {
             val start = trees.sourcePositions.getStartPosition(unit, node).toInt()
             val end = trees.sourcePositions.getEndPosition(unit, node).toInt()
             require(start >= 0 && end in (start + 1)..source.length) { "No exact source span for $owner" }
             val before = source.substring(start, end)
             val after = when {
-                before == owner -> replacementOwner
-                kind == Kind.CONSTRUCTOR && before == name -> nextName
-                else -> held(node, "Alternate spelling of $owner is outside the exact constructor profile")
+                before == from -> to
+                kind !in setOf(Kind.IMPORT, Kind.POSITION_IMPORT) && before == from.substringAfterLast('.') ->
+                    to.substringAfterLast('.')
+                else -> held(node, "Alternate spelling of $from is outside the exact constructor profile")
             }
             check(accepted.add(node))
             sites.add(Site(start, end, after, line(node), kind))
+        }
+
+        fun exactPositionType(path: TreePath) =
+            positionOwner?.let { native(trees.getElement(path), it) } == true
+
+        fun recordPosition(node: Tree, kind: Kind) {
+            if (node !in accepted) record(node, kind, requireNotNull(positionOwner), requireNotNull(newPositionOwner))
+        }
+
+        fun freshPosition(path: TreePath) {
+            val ctor = path.leaf as? NewClassTree ?: held(path.leaf, "Expected a fresh three-int stock BlockPos")
+            val typed = trees.getElement(path) as? ExecutableElement
+            if (ctor.classBody != null || ctor.enclosingExpression != null || ctor.typeArguments.isNotEmpty() ||
+                typed?.kind != ElementKind.CONSTRUCTOR || !native(typed.enclosingElement, requireNotNull(positionOwner)) ||
+                typed.modifiers != setOf(Modifier.PUBLIC) || typed.parameters.size != 3 ||
+                typed.parameters.any { it.asType().kind != TypeKind.INT } || ctor.arguments.size != 3 ||
+                ctor.arguments.any { trees.getTypeMirror(TreePath(path, it))?.kind != TypeKind.INT })
+                held(ctor, "Expected an exact stock BlockPos(int,int,int) with three int expressions")
+            recordPosition(ctor.identifier,Kind.POSITION_CONSTRUCTOR)
+        }
+
+        fun lexicalMethod(path: TreePath): Tree? {
+            for (p in generateSequence(path) { it.parentPath }) {
+                if (p.leaf is LambdaExpressionTree) return null
+                if (p.leaf is MethodTree) return p.leaf
+            }
+            return null
+        }
+
+        fun positionReceiver(path: TreePath) {
+            if (path.leaf is NewClassTree) {
+                freshPosition(path)
+                return
+            }
+            val local = trees.getElement(path) as? VariableElement
+                ?: held(path.leaf, "Only a fresh or a closed local stock BlockPos is supported")
+            val definition = localDefinitions[local]
+                ?: held(path.leaf, "Open BlockPos receiver is outside the block update profile")
+            val decl = definition.leaf as VariableTree
+            val initializer = decl.initializer ?: held(decl, "Stock BlockPos local requires its own fresh initializer")
+            if (path.leaf !is IdentifierTree || !exactPositionType(TreePath(definition,decl.type)) ||
+                lexicalMethod(path) == null || lexicalMethod(path) !== lexicalMethod(definition))
+                held(path.leaf, "Stock BlockPos receiver must be in its declaring lexical method")
+            freshPosition(TreePath(definition,initializer))
+            recordPosition(decl.type,Kind.POSITION_LOCAL)
+            usedLocals += local
+            positionReads += path.leaf
+        }
+
+        fun verifyPosition(path: TreePath) {
+            val t = path.leaf
+            if (t !is MethodInvocationTree) return positionReceiver(path)
+            val member = t.methodSelect as? MemberSelectTree
+                ?: held(t, "Only a direct stock BlockPos.offset(EnumFacing) is supported")
+            val callee = trees.getElement(path) as? ExecutableElement
+            val direction = t.arguments.singleOrNull() ?: held(t, "Expected exactly one stock EnumFacing")
+            val directionType = (trees.getTypeMirror(TreePath(path,direction)) as? DeclaredType)?.asElement()
+            if (t.typeArguments.isNotEmpty() || callee?.simpleName?.contentEquals("offset") != true ||
+                !native(callee.enclosingElement,requireNotNull(positionOwner)) || callee.modifiers != setOf(Modifier.PUBLIC) ||
+                callee.parameters.singleOrNull()?.asType()?.toString() != "net.minecraft.util.EnumFacing" ||
+                !native(directionType,"net.minecraft.util.EnumFacing") ||
+                !native((callee.returnType as? DeclaredType)?.asElement(),positionOwner))
+                held(t, "Only exact stock BlockPos.offset(EnumFacing): BlockPos is supported")
+            positionReceiver(TreePath(TreePath(path,member),member.expression))
         }
 
         val rootScanner = object : TreePathScanner<Unit, Unit>() {
@@ -99,6 +182,8 @@ internal data class TypedConstructionContract(
                 if (!node.isStatic && stock(trees.getElement(TreePath(currentPath, selected)))) {
                     record(selected, Kind.IMPORT)
                 }
+                if (!node.isStatic && exactPositionType(TreePath(currentPath,selected)))
+                    recordPosition(selected,Kind.POSITION_IMPORT)
                 super.visitImport(node, ignored)
             }
             override fun visitNewClass(node: NewClassTree, ignored: Unit?) {
@@ -108,11 +193,16 @@ internal data class TypedConstructionContract(
                     if (node.classBody != null || node.enclosingExpression != null || node.typeArguments.isNotEmpty() ||
                         caller?.kind != ElementKind.CONSTRUCTOR || !stock(caller.enclosingElement) ||
                         caller.modifiers != setOf(Modifier.PUBLIC) ||
-                        caller.parameters.map { it.asType().toString() } != parameters) {
+                        caller.parameters.map { it.asType().toString() } != (if (target) targetParameters else parameters)) {
                         held(id, "Only the public stock $owner constructor $parameters is supported; no subclass or alternate constructor")
                     }
                     if (!nativeDirectConsumer(currentPath, node)) {
                         held(id, "Stock $owner construction must be the sole direct argument to the exact native player connection sendPacket")
+                    }
+                    if (positionOwner != null) {
+                        val arg = node.arguments.getOrNull(1)
+                            ?: held(node, "Stock block update requires its own position argument")
+                        verifyPosition(TreePath(currentPath,arg))
                     }
                     record(id, Kind.CONSTRUCTOR)
                 }
@@ -125,17 +215,26 @@ internal data class TypedConstructionContract(
             override fun visitIdentifier(node: IdentifierTree, unused: Unit?) {
                 if (node !in accepted && stock(trees.getElement(currentPath)))
                     held(node, "Non-construction stock type use is outside the exact $owner constructor profile")
+                if (node !in accepted && exactPositionType(currentPath))
+                    held(node, "Open stock BlockPos type use is outside the block update profile")
+                if (trees.getElement(currentPath) in usedLocals && node !in positionReads)
+                    held(node, "Stock BlockPos local has an unproved consumer or reassignment")
                 super.visitIdentifier(node, unused)
             }
             override fun visitMemberSelect(node: MemberSelectTree, unused: Unit?) {
                 if (node !in accepted && stock(trees.getElement(currentPath)))
                     held(node, "Non-construction stock type use is outside the exact $owner constructor profile")
+                if (node !in accepted && exactPositionType(currentPath))
+                    held(node, "Open stock BlockPos type use is outside the block update profile")
                 super.visitMemberSelect(node, unused)
             }
         }.scan(unit, null)
         if (sites.any { it.kind == Kind.IMPORT } && sites.none { it.kind == Kind.CONSTRUCTOR })
             throw ForgeTypedRegistryFieldPlanner.HeldField(file, sites.first().line,
                 "No eligible native $owner construction in the file importing it")
+        if (sites.any { it.kind == Kind.POSITION_IMPORT } && sites.none { it.kind == Kind.POSITION_CONSTRUCTOR })
+            throw ForgeTypedRegistryFieldPlanner.HeldField(file,sites.first().line,
+                "No checked position construction in source importing the stock BlockPos")
         return sites
     }
 }
