@@ -56,29 +56,44 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     fun prepareUnion(
         sources: Map<Path, String>, oldSdk: Path, targetSdk: Path,
         writing: Boolean, schemas: List<TypedRegistryFieldSchema>
+    ): List<Prepared> =
+        prepareUnion(sources, listOf(oldSdk), listOf(targetSdk), writing, schemas)
+
+    fun prepareUnion(
+        sources: Map<Path, String>, oldClasspath: List<Path>, targetClasspath: List<Path>,
+        writing: Boolean, schemas: List<TypedRegistryFieldSchema>,
+        oldMatches: ((Map<String, Int>) -> Unit)? = null
     ): List<Prepared> {
         require(schemas.isNotEmpty() && schemas.map { it.owner }.distinct().size == schemas.size)
         val classifiers = schemas.map(::ForgeTypedRegistryFieldPlanner)
         require(sources.values.none { "\\u" in it }) { "Escaped Java is not supported by the $label compiler proof" }
         data class Planned(val classifier: ForgeTypedRegistryFieldPlanner, val site: Site)
         val plannedByFile = try {
-            analyze(sources, oldSdk, "old") { graph ->
+            analyze(sources, oldClasspath, "old") { graph ->
                 val all = mutableMapOf<Path, MutableList<Planned>>()
                 for (classifier in classifiers) {
                     val selected = graph.associate { scope ->
                         scope.file to classifier.select(scope, sources.getValue(scope.file))
                     }.filterValues { it.isNotEmpty() }
-                    if (selected.isNotEmpty() && classifier.schema.heldOverrides.isNotEmpty())
-                        graph.forEach(classifier::verifyHeldOverrides)
                     for ((file, sites) in selected)
                         all.getOrPut(file) { mutableListOf() }.addAll(sites.map { Planned(classifier, it) })
                 }
+                val seen = all.values.flatten().groupingBy { it.classifier }.eachCount()
+                oldMatches?.invoke(seen.mapKeys { (classifier, _) -> classifier.owner })
+                // Classify every owner before reporting a held callback, but do not
+                // credit or stage any edit if any relevant callback is still held.
+                for (classifier in classifiers)
+                    if (classifier in seen && classifier.schema.heldOverrides.isNotEmpty())
+                        graph.forEach(classifier::verifyHeldOverrides)
                 all.mapValues { (_, plans) -> plans.sortedBy { it.site.end } }
             }
         } catch (oldFailure: AttributionFailure) {
+            // An observed old input must prove its old graph; a target-only no-op
+            // must not hide missing old classpath inputs.
+            if (oldMatches != null) throw oldFailure
             // Re-entry is a no-op only after attributing the complete target cohort.
             try {
-                analyze(sources, targetSdk, "target") { graph ->
+                analyze(sources, targetClasspath, "target") { graph ->
                     graph.forEach { scope -> classifiers.forEach { it.verifyAlreadyTarget(scope) } }
                 }
             } catch (newFailure: AttributionFailure) {
@@ -86,7 +101,12 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
             }
             return emptyList()
         }
-        if (plannedByFile.isEmpty()) return emptyList()
+        if (plannedByFile.isEmpty()) {
+            if (oldMatches != null) analyze(sources, targetClasspath, "target") { graph ->
+                graph.forEach { scope -> classifiers.forEach { it.verifyAlreadyTarget(scope) } }
+            }
+            return emptyList()
+        }
         require(!writing || plannedByFile.size == 1) {
             "The $label profile can atomically write one edited Java unit per closed cohort"
         }
@@ -115,7 +135,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         val staged = sources.toMutableMap().also { bytes ->
             finalBlocks.forEach { (file, changed) -> bytes[file] = changed.first.text }
         }
-        analyze(staged, targetSdk, "target") { graph ->
+        analyze(staged, targetClasspath, "target") { graph ->
             graph.forEach { scope ->
                 finalBlocks[scope.file]?.second?.forEach { (classifier, expected) ->
                     classifier.checkFinal(scope, expected)
@@ -125,21 +145,21 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
         return finalBlocks.values.map { it.first }
     }
 
-    private class AttributionFailure(message: String) : IllegalArgumentException(message)
+    class AttributionFailure(message: String) : IllegalArgumentException(message)
     private data class Scope(val file: Path, val unit: CompilationUnitTree, val trees: Trees, val elements: Elements)
-    private fun <R> analyze(sources: Map<Path, String>, sdk: Path, side: String, block: (List<Scope>) -> R): R {
+    private fun <R> analyze(sources: Map<Path, String>, classpath: List<Path>, side: String, block: (List<Scope>) -> R): R {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for $label attribution" }
         val diag = DiagnosticCollector<JavaFileObject>()
         return compiler.getStandardFileManager(diag, null, Charsets.UTF_8).use { f ->
             f.setLocationFromPaths(StandardLocation.SOURCE_PATH, emptyList<Path>())
-            f.setLocationFromPaths(StandardLocation.CLASS_PATH, listOf(sdk))
+            f.setLocationFromPaths(StandardLocation.CLASS_PATH, classpath)
             val paths = sources.keys.associateBy(Path::toUri)
             val inputs = sources.map { (file, text) ->
                 object : SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
                     override fun getCharContent(ignore: Boolean): CharSequence = text
                 }
             }
-            val task = compiler.getTask(null, f, diag, listOf("-proc:none", "-source", "8", "-target", "8"),
+            val task = compiler.getTask(null, f, diag, listOf("-proc:none", "-source", "8", "-target", "8", "-Xmaxerrs", "1000"),
                 null, inputs) as JavacTask
             val units = task.parse().toList()
             require(units.size == sources.size && units.map { it.sourceFile.toUri() }.toSet() == paths.keys) {
@@ -155,7 +175,8 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
             task.analyze()
             val errors = diag.diagnostics.filter { it.kind == Diagnostic.Kind.ERROR }
             if (errors.isNotEmpty()) throw AttributionFailure(
-                "$side javac attribution rejected the complete $label source (first error at line " + errors.first().lineNumber + ")"
+                "$side javac attribution rejected the complete $label source (${errors.size} reported errors; first at line " +
+                    errors.first().lineNumber + ")"
             )
             val trees = Trees.instance(task)
             block(units.map { Scope(paths.getValue(it.sourceFile.toUri()), it, trees, task.elements) })

@@ -44,35 +44,66 @@ internal abstract class ForgeTypedRegistryFieldPass(
     override fun finishProject(projectDir: Path) = Unit
 
     private fun run(projectDir: Path, commit: Boolean): PassResult {
+        var observation: ReportNote? = null
+        var oldMatches: ReportNote? = null
+        fun notes() = listOfNotNull(observation, oldMatches)
         return try {
             val manifest = inputs.toAbsolutePath().normalize()
             val manifestBefore = read(manifest, 16384)
             val rows = manifestBefore.removeSuffix("\n").split('\n')
-            require(rows.size == 3 && rows[0] == selectedProfile) {
-                "Expected selected $label profile followed by old and target named SDK paths"
+            require((rows.size == 3 || previewOnly && rows.size in setOf(5,12)) && rows[0] == selectedProfile) {
+                "Expected selected $label profile, pinned SDKs, and optionally observed inventory and client support inputs"
             }
-            val pins = rows.drop(1).map(Path::of)
-            checkPins(pins)
-            val sourceRoot = projectDir.toAbsolutePath().normalize()
-            val beforeCohort = capture(sourceRoot, !commit)
-            if (beforeCohort.sources.isEmpty()) return PassResult(name, emptyList())
-            val prepared = try {
-                planner.prepareUnion(beforeCohort.sources, pins[0], pins[1], commit, fields)
-            } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
-                val decisions = RuleExecution()
-                decisions.match(selectedProfile, held.file, held.line).refuse(requireNotNull(held.message))
-                return decisions.recordIn(PassResult(name, emptyList()))
-            }
-            if (prepared.isEmpty()) return PassResult(name, emptyList())
-
-            fun revalidate() {
+            require(!commit || rows.size == 3) { "An observed Java inventory is Analyze-only and cannot authorize writes" }
+            val pins = rows.subList(1,3).map(Path::of)
+            val observed = if (rows.size >= 5) {
+                val path = Path.of(rows[3])
+                val digest = rows[4]
+                require(Regex("[a-f0-9]{64}").matches(digest)) { "Invalid observed Java inventory digest" }
+                Observed(path,digest)
+            } else null
+            val support = if (rows.size == 12) {
+                require(targetSdkSha256 == clientPin && rows[5] == Forge189ClientCompilerLibraries.version) {
+                    "Client compiler support has to be explicitly selected on the pinned client SDK"
+                }
+                rows.drop(6).map(Path::of)
+            } else emptyList()
+            fun verifyCompilerInputs(): Pair<List<Path>,List<Path>> {
                 checkPins(pins)
+                return if (support.isEmpty()) listOf(pins[0]) to listOf(pins[1])
+                else Forge189ClientCompilerLibraries.verify(pins[0], pins[1], support.take(3), support.drop(3))
+            }
+            val compilerInputs = verifyCompilerInputs()
+            val sourceRoot = projectDir.toAbsolutePath().normalize()
+            val beforeCohort = capture(sourceRoot, !commit, observed)
+            if (observed != null) observation = ReportNote("Observed Java inputs, preview only",
+                "Receipt agrees with ${beforeCohort.sources.size} independently enumerated physical Java units and exact control bytes. It does not authenticate the producer, prove other Gradle behavior, grant classpath authority or authorize writes.")
+            if (beforeCohort.sources.isEmpty()) return PassResult(name, emptyList())
+            fun revalidate() {
+                verifyCompilerInputs()
                 require(read(manifest, 16384) == manifestBefore) { "$label input manifest changed" }
                 if (!beforeCohort.topology.hasGradle)
                     requireCohortPreimage(sourceRoot, beforeCohort.sources)
-                else require(capture(sourceRoot, true) == beforeCohort) { "$label exact Gradle cohort preimage changed" }
+                else require(capture(sourceRoot, true, observed) == beforeCohort) { "$label exact Gradle cohort preimage changed" }
             }
-            revalidate()
+            val onOldMatches: ((Map<String, Int>) -> Unit)? = if (observed == null) null else { counts ->
+                oldMatches = ReportNote("Old SDK matches only",
+                    "Not target-accepted. " + counts.toSortedMap().entries.joinToString { (owner, count) -> "$owner: $count" })
+            }
+            val prepared = try {
+                planner.prepareUnion(beforeCohort.sources, compilerInputs.first, compilerInputs.second,
+                    commit, fields, onOldMatches)
+            } catch (failure: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
+                if (observed != null) revalidate()
+                throw failure
+            } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
+                if (observed != null) revalidate()
+                val decisions = RuleExecution()
+                decisions.match(selectedProfile, held.file, held.line).refuse(requireNotNull(held.message))
+                return decisions.recordIn(PassResult(name, emptyList(), notes = notes()))
+            }
+            if (observed != null || prepared.isNotEmpty()) revalidate()
+            if (prepared.isEmpty()) return PassResult(name, emptyList(), notes = notes())
             if (commit) {
                 val one = prepared.single()
                 val source = one.file
@@ -97,14 +128,17 @@ internal abstract class ForgeTypedRegistryFieldPass(
             val scopeNotes = mutableListOf(
                 ReportNote("$label scope", "Exact native declaration and every staged output field owner, descriptor and source span were verified in the complete pinned Java cohort.")
             )
-            if (beforeCohort.topology.hasGradle) scopeNotes.add(
+            scopeNotes.addAll(notes())
+            if (observed == null && beforeCohort.topology.hasGradle) scopeNotes.add(
                 ReportNote("Gradle preview only", "Closed literal Gradle Java source topology read without executing scripts. No Gradle migration is applied; the normal Port path has no atomic project publication.")
             )
             decisions.recordIn(PassResult(name, changes, notes = scopeNotes))
         } catch (failure: IllegalArgumentException) {
-            PassResult(name, emptyList(), errors = listOf(failure.message ?: "Closed $label proof not established"))
+            PassResult(name, emptyList(), errors = listOf(failure.message ?: "Closed $label proof not established"),
+                notes = notes())
         } catch (failure: IOException) {
-            PassResult(name, emptyList(), errors = listOf("$label physical input or source replacement unavailable: " + failure.javaClass.simpleName))
+            PassResult(name, emptyList(), errors = listOf("$label physical input or source replacement unavailable: " + failure.javaClass.simpleName),
+                notes = notes())
         }
 
     }
@@ -120,26 +154,39 @@ internal abstract class ForgeTypedRegistryFieldPass(
         val sources: Map<Path, String>
     )
 
-    private fun capture(root: Path, gradlePreview: Boolean): Cohort {
+    private data class Observed(val path: Path, val digest: String)
+
+    private fun capture(root: Path, gradlePreview: Boolean, observed: Observed? = null): Cohort {
         require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) {
             "$label profile requires a physical src/main/java root"
         }
         if (!gradlePreview) require(rootGradleDeclarations.none { Files.exists(root.resolve(it), NOFOLLOW_LINKS) }) {
             "$label profile supports one source-only Java root for writes, not build scripts or additional JVM sources; Gradle is preview only"
         }
-        val topology = ForgePhysicalJavaTopology.resolve(root, ::read)
+        val selectedReceipt = observed?.let {
+            val bytes = readBytes(it.path, 262144)
+            require(ForgeObservedJavaInventory.sha256(bytes) == it.digest) { "Observed Java inventory digest mismatch" }
+            UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        }
+        val topology = if (selectedReceipt == null) ForgePhysicalJavaTopology.resolve(root, ::read) else null
+        require(selectedReceipt == null || !Files.exists(root.resolve("buildSrc"), NOFOLLOW_LINKS)) {
+            "Observed Java inventory does not cover Gradle buildSrc"
+        }
+        val controls = if (selectedReceipt == null) emptyMap() else ForgeObservedJavaInventory.controlNames
+            .map(root::resolve).filter { Files.exists(it, NOFOLLOW_LINKS) }
+            .associateWith { ForgeObservedJavaInventory.sha256(readBytes(it, 1048576)) }
         val files = mutableListOf<Path>()
         Files.walk(root).use { paths ->
             paths.forEach { path ->
                 require(!Files.isSymbolicLink(path)) { "Symbolic link or external source root in $label cohort" }
                 if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
-                    if (path in topology.declarations) return@forEach
+                    if (path in controls || path in topology?.declarations.orEmpty()) return@forEach
                     val n = path.fileName.toString().lowercase(java.util.Locale.ROOT)
                     require(n !in setOf("pom.xml", "gradle.properties") && sourceTopologyHolds.none(n::endsWith)) {
                         "$label profile supports one source-only Java root, not build scripts or additional JVM sources"
                     }
                     if (n.endsWith(".java")) {
-                        require(topology.roots.any(path::startsWith)) { "Alternate Java source root in $label cohort" }
+                        require(topology == null || topology.roots.any(path::startsWith)) { "Alternate Java source root in $label cohort" }
                         ensurePhysical(path)
                         files.add(path)
                         require(files.size <= maxUnits) { "$label Java cohort exceeds $maxUnits physical units" }
@@ -155,7 +202,9 @@ internal abstract class ForgeTypedRegistryFieldPass(
             require(total <= maxCohortBytes) { "$label Java cohort exceeds $maxCohortBytes UTF-8 bytes" }
             values[file] = source
         }
-        return Cohort(topology, values)
+        if (topology != null) return Cohort(topology, values)
+        val proof = ForgeObservedJavaInventory.compare(root, requireNotNull(selectedReceipt), values, controls)
+        return Cohort(ForgePhysicalJavaTopology.Inventory(proof.roots, proof.controlHashes), values)
     }
 
     private fun ensurePhysical(path: Path) {
@@ -165,11 +214,14 @@ internal abstract class ForgeTypedRegistryFieldPass(
         }
     }
 
-    private fun read(path: Path, limit: Int): String {
+    private fun read(path: Path, limit: Int): String =
+        UTF_8.newDecoder().decode(ByteBuffer.wrap(readBytes(path,limit))).toString()
+
+    private fun readBytes(path: Path, limit: Int): ByteArray {
         ensurePhysical(path)
         val bytes = Files.newInputStream(path, READ, NOFOLLOW_LINKS).use { it.readNBytes(limit + 1) }
         require(bytes.size <= limit) { "$label source or manifest exceeds its bounded input scope" }
-        return UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        return bytes
     }
 
     private fun checkPins(paths: List<Path>) {
