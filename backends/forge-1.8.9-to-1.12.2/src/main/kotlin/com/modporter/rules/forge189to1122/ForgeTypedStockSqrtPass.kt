@@ -64,6 +64,14 @@ internal object ForgeTypedStockSqrt {
         prepare(planner, sources, oldSdk, targetSdk, writing,
             intClamp + ("ceiling_float_int" to rounded.getValue("ceiling_float_int")), "int clamp and float ceil")
 
+    fun prepareIntClampAndFloatRounding(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
+        prepare(planner, sources, oldSdk, targetSdk, writing,
+            intClamp + rounded.filterKeys { it in setOf("ceiling_float_int", "floor_float") },
+            "int clamp and float floor/ceil")
+
     fun prepareIntClamp(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
