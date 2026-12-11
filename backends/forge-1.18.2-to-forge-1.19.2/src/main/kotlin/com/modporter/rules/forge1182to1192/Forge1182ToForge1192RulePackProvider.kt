@@ -88,6 +88,9 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val accessTransformer = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.accessTransformerEvidence")?.let(::ForgeAccessTransformerSurface) else null
+        val privateRecipeCondition = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.privateRecipeConditionEvidence")?.let(::ForgeLegacyRecipeCondition) else null
         val entityRegistry = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.entityRegistryEvidence") else null
@@ -216,7 +219,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val sharedDurability = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.sharedDurabilityEvidence")?.let(::TypedSharedDurabilityOptIn) else null
-        return listOfNotNull(accessTransformer, clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + selectedStockDeferredSoundRegister(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
+        return listOfNotNull(accessTransformer, privateRecipeCondition, clientColorReview) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + selectedStockDeferredSoundRegister(context) + selectedOriginalRegistryPass(context, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
@@ -453,4 +456,5 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
 
     private fun skipped(reason: String) = PassResult(name, emptyList(), skipped = listOf(reason))
 }
+
 
