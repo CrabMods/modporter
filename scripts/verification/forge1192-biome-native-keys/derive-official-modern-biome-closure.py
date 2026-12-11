@@ -3,8 +3,8 @@
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag'):
- raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|chunk-inaccessible|loot-any-of-terms|enum-codec-default|entity-type-json|pack-version|map-color-copy|entity-type-tag|structure-tag")
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','structure-command-reference','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag'):
+ raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|structure-command-reference|chunk-inaccessible|loot-any-of-terms|enum-codec-default|entity-type-json|pack-version|map-color-copy|entity-type-tag|structure-tag")
 r=Path(sys.argv[1]).absolute()
 installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
 structure_tag=sys.argv[-1]=='structure-tag'
@@ -15,11 +15,12 @@ entity_type_json=sys.argv[-1]=='entity-type-json'
 enum_codec_default=sys.argv[-1]=='enum-codec-default'
 loot_any_of_terms=sys.argv[-1]=='loot-any-of-terms'
 chunk_inaccessible=sys.argv[-1]=='chunk-inaccessible'
-criterion=sys.argv[-1]=='criterion' or pack_version or entity_type_json or enum_codec_default or loot_any_of_terms or chunk_inaccessible
+structure_command_reference=sys.argv[-1]=='structure-command-reference'
+criterion=sys.argv[-1]=='criterion' or pack_version or entity_type_json or enum_codec_default or loot_any_of_terms or chunk_inaccessible or structure_command_reference
 dye=sys.argv[-1]=='dye' or criterion
 audio=sys.argv[-1]=='audio' or dye
 climate=sys.argv[-1]=='climate' or audio
-original=sys.argv[-1] in ('original','climate','audio','dye','criterion','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag')
+original=sys.argv[-1] in ('original','climate','audio','dye','criterion','structure-command-reference','chunk-inaccessible','loot-any-of-terms','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag')
 assert r.resolve()==r and r.parent.is_dir() and not r.exists()
 assert shutil.disk_usage(r.parent).free>=12_000_000
 j=bin_dir/'java'
@@ -150,6 +151,8 @@ if loot_any_of_terms:
  roots += ["net/minecraft/world/level/storage/loot/predicates/AnyOfCondition","net/minecraft/world/level/storage/loot/predicates/CompositeLootItemCondition","net/minecraft/world/level/storage/loot/predicates/LootItemBlockStatePropertyCondition","net/minecraft/advancements/critereon/StatePropertiesPredicate","net/minecraft/world/level/storage/loot/LootContextUser"]
 if chunk_inaccessible:
  roots += [ "net/minecraft/server/level/FullChunkStatus","net/minecraft/world/level/chunk/LevelChunk","net/minecraft/world/level/chunk/ChunkAccess","net/minecraft/world/level/BlockGetter","net/minecraft/world/level/LevelHeightAccessor","net/minecraft/world/level/chunk/StructureAccess","net/minecraft/world/level/chunk/LightChunk","net/minecraft/world/level/biome/BiomeManager","net/minecraftforge/common/capabilities/ICapabilityProviderImpl","net/minecraftforge/common/capabilities/ICapabilityProvider","net/minecraftforge/common/capabilities/INBTSerializable","net/minecraftforge/common/capabilities/ICapabilitySerializable","net/minecraftforge/common/extensions/IForgeBlockGetter"]
+if structure_command_reference:
+ roots += ["net/minecraft/commands/arguments/ResourceKeyArgument","net/minecraft/commands/CommandSourceStack","net/minecraft/commands/SharedSuggestionProvider","net/minecraft/commands/CommandSource","net/minecraftforge/common/extensions/IForgeCommandSourceStack","net/minecraft/world/level/levelgen/structure/Structure","net/minecraft/world/level/levelgen/structure/StructureType","net/minecraftforge/event/server/ServerStartedEvent","net/minecraftforge/event/server/ServerLifecycleEvent","net/minecraftforge/registries/tags/IReverseTag"]
 surface={r+'.class' for r in roots}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}
