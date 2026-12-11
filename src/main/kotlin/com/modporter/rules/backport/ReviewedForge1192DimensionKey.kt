@@ -23,6 +23,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
     private val combinedAnalysis: Boolean,
     private val blockReverseAnalysis: Boolean,
     private val tagKeyAnalysis: Boolean,
+    private val itemTagKey: Boolean,
     private val chunkCodec: Boolean,
     private val original: Path,
     private val reviewed: Map<String, String>,
@@ -31,9 +32,9 @@ internal class ReviewedForge1192DimensionKey private constructor(
 ) : ReviewedRouteRuleScope {
     private val worldgen = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY
     private val nominal = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY
-    private val coordinates = profile == null && !combinedAnalysis && !blockReverseAnalysis && !tagKeyAnalysis && !chunkCodec
-    private val ruleId = if (chunkCodec) CHUNK_CODEC_ID else if (worldgen) "forge1192-reviewed-worldgen-resource-key" else if (tagKeyAnalysis) TAG_KEY_ID else if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
-    override val name = if (chunkCodec) "Reviewed Forge 1.19.2 canonical chunk codec registration" else if (worldgen) "Reviewed Forge 1.19.2 native worldgen ResourceKey factories" else if (tagKeyAnalysis) "Reviewed Forge 1.19.2 native BLOCK/BIOME TagKey analysis" else if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
+    private val coordinates = profile == null && !combinedAnalysis && !blockReverseAnalysis && !tagKeyAnalysis && !itemTagKey && !chunkCodec
+    private val ruleId = if (itemTagKey) ITEM_TAG_KEY_ID else if (chunkCodec) CHUNK_CODEC_ID else if (worldgen) "forge1192-reviewed-worldgen-resource-key" else if (tagKeyAnalysis) TAG_KEY_ID else if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
+    override val name = if (itemTagKey) "Reviewed Forge 1.19.2 native ITEM TagKey factory" else if (chunkCodec) "Reviewed Forge 1.19.2 canonical chunk codec registration" else if (worldgen) "Reviewed Forge 1.19.2 native worldgen ResourceKey factories" else if (tagKeyAnalysis) "Reviewed Forge 1.19.2 native BLOCK/BIOME TagKey analysis" else if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(ruleId)
@@ -72,8 +73,9 @@ internal class ReviewedForge1192DimensionKey private constructor(
                     }
                 })
         }
-        if (tagKeyAnalysis) {
-            val draft = Forge1192ReviewedTagKey.analyze(file, before).orElse(null) ?: return null
+        if (tagKeyAnalysis || itemTagKey) {
+            val draft = (if (itemTagKey) Forge1192ReviewedTagKey.analyzeItem(file, before)
+                else Forge1192ReviewedTagKey.analyze(file, before)).orElse(null) ?: return null
             return ReviewedEdit(draft.originalProbes(), draft.targetProbes(), draft.forTargetCompilerOnly(), 1,
                 { cp, modern -> Forge1192ReviewedTagKey.owners(draft, cp, modern) },
                 { code, originalProof, targetProof ->
@@ -185,7 +187,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
                 val before = String(bytes, UTF_8)
                 propose(file, before)?.let { Triple(file, before, it) }
             }
-            require(supported.size == 1) { if (chunkCodec) "Reviewed chunk codec scope must contain one canonical native DeferredRegister site in one Java file" else if (tagKeyAnalysis) "Reviewed TagKey scope must contain supported sites in exactly one Java file" else if (blockReverseAnalysis) "Reviewed BLOCK reverse scope must contain supported sites in exactly one Java file" else if (coordinates) "Reviewed coordinate scope must contain supported sites in exactly one Java file" else if (worldgen) "Reviewed Worldgen scope must contain supported native registry-key sites in exactly one Java file" else "Reviewed scope must contain exactly one supported native registry-key site" }
+            require(supported.size == 1) { if (itemTagKey) "Reviewed ITEM TagKey scope must contain one canonical native factory in one Java file" else if (chunkCodec) "Reviewed chunk codec scope must contain one canonical native DeferredRegister site in one Java file" else if (tagKeyAnalysis) "Reviewed TagKey scope must contain supported sites in exactly one Java file" else if (blockReverseAnalysis) "Reviewed BLOCK reverse scope must contain supported sites in exactly one Java file" else if (coordinates) "Reviewed coordinate scope must contain supported sites in exactly one Java file" else if (worldgen) "Reviewed Worldgen scope must contain supported native registry-key sites in exactly one Java file" else "Reviewed scope must contain exactly one supported native registry-key site" }
             val (file, before, edit) = supported.single()
             val line = 1 + before.take(edit.original[edit.highlight].begin()).count { it == '\n' }
             val matched = execution.match(ruleId, target.resolve(file), line)
@@ -243,6 +245,9 @@ internal class ReviewedForge1192DimensionKey private constructor(
                      "Reviewed compiler evidence", if (coordinates)
                         "Exact native BlockPos coordinate construction via $COORDINATE_PROFILE; original ${reviewed.getValue(file)}, " +
                             "target ${expected.getValue(file)}; ${edit.original.size} original and ${edit.target.size} target ABI spans."
+                        else if (itemTagKey)
+                        "One certified native ITEM TagKey.create factory; original ${reviewed.getValue(file)}, " +
+                            "target ${expected.getValue(file)}. Tag loading and other registry roles are outside this scope."
                         else if (chunkCodec)
                         "One canonical type-qualified native DeferredRegister<Codec<? extends ChunkGenerator>> factory; " +
                             "original ${reviewed.getValue(file)}, target ${expected.getValue(file)}. " +
@@ -277,6 +282,8 @@ internal class ReviewedForge1192DimensionKey private constructor(
         const val ID = "forge1192-reviewed-dimension-key"
         private const val CHUNK_CODEC_ID = "forge1192-reviewed-chunk-codec-register"
         private const val CHUNK_CODEC_PROFILE = "PUBLISHER_1201_TO_FORGE_435_CHUNK_CODEC_DEFERRED_REGISTER"
+        private const val ITEM_TAG_KEY_ID = "forge1192-reviewed-item-tag-key"
+        private const val ITEM_TAG_KEY_PROFILE = "PUBLISHER_1201_TO_FORGE_435_ITEM_TAG_KEY"
         private const val TAG_KEY_ID = "forge1192-reviewed-tag-key-analysis"
         private const val TAG_KEY_PROFILE = "PUBLISHER_1201_TO_FORGE_435_TAG_KEY_BLOCK_BIOME_ANALYSIS"
         private const val BLOCK_REVERSE_ID = "forge1192-reviewed-block-reverse-analysis"
@@ -358,10 +365,11 @@ internal class ReviewedForge1192DimensionKey private constructor(
             val combined = header[1] == COMBINED_PROFILE
             val blockReverse = header[1] == BLOCK_REVERSE_PROFILE
             val tagKey = header[1] == TAG_KEY_PROFILE
+            val itemTagKey = header[1] == ITEM_TAG_KEY_PROFILE
             val chunkCodec = header[1] == CHUNK_CODEC_PROFILE
             require(!tagKey || allowAnalysisOnly) { "TagKey profile is analysis-only; use analyze or port --dry-run" }
             require(!blockReverse || allowAnalysisOnly) { "BLOCK reverse lookup profile is analysis-only; use analyze or port --dry-run" }
-            require(profile != null || header[1] == COORDINATE_PROFILE || combined || blockReverse || tagKey || chunkCodec) { "Unknown or missing reviewed rule profile" }
+            require(profile != null || header[1] == COORDINATE_PROFILE || combined || blockReverse || tagKey || itemTagKey || chunkCodec) { "Unknown or missing reviewed rule profile" }
             require(!combined || allowAnalysisOnly) { "Combined reviewed profile is analysis-only; use analyze or port --dry-run" }
             val sources = sortedMapOf<String, String>()
             val modern = mutableListOf<Artifact>()
@@ -386,12 +394,12 @@ internal class ReviewedForge1192DimensionKey private constructor(
             require(SOURCE_ENVELOPE.all { (rel, text) -> discovered[rel]?.contentEquals(text.toByteArray(UTF_8)) == true }) {
                 "Reviewed rule admits only the exact static ForgeGradle build envelope, without sourceSets or custom build inputs"
             }
-            val targetCount = if (combined || blockReverse || tagKey || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
-            val modernCount = if (combined) 6 else if (blockReverse || tagKey || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == null) 2 else 5
+            val targetCount = if (combined || blockReverse || tagKey || itemTagKey || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
+            val modernCount = if (combined) 6 else if (blockReverse || tagKey || itemTagKey || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == null) 2 else 5
             require(modern.size == modernCount && legacy.size == targetCount && discovered.mapValues { sha(it.value) } == sources) {
                 "Reviewed Java hashes or exact compiler inputs are incomplete"
             }
-            return ReviewedForge1192DimensionKey(profile, combined, blockReverse, tagKey, chunkCodec, project, sources.toMap(), modern.toList(), legacy.toList())
+            return ReviewedForge1192DimensionKey(profile, combined, blockReverse, tagKey, itemTagKey, chunkCodec, project, sources.toMap(), modern.toList(), legacy.toList())
         }
     }
 }
