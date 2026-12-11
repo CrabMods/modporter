@@ -28,10 +28,19 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Closed native NBT accesses; never changes a public save boundary. */
-internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean):Pass {
+internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean, private val nestedOnly:Boolean = false):Pass {
     constructor(marker:Path):this(marker,false)
-    private val activeProfile=if(stringsOnly)stringProfile else profile
-    override val name=if(stringsOnly)"Forge typed closed String NBT" else "Forge typed closed integer and UUID NBT"
+    init { require(!stringsOnly || !nestedOnly) }
+    private val activeProfile=when {
+        nestedOnly -> nestedProfile
+        stringsOnly -> stringProfile
+        else -> profile
+    }
+    override val name=when {
+        nestedOnly -> "Forge typed closed nested compound NBT"
+        stringsOnly -> "Forge typed closed String NBT"
+        else -> "Forge typed closed integer and UUID NBT"
+    }
     override val order=99
     override val registeredRuleIds=setOf(activeProfile)
     override fun analyze(projectDir:Path)=run(projectDir,false)
@@ -47,6 +56,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         val uses=mutableListOf<String>()
         var escaped=false
     }
+    private data class ChildLink(val parent:VariableElement,val child:VariableElement,val key:String)
     private data class Hit(val mark:RuleExecution.Match,val origin:Origin?)
     private data class Result(val hits:List<Hit>,val imports:List<Edit>,val blocked:Boolean)
     private fun label(m:javax.lang.model.type.TypeMirror?):String? =
@@ -71,7 +81,13 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             val trees=Trees.instance(task)
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
-            val operations=if(stringsOnly)stringOperations else if(old)legacyOperations else targetOperations
+            val operations=when {
+                nestedOnly -> nestedOperations
+                stringsOnly -> stringOperations
+                old -> legacyOperations
+                else -> targetOperations
+            }
+            val nativeTag=if(old)"net.minecraft.nbt.INBT" else "net.minecraft.nbt.Tag"
             val results=linkedMapOf<Path,Result>()
             for(u in units) {
                 val f=byUri.getValue(u.sourceFile.toUri())
@@ -100,10 +116,15 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     if(!binary(m,owner) || m.kind!=ElementKind.METHOD || m.isVarArgs || m.typeParameters.isNotEmpty())return null
                     val n=operations[m.simpleName.toString()] ?:return null
                     val sig=m.parameters.map { label(it.asType()) }+label(m.returnType)
-                    return n.takeIf { sig==signatures[n] }
+                    val expected=when(n) {
+                        "getCompound" -> listOf(stringType,owner)
+                        "put" -> listOf(stringType,nativeTag,nativeTag)
+                        else -> signatures[n]
+                    }
+                    return n.takeIf { sig==expected }
                 }
                 fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
-                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !stringsOnly || fitsModifiedUtf(it) }
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !(stringsOnly || nestedOnly) || fitsModifiedUtf(it) }
                 fun literalUuid(path:TreePath):Boolean {
                     val p=unwrap(path)
                     val node=p.leaf as? NewClassTree ?:return false
@@ -200,6 +221,40 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                     }
                 }.scan(u,Unit)
                 val locals=hits.mapNotNull { h->h.origin?.let { it.variable to it } }.toMap()
+                val parents=linkedSetOf<VariableElement>()
+                val primitiveLocals=linkedSetOf<VariableElement>()
+                val links=mutableListOf<ChildLink>()
+                fun sameMethod(p:TreePath,o:Origin):Boolean =
+                    ascent(p).filter { it is LambdaExpressionTree || it is ClassTree || it is MethodTree }.firstOrNull()===o.method
+                fun childArgument(p:TreePath,o:Origin):Boolean {
+                    if(!sameMethod(p,o))return false
+                    val callPath=p.parentPath?:return false
+                    val call=callPath.leaf as? MethodInvocationTree ?:return false
+                    val select=call.methodSelect as? MemberSelectTree ?:return false
+                    if(op(callPath)!="put" || call.typeArguments.isNotEmpty() || call.arguments.size!=2 ||
+                        call.arguments[1]!==p.leaf)return false
+                    val enclosing=callPath.parentPath?.leaf as? ExpressionStatementTree ?:return false
+                    if(enclosing.expression!==call || select.expression !is IdentifierTree)return false
+                    val rx=TreePath(TreePath(callPath,select),select.expression)
+                    val parent=locals[trees.getElement(rx)] ?:return false
+                    if(parent===o || parent.method!==o.method)return false
+                    val k=key(call.arguments[0])?:return false
+                    o.uses.add("child:"+locals.keys.indexOf(parent.variable)+":"+k)
+                    return true
+                }
+                fun nestedAccess(callPath:TreePath):String? {
+                    val sel=callPath.parentPath?:return null
+                    val use=sel.leaf as? MemberSelectTree ?:return null
+                    val outer=sel.parentPath?:return null
+                    val call=outer.leaf as? MethodInvocationTree ?:return null
+                    if(use.expression!==callPath.leaf || call.methodSelect!==use || call.typeArguments.isNotEmpty())return null
+                    val name=op(outer) ?:return null
+                    if(name!="getInt" && name!="putInt")return null
+                    val k=key(call.arguments.firstOrNull())?:return null
+                    if(name=="putInt" && trees.getTypeMirror(TreePath(outer,call.arguments[1]))?.kind!=TypeKind.INT)return null
+                    accepted.add(call)
+                    return name+":"+k
+                }
                 object:TreePathScanner<Unit,Unit>() {
                     fun checkType(p:TreePath) {
                         val t=trees.getElement(p) as? TypeElement ?:return
@@ -216,6 +271,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         val o=locals[trees.getElement(p)]
                         if(o!=null) {
                             fun observe():Boolean {
+                                if(nestedOnly && childArgument(p,o))return true
                                 if(ascent(p).takeWhile { it!==o.method }.any { it is LambdaExpressionTree || it is ClassTree || it is MethodTree })return false
                                 val sel=p.parentPath ?:return false
                                 val s=sel.leaf as? MemberSelectTree ?:return false
@@ -224,13 +280,31 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                 if(s.expression!==t || call.methodSelect!==s || call.typeArguments.isNotEmpty())return false
                                 val k=key(call.arguments.firstOrNull()) ?:return false
                                 val after=op(target) ?:return false
+                                var useFingerprint=after+":"+k
                                 when(after) {
+                                    "put" -> {
+                                        val stmt=target.parentPath?.leaf as? ExpressionStatementTree ?:return false
+                                        if(stmt.expression!==call || call.arguments[1] !is IdentifierTree)return false
+                                        val child=locals[trees.getElement(TreePath(target,call.arguments[1]))] ?:return false
+                                        if(child===o || child.method!==o.method)return false
+                                        parents.add(o.variable)
+                                        links.add(ChildLink(o.variable,child.variable,k))
+                                        useFingerprint+=":"+locals.keys.indexOf(child.variable)
+                                    }
+                                    "getCompound" -> {
+                                        useFingerprint+=":"+(nestedAccess(target) ?:return false)
+                                        parents.add(o.variable)
+                                    }
                                     "putString" -> {
                                         val value=literalString(unwrap(TreePath(target,call.arguments[1])).leaf) ?:return false
                                         if(!fitsModifiedUtf(value))return false
                                     }
                                     "contains" -> if((call.arguments[1] as? LiteralTree)?.value!=8)return false
-                                    "putInt" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.INT)return false
+                                    "putInt" -> {
+                                        if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.INT)return false
+                                        if(nestedOnly)primitiveLocals.add(o.variable)
+                                    }
+                                    "getInt" -> if(nestedOnly)primitiveLocals.add(o.variable)
                                     "putUUID" -> if(!nonNullUuid(TreePath(target,call.arguments[1])))return false
                                     "getUUID" -> if(!guarded(target,o,k))return false
                                 }
@@ -240,7 +314,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                                     if(!f.text.substring(r).endsWith("."+before))return false
                                     o.edits.add(Edit(r.last+1-before.length,r.last+1,after))
                                 }
-                                o.uses.add(after+":"+k)
+                                o.uses.add(useFingerprint)
                                 accepted.add(call)
                                 return true
                             }
@@ -255,6 +329,13 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                         super.visitMethodInvocation(t,x)
                     }
                 }.scan(u,Unit)
+                if(nestedOnly && hits.isNotEmpty()) {
+                    val children=links.map { it.child }.toSet()
+                    // Only a two-tier shape graph. No shared/multiple insertions, rebinding, cycles or mixed parent primitive keys.
+                    if(parents.isEmpty() || links.size!=children.size || links.map { it.parent to it.key }.toSet().size!=links.size ||
+                        parents.any { it in children || it in primitiveLocals } ||
+                        locals.keys.any { it !in parents && it !in children })blocked=true
+                }
                 results[f.file]=Result(hits,imports,blocked)
             }
             return results to d.diagnostics.none { it.kind==Diagnostic.Kind.ERROR }
@@ -308,9 +389,11 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
             }
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
-                return held(if(stringsOnly)
-                    "String NBT requires a fresh native local, literal Modified UTF keys/values and, for contains, the exact String tag type"
-                    else "NBT requires a fresh native local, literal keys, proven nonnull UUID writes and same-key hasUUID guards on reads")
+                return held(when {
+                    nestedOnly -> "Nested NBT requires fresh locals in a closed two-tier compound graph and immediate primitive child observations"
+                    stringsOnly -> "String NBT requires a fresh native local, literal Modified UTF keys/values and, for contains, the exact String tag type"
+                    else -> "NBT requires a fresh native local, literal keys, proven nonnull UUID writes and same-key hasUUID guards on reads"
+                })
             val output=before.map { f->
                 val group=old.getValue(f.file)
                 val tags=group.hits.map { requireNotNull(it.origin) }
@@ -337,8 +420,11 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,if(stringsOnly)"Remap exact closed native String NBT" else "Remap exact closed native integer and UUID NBT",
-                    it.before,it.after,Confidence.HIGH,activeProfile)
+                Change(it.path,1,when {
+                    nestedOnly -> "Remap closed stock nested compound references without changing attachment or detachment"
+                    stringsOnly -> "Remap exact closed native String NBT"
+                    else -> "Remap exact closed native integer and UUID NBT"
+                },it.before,it.after,Confidence.HIGH,activeProfile)
             },errors=io.errors))
         } catch(e:Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "NBT source proof failed"))
@@ -348,6 +434,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
     companion object {
         const val profile="forge-native-java-closed-nbt-int-uuid-v1"
         const val stringProfile="forge-native-java-closed-nbt-string-v1"
+        const val nestedProfile="forge-native-java-closed-nbt-nested-v1"
 
         private fun fitsModifiedUtf(value:String):Boolean {
             var size=0
@@ -369,6 +456,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path, private val strin
         private const val stringType="java.lang.String"
         private val targetOperations=listOf("putInt","getInt","putUUID","getUUID","hasUUID").associateWith { it }
         private val stringOperations=listOf("putString","getString","contains").associateWith { it }
+        private val nestedOperations=listOf("put","getCompound","putInt","getInt").associateWith { it }
         private val legacyOperations=targetOperations+mapOf("putUniqueId" to "putUUID","getUniqueId" to "getUUID","hasUniqueId" to "hasUUID")
         private val signatures=mapOf(
             "putString" to listOf(stringType,stringType,"VOID"),
