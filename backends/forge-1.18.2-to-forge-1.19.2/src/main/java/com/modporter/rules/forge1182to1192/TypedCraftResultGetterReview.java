@@ -11,6 +11,8 @@ final class TypedCraftResultGetterReview {
     private static final String PLAYER="net.minecraft.world.entity.player.Player";
     private static final String PLAYER_EVENT="net.minecraftforge.event.entity.player.PlayerEvent";
     private static final String CRAFT_EVENT=PLAYER_EVENT+".ItemCraftedEvent";
+    private static final String ANVIL_EVENT="net.minecraftforge.event.entity.player.AnvilRepairEvent";
+    private static final String ITEM_STACK="net.minecraft.world.item.ItemStack";
     private static final String LIVING_EVENT="net.minecraftforge.event.entity.living.LivingEvent";
     private static final String LIVING_ENTITY="net.minecraft.world.entity.LivingEntity";
     private static final String ATTACK="net.minecraftforge.event.entity.living.LivingAttackEvent";
@@ -20,20 +22,41 @@ final class TypedCraftResultGetterReview {
     private static final Gate CRAFT=new Gate(CRAFT_EVENT,PLAYER_EVENT,"getPlayer",PLAYER,true);
     private static final Gate ATTACK_GATE=new Gate(ATTACK,LIVING_EVENT,"getEntityLiving",LIVING_ENTITY,false);
     private static final Gate HURT_GATE=new Gate(HURT,LIVING_EVENT,"getEntityLiving",LIVING_ENTITY,false);
+    private static final Gate ANVIL=new Gate(ANVIL_EVENT,PLAYER_EVENT,"getPlayer",PLAYER,false);
+    private record Getter(String owner,String source,String target,String type){}
+    private static final List<Getter> ANVIL_STACKS=List.of(
+        new Getter(ANVIL_EVENT,"getItemInput","getLeft",ITEM_STACK),
+        new Getter(ANVIL_EVENT,"getIngredientInput","getRight",ITEM_STACK),
+        new Getter(ANVIL_EVENT,"getItemResult","getOutput",ITEM_STACK));
+    private static boolean mustReceiveCanceled(Gate gate){return gate.craft||gate==ANVIL;}
     private static final String BUS="net.minecraftforge.common.MinecraftForge";
     private static final String I_BUS="net.minecraftforge.eventbus.api.IEventBus";
 
     record Span(String path,String sha,int start,int end,String before,String after) {}
-    record Observation(String path,long line,String subscriber,boolean admitted,String reason,int getterCount,List<Span> edits) {}
+    record Observation(String path,long line,String subscriber,boolean admitted,String reason,int getterCount,List<String> getterKeys,List<Span> edits) {}
     private record Handler(HistoricJavaAttribution.Unit u,TreePath path,MethodTree tree,ExecutableElement method,
                            VariableElement event,Gate gate,String id) {}
-    private record Site(TreePath path,MemberSelectTree select) {}
+    private record Site(MemberSelectTree select,Getter getter) {}
 
     static List<Observation> inspect(List<HistoricJavaAttribution.Unit> units,boolean target) {
         return inspect(units,target,List.of(CRAFT));
     }
     static List<Observation> inspectDamage(List<HistoricJavaAttribution.Unit> units,boolean target) {
         return inspect(units,target,List.of(ATTACK_GATE,HURT_GATE));
+    }
+    static List<Observation> inspectAnvil(List<HistoricJavaAttribution.Unit> units,boolean target) {
+        return inspect(units,target,List.of(ANVIL));
+    }
+    private static Getter boundGetter(HistoricJavaAttribution.Unit u,ExecutableElement x,Gate gate,boolean target){
+        if(x.getModifiers().contains(Modifier.STATIC)||!x.getParameters().isEmpty())return null;
+        var actor=new Getter(gate.owner,gate.oldGetter,"getEntity",gate.actor);
+        if(matches(u,x,actor,target))return actor;
+        if(gate==ANVIL)for(var entry:ANVIL_STACKS)if(matches(u,x,entry,target))return entry;
+        return null;
+    }
+    private static boolean matches(HistoricJavaAttribution.Unit u,ExecutableElement x,Getter entry,boolean target){
+        return owns(u,x,entry.owner)&&x.getSimpleName().contentEquals(target?entry.target:entry.source)&&
+            isType(u,x.getReturnType(),entry.type);
     }
     private static List<Observation> inspect(List<HistoricJavaAttribution.Unit> units,boolean target,List<Gate> gates) {
         var handlers=new HashMap<ExecutableElement,Handler>();
@@ -62,7 +85,6 @@ final class TypedCraftResultGetterReview {
         var out=new ArrayList<Observation>();
         for(var h:handlers.values()){
             var u=h.u;
-            String getter=target?"getEntity":h.gate.oldGetter;
             var bodyPath=new TreePath(h.path,h.tree.getBody());
             var sites=new ArrayList<Site>();
             var invalid=new ArrayList<String>();
@@ -78,14 +100,16 @@ final class TypedCraftResultGetterReview {
                            !call.getTypeArguments().isEmpty()||
                            !(u.trees().getElement(member) instanceof ExecutableElement m)){
                             invalid.add("Native event escapes direct accessor custody");
-                        }else if(owns(u,m,h.gate.owner)&&m.getSimpleName().contentEquals(getter)&&m.getParameters().isEmpty()&&
-                                 call.getArguments().isEmpty()&&!m.getModifiers().contains(Modifier.STATIC)&&isType(u,m.getReturnType(),h.gate.actor)){
-                            for(var q=parent;q!=null&&q!=bodyPath;q=q.getParentPath())
-                                if(q.getLeaf() instanceof LambdaExpressionTree||q.getLeaf() instanceof ClassTree)
-                                    invalid.add("Native getter is deferred past the callback");
-                            sites.add(new Site(member,sel));
-                        }else if(!side(u,m,h.gate,call.getArguments().size())){
-                            invalid.add("Native event observes foreign or unproved API");
+                        }else{
+                            var getter=call.getArguments().isEmpty()?boundGetter(u,m,h.gate,target):null;
+                            if(getter!=null){
+                                for(var q=parent;q!=null&&q!=bodyPath;q=q.getParentPath())
+                                    if(q.getLeaf() instanceof LambdaExpressionTree||q.getLeaf() instanceof ClassTree)
+                                        invalid.add("Native getter is deferred past the callback");
+                                sites.add(new Site(sel,getter));
+                            }else if(!side(u,m,h.gate,call.getArguments().size())){
+                                invalid.add("Native event observes foreign or unproved API");
+                            }
                         }
                     }
                     return super.visitIdentifier(t,v);
@@ -98,22 +122,24 @@ final class TypedCraftResultGetterReview {
             if(reason==null&&!exactGuard(h,bodyPath))reason="Missing existing exact native "+h.gate.event.substring(h.gate.event.lastIndexOf('.')+1)+" gate";
             if(reason==null&&(!h.method.getModifiers().containsAll(Set.of(Modifier.PRIVATE,Modifier.STATIC))||
                              h.method.getReturnType().getKind()!=TypeKind.VOID||refs.size()!=1||!registered(h,refs.get(0))))
-                reason=h.gate.craft?"No closed native Forge callback with existing receiveCanceled=true":
+                reason=mustReceiveCanceled(h.gate)?"No closed native Forge callback with existing receiveCanceled=true":
                     "No closed native Forge callback with literal receiveCanceled";
             var spans=new ArrayList<Span>();
             if(reason==null&&!target){
                 for(var site:sites){
                     var end=(int)u.trees().getSourcePositions().getEndPosition(u.tree(),site.select);
-                    int start=end-getter.length();
-                    if(start<0||end>u.source().length()||!u.source().substring(start,end).equals(getter)){
-                        reason="Exact original Craft getter span unavailable";break;
+                    var getter=site.getter;
+                    int start=end-getter.source.length();
+                    if(start<0||end>u.source().length()||!u.source().substring(start,end).equals(getter.source)){
+                        reason="Exact original native getter span unavailable";break;
                     }
-                    spans.add(new Span(u.relativePath(),u.sourceSha(),start,end,getter,"getEntity"));
+                    spans.add(new Span(u.relativePath(),u.sourceSha(),start,end,getter.source,getter.target));
                 }
             }
             out.add(new Observation(u.relativePath(),line,h.id,reason==null,reason==null?
-                (h.gate.craft?"Exact stock Craft actor getter":"Exact native damage-stage actor getter"):reason,
-                                    reason==null?sites.size():0,reason==null?List.copyOf(spans):List.of()));
+                (h.gate.craft?"Exact stock Craft actor getter":h.gate==ANVIL?"Exact native Anvil repair getter":"Exact native damage-stage actor getter"):reason,
+                                    reason==null?sites.size():0,reason==null?sites.stream().map(x->x.getter.source).toList():List.of(),
+                                    reason==null?List.copyOf(spans):List.of()));
         }
         out.sort(Comparator.comparing(Observation::path).thenComparingLong(Observation::line).thenComparing(Observation::subscriber));
         return List.copyOf(out);
@@ -127,6 +153,9 @@ final class TypedCraftResultGetterReview {
         if(g.craft)return argc==0&&owns(u,m,g.event)&&(
             n.equals("getCrafting")&&isType(u,m.getReturnType(),"net.minecraft.world.item.ItemStack")||
             n.equals("getInventory")&&isType(u,m.getReturnType(),"net.minecraft.world.Container"));
+        if(g==ANVIL)return owns(u,m,ANVIL_EVENT)&&(
+            argc==0&&n.equals("getBreakChance")&&kind==TypeKind.FLOAT||
+            argc==1&&n.equals("setBreakChance")&&kind==TypeKind.VOID&&m.getParameters().get(0).asType().getKind()==TypeKind.FLOAT);
         if(owns(u,m,g.event)){
             if(argc==0)return n.equals("getAmount")&&kind==TypeKind.FLOAT||n.equals("getSource")&&
                 isType(u,m.getReturnType(),"net.minecraft.world.damagesource.DamageSource");
@@ -165,7 +194,7 @@ final class TypedCraftResultGetterReview {
         if(!(ref.getLeaf() instanceof MemberReferenceTree mr)||mr.getMode()!=MemberReferenceTree.ReferenceMode.INVOKE||
            p==null||!(p.getLeaf() instanceof MethodInvocationTree call)||call.getArguments().size()!=4||
            call.getArguments().get(3)!=mr||!(call.getArguments().get(1) instanceof LiteralTree l)||
-           !(l.getValue() instanceof Boolean)||(h.gate.craft&&!Boolean.TRUE.equals(l.getValue()))||!(call.getArguments().get(2) instanceof MemberSelectTree literal)||
+           !(l.getValue() instanceof Boolean)||(mustReceiveCanceled(h.gate)&&!Boolean.TRUE.equals(l.getValue()))||!(call.getArguments().get(2) instanceof MemberSelectTree literal)||
            !literal.getIdentifier().contentEquals("class")||!(call.getMethodSelect() instanceof MemberSelectTree sel))return false;
         var u=h.u;var access=new TreePath(p,sel);
         if(!(u.trees().getElement(access) instanceof ExecutableElement m)||!owns(u,m,I_BUS)||

@@ -42,6 +42,7 @@ internal class OriginalSourceRegistryComposite(
     private val entitySerializerProof: TypedEntitySerializerOptIn? = null,
     private val craftResultProof: TypedCraftResultGetterOptIn? = null,
     private val damageActorProof: TypedCraftResultGetterOptIn? = null,
+    private val anvilRepairProof: TypedCraftResultGetterOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -59,6 +60,7 @@ internal class OriginalSourceRegistryComposite(
     private val entitySerializerRule = "forge-typed-private-native-entity-data-serializer"
     private val craftResultRule = "forge-typed-private-crafted-result-actor"
     private val damageActorRule = "forge-typed-private-damage-stage-actor"
+    private val anvilRepairRule = "forge-typed-private-anvil-repair-accessors"
     private val fluidVolumeRule = "forge-typed-native-fluid-bucket-volume"
     private val effectAddedRule = "forge-typed-private-native-effect-added-scalar"
     private val playerCloneRule = "forge-typed-private-native-clone-int-persistence"
@@ -94,6 +96,7 @@ internal class OriginalSourceRegistryComposite(
         if (entitySerializerProof != null) add(entitySerializerRule)
         if (craftResultProof != null) add(craftResultRule)
         if (damageActorProof != null) add(damageActorRule)
+        if (anvilRepairProof != null) add(anvilRepairRule)
         if (livingDeathGetterProof != null) add(livingDeathRule)
         if (livingTargetGetterProof != null) add(livingTargetRule)
         if (strictNbtPredicateProof != null) add(strictNbtRule)
@@ -115,7 +118,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null || anvilRepairProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -167,7 +170,7 @@ internal class OriginalSourceRegistryComposite(
         val clientKeys = runCatching { clientKeyBindingProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original client key binding phase not proved: ${it.message}")
         }
-        val eventActorProfiles = listOf(craftResultRule to craftResultProof, damageActorRule to damageActorProof)
+        val eventActorProfiles = listOf(craftResultRule to craftResultProof, damageActorRule to damageActorProof, anvilRepairRule to anvilRepairProof)
         val originalActorPlans = eventActorProfiles.mapNotNull { (rule, profile) ->
             if (profile == null) null else runCatching { Triple(rule, profile, profile.inspect(root, exactGraph)) }
                 .getOrElse { return fail("Original private native event actor not proved: ${it.message}") }

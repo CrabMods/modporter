@@ -143,16 +143,22 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
+    private enum ActorManifest { CRAFT, DAMAGE, ANVIL }
+
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
     static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
-        return admitGuardedEventActor(manifest,expected,historical,false);
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.CRAFT);
     }
 
     static List<Path> admitDamageActor(Path manifest,String expected,boolean historical)throws Exception {
-        return admitGuardedEventActor(manifest,expected,historical,true);
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.DAMAGE);
     }
 
-    private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,boolean damage)throws Exception {
+    static List<Path> admitAnvilRepair(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.ANVIL);
+    }
+
+    private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,ActorManifest mode)throws Exception {
         var file=physical(manifest);
         require(expected.matches("[0-9a-f]{64}")&&Files.size(file)<=65_536,"Invalid crafted-result manifest");
         byte[] raw;
@@ -178,7 +184,8 @@ final class HistoricRegistryAndTickClasspath {
             "net/minecraftforge/event/entity/player/PlayerEvent$ItemCraftedEvent"));
         var busNames=classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event",
             "net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus");
-        if(damage){
+        if(mode==ActorManifest.ANVIL)forgeNames.add("net/minecraftforge/event/entity/player/AnvilRepairEvent.class");
+        if(mode==ActorManifest.DAMAGE){
             baseNames.add("net/minecraft/world/damagesource/DamageSource.class");
             forgeNames.add("net/minecraftforge/event/entity/living/LivingAttackEvent.class");
             forgeNames.add("net/minecraftforge/event/entity/living/LivingHurtEvent.class");
