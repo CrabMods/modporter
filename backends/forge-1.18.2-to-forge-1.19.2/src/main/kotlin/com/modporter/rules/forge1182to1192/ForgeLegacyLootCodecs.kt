@@ -48,6 +48,7 @@ internal class ForgeLegacyLootCodecs : Pass {
     private val gsonHelper = "net.minecraft.util.GsonHelper"
 
     private class Refusal : IllegalArgumentException()
+    private class OpenSerializer : IllegalArgumentException()
     private fun ensure(ok: Boolean) { if (!ok) throw Refusal() }
     private fun <T> T?.verified(): T = this ?: throw Refusal()
 
@@ -114,6 +115,8 @@ internal class ForgeLegacyLootCodecs : Pass {
                 ensure(input.values.sumOf { handleUse.findAll(it).count() } == 1)
             }
             candidates.map(::codecs) + registrations
+        } catch (_: OpenSerializer) {
+            return PassResult(name, emptyList(), skipped = listOf("Legacy loot serializer has externally visible Java ABI; codec conversion withheld"))
         } catch (_: Refusal) {
             return PassResult(name, emptyList(), skipped = listOf("Legacy loot serializer and registry sites do not form a proven closed codec conversion"))
         }
@@ -140,6 +143,7 @@ internal class ForgeLegacyLootCodecs : Pass {
         val parentPackage = src.ast.packageDeclaration.orElse(null).verified().nameAsString
         val nested = owner.members.filterIsInstance<ClassOrInterfaceDeclaration>()
             .singleOrNull { it.extendedTypes.singleOrNull()?.asString() == "$legacy<$simple>" }.verified()
+        if (!nested.isPrivate) throw OpenSerializer()
         ensure(nested.isStatic && nested.members.size == 2 && owner.fields.none { it.isStatic } &&
             owner.members.filterIsInstance<InitializerDeclaration>().none { it.isStatic } &&
             owner.methods.none { it.nameAsString == "codec" } && !src.code(nested).contains("/*") && !src.code(nested).contains("//"))
@@ -240,6 +244,9 @@ internal class ForgeLegacyLootCodecs : Pass {
                 source.ast.findAll(TypeParameter::class.java).none { it.nameAsString == owner })
             val resolved = matchingImports.singleOrNull()?.nameAsString ?: "$packageName.$owner"
             val candidate = candidates.singleOrNull { it.qualified == resolved && it.nested.nameAsString == type.last() }.verified()
+            // A private nested serializer cannot be constructed from another compilation unit.
+            // Do not let a merely parseable, but unattributed, cross-unit access authorize edits.
+            ensure(source.file == candidate.source.file)
             ensure(seen.add(candidate.qualified))
             val first = source.code(assignName.arguments[0])
             val second = source.code(assignName.arguments[1])

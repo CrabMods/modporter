@@ -85,6 +85,9 @@ internal class ForgeLootListAbi : Pass {
         val candidates = methods.filter { it.nameAsString == "doApply" && it.typeAsString == legacy &&
             it.parameters.map { p -> p.typeAsString } == listOf(legacy, "LootContext") }
         if (candidates.isEmpty()) return emptyList<Edit>() to emptyList()
+        // Do not split an unresolved legacy serializer migration into a list-only edit.
+        if (unit.findAll(SimpleName::class.java).any { it.identifier == "GlobalLootModifierSerializer" })
+            throw Refusal()
         val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk }.groupBy { it.name.identifier }
         val typeNames = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
             unit.findAll(TypeParameter::class.java).map { it.nameAsString }

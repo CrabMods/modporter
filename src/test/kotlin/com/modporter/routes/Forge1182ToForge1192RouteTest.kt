@@ -1218,7 +1218,7 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
-    fun legacyLootCodecsAndRegistrationsMoveAtomicallyOrNotAtAll() {
+    fun unresolvedLegacyLootCodecsAndRegistrationsAreHeldAtomically() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
         val producer = """
@@ -1259,21 +1259,18 @@ class Forge1182ToForge1192RouteTest {
             val second = Files.writeString(root.resolve("Registrar.java"), listener)
             return first to second
         }
-        val (compiledSource, compiledListener) = registerFixture("codec-positive", producer, subscriber)
-        val root = workspace.resolve("codec-positive")
-        assertEquals(2, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        val (compiledSource, compiledListener) = registerFixture("codec-public-abi", producer, subscriber)
+        val root = workspace.resolve("codec-public-abi")
+        val preview = MigrationEngine.run(root, context, options, dryRun = true)
+        assertEquals(0, preview.totalChanges)
+        assertEquals(1, preview.totalSkipped)
         assertEquals(producer, Files.readString(compiledSource))
         assertEquals(subscriber, Files.readString(compiledListener))
         val result = MigrationEngine.run(root, context, options)
-        assertEquals(2, result.totalChanges)
-        assertEquals(0, result.totalSkipped)
-        val source = Files.readString(compiledSource)
-        val listener = Files.readString(compiledListener)
-        assertEquals(true, source.contains("Original loot modifier serializer has no encoder"))
-        assertEquals(true, source.contains("codecStart(instance).apply(instance, Subject::new)"))
-        assertEquals(true, listener.contains("if (event.getRegistryKey() != net.minecraftforge.registries.ForgeRegistries.Keys.GLOBAL_LOOT_MODIFIER_SERIALIZERS) return;"))
-        assertEquals(true, listener.contains("""new net.minecraft.resources.ResourceLocation(exampleNamespace, "registered"), () -> Subject.MODPORTER_LOOT_CODEC"""))
-        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        assertEquals(0, result.totalChanges)
+        assertEquals(preview.totalSkipped, result.totalSkipped)
+        assertEquals(producer, Files.readString(compiledSource))
+        assertEquals(subscriber, Files.readString(compiledListener))
         for ((i, inputs) in listOf(
             producer.replace("return null;", "return nonstandard(value);") to subscriber,
             producer.replace("Subject(LootItemCondition[]", "static int counter = initialize(); Subject(LootItemCondition[]") to subscriber,
