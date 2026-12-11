@@ -27,9 +27,10 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind closed grid-aligned native OR without changing unoptimized shape combination to optimized join. */
-internal class Forge1165VoxelUnionPass(private val marker:Path, private val compare:Boolean=false, private val optimizedList:Boolean=false):Pass {
-    private val selector=when { optimizedList -> optimizedProfile; compare -> compareProfile; else -> profile }
-    override val name=if(optimizedList)"Forge typed congruent slab voxel decomposition" else "Forge typed unoptimized voxel union"
+internal class Forge1165VoxelUnionPass(private val marker:Path, private val compare:Boolean=false, private val optimizedList:Boolean=false,
+    private val singletonIdentity:Boolean=false):Pass {
+    private val selector=when { singletonIdentity -> singletonProfile; optimizedList -> optimizedProfile; compare -> compareProfile; else -> profile }
+    override val name=if(singletonIdentity)"Forge typed owned voxel singleton identity" else if(optimizedList)"Forge typed congruent slab voxel decomposition" else "Forge typed unoptimized voxel union"
     override val order=99
     override val registeredRuleIds=setOf(selector)
     override fun analyze(projectDir:Path)=run(projectDir,false)
@@ -74,6 +75,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                 val hits=mutableListOf<Hit>()
                 val imports=mutableListOf<Edit>()
                 val scanned=mutableListOf<TreePath>()
+                val owned=linkedSetOf<VariableElement>()
                 val allowed=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 var blocked=u.packageName?.toString()?.let { it=="net" || it.startsWith("net.") }==true
                 fun span(t:Tree):IntRange? {
@@ -126,19 +128,34 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                         else -> null
                     }
                 }
-                fun operand(p:TreePath):Segment? {
+                fun operand(p:TreePath,eighthGrid:Boolean=false):Segment? {
                     val c=resolve(p)?:return null
                     val m=c.method
                     val o=owner(c.receiver,0)?:return null
                     if(m.enclosingElement!=shapes || Modifier.STATIC !in m.modifiers || type(m.returnType)!=shape)return null
                     if(m.simpleName.contentEquals("empty") && m.parameters.isEmpty())
                         return Segment(listOf(c.receiver.leaf),listOf(o),"empty")
+                    if(eighthGrid && acceptedName(c,"fullCube","block") && m.parameters.isEmpty())
+                        return Segment(listOf(c.receiver.leaf),listOf(o,callName(c,"block")?:return null),"full")
                     if(!acceptedName(c,"create","box") || m.parameters.map { it.asType().kind }!=List(6){TypeKind.DOUBLE})return null
                     val xyz=c.tree.arguments.map { number(TreePath(p,it)) ?:return null }
-                    if(xyz.any { it !in 0.0..1.0 || it.toRawBits()==Long.MIN_VALUE || (it*16.0)%1.0!=0.0 } ||
+                    if(xyz.any { it !in 0.0..1.0 || it.toRawBits()==Long.MIN_VALUE || (it*(if(eighthGrid)8.0 else 16.0))%1.0!=0.0 } ||
                         (0..2).any { xyz[it]>=xyz[it+3] })return null
                     val rename=callName(c,"box")?:return null
                     return Segment(listOf(c.receiver.leaf),listOf(o,rename),xyz.joinToString(","))
+                }
+                fun identityEndpoint(p:TreePath):Pair<Segment,VariableElement?>? {
+                    operand(p,eighthGrid=true)?.let { return it to null }
+                    if(p.leaf !is IdentifierTree)return null
+                    val v=tr.getElement(p) as? VariableElement ?:return null
+                    val decl=tr.getPath(v) ?:return null
+                    val t=decl.leaf as? VariableTree ?:return null
+                    val init=t.initializer ?:return null
+                    if(v.kind!=ElementKind.LOCAL_VARIABLE || Modifier.FINAL !in v.modifiers || type(v.asType())!=shape ||
+                        decl.compilationUnit!=u || t.modifiers.annotations.isNotEmpty())return null
+                    val edit=owner(TreePath(decl,t.type),1) ?:return null
+                    val a=operand(TreePath(decl,init),eighthGrid=true) ?:return null
+                    return Segment(a.trees+listOf(p.leaf,t.type),a.edits+edit,"owned:"+a.domain) to v
                 }
                 fun op(p:TreePath):Segment? {
                     val s=p.leaf as? MemberSelectTree ?:return null
@@ -284,12 +301,31 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                             hits.add(Hit(mark(t),null,emptyList()));blocked=true
                         }
                     }
+                    override fun visitBinary(t:BinaryTree,x:Unit) {
+                        if(singletonIdentity && t.kind in setOf(Tree.Kind.EQUAL_TO,Tree.Kind.NOT_EQUAL_TO)) {
+                            val p=currentPath
+                            val l=TreePath(p,t.leftOperand);val r=TreePath(p,t.rightOperand)
+                            if(type(tr.getTypeMirror(l))==shape || type(tr.getTypeMirror(r))==shape) {
+                                val a=identityEndpoint(l);val b=identityEndpoint(r)
+                                val directSingleton=setOf("full","empty")
+                                if(a!=null && b!=null && (a.second==null && a.first.domain in directSingleton ||
+                                    b.second==null && b.first.domain in directSingleton)) {
+                                    val parts=listOf(a.first,b.first)
+                                    parts.forEach { allowed.addAll(it.trees) }
+                                    listOfNotNull(a.second,b.second).forEach { owned.add(it) }
+                                    hits.add(Hit(mark(t),t.kind.name+":"+parts.joinToString(":"){it.domain},
+                                        if(old)parts.flatMap { it.edits } else emptyList()))
+                                } else hits.add(Hit(mark(t),null,emptyList()))
+                            }
+                        }
+                        super.visitBinary(t,x)
+                    }
                     override fun visitMethodInvocation(t:MethodInvocationTree,x:Unit) {
                         val p=currentPath
                         val c=resolve(p)
                         val previousName=if(compare)"compare" else "combine"
                         val emittedName=if(compare)"joinIsNotEmpty" else "joinUnoptimized"
-                        if(c?.method?.enclosingElement==shapes && acceptedName(c,previousName,emittedName)) {
+                        if(!singletonIdentity && c?.method?.enclosingElement==shapes && acceptedName(c,previousName,emittedName)) {
                             val m=c.method
                             val o=owner(c.receiver,0)
                             val left=t.arguments.getOrNull(0)?.let { operand(TreePath(p,it)) }
@@ -324,7 +360,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                 }.scan(u,Unit)
                 for(p in scanned) {
                     val e=tr.getElement(p)
-                    if((e in natives || e is VariableElement && e.enclosingElement in natives) && p.leaf !in allowed) {
+                    if((e in natives || e is VariableElement && (e.enclosingElement in natives || e in owned)) && p.leaf !in allowed) {
                         blocked=true;hits.add(Hit(mark(p.leaf),null,emptyList()))
                     }
                 }
@@ -386,7 +422,8 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held(if(compare)
+                return held(if(singletonIdentity) "Voxel identity requires a direct native singleton and an owned stock singleton or positive eighth-grid box; dynamic shape origin remains untouched"
+                    else if(compare)
                     "Voxel nonemptiness needs closed stock grid or empty shapes and native AND or ONLY_SECOND; legacy AND on the same empty singleton differs on the target"
                     else if(optimizedList)"Ordered decomposition requires two positive congruent eighth-grid slabs and closed size, index or coordinate-only callback"
                     else "Unoptimized voxel union requires two known stock grid or empty shapes, binary OR, and only an emptiness test or a known-nonempty scalar bound; box decomposition is not equivalent")
@@ -401,7 +438,8 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
             if (!targetValid || b.values.any { it.blocked || it.hits.any { r -> r.constant==null } } ||
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
-                return held(if(compare) "Emitted voxel nonemptiness did not rebind to the same stock geometry and argument order"
+                return held(if(singletonIdentity) "Emitted voxel identity did not preserve native domains and comparison order"
+                    else if(compare) "Emitted voxel nonemptiness did not rebind to the same stock geometry and argument order"
                     else if(optimizedList)"Emitted decomposition did not rebind to the same typed ordered slab observation"
                     else "Emitted voxel union did not rebind to the same stock geometry and unoptimized scalar observation")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
@@ -417,7 +455,8 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,if(compare) "Rebind native voxel nonemptiness without constructing a union or reordering operands"
+                Change(it.path,1,if(singletonIdentity) "Preserve native voxel singleton identity and comparison order"
+                    else if(compare) "Rebind native voxel nonemptiness without constructing a union or reordering operands"
                     else if(optimizedList)"Preserve explicit optimized ordered stock slab shape observation"
                     else "Rebind unoptimized native voxel OR and its scalar observation without simplifying or exposing shapes",it.before,it.after,Confidence.HIGH,selector)
             },errors=io.errors))
@@ -429,6 +468,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
     companion object {
         const val profile="forge-native-java-voxel-union-v1"
         const val compareProfile="forge-native-java-voxel-nonempty-v1"
+        const val singletonProfile="forge-native-java-voxel-stock-singleton-identity-v1"
         const val optimizedProfile="forge-native-java-voxel-congruent-ordered-list-v1"
         private val compareOperations=setOf("AND","ONLY_SECOND")
         private val oldNames=listOf("net.minecraft.util.math.shapes.VoxelShapes","net.minecraft.util.math.shapes.VoxelShape",
