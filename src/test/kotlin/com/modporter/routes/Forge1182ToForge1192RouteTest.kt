@@ -1002,7 +1002,7 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
-    fun nativeLegacyToolContextKeepsOldOverrideAndBothOrderedPhases() {
+    fun nativeLegacyToolContextRequiresSharedRuntimeWithoutEditingSource() {
         val ctx = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
         val source = """
@@ -1024,23 +1024,14 @@ class Forge1182ToForge1192RouteTest {
         val path = java(workspace, "native-legacy-tool-hook", source)
         val project = workspace.resolve("native-legacy-tool-hook")
         val helper = project.resolve("src/main/java/com/modporter/compat/forge1192/LegacyToolHooks.java")
-        assertEquals(3, MigrationEngine.run(project, ctx, options, dryRun = true).totalChanges)
-        assertEquals(source, Files.readString(path))
-        assertEquals(false, Files.exists(helper))
-        assertEquals(3, MigrationEngine.run(project, ctx, options).totalChanges)
-        val migrated = Files.readString(path)
-        assertEquals(true, "boolean simulate" in migrated)
-        assertEquals(1, "@Override".toRegex().findAll(migrated).count())
-        assertEquals(true, "@Override\n    public BlockState getToolModifiedState(BlockState state, net.minecraft.world.item.context.UseOnContext" in migrated)
-        assertEquals(true, "if (supports(action)) return chosen(state);" in migrated)
-        assertEquals(true, "LegacyToolHooks.defaultAction(state, stack, action)" in migrated)
-        assertEquals(true, "this::getToolModifiedState" in migrated)
-        val generated = Files.readString(helper)
-        assertEquals(true, "context.getLevel(), context.getClickedPos()," in generated)
-        assertEquals(true, "context.getPlayer(), context.getItemInHand(), action);" in generated)
-        assertEquals(true, "!context.getItemInHand().canPerformAction(ToolActions.HOE_TILL)" in generated)
-        assertEquals(true, "if (!simulate && !context.getLevel().isClientSide)" in generated)
-        assertEquals(0, MigrationEngine.run(project, ctx, options).totalChanges)
+        for (dry in listOf(true, false)) {
+            val result = MigrationEngine.run(project, ctx, options, dryRun = dry)
+            assertEquals(0, result.totalChanges)
+            val refusal = result.passResults.flatMap { it.refusals }.single { it.ruleId == "forge-legacy-tool-action-context" }
+            assertEquals(true, "verified shared Forge runtime" in refusal.reason)
+            assertEquals(source, Files.readString(path))
+            assertEquals(false, Files.exists(helper))
+        }
         for (invalid in listOf(
             source.replace("net.minecraft.world.level.block.RotatedPillarBlock", "other.RotatedPillarBlock"),
             source.replace("@Override", "@Override @Other"),
@@ -1054,6 +1045,7 @@ class Forge1182ToForge1192RouteTest {
             assertEquals(invalid, Files.readString(path))
         }
         Files.writeString(path, source)
+        Files.createDirectories(helper.parent)
         Files.writeString(helper, "// owned unsafely")
         assertEquals(0, MigrationEngine.run(project, ctx, options).totalChanges)
         assertEquals(source, Files.readString(path))

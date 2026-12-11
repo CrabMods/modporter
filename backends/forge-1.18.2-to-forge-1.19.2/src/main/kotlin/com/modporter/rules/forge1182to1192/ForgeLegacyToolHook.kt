@@ -18,6 +18,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -26,6 +27,7 @@ import java.nio.file.Path
 internal class ForgeLegacyToolHook : Pass {
     override val name = "Forge legacy tool-action context hook"
     override val order = 25
+    override val registeredRuleIds = setOf("forge-legacy-tool-action-context")
     private val replacement = "com.modporter.compat.forge1192.LegacyToolHooks"
     private val methodName = "getToolModifiedState"
     private val parameterTypes = linkedMapOf(
@@ -40,10 +42,10 @@ internal class ForgeLegacyToolHook : Pass {
     private data class Edit(val start: Int, val end: Int, val value: String)
     private data class Plan(val file: Path, val text: String, val changes: List<Change>)
 
-    override fun analyze(projectDir: Path) = migrate(projectDir, false)
-    override fun apply(projectDir: Path) = migrate(projectDir, true)
+    override fun analyze(projectDir: Path) = inspect(projectDir)
+    override fun apply(projectDir: Path) = inspect(projectDir)
 
-    private fun migrate(project: Path, apply: Boolean): PassResult {
+    private fun inspect(project: Path): PassResult {
         val roots = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val root = roots.last()
         if (roots.any(Files::isSymbolicLink)) return unmodified("Java source root is linked")
@@ -138,21 +140,12 @@ internal class ForgeLegacyToolHook : Pass {
             }
         }
         if (plans.isEmpty()) return PassResult(name, emptyList())
-        if (root.relativize(helper).toList().runningFold(root) { path, name -> path.resolve(name) }.any(Files::isSymbolicLink))
-            return unmodified("Tool compatibility path is linked")
-        val exists = Files.exists(helper, NOFOLLOW_LINKS)
-        if (exists && (!Files.isRegularFile(helper, NOFOLLOW_LINKS) || Files.readString(helper) != source))
-            return unmodified("Tool compatibility source is already occupied")
-        if (apply) {
-            if (!exists) {
-                Files.createDirectories(helper.parent)
-                Files.writeString(helper, source)
-            }
-            for (plan in plans) Files.writeString(plan.file, plan.text)
-        }
-        val generated = if (exists) emptyList() else listOf(Change(helper, 1, "Generate exact old tool-action phases",
-            "", replacement, Confidence.MEDIUM, "forge-legacy-tool-context-source"))
-        return PassResult(name, plans.flatMap(Plan::changes) + generated)
+        // Do not embed a per-project copy: two ordinary Forge modules containing
+        // this package fail during JPMS resolution, even when its classes match.
+        return PassResult(name, emptyList(), refusals = plans.map { candidate ->
+            RuleRefusal("forge-legacy-tool-action-context", candidate.file, candidate.changes.first().line,
+                "Legacy tool context requires one verified shared Forge runtime; no per-mod helper was emitted")
+        })
     }
 
     private fun unmodified(reason: String) = PassResult(name, emptyList(), skipped = listOf(reason))
