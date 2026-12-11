@@ -7,7 +7,7 @@ internal class ForgeTypedExperienceSyncPass(inputs: Path) :
         construction = experience) {
     internal companion object {
         const val profile = "forge1122-typed-stock-experience-construction-v1"
-        private val experience = TypedConstructionContract(
+        internal val experience = TypedConstructionContract(
             oldOwner = "net.minecraft.network.play.server.S1FPacketSetExperience",
             targetOwner = "net.minecraft.network.play.server.SPacketSetExperience",
             parameters = listOf("float", "int", "int"),

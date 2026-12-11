@@ -50,11 +50,15 @@ internal data class TypedConstructionContract(
 
     enum class Kind {
         IMPORT, CONSTRUCTOR, POSITION_IMPORT, POSITION_CONSTRUCTOR, POSITION_LOCAL,
-        TRANSLATION_IMPORT, TRANSLATION_CONSTRUCTOR, TRANSLATION_LOCAL, TRANSLATION_STYLE, FORMAT_IMPORT, FORMAT_OWNER
+        TRANSLATION_IMPORT, TRANSLATION_CONSTRUCTOR, TRANSLATION_LOCAL, TRANSLATION_STYLE, FORMAT_IMPORT, FORMAT_OWNER, DIRECT_CONNECTION
     }
     data class Site(val start: Int, val end: Int, val replacement: String, val line: Int, val kind: Kind)
 
-    fun select(file: Path, unit: CompilationUnitTree, trees: Trees, source: String, target: Boolean): List<Site> {
+    fun select(file: Path, unit: CompilationUnitTree, trees: Trees, source: String, target: Boolean): List<Site> =
+        selectWithConnection(file, unit, trees, source, target, false)
+
+    fun selectWithConnection(file: Path, unit: CompilationUnitTree, trees: Trees, source: String, target: Boolean,
+                             includeConnection: Boolean): List<Site> {
         val owner = if (target) targetOwner else oldOwner
         val replacementOwner = if (target) oldOwner else targetOwner
         val sites = mutableListOf<Site>()
@@ -91,9 +95,17 @@ internal data class TypedConstructionContract(
             val receiver = selection.expression as? MemberSelectTree ?: return false
             val field = trees.getElement(TreePath(TreePath(parent, selection), receiver)) as? VariableElement ?: return false
             val name = if (target) connection.targetReceiverField else connection.oldReceiverField
-            return field.kind == ElementKind.FIELD && field.simpleName.contentEquals(name) &&
+            val matches = field.kind == ElementKind.FIELD && field.simpleName.contentEquals(name) &&
                 field.modifiers == setOf(Modifier.PUBLIC) && native(field.enclosingElement, connection.receiverOwner) &&
                 native((field.asType() as? DeclaredType)?.asElement(), connection.declaringType)
+            if (matches && includeConnection) {
+                val end = trees.sourcePositions.getEndPosition(unit, receiver).toInt()
+                val start = end - name.length
+                if (start < 1 || end > source.length || source.substring(start-1,end) != ".$name") return false
+                val other = if (target) connection.oldReceiverField else connection.targetReceiverField
+                sites += Site(start,end,other,unit.lineMap.getLineNumber(start.toLong()).toInt(),Kind.DIRECT_CONNECTION)
+            }
+            return matches
         }
         fun line(node: Tree): Int {
             val start = trees.sourcePositions.getStartPosition(unit, node)
