@@ -58,16 +58,18 @@ internal class Forge1165NativeNamespacePass private constructor(
     private val angleMode: Boolean,
     private val clampMode: Boolean,
     private val scalarMode: Boolean,
+    private val voxelMode: Boolean,
     private val observeProof: ((Forge1165NamespaceProofWork) -> Unit)?,
     private val observeMappingIO: ((Forge1165MappingIO) -> Unit)?,
 ) : Pass {
-    override val name = modeName(cornerMode,angleMode,clampMode,scalarMode)
+    override val name = modeName(cornerMode,angleMode,clampMode,scalarMode,voxelMode)
     private val mathMode = angleMode || clampMode || scalarMode
     private val evidenceProfile = when {
         cornerMode -> cornerProfile
         angleMode -> angleProfile
         clampMode -> clampProfile
         scalarMode -> scalarProfile
+        voxelMode -> voxelProfile
         else -> null
     }
     private val mathSignatures=when {
@@ -81,7 +83,7 @@ internal class Forge1165NativeNamespacePass private constructor(
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
-    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null)
+    private data class Edit(val from: Int,val to: Int,val before: String,val after: String,val constructorFactory:Boolean=false,val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:Boolean=false)
     private data class Snapshot(val path: Path, val raw: String) {
         val uri: URI = path.toUri()
         fun source(): JavaFileObject = object : SimpleJavaFileObject(uri, JavaFileObject.Kind.SOURCE) {
@@ -201,11 +203,14 @@ internal class Forge1165NativeNamespacePass private constructor(
         authority.revalidate(); rejectIndirectClasspath(sourceSdk); rejectIndirectClasspath(targetSdk)
         require(readPhysical(marker,16384)==markerPreimage) { "Native namespace selection changed" }
         // Static math needs exact producer mapping identities, not their decoded text.
-        val replacements=if(mathMode) {
+        val namedCatalogue=if(mathMode) {
             verifyMappingPin(tsrg,pinTsrg)
             verifyMappingPin(official,pinOfficial)
             emptyMap()
         } else catalog()
+        val replacements=if (!voxelMode) namedCatalogue else namedCatalogue.filterKeys {
+            it == Forge1165NativeVoxelBoxes.oldBlock || it == Forge1165NativeVoxelBoxes.oldShape
+        }
         val root=projectDir.toAbsolutePath().normalize()
         require(root.toRealPath()==root) { "Project root has redirected identity" }
         val src=root.resolve("src/main/java")
@@ -283,6 +288,10 @@ internal class Forge1165NativeNamespacePass private constructor(
                     var failed=false
                     var explicitCornerHold: String?=null
                     var unsupportedMath=false
+                    var unsupportedVoxel=false
+                    val voxelMatches=linkedMapOf<RuleExecution.Match, String?>()
+                    val oldBlockImport=unit.imports.singleOrNull { !it.isStatic &&
+                        it.qualifiedIdentifier.toString()==Forge1165NativeVoxelBoxes.oldBlock }
                     val mathMatches=mutableListOf<RuleExecution.Match>()
                     val mathOldImport=unit.imports.singleOrNull { !it.isStatic && it.qualifiedIdentifier.toString()==mathOld }
                     val dropped=linkedSetOf<String>()
@@ -296,6 +305,34 @@ internal class Forge1165NativeNamespacePass private constructor(
                     }
                     object: TreePathScanner<Unit,Boolean>() {
                         override fun visitMethodInvocation(t: com.sun.source.tree.MethodInvocationTree, withinImport: Boolean) {
+                            if (voxelMode) {
+                                val oldShape = Forge1165NativeVoxelBoxes
+                                val method=trees.getElement(currentPath) as? ExecutableElement
+                                if (method?.simpleName?.contentEquals(oldShape.oldMethod)==true &&
+                                    (method.enclosingElement as? TypeElement)?.qualifiedName?.contentEquals(oldShape.oldBlock)==true) {
+                                    val selector=t.methodSelect as? MemberSelectTree
+                                    val receiver=selector?.let {
+                                        trees.getElement(TreePath(TreePath(currentPath,it),it.expression)) as? TypeElement
+                                    }
+                                    val at=selector?.let(::span)
+                                    val text=at?.let { f.raw.substring(it.first,it.second) }
+                                    val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                                    val decision=execution.match(voxelProfile,f.path,line)
+                                    voxelMatches[decision]=null
+                                    if (!oldShape.exact(method,trees,old=true) || receiver==null ||
+                                        !receiver.qualifiedName.contentEquals(oldShape.oldBlock) || trees.getPath(receiver)!=null ||
+                                        at==null || text==null || t.typeArguments.isNotEmpty() ||
+                                        !(text=="${oldShape.oldBlock}.${oldShape.oldMethod}" ||
+                                            (text=="Block.${oldShape.oldMethod}" && oldBlockImport!=null)) ||
+                                        replacements[oldShape.oldBlock]!=oldShape.newBlock || replacements[oldShape.oldShape]!=oldShape.newShape ||
+                                        !oldShape.supported(t.arguments)) {
+                                        unsupportedVoxel=true
+                                        voxelMatches[decision]="Voxel box requires an exact qualified native call with finite ordered, non-thin literal endpoints with matching old/target voxel precision"
+                                    } else edits.add(Edit(at.first,at.second,text,"${oldShape.newBlock}.${oldShape.newMethod}",voxelBox=true))
+                                    t.arguments.forEach { scan(it,withinImport) }
+                                    return
+                                }
+                            }
                             if (!mathMode) { super.visitMethodInvocation(t,withinImport); return }
                             val select=t.methodSelect as? MemberSelectTree
                             val scope=select?.let { sel ->
@@ -338,6 +375,19 @@ internal class Forge1165NativeNamespacePass private constructor(
                             if(t.typeArguments.isNotEmpty()) t.typeArguments.forEach { scan(it,withinImport) }
                         }
 
+                        override fun visitMemberReference(t: com.sun.source.tree.MemberReferenceTree, withinImport: Boolean) {
+                            if (voxelMode) {
+                                val method=trees.getElement(currentPath) as? ExecutableElement
+                                if (method?.simpleName?.contentEquals(Forge1165NativeVoxelBoxes.oldMethod)==true &&
+                                    (method.enclosingElement as? TypeElement)?.qualifiedName?.contentEquals(Forge1165NativeVoxelBoxes.oldBlock)==true) {
+                                    val line=unit.lineMap.getLineNumber(pos.getStartPosition(unit,t)).toInt().coerceAtLeast(1)
+                                    voxelMatches[execution.match(voxelProfile,f.path,line)]="Voxel box method references lack bound literal operands"
+                                    unsupportedVoxel=true
+                                }
+                            }
+                            super.visitMemberReference(t,withinImport)
+                        }
+
                         override fun visitNewClass(t: NewClassTree, withinImport: Boolean) {
                             if (!cornerMode) { super.visitNewClass(t,withinImport); return }
                             val constructor=trees.getElement(currentPath) as? ExecutableElement
@@ -375,6 +425,9 @@ internal class Forge1165NativeNamespacePass private constructor(
                         }
 
                         override fun visitImport(t: ImportTree, withinImport: Boolean) {
+                            if (voxelMode && t.isStatic && t.qualifiedIdentifier.toString().startsWith(Forge1165NativeVoxelBoxes.oldBlock+".")) {
+                                unsupportedVoxel=true
+                            }
                             if (mathMode) {
                                 val fq=t.qualifiedIdentifier.toString()
                                 if (t.isStatic && (fq.startsWith("$mathOld.") || fq=="net.minecraft.util.math.*")) unsupportedMath=true
@@ -419,6 +472,11 @@ internal class Forge1165NativeNamespacePass private constructor(
                             offer(ty,t,withinImport)
                         }
                         override fun visitMemberSelect(t: MemberSelectTree, withinImport: Boolean) {
+                            if (voxelMode) {
+                                val resolvedScope=trees.getElement(TreePath(currentPath,t.expression)) as? TypeElement
+                                if (resolvedScope?.qualifiedName?.contentEquals(Forge1165NativeVoxelBoxes.oldBlock)==true)
+                                    unsupportedVoxel=true
+                            }
                             val ty=trees.getElement(currentPath) as? TypeElement
                             if (mathMode) {
                                 if (ty?.qualifiedName?.toString()==mathOld) unsupportedMath=true
@@ -430,6 +488,13 @@ internal class Forge1165NativeNamespacePass private constructor(
                         }
                         private fun offer(ty: TypeElement,t: Tree,importContext: Boolean): Boolean {
                             val from=ty.qualifiedName.toString()
+                            if (voxelMode && from==Forge1165NativeVoxelBoxes.oldBlock) {
+                                // Only the proven call selector and its otherwise-unused import
+                                // belong to this rule. Do not migrate a constructor, superclass,
+                                // variable type, class literal or unrelated static Block member.
+                                unsupportedVoxel=true
+                                return false
+                            }
                             val to=replacements[from] ?: return false
                             if (!valid(ty,from,to,trees,targetNames,shape)) {
                                 dropped.add(from);return false
@@ -455,6 +520,17 @@ internal class Forge1165NativeNamespacePass private constructor(
                             return true
                         }
                     }.scan(unit,false)
+                    if (voxelMode) {
+                        if (voxelMatches.isEmpty()) continue
+                        if (unsupportedVoxel || failed || edits.none { it.voxelBox }) {
+                            voxelMatches.forEach { (match, reason) -> match.refuse(reason ?: "Cannot migrate the complete native voxel-box use in this file") }
+                            continue
+                        }
+                        exactFactories[f.path]=voxelMatches.keys.toMutableList()
+                        unit.imports.filterNot { it.isStatic }.map { it.qualifiedIdentifier.toString() }
+                            .filter { it !in replacements && it in namedCatalogue && targetNames.getTypeElement(it)==null }
+                            .forEach { skip(f,"Unchanged native import outside the voxel-box slice: $it") }
+                    }
                     if (mathMode) {
                         if(mathMatches.isEmpty()) continue
                         if(unsupportedMath || edits.none { it.mathSignature!=null }) {
@@ -488,7 +564,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             if(unresolved.isEmpty()) break
             for(s in unresolved) {
                 stages.remove(s)
-                if (mathMode) exactFactories.remove(s.path)?.forEach {
+                if (mathMode || voxelMode) exactFactories.remove(s.path)?.forEach {
                     it.refuse("Postimage does not rebind to the exact independently verified native static signature")
                 }
                 skip(s,"Postimage has unproven target type attribution; write withheld")
@@ -499,9 +575,10 @@ internal class Forge1165NativeNamespacePass private constructor(
             }
         }
         val result=stages.map { (f, staged) ->
-            val label=if(cornerMode || mathMode) "Remap ${staged.first.size} exact native Java source spans"
+            val label=if(cornerMode || mathMode || voxelMode) "Remap ${staged.first.size} exact native Java source spans"
                 else "Remap ${staged.first.size} native Java type source spans"
             Change(f.path,1,label,f.raw,staged.second,Confidence.HIGH,when {
+                staged.first.any { it.voxelBox } -> voxelProfile
                 staged.first.any { it.mathSignature!=null } -> requireNotNull(evidenceProfile)
                 staged.first.any { it.constructorFactory } -> cornerProfile
                 else -> profile
@@ -596,7 +673,7 @@ internal class Forge1165NativeNamespacePass private constructor(
         return types.isAssignable(actual,method.parameters.first().asType())
     }
     private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String,val constructorFactory:Boolean=false,
-        val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null)
+        val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null,val voxelBox:Boolean=false)
     private fun targetUnproven(
         compiler: javax.tools.JavaCompiler,
         original: List<Snapshot>,
@@ -608,7 +685,7 @@ internal class Forge1165NativeNamespacePass private constructor(
             stage.first.mapNotNull { op ->
                 val begin=op.from+delta
                 delta+=op.after.length-op.before.length
-                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathSignature) }
+                op.after.takeIf(String::isNotEmpty)?.let { RequiredType(begin, begin+it.length, it,op.constructorFactory,op.mathSignature,op.voxelBox) }
             }.toMutableSet()
         }
         val channel=DiagnosticCollector<JavaFileObject>()
@@ -628,6 +705,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                     override fun visitMethodInvocation(call:com.sun.source.tree.MethodInvocationTree,extra:Unit) {
                         val m=binding.getElement(currentPath) as? ExecutableElement
                         val owner=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
+                        if(voxelMode && Forge1165NativeVoxelBoxes.exact(m,binding,old=false) &&
+                            Forge1165NativeVoxelBoxes.supported(call.arguments)) {
+                            val select=call.methodSelect
+                            required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
+                                "${Forge1165NativeVoxelBoxes.newBlock}.${Forge1165NativeVoxelBoxes.newMethod}",voxelBox=true))
+                        }
                         if(mathMode && m!=null) {
                             val k=verifiedMathSignature(m,mathTarget,binding)
                             val callBound=k!=null && mathOperandsProven(call.arguments,k,m,currentPath,binding,j.types)
@@ -691,12 +774,14 @@ internal class Forge1165NativeNamespacePass private constructor(
     companion object {
         const val profile="forge-native-java-namespace"
         const val cornerProfile="forge-native-java-geometry-corners-v1"
+        const val voxelProfile="forge-native-java-voxel-box-v1"
         const val angleProfile="forge-native-java-static-angle-v1"
         private const val mathOld=Forge1165NativeStaticMathContracts.sourceOwner
         private const val mathTarget=Forge1165NativeStaticMathContracts.targetOwner
         const val clampProfile="forge-native-java-static-clamp-v1"
         const val scalarProfile="forge-native-java-static-scalar-v1"
-        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean,scalars:Boolean)=when {
+        private fun modeName(corners:Boolean,angles:Boolean,clamps:Boolean,scalars:Boolean,voxels:Boolean)=when {
+            voxels -> "Forge typed native voxel boxes"
             corners -> "Forge typed native bounding-box corners"
             angles -> "Forge typed native static angles"
             clamps -> "Forge typed native static clamp"
@@ -704,17 +789,17 @@ internal class Forge1165NativeNamespacePass private constructor(
             else -> "Forge typed native Java namespace"
         }
         fun optIn(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false,
-            selectClamps:Boolean=false, selectScalars:Boolean=false):Pass? =
-            optInObserved(marker,selectCorners,selectAngles,selectClamps,selectScalars)
+            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false):Pass? =
+            optInObserved(marker,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes)
 
         internal fun optInObserved(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false,
-            selectClamps:Boolean=false, selectScalars:Boolean=false,
+            selectClamps:Boolean=false, selectScalars:Boolean=false, selectVoxelBoxes:Boolean=false,
             observeProof: ((Forge1165NamespaceProofWork) -> Unit)?=null,
             observeMappingIO: ((Forge1165MappingIO) -> Unit)?=null):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
             object : Pass {
-                override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars)
+                override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes)
                 override val order=99
-                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); selectScalars -> setOf(scalarProfile); else -> emptySet() }
+                override val registeredRuleIds=when { selectCorners -> setOf(cornerProfile); selectAngles -> setOf(angleProfile); selectClamps -> setOf(clampProfile); selectScalars -> setOf(scalarProfile); selectVoxelBoxes -> setOf(voxelProfile); else -> emptySet() }
                 override fun analyze(projectDir:Path)=run(projectDir,false)
                 override fun apply(projectDir:Path)=run(projectDir,true)
                 private fun run(projectDir:Path,write:Boolean):PassResult = try {
@@ -725,12 +810,12 @@ internal class Forge1165NativeNamespacePass private constructor(
                         bytes.decodeToString(throwOnInvalidSequence=true)
                     }
                     val lines=raw.removeSuffix("\n").split('\n')
-                    require(listOf(selectCorners,selectAngles,selectClamps,selectScalars).count { it }<=1) { "Exactly one native profile at a time" }
-                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; selectScalars -> scalarProfile; else -> profile }
+                    require(listOf(selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes).count { it }<=1) { "Exactly one native profile at a time" }
+                    val expected=when { selectCorners -> cornerProfile; selectAngles -> angleProfile; selectClamps -> clampProfile; selectScalars -> scalarProfile; selectVoxelBoxes -> voxelProfile; else -> profile }
                     require(lines.size==5 && lines[0]==expected) { "Expected selected native profile and four pinned files" }
                     val a=Path.of(lines[1]); val b=Path.of(lines[2])
                     Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
-                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles,selectClamps,selectScalars,observeProof,observeMappingIO).run(projectDir,write)
+                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles,selectClamps,selectScalars,selectVoxelBoxes,observeProof,observeMappingIO).run(projectDir,write)
                 } catch(ex:Exception) {
                     PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
                 }
