@@ -13,7 +13,7 @@ internal class ForgeTypedSlotPositionPass(inputs: Path) :
                 NativeRegistryField("xDisplayPosition", "xPos", "int", "field_75223_e", ""),
                 NativeRegistryField("yDisplayPosition", "yPos", "int", "field_75221_f", "")
             ),
-            access = NativeFieldAccess.INSTANCE_INT
+            access = NativeFieldAccess.INSTANCE_PUBLIC_MUTABLE
         )
     }
 }

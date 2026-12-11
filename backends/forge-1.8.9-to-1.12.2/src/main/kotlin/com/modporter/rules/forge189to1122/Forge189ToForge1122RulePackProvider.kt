@@ -8,7 +8,7 @@ import com.modporter.rules.ProfiledRulePackProvider
 /** Source-only experimental pilot. Never claims a target build or native acceptance. */
 internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
     override val id = "forge189-forge1122"
-    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile)
+    override val routeRuleInputProfiles = setOf(ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeTypedItemsFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedEntityWorldFieldPass.profile)
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
@@ -39,6 +39,12 @@ internal class Forge189ToForge1122RulePackProvider : ProfiledRulePackProvider {
         if (options.validatedRouteRuleInputProfile == ForgeTypedSlotPositionPass.profile) {
             require(runtimePin == null) { "The explicit typed Slot position profile is not qualified with another runtime profile" }
             return listOf(ForgeTypedSlotPositionPass(requireNotNull(options.routeRuleInputs))) + sourceOnly
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeTypedEntityWorldFieldPass.profile) {
+            require(runtimePin == null) { "The explicit typed Entity world-field profile is not qualified with another runtime profile" }
+            // Keep the existing lexical rule on the default route only.
+            return listOf(ForgeTypedEntityWorldFieldPass(requireNotNull(options.routeRuleInputs))) +
+                sourceOnly.filterNot { it is ForgeEntityWorldFieldPass }
         }
         if (runtimePin == null) return sourceOnly
         val ordered = if (Forge189LegacyRuntimePin.profileFor(runtimePin.entry.coordinate)?.ray == true) {

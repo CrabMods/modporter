@@ -17,7 +17,7 @@ internal data class NativeRegistryField(
     val registryKey: String
 )
 
-internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_INT }
+internal enum class NativeFieldAccess { STATIC_FINAL_TYPE, INSTANCE_PUBLIC_MUTABLE }
 
 internal data class TypedRegistryFieldSchema(
     val owner: String,
@@ -40,7 +40,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     private val owner = schema.owner
     private val label = schema.label
     private val catalog = schema.byOldName
-    private val instance = schema.access == NativeFieldAccess.INSTANCE_INT
+    private val instance = schema.access == NativeFieldAccess.INSTANCE_PUBLIC_MUTABLE
     private data class Site(val start: Int, val end: Int, val field: NativeRegistryField, val line: Int)
     private data class Expected(val start: Int, val site: Site)
     data class Prepared(val text: String, val lines: List<Int> = emptyList())
