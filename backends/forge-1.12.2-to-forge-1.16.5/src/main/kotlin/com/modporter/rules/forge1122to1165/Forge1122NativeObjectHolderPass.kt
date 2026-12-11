@@ -20,6 +20,7 @@ internal class Forge1122NativeObjectHolderPass(
     private val sourceSetting:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV),
     private val targetSetting:String?=System.getenv(TARGET_ENV),
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
+    private val jointOwns:Boolean=false,
 ):ProjectScopedPass {
     override val name="Forge 1.12.2 native ObjectHolder"
     override val order=84
@@ -50,6 +51,7 @@ internal class Forge1122NativeObjectHolderPass(
                 require(file.toRealPath()==file)
                 val bytes=Files.readAllBytes(file)
                 val source=bytes.decodeToString(throwOnInvalidSequence=true)
+                if(jointOwns && Forge1122NativeEventInjectedRegistryPass.owns(source))continue
                 if(!candidate(source))continue
                 val matched=matches.match(RULE,file,1)
                 val checked=runCatching {

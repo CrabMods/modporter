@@ -16,6 +16,9 @@ final class NativeObjectHolderJavacPair {
     record Proof(List<Edit> edits,String holder,String namespace,List<Slot> slots) {}
 
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception{
+        return inspect(libs,filename,raw,legacy,false);
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean joint)throws Exception{
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)){
@@ -45,6 +48,13 @@ final class NativeObjectHolderJavacPair {
                 }
                 boolean holder(TreePath p){
                     return nativeType.equals(trees.getElement(annotationType(p)));
+                }
+                boolean annotationNamed(TreePath p,ModifiersTree m,String name){
+                    var mp=child(p,m);
+                    return m.getAnnotations().stream().anyMatch(a->{
+                        var sym=trees.getElement(annotationType(child(mp,a)));
+                        return sym!=null&&sym.toString().equals(name);
+                    });
                 }
                 TreePath annotation(TreePath pp,ModifiersTree m){
                     TreePath out=null;
@@ -86,20 +96,33 @@ final class NativeObjectHolderJavacPair {
             var cp=hosts.get(0);var holder=(ClassTree)cp.getLeaf();boolean nested=holder!=top;
             check(!nested||cp.getParentPath().getLeaf()==top);
             var flags=holder.getModifiers().getFlags();
+            var subscriber="net.minecraftforge.fml.common.Mod.EventBusSubscriber";
+            var subscribe=legacy?"net.minecraftforge.fml.common.eventhandler.SubscribeEvent":"net.minecraftforge.eventbus.api.SubscribeEvent";
+            boolean alsoSubscribes=joint&&c.annotationNamed(cp,holder.getModifiers(),subscriber);
             var required=nested?Set.of(Modifier.PUBLIC,Modifier.STATIC):Set.of(Modifier.PUBLIC);
             var possible=EnumSet.copyOf(required);possible.add(Modifier.FINAL);
             check(holder.getKind()==Tree.Kind.CLASS&&flags.containsAll(required)&&possible.containsAll(flags)&&
                 holder.getExtendsClause()==null&&holder.getImplementsClause().isEmpty()&&holder.getTypeParameters().isEmpty()&&
-                holder.getModifiers().getAnnotations().size()==1);
+                holder.getModifiers().getAnnotations().size()==(alsoSubscribes?2:1));
             var classTag=Objects.requireNonNull(c.annotation(cp,holder.getModifiers()));
             var namespace=c.value(classTag);
             check(namespace.matches("[a-z][a-z0-9_]{1,63}"));
             var distinct=new HashSet<String>();
             for(var member:holder.getMembers()){
-                if(member instanceof MethodTree f){check(f.getReturnType()==null&&c.end(f)<0);continue;}
+                if(member instanceof MethodTree f){
+                    if(alsoSubscribes&&c.annotationNamed(child(cp,f),f.getModifiers(),subscribe))continue;
+                    check(f.getReturnType()==null&&c.end(f)<0);continue;
+                }
+                if(joint&&member instanceof ClassTree childOwner&&
+                    c.annotationNamed(child(cp,childOwner),childOwner.getModifiers(),subscriber))continue;
                 check(member instanceof VariableTree);
                 var v=(VariableTree)member;var vp=child(cp,v);var field=(VariableElement)trees.getElement(vp);
-                var role=field.asType().toString();check(ROLES.contains(role));
+                var role=field.asType().toString();
+                if(alsoSubscribes&&!v.getModifiers().getFlags().contains(Modifier.PUBLIC)){
+                    // The independent registry proof permits only zero-initialized int bookkeeping.
+                    continue;
+                }
+                check(ROLES.contains(role));
                 check(v.getModifiers().getFlags().equals(Set.of(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL))&&
                     v.getInitializer()!=null&&v.getInitializer().getKind()==Tree.Kind.NULL_LITERAL);
                 var attr=c.annotation(vp,v.getModifiers());

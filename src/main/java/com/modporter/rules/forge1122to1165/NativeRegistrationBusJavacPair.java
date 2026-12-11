@@ -19,8 +19,11 @@ final class NativeRegistrationBusJavacPair {
     private static final String BUS=SUB+".Bus", MOD=BUS+".MOD";
     private static final Set<String> ROLES=Set.of("net.minecraft.block.Block","net.minecraft.item.Item");
     record Edit(int start,int end,String expected,String replacement) {}
-    record Proof(List<Edit> edits,String subscriber,String modId,List<String> roleMethods) {}
+    record Proof(List<Edit> edits,String subscriber,String owner,String modId,List<String> roleMethods) {}
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception {
+        return inspect(libs,filename,raw,legacy,false);
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean joint)throws Exception {
         var javac=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diags=new DiagnosticCollector<JavaFileObject>();
         try(var fm=javac.getStandardFileManager(diags,Locale.ROOT,null)){
@@ -75,10 +78,11 @@ final class NativeRegistrationBusJavacPair {
             check(candidates.size()==1);
             var cp=candidates.get(0);var klass=(ClassTree)cp.getLeaf();
             var nested=klass!=top;
+            boolean holdsSlots=joint&&c.annotation(cp,klass.getModifiers(),legacy?NativeObjectHolderJavacPair.OLD:NativeObjectHolderJavacPair.NEW)!=null;
             check(!nested||cp.getParentPath().getLeaf()==top);
             check(klass.getKind()==Tree.Kind.CLASS&&klass.getExtendsClause()==null&&klass.getImplementsClause().isEmpty()&&klass.getTypeParameters().isEmpty()&&
                 klass.getModifiers().getFlags().equals(nested?Set.of(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL):Set.of(Modifier.PUBLIC,Modifier.FINAL))&&
-                klass.getModifiers().getAnnotations().size()==1);
+                klass.getModifiers().getAnnotations().size()==(holdsSlots?2:1));
             var ap=Objects.requireNonNull(c.annotation(cp,klass.getModifiers(),SUB));
             var annot=(AnnotationTree)ap.getLeaf();
             check(annot.getArguments().size()==(legacy?1:2));
@@ -117,6 +121,10 @@ final class NativeRegistrationBusJavacPair {
                 if(node instanceof VariableTree v){
                     var flags=v.getModifiers().getFlags();
                     var field=c.symbol(p);
+                    if(holdsSlots&&flags.equals(Set.of(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL))){
+                        // This field is independently validated by NativeObjectHolderJavacPair in the joint profile.
+                        continue;
+                    }
                     check(flags.equals(Set.of(Modifier.STATIC))||flags.equals(Set.of(Modifier.PRIVATE,Modifier.STATIC)));
                     check(v.getInitializer()==null&&v.getModifiers().getAnnotations().isEmpty()&&field.asType().getKind()==TypeKind.INT);
                     continue;
@@ -136,7 +144,8 @@ final class NativeRegistrationBusJavacPair {
                 var parameter=method.getParameters().get(0).asType();
                 check(parameter instanceof DeclaredType);var t=(DeclaredType)parameter;
                 var roleType=t.getTypeArguments();
-                check(t.asElement().toString().equals(REGISTER)&&roleType.size()==1&&ROLES.contains(roleType.get(0).toString()));
+                check(t.asElement().toString().equals(REGISTER)&&roleType.size()==1&&
+                    (ROLES.contains(roleType.get(0).toString())||(joint&&roleType.get(0).toString().equals("net.minecraft.util.SoundEvent"))));
                 var role=roleType.get(0).toString();check(kinds.add(role));
                 roleMethods.add(f.getName()+":"+role);
                 if(legacy&&c.span(c.annotationType(a).getLeaf()).equals(BEFORE))c.edit(c.annotationType(a).getLeaf(),AFTER);
@@ -170,7 +179,7 @@ final class NativeRegistrationBusJavacPair {
                     checkManual(getCurrentPath());return super.visitIdentifier(t,n);
                 }
             }.scan(unit,null);
-            return new Proof(List.copyOf(edits),low,modId,List.copyOf(roleMethods));
+            return new Proof(List.copyOf(edits),low,fp.getQualifiedName().toString(),modId,List.copyOf(roleMethods));
         }
     }
     private static TreePath child(TreePath p,Tree t){return new TreePath(p,Objects.requireNonNull(t));}
