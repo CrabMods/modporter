@@ -85,10 +85,18 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
     }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
-        listOf(PlainLanguagePackMetadata(
+        selectedLegacyDictionaryPass(context) + listOf(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
         ), LegacyChatFactories(), BlockTickRandomSource(), NativeMissingMappings(), ForgeRegistryFieldRenames(), ForgeEventAccessors(), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(), ForgeNativeCropRandom())
+
+    private fun selectedLegacyDictionaryPass(context: MigrationContext): List<Pass> {
+        if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
+        if (System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() ||
+            !SharedLegacyBiomeOwner.check()) return emptyList()
+        // The rule itself rechecks the owner and attributes only untouched original source.
+        return listOf(ForgeDirectBiomeDictionary())
+    }
 }
 
 /**

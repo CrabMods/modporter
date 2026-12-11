@@ -175,6 +175,17 @@ public final class TypedDictionaryProof {
                 null, snapshots.values());
             var parsed = new ArrayList<CompilationUnitTree>();
             compile.parse().forEach(parsed::add);
+            var inferredLambdaParameters = Collections.newSetFromMap(new IdentityHashMap<VariableTree,Boolean>());
+            for (var unit : parsed) {
+                new TreeScanner<Void,Void>() {
+                    @Override public Void visitLambdaExpression(LambdaExpressionTree lambda,Void v) {
+                        for (var parameter : lambda.getParameters()) {
+                            if (parameter.getType() == null) inferredLambdaParameters.add(parameter);
+                        }
+                        return super.visitLambdaExpression(lambda,v);
+                    }
+                }.scan(unit,null);
+            }
             compile.analyze();
             var failures = diagnostics.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR).toList();
             if (!failures.isEmpty()) {
@@ -258,7 +269,25 @@ public final class TypedDictionaryProof {
                             demand(!Set.of(OLD,OLD_TYPE).contains(declaration(subject)),
                                    "old class identity is observed outside known static API " + rel);
                         }
-                        if (declaration(target).equals(OLD)) demand(false,"unproved fully qualified usage " + rel);
+                        if (declaration(target).equals(OLD)) {
+                            // javac reifies the inferred type on an implicit lambda parameter after analyze().
+                            // It is not an authored fully-qualified reference and has no replaceable source span.
+                            var qp=getCurrentPath();
+                            if(semantics.getSourcePositions().getEndPosition(unit,member)<0) {
+                                for(var t=qp; t.getParentPath()!=null; t=t.getParentPath()) {
+                                    var upper=t.getParentPath();
+                                    var parent=upper.getLeaf();
+                                    if(parent instanceof VariableTree variable &&
+                                       variable.getType()==t.getLeaf() &&
+                                       inferredLambdaParameters.contains(variable) &&
+                                       upper.getParentPath()!=null &&
+                                       upper.getParentPath().getLeaf() instanceof LambdaExpressionTree lambda &&
+                                       lambda.getParameters().stream().anyMatch(x->x==variable)) return null;
+                                    if(!(parent instanceof MemberSelectTree))break;
+                                }
+                            }
+                            demand(false,"unproved fully qualified usage " + rel);
+                        }
                         check(target,member.getIdentifier().toString());
                         return super.visitMemberSelect(member,v);
                     }
