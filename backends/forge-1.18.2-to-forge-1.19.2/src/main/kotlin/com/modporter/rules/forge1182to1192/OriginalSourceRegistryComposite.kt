@@ -36,6 +36,7 @@ internal class OriginalSourceRegistryComposite(
     private val entityLeaveProof: TypedEntityJoinCallbackOptIn? = null,
     private val trackingProof: TypedEntityJoinCallbackOptIn? = null,
     private val chunkLifetimeProof: TypedEntityJoinCallbackOptIn? = null,
+    private val playerCloneProof: TypedEntityJoinCallbackOptIn? = null,
     private val registrate: (Path, String) -> TypedRegistrateClassKeyProof.Plan,
 ) : ProjectScopedPass {
     override val name = "Forge attributed original registry compatibility"
@@ -50,6 +51,7 @@ internal class OriginalSourceRegistryComposite(
     private val levelTickRule = "forge-typed-private-native-level-tick"
     private val levelLifetimeRule = "forge-typed-private-native-level-lifetime"
     private val entityLeaveRule = "forge-typed-private-native-entity-leave"
+    private val playerCloneRule = "forge-typed-private-native-clone-int-persistence"
     private val chunkLifetimeRule = "forge-typed-private-native-chunk-lifetime"
     private val trackingRule = "forge-typed-private-native-start-tracking-player"
     private val blockPlaceCallbackRule = "forge-typed-private-block-place-callback"
@@ -76,6 +78,7 @@ internal class OriginalSourceRegistryComposite(
         if (entityLeaveProof != null) add(entityLeaveRule)
         if (trackingProof != null) add(trackingRule)
         if (chunkLifetimeProof != null) add(chunkLifetimeRule)
+        if (playerCloneProof != null) add(playerCloneRule)
         if (livingDeathGetterProof != null) add(livingDeathRule)
         if (livingTargetGetterProof != null) add(livingTargetRule)
         if (strictNbtPredicateProof != null) add(strictNbtRule)
@@ -97,7 +100,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -152,6 +155,9 @@ internal class OriginalSourceRegistryComposite(
         val entityJoin = runCatching { entityJoinCallbackProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original private entity join callback not proved: ${it.message}")
         }
+        val playerClone = runCatching { playerCloneProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original private Forge clone int persistence callback not proved: ${it.message}")
+        }
         val chunkLifetime = runCatching { chunkLifetimeProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original private Forge chunk lifetime callback not proved: ${it.message}")
         }
@@ -177,7 +183,8 @@ internal class OriginalSourceRegistryComposite(
             Triple(levelLifetimeRule, levelLifetimeProof, levelLifetime),
             Triple(entityLeaveRule, entityLeaveProof, entityLeave),
             Triple(trackingRule, trackingProof, tracking),
-            Triple(chunkLifetimeRule, chunkLifetimeProof, chunkLifetime)
+            Triple(chunkLifetimeRule, chunkLifetimeProof, chunkLifetime),
+            Triple(playerCloneRule, playerCloneProof, playerClone)
         )
         val callbackRefusals = nativeCallbacks.flatMap { (rule, _, plan) ->
             plan?.callbacks.orEmpty().filterNot { it.closed() }.map {
@@ -208,6 +215,16 @@ internal class OriginalSourceRegistryComposite(
         }
         val enchantment = runCatching { committedEnchantmentProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original Forge enchantment registry context not proved: ${it.message}")
+        }
+        if (playerClone != null && listOfNotNull(chunkLifetime, tracking, entityLeave, levelTick, levelLifetime).any {
+                it.original != playerClone.original || it.target != playerClone.target
+            }) {
+            return fail("Clone persistence and selected entity/level phases require the same physical compiler roles and order")
+        }
+        if (enchantment != null && playerClone != null &&
+            (!HistoricRegistryAndTickClasspath.complementary(enchantment.old, playerClone.original) ||
+             !HistoricRegistryAndTickClasspath.complementary(enchantment.target, playerClone.target))) {
+            return fail("Enchantment and clone persistence require identical verified compiler operands with complementary named-role ordering")
         }
         if (chunkLifetime != null && listOfNotNull(tracking, entityLeave, levelTick, levelLifetime).any {
                 it.original != chunkLifetime.original || it.target != chunkLifetime.target
