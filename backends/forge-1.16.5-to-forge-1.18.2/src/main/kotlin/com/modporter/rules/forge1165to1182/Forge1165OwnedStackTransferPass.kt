@@ -27,10 +27,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Stock ItemStack quantity transfer on a closed fresh graph; no inventories, item data or hooks are rewritten. */
-internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
-    override val name="Forge typed owned stock stack transfer"
+internal class Forge1165OwnedStackTransferPass(private val marker:Path, private val children:Boolean=false):Pass {
+    override val name=if(children)"Forge typed owned stock stack child tag" else "Forge typed owned stock stack transfer"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    private val active=if(children)childProfile else profile
+    override val registeredRuleIds=setOf(active)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -57,11 +58,17 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
             val tr=Trees.instance(task)
             val packageName=if(old)"net.minecraft.item" else "net.minecraft.world.item"
             val names=mapOf("stack" to packageName+".ItemStack","items" to packageName+".Items",
-                "item" to packageName+".Item")
+                "item" to packageName+".Item") + if(children)
+                mapOf("compound" to ("net.minecraft.nbt." + if(old)"CompoundNBT" else "CompoundTag")) else emptyMap()
             val itemProvider=if(old)"net.minecraft.util.IItemProvider" else "net.minecraft.world.level.ItemLike"
             val native=names.mapValues { requireNotNull(task.elements.getTypeElement(it.value)) }
             require(native.values.all { tr.getPath(it)==null })
-            val replacements=mapOf("stack" to "net.minecraft.world.item.ItemStack","items" to "net.minecraft.world.item.Items")
+            val replacements=mapOf("stack" to "net.minecraft.world.item.ItemStack","items" to "net.minecraft.world.item.Items") +
+                if(children)mapOf("compound" to "net.minecraft.nbt.CompoundTag") else emptyMap()
+            val childOp=if(children) {
+                val m=native.getValue("stack").enclosedElements.filterIsInstance<ExecutableElement>().map { it.simpleName.toString() }.toSet()
+                listOf("getOrCreateChildTag","getOrCreateTagElement").single { it in m }
+            } else ""
             val result=units.map { u ->
                 val source=byUri.getValue(u.sourceFile.toUri())
                 val pos=tr.sourcePositions
@@ -86,7 +93,7 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
                     if(old)edits.add(Edit(r.first,r.last+1,replacements.getValue(role)))
                     return true
                 }
-                fun mark(t:Tree)=execution.match(profile,source.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=execution.match(active,source.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun bind(e:ExecutableElement?,owner:String,static:Boolean,params:List<String>,returns:String):Boolean =
                     e!=null && e.enclosingElement==native[owner] && tr.getPath(e)==null &&
                         !e.isVarArgs && e.typeParameters.isEmpty() && Modifier.PUBLIC in e.modifiers &&
@@ -100,7 +107,8 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
                     return e.enclosingElement==native["items"] && tr.getElement(q)==native["items"] &&
                         e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.STATIC,Modifier.FINAL)) && tr.getPath(e)==null &&
                         e.asType().toString()==names.getValue("item") &&
-                        t.identifier.toString() in setOf("PAPER","BUCKET","IRON_SWORD") && allowType(q.leaf,"items")
+                        t.identifier.toString() in (if(children)setOf("PAPER","STICK","IRON_SWORD") else setOf("PAPER","BUCKET","IRON_SWORD")) &&
+                        allowType(q.leaf,"items")
                 }
                 fun selector(path:TreePath,name:String,owner:String,params:List<String>,returns:String,static:Boolean=false):Pair<MethodInvocationTree,TreePath>? {
                     val t=path.leaf as? MethodInvocationTree ?:return null
@@ -114,7 +122,8 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
                     val t=path.leaf as? MethodInvocationTree ?:return false
                     val s=t.methodSelect as? MemberSelectTree ?:return false
                     val e=tr.getElement(TreePath(path,s)) as? ExecutableElement
-                    return e!=null && e.enclosingElement==native["stack"] && e.simpleName.toString() in setOf("grow","shrink","split")
+                    return e!=null && e.enclosingElement==native["stack"] &&
+                        e.simpleName.toString() in (if(children)setOf(childOp) else setOf("grow","shrink","split"))
                 }
                 fun method(path:TreePath):Boolean {
                     val m=path.leaf as? MethodTree ?:return false
@@ -123,10 +132,38 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
                     val locals=mutableSetOf<VariableElement>()
                     // Native split from an empty source may return ItemStack.EMPTY.
                     // The returned stack can be observed but is never mutated or split again.
+                    val nodal=mutableSetOf<VariableElement>()
                     val created=mutableSetOf<VariableElement>()
                     val pristinePositive=mutableSetOf<VariableElement>()
+                    val stringType="java.lang.String"
+                    val compound=names["compound"].orEmpty()
+                    fun literalKey(t:Tree?):Boolean {
+                        val v=(t as? LiteralTree)?.value as? String ?:return false
+                        return v.length<=160 && v.none { it=='\u0000' || it.isSurrogate() }
+                    }
                     fun known(p:TreePath):Boolean =
                         p.leaf is IdentifierTree && tr.getElement(p) in locals && approvedRefs.add(p.leaf)
+                    fun tagCall(p:TreePath):Boolean {
+                        if(!children)return false
+                        val t=p.leaf as? MethodInvocationTree?:return false
+                        val (inv,q)=selector(p,childOp,"stack",listOf(stringType),compound)?:return false
+                        if(tr.getElement(q) !in created || !known(q) || !literalKey(inv.arguments.single()))return false
+                        val sel=t.methodSelect as? MemberSelectTree?:return false
+                        val area=span(sel)?:return false
+                        val at=area.last+1-childOp.length
+                        if(at<area.first || source.text.substring(at,area.last+1)!=childOp)return false
+                        if(old && childOp!="getOrCreateTagElement")edits.add(Edit(at,area.last+1,"getOrCreateTagElement"))
+                        signatures.add("child")
+                        hits.add(mark(t))
+                        return true
+                    }
+                    fun ownedChild(p:TreePath):Boolean =
+                        (p.leaf is IdentifierTree && tr.getElement(p) in nodal && approvedRefs.add(p.leaf)) || tagCall(p)
+                    fun ownedRoot(p:TreePath):Boolean {
+                        if(!children)return false
+                        val (_,q)=selector(p,"getOrCreateTag","stack",emptyList(),compound)?:return false
+                        return tr.getElement(q) in created && known(q)
+                    }
                     fun count(p:TreePath):Boolean {
                         val (_,q)=selector(p,"getCount","stack",emptyList(),"int")?:return false
                         return known(q)
@@ -171,23 +208,36 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
                             is VariableTree -> {
                                 val v=tr.getElement(sp) as? VariableElement?:return false
                                 val p=TreePath(sp,statement.initializer?:return false)
+                                if(children && v.asType().toString()==compound) {
+                                    if(!allowType(statement.type,"compound") || !tagCall(p))return false
+                                    nodal.add(v);ownedVars.add(v)
+                                    continue
+                                }
                                 if(v.asType().toString()!=stack || !allowType(statement.type,"stack"))return false
                                 if(fresh(p)) {
                                     created.add(v)
                                     val initial=((p.leaf as NewClassTree).arguments[1] as? LiteralTree)?.value
                                     if(initial is Int && initial>0)pristinePositive.add(v)
-                                } else if(!step(p,"split",stack))return false
+                                    if(children && v !in pristinePositive)return false
+                                } else if(children || !step(p,"split",stack))return false
                                 locals.add(v)
                                 ownedVars.add(v)
                             }
                             is ExpressionStatementTree -> {
                                 val p=TreePath(sp,statement.expression)
-                                if(!step(p,"grow","void") && !step(p,"shrink","void"))return false
+                                if(children) {
+                                    val (t,q)=selector(p,"putInt","compound",listOf(stringType,"int"),"void")?:return false
+                                    if(!literalKey(t.arguments[0]) || !(ownedChild(q) || ownedRoot(q)) ||
+                                        tr.getTypeMirror(TreePath(p,t.arguments[1]))?.kind!=TypeKind.INT)return false
+                                } else if(!step(p,"grow","void") && !step(p,"shrink","void"))return false
                             }
                             is ReturnTree -> {
                                 if(index!=block.statements.lastIndex)return false
                                 val p=TreePath(sp,statement.expression?:return false)
-                                if(!appendExpr(p)) {
+                                if(children) {
+                                    val (t,q)=selector(p,"getInt","compound",listOf(stringType),"int")?:return false
+                                    if(!literalKey(t.arguments.single()) || !ownedChild(q))return false
+                                } else if(!appendExpr(p)) {
                                     val (_,q)=selector(p,"isEmpty","stack",emptyList(),"boolean")?:return false
                                     if(!known(q))return false
                                 }
@@ -279,7 +329,7 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected stack-transfer profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==active) { "Expected selected owned stock stack profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -294,7 +344,8 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
             }
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!oldValid || beforeChecks.any { it.blocked })
-                return held("Stock stack transfer requires fresh declared stock stacks with closed mutation and scalar observation; split requires an unmodified strictly positive literal source")
+                return held(if(children)"Child-tag migration requires a positive stock stack, fixed keys and nonescaping child aliases"
+                    else "Stock stack transfer requires fresh declared stock stacks with closed mutation and scalar observation; split requires an unmodified strictly positive literal source")
             val after=beforeChecks.map { r ->
                 val edits=r.edits.distinct().sortedBy { it.a }
                 require(edits.zipWithNext().all { (x,y) -> x.b<=y.a && x.a<y.a }) { "Overlapping position NBT edits" }
@@ -316,12 +367,14 @@ internal class Forge1165OwnedStackTransferPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             beforeChecks.filter { it.source.file in io.written }.flatMap { it.hits }.forEach { it.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Preserve stock stack transfer, source mutation and count observations",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(children)"Preserve stock stack child tag identity and owned fields"
+                    else "Preserve stock stack transfer, source mutation and count observations",it.before,it.after,Confidence.HIGH,active)
             },errors=io.errors))
         } catch(e:Exception) { PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed position NBT proof failed")) }
     }
 
     companion object {
         const val profile="forge-native-java-owned-stock-stack-transfer-v1"
+        const val childProfile="forge-native-java-owned-stock-child-tag-v1"
     }
 }
