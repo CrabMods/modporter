@@ -7,9 +7,11 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -31,6 +33,9 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
     private const val generator = "net.minecraft.data.DataGenerator"
     private const val event = "net.minecraftforge.data.event.GatherDataEvent"
     private val owners = setOf("net.minecraft.data.tags.EntityTypeTagsProvider", "net.minecraft.data.tags.FluidTagsProvider")
+    private const val vanillaEntityTagOwner = "net.minecraft.tags.EntityTypeTags"
+    // This pair is new engine behavior, not just resource JSON. Forge 43.5 has no corresponding native tag constants.
+    private val unsupportedVanillaEntityTags = setOf("FALL_DAMAGE_IMMUNE", "DISMOUNTS_UNDERWATER")
     private const val genericTags = "net.minecraft.data.tags.TagsProvider"
     private const val soundType = "net.minecraft.sounds.SoundEvent"
     private const val registryKeys = "net.minecraft.core.registries.Registries"
@@ -47,6 +52,26 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
     }
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val lookup: VariableDeclarator, val argument: NameExpr, val lookupArgument: NameExpr, val generator: NameExpr)
+
+    private fun missingEntityTypeTagBehavior(main: Path, files: Set<Path>, u: Unit): List<String> {
+        if (u.owner.extendedTypes.singleOrNull()?.asString() != "EntityTypeTagsProvider" ||
+            u.import("net.minecraft.data.tags.EntityTypeTagsProvider") == null || u.owner.implementedTypes.isNotEmpty() ||
+            main.resolve("net/minecraft/tags/EntityTypeTags.java") in files) return emptyList()
+        val named = "EntityTypeTags"
+        val ambiguous = setOf(named, "net")
+        // Do not diagnose an author alias or a value-qualified access as the native constants.
+        if (u.ast.findAll(VariableDeclarator::class.java).any { it.nameAsString in ambiguous } ||
+            u.ast.findAll(com.github.javaparser.ast.body.Parameter::class.java).any { it.nameAsString in ambiguous } ||
+            u.ast.findAll(TypePatternExpr::class.java).any { it.nameAsString in ambiguous } ||
+            u.ast.findAll(com.github.javaparser.ast.type.TypeParameter::class.java).any { it.nameAsString in ambiguous } ||
+            u.ast.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).any { it.nameAsString in ambiguous })
+            return emptyList()
+        return u.ast.findAll(FieldAccessExpr::class.java).filter { field ->
+            field.nameAsString in unsupportedVanillaEntityTags &&
+                (field.scope.toString() == vanillaEntityTagOwner ||
+                    (field.scope.toString() == named && u.import(vanillaEntityTagOwner) != null))
+        }.map { it.nameAsString }.distinct().sorted()
+    }
 
     override fun analyze(projectDir: Path) = transfer(projectDir, false)
     override fun apply(projectDir: Path) = transfer(projectDir, true)
@@ -120,6 +145,11 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
         }
         val bindings = mutableListOf<Binding>()
         for (p in providers) {
+            val missingBehavior = missingEntityTypeTagBehavior(main,content.keys,p)
+            if (missingBehavior.isNotEmpty()) return reject(p.path,
+                "Forge 1.19.2 has no native consumer for " +
+                    missingBehavior.joinToString(", ") { "EntityTypeTags.$it" } +
+                    "; emitting the tag alone would change gameplay")
             if(p.ast.findAll(ObjectCreationExpr::class.java).any { it.type.nameAsString==p.name } ||
                 p.ast.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any {
                     it.identifier=="new" && it.scope.toString().substringAfterLast('.')==p.name
