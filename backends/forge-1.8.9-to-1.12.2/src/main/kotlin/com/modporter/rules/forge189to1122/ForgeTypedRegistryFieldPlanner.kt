@@ -43,23 +43,28 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     private val instance = schema.access == NativeFieldAccess.INSTANCE_PUBLIC_MUTABLE
     private data class Site(val start: Int, val end: Int, val field: NativeRegistryField, val line: Int)
     private data class Expected(val start: Int, val site: Site)
-    data class Prepared(val text: String, val lines: List<Int> = emptyList())
-    class HeldField(val line: Int, message: String) : IllegalArgumentException(message)
+    data class Prepared(val file: Path, val text: String, val lines: List<Int>)
+    class HeldField(val file: Path, val line: Int, message: String) : IllegalArgumentException(message)
 
-    fun prepare(path: Path, before: String, oldSdk: Path, targetSdk: Path): Prepared {
-        require("\\u" !in before) { "Escaped Java is not supported by the $label compiler proof" }
-        val planned = try {
-            analyze(path, before, oldSdk, "old") { graph -> select(graph, before) }.sortedBy(Site::end)
+    fun prepare(sources: Map<Path, String>, oldSdk: Path, targetSdk: Path): Prepared? {
+        require(sources.values.none { "\\u" in it }) { "Escaped Java is not supported by the $label compiler proof" }
+        val plannedByFile = try {
+            analyze(sources, oldSdk, "old") { graph ->
+                graph.associate { scope -> scope.file to
+                    select(scope, sources.getValue(scope.file)).sortedBy(Site::end) }
+            }.filterValues { it.isNotEmpty() }
         } catch (oldFailure: AttributionFailure) {
-            // A valid target-shaped file is a no-op, never justification for editing an unresolved old file.
+            // Re-entry is a no-op only after attributing the complete target cohort.
             try {
-                analyze(path, before, targetSdk, "target") { graph -> verifyAlreadyTarget(graph) }
+                analyze(sources, targetSdk, "target") { graph -> graph.forEach(::verifyAlreadyTarget) }
             } catch (newFailure: AttributionFailure) {
                 throw oldFailure
             }
-            return Prepared(before)
+            return null
         }
-        if (planned.isEmpty()) return Prepared(before)
+        if (plannedByFile.isEmpty()) return null
+        require(plannedByFile.size == 1) { "The $label profile can atomically write one edited Java unit per closed cohort" }
+        val (file, planned) = plannedByFile.entries.single()
         var shift = 0
         val expected = sortedMapOf<Int, Expected>()
         for (site in planned) {
@@ -68,42 +73,50 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
             require(expected.put(end, Expected(start, site)) == null) { "Conflicting $label edits" }
             shift += site.field.target.length - site.field.old.length
         }
-        val after = StringBuilder(before).apply {
+        val after = StringBuilder(sources.getValue(file)).apply {
             planned.asReversed().forEach { s -> replace(s.end - s.field.old.length, s.end, s.field.target) }
         }.toString()
-        analyze(path, after, targetSdk, "target") { graph -> checkFinal(graph, expected) }
-        return Prepared(after, planned.map(Site::line))
+        val staged = sources.toMutableMap().also { it[file] = after }
+        analyze(staged, targetSdk, "target") { graph -> checkFinal(graph.single { it.file == file }, expected) }
+        return Prepared(file, after, planned.map(Site::line))
     }
 
     private class AttributionFailure(message: String) : IllegalArgumentException(message)
-    private data class Scope(val unit: CompilationUnitTree, val trees: Trees)
-    private fun <R> analyze(file: Path, text: String, sdk: Path, side: String, block: (Scope) -> R): R {
+    private data class Scope(val file: Path, val unit: CompilationUnitTree, val trees: Trees)
+    private fun <R> analyze(sources: Map<Path, String>, sdk: Path, side: String, block: (List<Scope>) -> R): R {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for $label attribution" }
         val diag = DiagnosticCollector<JavaFileObject>()
         return compiler.getStandardFileManager(diag, null, Charsets.UTF_8).use { f ->
             f.setLocationFromPaths(StandardLocation.SOURCE_PATH, emptyList<Path>())
             f.setLocationFromPaths(StandardLocation.CLASS_PATH, listOf(sdk))
-            val src = object : SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
-                override fun getCharContent(ignore: Boolean): CharSequence = text
+            val paths = sources.keys.associateBy(Path::toUri)
+            val inputs = sources.map { (file, text) ->
+                object : SimpleJavaFileObject(file.toUri(), JavaFileObject.Kind.SOURCE) {
+                    override fun getCharContent(ignore: Boolean): CharSequence = text
+                }
             }
             val task = compiler.getTask(null, f, diag, listOf("-proc:none", "-source", "8", "-target", "8"),
-                null, listOf(src)) as JavacTask
-            val unit = task.parse().single()
-            val pkg = unit.packageName?.toString().orEmpty()
-            require(pkg != "net.minecraft" && !pkg.startsWith("net.minecraft.") &&
-                pkg != "net.minecraftforge" && !pkg.startsWith("net.minecraftforge.")) {
-                "Authored stock namespace conflicts with $label ownership"
+                null, inputs) as JavacTask
+            val units = task.parse().toList()
+            require(units.size == sources.size && units.map { it.sourceFile.toUri() }.toSet() == paths.keys) {
+                "Compiler units do not match the exact $label source cohort"
+            }
+            for (unit in units) {
+                val pkg = unit.packageName?.toString().orEmpty()
+                require(pkg != "net.minecraft" && !pkg.startsWith("net.minecraft.") &&
+                    pkg != "net.minecraftforge" && !pkg.startsWith("net.minecraftforge.")) {
+                    "Authored stock namespace conflicts with $label ownership"
+                }
             }
             task.analyze()
             val errors = diag.diagnostics.filter { it.kind == Diagnostic.Kind.ERROR }
             if (errors.isNotEmpty()) throw AttributionFailure(
                 "$side javac attribution rejected the complete $label source (first error at line " + errors.first().lineNumber + ")"
             )
-            block(Scope(unit, Trees.instance(task)))
+            val trees = Trees.instance(task)
+            block(units.map { Scope(paths.getValue(it.sourceFile.toUri()), it, trees) })
         }
     }
-
-
 
     private fun Scope.stockType(x: Element?): Boolean {
         val t = x as? TypeElement ?: return false
@@ -150,7 +163,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
                     if (hit != null && stockField(trees.getElement(currentPath), hit, hit.old)) {
                         val start = trees.sourcePositions.getStartPosition(unit, node)
                         require(start in 0L until source.length.toLong()) { "No exact held $label field source position" }
-                        throw HeldField(unit.lineMap.getLineNumber(start).toInt(),
+                        throw HeldField(file, unit.lineMap.getLineNumber(start).toInt(),
                             "Native $label.${hit.old} is held: this profile requires an explicit instance receiver")
                     }
                 }
@@ -164,7 +177,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
                     if (element?.kind == ElementKind.FIELD && stockType(element.enclosingElement)) {
                         val start = trees.sourcePositions.getStartPosition(unit, node)
                         require(start in 0L until source.length.toLong()) { "No exact held $label field source position" }
-                        throw HeldField(unit.lineMap.getLineNumber(start).toInt(), "Native $label.$name is held: $reason")
+                        throw HeldField(file, unit.lineMap.getLineNumber(start).toInt(), "Native $label.$name is held: $reason")
                     }
                 }
                 val hit = catalog[name]
@@ -199,7 +212,7 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
                     if (!(stockField(trees.getElement(currentPath), field, field.target) &&
                         (instance || stockType(trees.getElement(TreePath(currentPath, node.expression)))))) {
                         val reason = "Staged $label field does not match target stock owner/descriptor for ${field.srg}"
-                        if (instance) throw HeldField(match.site.line, reason)
+                        if (instance) throw HeldField(file, match.site.line, reason)
                         throw IllegalArgumentException("$reason (stock key ${field.registryKey})")
                     }
                     actual.add(end)

@@ -22,7 +22,7 @@ import java.security.MessageDigest
 import java.util.jar.JarFile
 import java.util.HexFormat
 
-/** Opt-in only, with one atomic Java file in the supported source cohort. */
+/** Opt-in only, with one atomic edited Java file in a bounded complete source cohort. */
 internal abstract class ForgeTypedRegistryFieldPass(
     private val inputs: Path,
     private val schema: TypedRegistryFieldSchema,
@@ -32,6 +32,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
     private val planner = ForgeTypedRegistryFieldPlanner(schema)
     override val name = "Forge compiler-bound vanilla $label fields (opt-in)"
     override val order = Int.MIN_VALUE
+    override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(selectedProfile)
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
@@ -48,22 +49,23 @@ internal abstract class ForgeTypedRegistryFieldPass(
             val pins = rows.drop(1).map(Path::of)
             checkPins(pins)
             val sourceRoot = projectDir.toAbsolutePath().normalize()
-            val source = oneJava(sourceRoot) ?: return PassResult(name, emptyList())
-            val before = read(source, 1048576)
+            val beforeCohort = readCohort(sourceRoot)
+            if (beforeCohort.isEmpty()) return PassResult(name, emptyList())
             val prepared = try {
-                planner.prepare(source, before, pins[0], pins[1])
+                planner.prepare(beforeCohort, pins[0], pins[1])
             } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
                 val decisions = RuleExecution()
-                decisions.match(selectedProfile, source, held.line).refuse(requireNotNull(held.message))
+                decisions.match(selectedProfile, held.file, held.line).refuse(requireNotNull(held.message))
                 return decisions.recordIn(PassResult(name, emptyList()))
-            }
+            } ?: return PassResult(name, emptyList())
+            val source = prepared.file
+            val before = beforeCohort.getValue(source)
             val after = prepared.text
-            if (after == before) return PassResult(name, emptyList())
 
             fun revalidate() {
                 checkPins(pins)
-                require(read(manifest, 16384) == manifestBefore && oneJava(sourceRoot) == source &&
-                    read(source, 1048576) == before) { "$label input or exact Java preimage changed" }
+                require(read(manifest, 16384) == manifestBefore) { "$label input manifest changed" }
+                requireCohortPreimage(sourceRoot, beforeCohort)
             }
             revalidate()
             if (commit) {
@@ -93,7 +95,11 @@ internal abstract class ForgeTypedRegistryFieldPass(
 
     }
 
-    private fun oneJava(root: Path): Path? {
+    internal fun requireCohortPreimage(root: Path, before: Map<Path, String>) {
+        require(readCohort(root) == before) { "$label exact Java cohort preimage changed" }
+    }
+
+    internal fun readCohort(root: Path): Map<Path, String> {
         require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) {
             "$label profile requires a physical src/main/java root"
         }
@@ -106,16 +112,24 @@ internal abstract class ForgeTypedRegistryFieldPass(
                     require(n != "pom.xml" && sourceTopologyHolds.none(n::endsWith)) {
                         "$label profile supports one source-only Java root, not build scripts or additional JVM sources"
                     }
-                    if (n.endsWith(".java")) files.add(path)
+                    if (n.endsWith(".java")) {
+                        require(path.startsWith(root.resolve("src/main/java"))) { "Alternate Java source root in $label cohort" }
+                        ensurePhysical(path)
+                        files.add(path)
+                        require(files.size <= maxUnits) { "$label Java cohort exceeds $maxUnits physical units" }
+                    }
                 }
             }
         }
-        if (files.isEmpty()) return null
-        require(files.size == 1 && files.single().toRealPath() == files.single() &&
-            files.single().startsWith(root.resolve("src/main/java"))) {
-            "$label instance profile requires exactly one complete, physical Java source file"
+        var total = 0
+        val values = linkedMapOf<Path, String>()
+        for (file in files.sorted()) {
+            val source = read(file, maxFileBytes)
+            total += source.toByteArray(UTF_8).size
+            require(total <= maxCohortBytes) { "$label Java cohort exceeds $maxCohortBytes UTF-8 bytes" }
+            values[file] = source
         }
-        return files.single()
+        return values
     }
 
     private fun ensurePhysical(path: Path) {
@@ -128,7 +142,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
     private fun read(path: Path, limit: Int): String {
         ensurePhysical(path)
         val bytes = Files.newInputStream(path, READ, NOFOLLOW_LINKS).use { it.readNBytes(limit + 1) }
-        require(bytes.size <= limit) { "$label source or manifest exceeds its bounded single-file scope" }
+        require(bytes.size <= limit) { "$label source or manifest exceeds its bounded input scope" }
         return UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
     }
 
@@ -161,6 +175,9 @@ internal abstract class ForgeTypedRegistryFieldPass(
     }
 
     companion object {
+        private const val maxUnits = 32
+        private const val maxFileBytes = 1_048_576
+        private const val maxCohortBytes = 2_097_152
         private val sourceTopologyHolds=setOf(".kt",".kts",".groovy",".scala",".sbt",".gradle",".class",".jar",".clj")
         private const val oldPin = "0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"
         private const val targetPin = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"
