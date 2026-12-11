@@ -49,6 +49,28 @@ class Forge1122NativeNamedItemRegistryPassTest {
             assertEquals(raw,Files.readString(f))
         }
     }
+    @Test fun oneCharacterNamespaceIsHeldInBothRolesButTwoCharactersAreNot() {
+        assumeTrue(source!=null&&target!=null)
+        val mixed=Forge1122NativeNamedBlockRegistryPass(source,target,null,target)
+        for(prefix in listOf("a","7","-","_",".")) {
+            for(body in listOf(
+                "Item f(){return Item.getByNameOrId(\"$prefix:stick\");}",
+                "Block f(){return Block.getBlockFromName(\"$prefix:stone\");}",
+                "Block f(){return Block.getBlockFromName(\"$prefix:stone\");} Item i(){return Item.getByNameOrId(\"ab:stick\");}"
+            )) {
+                val (f,raw)=write(body)
+                assertTrue(mixed.analyze(root).changes.isEmpty())
+                assertTrue(mixed.apply(root).changes.isEmpty())
+                assertEquals(raw,Files.readString(f))
+            }
+        }
+        val (both,raw)=write("Item i(){return Item.getByNameOrId(\"ab:stick\");} Block b(){return Block.getBlockFromName(\"ab:stone\");}")
+        assertEquals(1,mixed.analyze(root).changes.size)
+        assertEquals(raw,Files.readString(both))
+        assertEquals(1,mixed.apply(root).changes.size)
+        assertTrue(Files.readString(both).contains("modporter\$lookupNamedBlock(\"ab:stone\")"))
+        assertTrue(Files.readString(both).contains("modporter\$lookupNamedItem(\"ab:stick\")"))
+    }
     @Test fun wrongAndAbsentItemAbiKeepBytes() {
         val (f,raw)=write("Item f(){return Item.getByNameOrId(\"minecraft:apple\");}")
         assertTrue(Forge1122NativeNamedBlockRegistryPass(source,null,null,null).apply(root).changes.isEmpty())

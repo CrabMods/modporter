@@ -99,8 +99,14 @@ final class NativeNamedBlockRegistryJavacPair {
                                 &&e.getParameters().get(0).asType().toString().equals("java.lang.String")
                                 &&e.getReturnType().toString().equals(role.type)&&e.getModifiers().contains(Modifier.STATIC));
                             var value=t.getArguments().get(0);
+                            if (value instanceof LiteralTree literal && literal.getValue() instanceof String s
+                                && s.matches("[a-z0-9_.-]:[a-z0-9_./-]+")) {
+                                // 1.12 treats the sole prefix character as absent; 1.16 treats it as the namespace.
+                                throw new IllegalArgumentException(
+                                    "Legacy single-character resource namespace selects minecraft in 1.12.2; lookup held");
+                            }
                             check(value instanceof LiteralTree literal&&literal.getValue() instanceof String s
-                                &&s.matches("[a-z0-9_.-]+:[a-z0-9_./-]+"));
+                                &&s.matches("[a-z0-9_.-]{2,}:[a-z0-9_./-]+"));
                             if(legacy){
                                 check(e.getModifiers().contains(Modifier.PUBLIC)&&t.getMethodSelect() instanceof MemberSelectTree);
                                 var sel=(MemberSelectTree)t.getMethodSelect();var q=child(child(p,sel),sel.getExpression());
