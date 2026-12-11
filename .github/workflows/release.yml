@@ -422,6 +422,40 @@ jobs:
             --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
           if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified draft' }
 
+  sync-readme:
+    name: Update the README for the published release
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: modporter-release-readme
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Update the current release links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [[ "$MODPORTER_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          jar="modporter-${MODPORTER_RELEASE_TAG#v}-all.jar"
+          gh release view "$MODPORTER_RELEASE_TAG" --json isDraft,assets --jq \
+            ".isDraft == false and ([.assets[].name] | contains([\"$jar\",\"SHA256SUMS\"]))" | grep -qx true
+          python -B scripts/update_release_readme.py "$MODPORTER_RELEASE_TAG"
+          if git diff --quiet -- README.md; then exit 0; fi
+          git add -- README.md
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update README for $MODPORTER_RELEASE_TAG"
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+
   sync-ports:
     name: Update the six managed source branches
     needs: [candidate, release]
