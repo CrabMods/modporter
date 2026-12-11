@@ -26,6 +26,7 @@ internal object ForgeTypedStockSqrt {
     private data class Symbol(val target: String, val kinds: List<TypeKind>, val result: TypeKind = TypeKind.FLOAT, val randomFirst: Boolean = false)
     private val roots = mapOf("sqrt_float" to Symbol("sqrt", listOf(TypeKind.FLOAT)), "sqrt_double" to Symbol("sqrt", listOf(TypeKind.DOUBLE)))
     private val trigonometric = roots + mapOf("sin" to Symbol("sin", listOf(TypeKind.FLOAT)), "cos" to Symbol("cos", listOf(TypeKind.FLOAT)))
+    private val intClamp = mapOf("clamp_int" to Symbol("clamp", List(3) { TypeKind.INT }, TypeKind.INT))
     private val clamped = roots + mapOf("clamp_float" to Symbol("clamp", List(3) { TypeKind.FLOAT }))
     private val rounded = mapOf(
         "floor_float" to Symbol("floor", listOf(TypeKind.FLOAT), TypeKind.INT),
@@ -51,6 +52,12 @@ internal object ForgeTypedStockSqrt {
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
         oldSdk: Path, targetSdk: Path, writing: Boolean
     ): List<ForgeTypedRegistryFieldPlanner.Prepared> = prepare(planner, sources, oldSdk, targetSdk, writing, trigonometric)
+
+    fun prepareIntClamp(
+        planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
+        oldSdk: Path, targetSdk: Path, writing: Boolean
+    ): List<ForgeTypedRegistryFieldPlanner.Prepared> =
+        prepare(planner, sources, oldSdk, targetSdk, writing, intClamp, "int clamp")
 
     fun prepareWithClamp(
         planner: ForgeTypedRegistryFieldPlanner, sources: Map<Path, String>,
@@ -175,6 +182,7 @@ internal object ForgeTypedStockSqrt {
                     if (!exactArguments(currentPath, node.arguments, symbol))
                         hold(node, source, if (original == "clamp_float")
                             "Native clamp requires three already exact float arguments; implicit conversion is held"
+                        else if (original == "clamp_int") "Native integer clamp requires three already exact int arguments; implicit conversion is held"
                         else if (symbol.randomFirst) "Native random range requires a declared java.util.Random reference and two exact int bounds"
                         else "Native $operation requires an already exact float or double argument; implicit conversion is held")
                     val recvPath = TreePath(TreePath(currentPath, selector), selector.expression)
@@ -255,6 +263,18 @@ internal class ForgeTypedStockAngularRandomPass(inputs: Path) :
     companion object {
         const val profile = "forge1122-typed-native-math-angle-random-v1"
         private const val targetAuthority = "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
+        private val schema = TypedRegistryFieldSchema("net.minecraft.util.MathHelper", "", emptyList())
+    }
+}
+
+internal class ForgeTypedStockIntClampPass(inputs: Path) :
+    ForgeTypedRegistryFieldPass(inputs, schema, profile, "99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1",
+        explicitPlanner = ForgeTypedStockSqrt::prepareIntClamp,
+        stagedOwner = "net.minecraft.util.math.MathHelper",
+        explicitDescription = "Relocate the exact stock int clamp overload" to
+            "Both pinned compilers verify the (III)I descriptor and original argument types and order.") {
+    companion object {
+        const val profile = "forge1122-typed-native-math-int-clamp-v1"
         private val schema = TypedRegistryFieldSchema("net.minecraft.util.MathHelper", "", emptyList())
     }
 }
