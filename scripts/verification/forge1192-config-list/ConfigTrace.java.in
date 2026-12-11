@@ -1,0 +1,33 @@
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
+import com.electronwill.nightconfig.core.CommentedConfig;
+import net.minecraftforge.common.ForgeConfigSpec;
+public final class ConfigTrace {
+    public static void main(String[] args) {
+        for(int i=0;i<32;i++){
+            var calls=new AtomicInteger();
+            var defaults=new ArrayList<String>();
+            if(i%2==0)defaults.add("original-"+i);
+            final Predicate<Object> validator=o->{calls.incrementAndGet();return o instanceof String;};
+            var builder=new ForgeConfigSpec.Builder().push("client").comment("Meaningful config comment").translation("config.entry");
+            var value=builder.<String>defineListAllowEmpty(@ARGS@,validator);
+            var spec=builder.pop().build();
+            var valueSpec=(ForgeConfigSpec.ValueSpec)spec.getSpec().get(value.getPath());
+            if(valueSpec.getDefault()!=defaults||value.getDefault()!=defaults) throw new AssertionError("Default identity lost");
+            defaults.add("late-"+i);
+            var c=CommentedConfig.inMemory();
+            switch (i%4) {
+                case 0 -> c.set(value.getPath(),List.of());
+                case 1 -> c.set(value.getPath(),List.of("valid",2,"last"));
+                case 2 -> c.set(value.getPath(),42);
+                default -> { }
+            }
+            boolean valid=spec.isCorrect(c);
+            int corrections=spec.correct(c);
+            Object output=c.get(value.getPath());
+            System.out.println(value.getPath()+"|"+i+"|"+valid+"|"+corrections+"|"+output+
+                "|"+(output==defaults)+"|"+calls.get()+"|"+value.getDefault()+"|"+c.getComment(value.getPath()));
+        }
+    }
+}

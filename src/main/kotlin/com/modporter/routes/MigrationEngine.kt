@@ -38,6 +38,7 @@ import com.modporter.rules.backport.ReviewedForge1192ArmorMaterialFieldCodec
 import com.modporter.rules.backport.ReviewedForge1192NonEmptyStringFieldCodec
 import com.modporter.rules.backport.ReviewedForge1192MapCenterField
 import com.modporter.rules.backport.ReviewedForge1192ModelDisplayContext
+import com.modporter.rules.backport.ReviewedForge1192ConfigList
 import com.modporter.rules.backport.ReviewedForge1192LootRegistryKeys
 import com.modporter.rules.backport.ReviewedForge1192GuardedBlockPosition
 import com.modporter.rules.backport.ReviewedForge1192BiomePrecipitationRead
@@ -116,6 +117,10 @@ object MigrationEngine {
         if (ReviewedForge1192ModelDisplayContext.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native stock model display context only consumes reviewed compiler inputs" }
             return ReviewedForge1192ModelDisplayContext.load(manifest,source)
+        }
+        if (ReviewedForge1192ConfigList.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native stock config list only consumes reviewed compiler inputs" }
+            return ReviewedForge1192ConfigList.load(manifest,source)
         }
         if (ReviewedForge1192LootRegistryKeys.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native loot serializer registry key only consumes reviewed compiler inputs" }
