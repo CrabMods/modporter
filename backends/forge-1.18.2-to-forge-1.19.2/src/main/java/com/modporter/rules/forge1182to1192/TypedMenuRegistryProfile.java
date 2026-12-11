@@ -14,8 +14,12 @@ final class TypedMenuRegistryProfile {
         "net/minecraftforge/registries/ForgeRegistries$Keys.class","net/minecraftforge/registries/IForgeRegistry.class");
     private final Path manifest,target;
     private final String manifestSha;
+    private final TypedMenuRegistryField.Scope scope;
     TypedMenuRegistryProfile(Path manifest,String manifestSha,Path target) {
-        this.manifest=manifest;this.manifestSha=manifestSha;this.target=target;
+        this(manifest,manifestSha,target,TypedMenuRegistryField.Scope.MENU);
+    }
+    TypedMenuRegistryProfile(Path manifest,String manifestSha,Path target,TypedMenuRegistryField.Scope scope) {
+        this.manifest=manifest;this.manifestSha=manifestSha;this.target=target;this.scope=Objects.requireNonNull(scope);
     }
     TypedMenuRegistryField.Plan inspect(Path root,String graph)throws Exception{
         var witnesses=admit();
@@ -24,7 +28,7 @@ final class TypedMenuRegistryProfile {
             var edits=new ArrayList<TypedMenuRegistryField.Edit>();
             var holds=new ArrayList<TypedMenuRegistryField.Hold>();
             for(var unit:units){
-                var plan=TypedMenuRegistryField.inspect(unit);
+                var plan=TypedMenuRegistryField.inspect(unit,scope);
                 edits.addAll(plan.edits()); holds.addAll(plan.holds());
             }
             return new TypedMenuRegistryField.Plan(edits,holds);

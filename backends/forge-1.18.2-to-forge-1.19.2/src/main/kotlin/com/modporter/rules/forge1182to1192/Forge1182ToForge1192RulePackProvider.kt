@@ -108,7 +108,8 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val chat = System.getProperty("modporter.forge1182.chatListInsertEvidence")
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
         val menuRegistry = System.getProperty("modporter.forge1182.menuRegistryEvidence")
-        if (registrate == null && chat == null && stockSound == null && menuRegistry == null)
+        val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -154,7 +155,19 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 TypedMenuRegistryProfile(Path.of(fields[1]), fields[0], Path.of(fields[2])).inspect(oldRoot, graph)
             }
         }
-        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof) { oldRoot, graph ->
+        val professionProof: ((Path, String) -> TypedMenuRegistryField.Plan)? = professionRegistry?.let { evidence ->
+            { oldRoot, graph ->
+                require(context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+                val fields = evidence.split('\t')
+                require(fields.size == 3 && fields[0].matches(Regex("[0-9a-f]{64}"))) {
+                    "Invalid explicit typed villager profession registry evidence"
+                }
+                TypedMenuRegistryProfile(Path.of(fields[1]), fields[0], Path.of(fields[2]),
+                    TypedMenuRegistryField.Scope.VILLAGER_PROFESSION).inspect(oldRoot, graph)
+            }
+        }
+        return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof,
+            professionProof) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.
