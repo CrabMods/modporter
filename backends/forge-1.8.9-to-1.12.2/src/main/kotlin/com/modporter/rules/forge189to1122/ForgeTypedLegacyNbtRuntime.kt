@@ -20,6 +20,7 @@ import javax.lang.model.type.DeclaredType
 internal object ForgeTypedLegacyNbtRuntime {
     const val profile = "forge1122-typed-shared-legacy-nbt-v1"
     const val mixedProfile = "forge1122-typed-shared-legacy-nbt-on-hurt-v1"
+    const val onV115Profile = "forge1122-typed-shared-legacy-nbt-on-v115-v1"
     const val abi = "forge1122-legacy-nbt-predicate/1"
     private const val oldPin="0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"
     private const val targetPin="99032fd3473bce1077ac0b04ebf06332e2a1549217343ed236debbec602163d1"
@@ -31,6 +32,7 @@ internal object ForgeTypedLegacyNbtRuntime {
         val namespace: String,val slot: String,val bootstrap: String
     ) {
         NBT(profile,abi,"1.5.0",runtime,stock,"requirePredicate"),
+        NBT_ON_V115(onV115Profile,abi,"1.15.0",runtime,stock,"requirePredicate"),
         NBT_ON_HURT(mixedProfile,abi,"1.6.0",runtime,stock,"requirePredicate"),
         HURT(ForgeTypedLegacyHurtRuntime.profile,ForgeTypedLegacyHurtRuntime.abi,"1.6.0",
             ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
@@ -75,7 +77,7 @@ internal object ForgeTypedLegacyNbtRuntime {
             get() = this == NBT_ON_V18 || this == HURT_ON_V18 || this == WORLD_EVENT_ON_V18
 
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
-            NBT, NBT_ON_HURT, NBT_ON_V18 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
+            NBT, NBT_ON_HURT, NBT_ON_V18, NBT_ON_V115 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
             STACK_ITEM_TAG_COMPARISON -> if(method in setOf("sameItem","sameTags")) listOf("java.lang.String",slot,slot) to "boolean" else null
             STACK_TAG_EQUALITY, STACK_TAG_EQUALITY_ON_V115 -> if(method=="same") listOf("java.lang.String",slot,slot) to "boolean" else null
@@ -175,7 +177,7 @@ internal object ForgeTypedLegacyNbtRuntime {
     private val planner=ForgeTypedRegistryFieldPlanner(TypedRegistryFieldSchema(stock,"",emptyList()))
     fun plan(sources: Map<Path,String>, inputPath: Path, artifact: PinnedPortCandidate,
              capability: Capability=Capability.NBT): Planned {
-        require(capability==Capability.NBT || capability==Capability.NBT_ON_HURT || capability==Capability.NBT_ON_V18)
+        require(capability==Capability.NBT || capability==Capability.NBT_ON_HURT || capability==Capability.NBT_ON_V18 || capability==Capability.NBT_ON_V115)
         val inputs=Inputs(inputPath.toAbsolutePath().normalize(),capability)
         inputs.verify()
         val edits=planner.analyze(sources,listOf(inputs.old),"old") { graph ->

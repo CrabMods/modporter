@@ -98,6 +98,7 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             if (cap == ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111) Forge189LegacyRuntimePin.verifyCloneOnV111(runtime)
             if (cap.requiresV112Cohabitation) Forge189LegacyRuntimePin.verifyV112Cohabitation(runtime)
             if (cap.requiresV18Cohabitation) Forge189LegacyRuntimePin.verifyV18Cohabitation(runtime)
+            if (cap == ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_V115) Forge189LegacyRuntimePin.verifyNbtOnV115(runtime)
             if (cap == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL_ON_V115)
                 Forge189LegacyRuntimePin.verifyEnchantmentOnV115(runtime)
             val snapshot=sources.associate { it.path to it.text }
@@ -133,7 +134,9 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
         }
         if(nbtPlan != null) {
             sources.forEach { src -> nbtPlan.edits[src.path]?.forEach { item ->
-                val change = if (typedCapability?.requiresV18Cohabitation == true) item.change.copy(ruleId=optRule) else item.change
+                val change = if (typedCapability?.requiresV18Cohabitation == true ||
+                    typedCapability == ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_V115)
+                    item.change.copy(ruleId=optRule) else item.change
                 cohort.getOrPut(src) { mutableListOf() }.add(Edit(item.offset,change))
             } }
         } else {
@@ -265,6 +268,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112 -> selected.copy(playerClone=true,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112 -> selected.copy(livingAttack=true,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111 -> selected.copy(playerClone=true,livingAttack=false)
+                ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_V115 -> selected.copy(nbt=true,
+                    stackItemTagComparison=false,stackTagEquality=false,enchantmentLevel=false,livingDrops=false)
                 ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_HURT -> selected.copy(nbt=true,hurt=false)
                 ForgeTypedLegacyNbtRuntime.Capability.NBT_ON_V18 -> selected.copy(nbt=true,entityEvent=false)
                 ForgeTypedLegacyNbtRuntime.Capability.HURT_ON_V18 -> selected.copy(hurt=true,entityEvent=false)

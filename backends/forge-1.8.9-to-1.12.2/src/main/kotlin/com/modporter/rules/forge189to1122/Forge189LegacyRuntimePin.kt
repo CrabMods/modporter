@@ -104,6 +104,21 @@ internal object Forge189LegacyRuntimePin {
         "nativeV18V17MixedRejection" to "c22f5dde76b353abb3dad09ac2db9b3c81bcf2f2b1d13043d45da0ecb9255414"
     )
 
+    fun verifyNbtOnV115(pin: PinnedPortCandidate) {
+        require(pin.entry.coordinate == stackItemTagCoordinate && pin.entry.sha256.equals(frozenV115, ignoreCase = true)) {
+            "The legacy NBT co-install profile requires the exact 1.15.0 artifact"
+        }
+        pin.verify()
+        val receipt=Properties()
+        Files.newInputStream(pin.receipt).use(receipt::load)
+        require(receipt.getProperty("runtimeSha256")==frozenV115 &&
+            receipt.getProperty("nbtPredicateAbi")==ForgeTypedLegacyNbtRuntime.abi &&
+            receipt.getProperty("nativeNbtV115MixedLoad")=="f2f049a8ab97d4b54a59d3dc591cb80793c44d053247f989d8d8aee1d19a4f42" &&
+            receipt.getProperty("nativeNbtV115ConflictingVersion")=="59f98351689e9417a7d97c894317148761832cd6dc30ad8ab4c65c3c521dfe40") {
+            "Pinned 1.15.0 artifact lacks the exact NBT predicate mixed-load capability receipts"
+        }
+    }
+
     fun verifyEnchantmentOnV115(pin: PinnedPortCandidate) {
         require(pin.entry.coordinate == stackItemTagCoordinate && pin.entry.sha256.equals(frozenV115, ignoreCase = true)) {
             "The enchantment-level co-install profile requires the exact 1.15.0 artifact"
