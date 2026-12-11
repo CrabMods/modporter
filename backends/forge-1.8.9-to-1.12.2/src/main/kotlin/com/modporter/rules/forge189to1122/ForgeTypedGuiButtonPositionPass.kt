@@ -6,7 +6,7 @@ internal class ForgeTypedGuiButtonPositionPass(inputs: Path) :
     ForgeTypedRegistryFieldPass(inputs, buttonPositions, profile, ForgeTypedRegistryFieldPass.clientPin) {
     internal companion object {
         const val profile = "forge1122-typed-guibutton-position-v1"
-        private val buttonPositions = TypedRegistryFieldSchema(
+        val buttonPositions = TypedRegistryFieldSchema(
             owner = "net.minecraft.client.gui.GuiButton",
             descriptorRoot = "",
             fields = listOf(

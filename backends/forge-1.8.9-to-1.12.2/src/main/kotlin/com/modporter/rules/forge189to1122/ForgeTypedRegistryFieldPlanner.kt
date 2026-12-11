@@ -50,20 +50,37 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
     data class Prepared(val file: Path, val text: String, val lines: List<Int>)
     class HeldField(val file: Path, val line: Int, message: String) : IllegalArgumentException(message)
 
-    fun prepare(sources: Map<Path, String>, oldSdk: Path, targetSdk: Path, writing: Boolean): List<Prepared> {
+    fun prepare(sources: Map<Path, String>, oldSdk: Path, targetSdk: Path, writing: Boolean): List<Prepared> =
+        prepareUnion(sources, oldSdk, targetSdk, writing, listOf(schema))
+
+    fun prepareUnion(
+        sources: Map<Path, String>, oldSdk: Path, targetSdk: Path,
+        writing: Boolean, schemas: List<TypedRegistryFieldSchema>
+    ): List<Prepared> {
+        require(schemas.isNotEmpty() && schemas.map { it.owner }.distinct().size == schemas.size)
+        val classifiers = schemas.map(::ForgeTypedRegistryFieldPlanner)
         require(sources.values.none { "\\u" in it }) { "Escaped Java is not supported by the $label compiler proof" }
+        data class Planned(val classifier: ForgeTypedRegistryFieldPlanner, val site: Site)
         val plannedByFile = try {
             analyze(sources, oldSdk, "old") { graph ->
-                val plans = graph.associate { scope -> scope.file to
-                    select(scope, sources.getValue(scope.file)).sortedBy(Site::end) }
-                if (plans.values.any { it.isNotEmpty() } && schema.heldOverrides.isNotEmpty())
-                    graph.forEach(::verifyHeldOverrides)
-                plans
-            }.filterValues { it.isNotEmpty() }
+                val all = mutableMapOf<Path, MutableList<Planned>>()
+                for (classifier in classifiers) {
+                    val selected = graph.associate { scope ->
+                        scope.file to classifier.select(scope, sources.getValue(scope.file))
+                    }.filterValues { it.isNotEmpty() }
+                    if (selected.isNotEmpty() && classifier.schema.heldOverrides.isNotEmpty())
+                        graph.forEach(classifier::verifyHeldOverrides)
+                    for ((file, sites) in selected)
+                        all.getOrPut(file) { mutableListOf() }.addAll(sites.map { Planned(classifier, it) })
+                }
+                all.mapValues { (_, plans) -> plans.sortedBy { it.site.end } }
+            }
         } catch (oldFailure: AttributionFailure) {
             // Re-entry is a no-op only after attributing the complete target cohort.
             try {
-                analyze(sources, targetSdk, "target") { graph -> graph.forEach(::verifyAlreadyTarget) }
+                analyze(sources, targetSdk, "target") { graph ->
+                    graph.forEach { scope -> classifiers.forEach { it.verifyAlreadyTarget(scope) } }
+                }
             } catch (newFailure: AttributionFailure) {
                 throw oldFailure
             }
@@ -74,24 +91,36 @@ internal class ForgeTypedRegistryFieldPlanner(private val schema: TypedRegistryF
             "The $label profile can atomically write one edited Java unit per closed cohort"
         }
         val finalBlocks = plannedByFile.mapValues { (file, planned) ->
-            var shift = 0
-            val expected = sortedMapOf<Int, Expected>()
-            for (site in planned) {
-                val start = site.start + shift
-                val end = site.end + shift + site.field.target.length - site.field.old.length
-                require(expected.put(end, Expected(start, site)) == null) { "Conflicting $label edits" }
-                shift += site.field.target.length - site.field.old.length
+            val expected = mutableMapOf<ForgeTypedRegistryFieldPlanner, MutableMap<Int, Expected>>()
+            val ends = planned.map { it.site.end }.toIntArray()
+            val offsets = IntArray(planned.size + 1)
+            var priorEnd = 0
+            for ((i, plan) in planned.withIndex()) {
+                val (classifier, site) = plan
+                require(site.end - site.field.old.length >= priorEnd) { "Conflicting typed field edits" }
+                // The member-select may contain another edit in its receiver; that edit
+                // moves its end but not its start.
+                val index = ends.binarySearch(site.start, toIndex = i)
+                val start = site.start + offsets[if (index < 0) -index - 1 else index + 1]
+                offsets[i + 1] = offsets[i] + site.field.target.length - site.field.old.length
+                val end = site.end + offsets[i + 1]
+                check(expected.getOrPut(classifier) { sortedMapOf() }.put(end, Expected(start, site)) == null)
+                priorEnd = site.end
             }
             val after = StringBuilder(sources.getValue(file)).apply {
-                planned.asReversed().forEach { s -> replace(s.end - s.field.old.length, s.end, s.field.target) }
+                planned.asReversed().forEach { (_, s) -> replace(s.end - s.field.old.length, s.end, s.field.target) }
             }.toString()
-            Prepared(file, after, planned.map(Site::line)) to expected
+            Prepared(file, after, planned.map { it.site.line }) to expected
         }
         val staged = sources.toMutableMap().also { bytes ->
             finalBlocks.forEach { (file, changed) -> bytes[file] = changed.first.text }
         }
         analyze(staged, targetSdk, "target") { graph ->
-            graph.forEach { scope -> finalBlocks[scope.file]?.let { checkFinal(scope, it.second) } }
+            graph.forEach { scope ->
+                finalBlocks[scope.file]?.second?.forEach { (classifier, expected) ->
+                    classifier.checkFinal(scope, expected)
+                }
+            }
         }
         return finalBlocks.values.map { it.first }
     }

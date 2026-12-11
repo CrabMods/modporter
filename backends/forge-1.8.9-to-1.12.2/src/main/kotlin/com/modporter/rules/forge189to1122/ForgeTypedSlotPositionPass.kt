@@ -6,7 +6,7 @@ internal class ForgeTypedSlotPositionPass(inputs: Path) :
     ForgeTypedRegistryFieldPass(inputs, slotPositions, profile) {
     internal companion object {
         const val profile = "forge1122-typed-slot-position-v1"
-        private val slotPositions = TypedRegistryFieldSchema(
+        val slotPositions = TypedRegistryFieldSchema(
             owner = "net.minecraft.inventory.Slot",
             descriptorRoot = "",
             fields = listOf(

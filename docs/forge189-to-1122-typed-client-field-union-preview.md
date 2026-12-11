@@ -1,0 +1,7 @@
+# Typed client field union (Forge 1.8.9 to Forge 1.12.2)
+
+Select this read-only check with `analyze --experimental --route-rule-inputs <file>`. The three LF-separated lines are `forge1122-typed-client-field-union-preview-v1`, the canonical absolute 1.8.9 named SDK path, and the canonical absolute 1.12.2 **client** named SDK path. It uses the exact same archives as the [typed Minecraft client field profile](forge189-to-1122-typed-minecraft-client-fields.md); target dedicated-server archives are not interchangeable.
+
+The union checks the existing Minecraft player/world, GuiButton position, and Slot position mappings together. The old source cohort is attributed once and the combined proposed cohort is attributed once on the target SDK. No source is changed. Each proposed token must still bind the exact target declaring type, access flags, and descriptor at its adjusted span. This also covers a changed token inside another changed field's receiver. Unknown dependencies, unsupported topology, and native callback overrides that require a separate migration do not become authorized by this profile.
+
+This selector runs only the preview, not the default route's other rules. Without the selector, the existing route remains unchanged. `port` does not apply the union; the generic CLI may already have copied the unchanged source to the requested output before the profile rejects application. This is not a project-wide transaction, Gradle build, full client classpath, or runtime acceptance.

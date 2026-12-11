@@ -6,7 +6,7 @@ internal class ForgeTypedMinecraftClientFieldPass(inputs: Path) :
     ForgeTypedRegistryFieldPass(inputs, clientReferences, profile, ForgeTypedRegistryFieldPass.clientPin) {
     internal companion object {
         const val profile = "forge1122-typed-minecraft-client-fields-v1"
-        private val clientReferences = TypedRegistryFieldSchema(
+        val clientReferences = TypedRegistryFieldSchema(
             owner = "net.minecraft.client.Minecraft",
             descriptorRoot = "",
             fields = listOf(

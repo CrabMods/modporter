@@ -27,16 +27,20 @@ internal abstract class ForgeTypedRegistryFieldPass(
     private val inputs: Path,
     private val schema: TypedRegistryFieldSchema,
     private val selectedProfile: String,
-    private val targetSdkSha256: String = targetPin
+    private val targetSdkSha256: String = targetPin,
+    private val fields: List<TypedRegistryFieldSchema> = listOf(schema),
+    private val previewOnly: Boolean = false
 ) : ProjectScopedPass {
-    private val label = schema.label
+    private val label = if (previewOnly) "client field union" else schema.label
     private val planner = ForgeTypedRegistryFieldPlanner(schema)
     override val name = "Forge compiler-bound vanilla $label fields (opt-in)"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(selectedProfile)
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, true)
+    override fun apply(projectDir: Path): PassResult = if (previewOnly)
+        PassResult(name, emptyList(), errors = listOf("The typed client field union is Analyze-only; no source edits are applied"))
+    else run(projectDir, true)
     override fun finishProject(projectDir: Path) = Unit
 
     private fun run(projectDir: Path, commit: Boolean): PassResult {
@@ -53,7 +57,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
             val beforeCohort = capture(sourceRoot, !commit)
             if (beforeCohort.sources.isEmpty()) return PassResult(name, emptyList())
             val prepared = try {
-                planner.prepare(beforeCohort.sources, pins[0], pins[1], commit)
+                planner.prepareUnion(beforeCohort.sources, pins[0], pins[1], commit, fields)
             } catch (held: ForgeTypedRegistryFieldPlanner.HeldField) {
                 val decisions = RuleExecution()
                 decisions.match(selectedProfile, held.file, held.line).refuse(requireNotNull(held.message))
@@ -189,7 +193,7 @@ internal abstract class ForgeTypedRegistryFieldPass(
                 require(attrs?.getValue("Class-Path") == null && attrs?.getValue("Multi-Release") == null &&
                     jar.stream().noneMatch { it.name.startsWith("META-INF/versions/", ignoreCase = true) } &&
                     jar.getJarEntry("META-INF/INDEX.LIST") == null &&
-                    jar.getJarEntry(schema.owner.replace('.', '/') + ".class") != null) {
+                    fields.all { jar.getJarEntry(it.owner.replace('.', '/') + ".class") != null }) {
                     "Named $label SDK includes alternate class loading or does not contain the stock owner"
                 }
             }
