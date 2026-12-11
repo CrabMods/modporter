@@ -1091,17 +1091,36 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 "Anonymous BlockItem needs explicit description transport: $creation"
             }
             if (!idempotent(creation.getArgument(0))) {
-                require(creation.anonymousClassBody.isEmpty) {
-                    "Anonymous BlockItem description would evaluate its block operand twice: $creation"
-                }
-                helpers += "LegacyBlockItemDescriptions"
-                late.getOrPut(unit) { mutableListOf() } += {
-                    // The constructor identity must be installed on the original properties operand first.
-                    val factory = MethodCallExpr(
-                        StaticJavaParser.parseExpression("$helperPackage.LegacyBlockItemDescriptions"), "create"
-                    )
-                    creation.arguments.forEach { factory.addArgument(it.clone()) }
-                    check(creation.replace(factory)) { "BlockItem construction left its source site: $creation" }
+                val lateActions = late.getOrPut(unit) { mutableListOf() }
+                if (creation.anonymousClassBody.isPresent) {
+                    val body = creation.parentNode.orElse(null) as? ExpressionStmt
+                    val lambda = body?.parentNode?.orElse(null) as? LambdaExpr
+                    require(lambda != null && lambda.body === body) {
+                        "Anonymous BlockItem description would evaluate its block operand twice: $creation"
+                    }
+                    val name = fresh(unit, "modporterBlock")
+                    lateActions += {
+                        check(lambda.expressionBody.orElse(null) === creation) {
+                            "Anonymous BlockItem construction left its source lambda: $creation"
+                        }
+                        val block = VariableDeclarationExpr(
+                            VariableDeclarator(StaticJavaParser.parseType(BLOCK), name, creation.getArgument(0).clone())
+                        ).setFinal(true)
+                        val item = creation.clone()
+                        item.setArgument(0, NameExpr(name))
+                        item.setArgument(1, described(item.getArgument(1), MethodCallExpr(NameExpr(name), "getDescriptionId")))
+                        lambda.setBody(BlockStmt().addStatement(ExpressionStmt(block)).addStatement(ReturnStmt(item)))
+                    }
+                } else {
+                    helpers += "LegacyBlockItemDescriptions"
+                    lateActions += {
+                        // The constructor identity must be installed on the original properties operand first.
+                        val factory = MethodCallExpr(
+                            StaticJavaParser.parseExpression("$helperPackage.LegacyBlockItemDescriptions"), "create"
+                        )
+                        creation.arguments.forEach { factory.addArgument(it.clone()) }
+                        check(creation.replace(factory)) { "BlockItem construction left its source site: $creation" }
+                    }
                 }
             } else {
                 actions += {

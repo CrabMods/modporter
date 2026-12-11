@@ -380,6 +380,8 @@ class Neo2612DataFamiliesTest {
             import net.minecraft.nbt.CompoundTag;
             import net.minecraft.world.level.saveddata.SavedData;
             public class Data extends SavedData {
+                private static final SavedData.Factory<Data> FACTORY = new SavedData.Factory<>(
+                        Data::new, Data::load);
                 int value;
                 static Data load(CompoundTag tag, HolderLookup.Provider registries) { Data data = new Data(); data.value = tag.getInt("value"); return data; }
                 @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) { tag.putInt("value", value); return tag; }
@@ -406,6 +408,7 @@ class Neo2612DataFamiliesTest {
         val output = data.readText()
         val pkg = "com.modporter.generated.example.v2612.saveddata"
         assertTrue(output.contains("public class Data extends $pkg.LegacySavedData {"), output)
+        assertTrue(output.contains("$pkg.LegacySavedData.Factory<Data> FACTORY = new $pkg.LegacySavedData.Factory<>(Data::new, Data::load);"), output)
         assertTrue(output.contains("return $pkg.LegacySavedDataStorage.computeIfAbsent(level.getDataStorage(), new $pkg.LegacySavedData.Factory<>(Data::new, Data::load), \"exampleData\");"), output)
         assertTrue(output.contains("$pkg.LegacySavedDataStorage.set(level.getDataStorage(), \"exampleData\", data);"), output)
         val backupOutput = backup.readText()

@@ -57,6 +57,8 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
     private val untypedBlockLookups = linkedSetOf<Path>()
     private val modIds = linkedMapOf<Path, String>()
     private val reflective = Neo2612ReflectiveGameTests(project, units, mixins)
+    private val frameworkScopes = IdentityHashMap<Node, Boolean>()
+    private val frameworkStaticOwners = mutableMapOf<String, Boolean>()
 
     init {
         val errors = mutableListOf<String>()
@@ -464,8 +466,52 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         return true
     }
 
+    private fun isFrameworkOwner(type: ResolvedReferenceTypeDeclaration): Boolean =
+        type.packageName in data.frameworkPackages || type.qualifiedName == data.registerEvent
+
+    private fun mayInheritFrameworkMember(type: ResolvedReferenceTypeDeclaration): Boolean =
+        isFrameworkOwner(type) || type.allAncestors.any { ancestor ->
+            ancestor.typeDeclaration.map(::isFrameworkOwner).orElse(true)
+        }
+
+    /** An unqualified invocation can only use an enclosing type or a matching static import. */
+    private fun mayCallFrameworkWithoutReceiver(call: MethodCallExpr): Boolean {
+        val unit = call.findCompilationUnit().orElse(null) ?: return true
+        for (imported in unit.imports) {
+            if (!imported.isStatic || !imported.isAsterisk && imported.name.identifier != call.nameAsString) continue
+            val owner = if (imported.isAsterisk) imported.nameAsString else imported.nameAsString.substringBeforeLast('.')
+            val mayReach = frameworkStaticOwners.getOrPut(owner) {
+                runCatching { mayInheritFrameworkMember(types.solveType(owner)) }.getOrDefault(true)
+            }
+            if (mayReach) return true
+        }
+        for (scope in generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
+            val mayReach = when (scope) {
+                is TypeDeclaration<*> -> frameworkScopes.getOrPut(scope) {
+                    runCatching { mayInheritFrameworkMember(scope.resolve()) }.getOrDefault(true)
+                }
+                is ObjectCreationExpr -> scope.anonymousClassBody.isPresent && frameworkScopes.getOrPut(scope) {
+                    runCatching {
+                        val parent = scope.type.resolve().asReferenceType().typeDeclaration.orElseThrow()
+                        mayInheritFrameworkMember(parent)
+                    }.getOrDefault(true)
+                }
+                is EnumConstantDeclaration -> scope.classBody.isNotEmpty()
+                else -> false
+            }
+            if (mayReach) return true
+        }
+        return false
+    }
+
     /** A framework member resolved in 1.21.1 must exist with the same name and erased parameters in 26.1.2. */
     private fun checkTargetMember(node: Node): String? {
+        if (node is MethodCallExpr && node.scope.isEmpty && !mayCallFrameworkWithoutReceiver(node)) return null
+        if (node is ObjectCreationExpr) {
+            // Constructors always belong to the constructed type, independent of overload resolution.
+            val owner = runCatching { node.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+            if (owner != null && !isFrameworkOwner(owner)) return null
+        }
         val resolved: ResolvedMethodLikeDeclaration = runCatching {
             when (node) {
                 is MethodCallExpr -> node.resolve()
@@ -475,7 +521,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
             }
         }.getOrNull() ?: return null
         val owner = resolved.declaringType()
-        if (data.frameworkPackages.none { owner.packageName == it } && owner.qualifiedName != data.registerEvent) return null
+        if (!isFrameworkOwner(owner)) return null
         val name = if (node is ObjectCreationExpr) "<init>" else resolved.name
         val parameters = runCatching { "(" + (0 until resolved.numberOfParams).joinToString("") { jvm(resolved.getParam(it).type) } + ")" }
             .getOrElse { return "Cannot describe GameTest framework member ${resolved.qualifiedSignature}: ${it.message}" }

@@ -1044,8 +1044,9 @@ class Neo2612ApiTypesPass(
                     val renamedReferences = mutableListOf<() -> Unit>()
                     for ((root, renames) in renameRoots.entries.sortedByDescending { it.value.first().depth }) {
                         val creation = (root.parentNode.orElse(null) as? ObjectCreationExpr)?.takeIf {
-                            it.type === root && root.nameAsString == "Compartment" &&
-                                root.scope.orElse(null)?.nameAsString == "SuperByteBufferCache"
+                            it.type === root && root.scope.isPresent &&
+                                (root.typeArguments.map { arguments -> arguments.isEmpty() }.orElse(false) ||
+                                    root.nameAsString == "Compartment" && root.scope.orElseThrow().nameAsString == "SuperByteBufferCache")
                         }
                         if (creation != null) {
                             creationTypeRenames[creation] = renames

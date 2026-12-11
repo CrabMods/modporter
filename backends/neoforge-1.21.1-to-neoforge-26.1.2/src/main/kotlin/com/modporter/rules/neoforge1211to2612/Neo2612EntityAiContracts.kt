@@ -54,7 +54,8 @@ internal class Neo2612EntityAiContracts(
         val unit: CompilationUnit,
         val type: ClassOrInterfaceDeclaration,
         val method: MethodDeclaration,
-        val guard: Expression? = null
+        val guard: Expression? = null,
+        val mobFallback: MethodCallExpr? = null
     )
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
@@ -79,7 +80,8 @@ internal class Neo2612EntityAiContracts(
         validateMethodReferences()
         scanPredicateConstructors(predicates, targetAssignments)
         scanCalls(predicates, navigation, authority)
-        val needsAuthorityBridge = authority.isNotEmpty() || localControlOverrides.any { it.guard != null }
+        val mobTravel = localControlOverrides.any { it.mobFallback != null }
+        val needsAuthorityBridge = authority.isNotEmpty() || mobTravel || localControlOverrides.any { it.guard != null }
 
         if (predicates.isNotEmpty()) {
             requireLegacyType(TARGETING_CONDITIONS, "predicate-selector owner")
@@ -101,6 +103,7 @@ internal class Neo2612EntityAiContracts(
             template("LegacyEntityAuthority")
             template("LegacyEntityAuthorityEntityMixin")
             template("LegacyEntityAuthorityPlayerMixin")
+            if (mobTravel) template("LegacyMobControlTravelMixin")
         }
 
         val accessor = if (navigation.isEmpty()) null else mixins.register(project, Neo2612GeneratedMixins.Mixin(
@@ -128,6 +131,16 @@ internal class Neo2612EntityAiContracts(
                 target = PLAYER,
                 targetSource = "net/minecraft/world/entity/player/Player.java",
                 targetSourceSha256 = TARGET_PLAYER_SHA256,
+                family = FAMILY_AUTHORITY
+            ))
+        }
+        if (mobTravel) {
+            mixins.register(project, Neo2612GeneratedMixins.Mixin(
+                name = "LegacyMobControlTravelMixin",
+                source = template("LegacyMobControlTravelMixin").replace("@AUTHORITY@", authorityHelper),
+                target = "net.minecraft.world.entity.LivingEntity",
+                targetSource = "net/minecraft/world/entity/LivingEntity.java",
+                targetSourceSha256 = "5d7c1918f6471c88535d518b1406330f3f11be6a75678b83052ff5cd5c714357",
                 family = FAMILY_AUTHORITY
             ))
         }
@@ -178,11 +191,13 @@ internal class Neo2612EntityAiContracts(
             )
         }
         if (FAMILY_AUTHORITY in used) {
-            val hasGuardedOverride = localControlOverrides.any { it.guard != null }
-            val overrideInterface = if (hasGuardedOverride) {
-                "\n    public interface Override {\n        boolean modporter\$isControlledByLocalInstance();\n    }\n"
-            } else ""
-            val overrideBranch = if (hasGuardedOverride) {
+            val hasMobOverride = localControlOverrides.any { it.mobFallback != null }
+            val hasCustomOverride = hasMobOverride || localControlOverrides.any { it.guard != null }
+            val overrideInterface = buildString {
+                if (hasCustomOverride) append("\n    public interface Override {\n        boolean modporter\$isControlledByLocalInstance();\n    }\n")
+                if (hasMobOverride) append("\n    public interface LegacyMobTravel extends Override {}\n")
+            }
+            val overrideBranch = if (hasCustomOverride) {
                 "\n        if (entity instanceof Override custom) {\n            return custom.modporter\$isControlledByLocalInstance();\n        }"
             } else ""
             put(
@@ -216,10 +231,16 @@ internal class Neo2612EntityAiContracts(
                 "$TARGET_PLAYER_SHA256) while retaining project overrides/super dispatch and native Mob/ArmorStand behavior. This is " +
                 "not a public rename or normal-tick approximation; native mixin weaving remains a separate runtime gate."
         ))
-        if (localControlOverrides.isNotEmpty()) add(ReportNote(
+        if (localControlOverrides.any { it.guard == null && it.mobFallback == null }) add(ReportNote(
             "Project entity local control",
             "The constant-true legacy override keeps its source entry point. The target client authority hook calls it for packet and motion handling. " +
                 "The inherited null controlling passenger leaves server authority with the server. The legacy effective-AI default remains server-only."
+        ))
+        if (localControlOverrides.any { it.mobFallback != null }) add(ReportNote(
+            "Project Mob control and travel",
+            "Keeps source local-control overrides and their native Mob fallback. The target side hooks consult the source " +
+                "override, while the original Mob effective-AI result stays separate. The LivingEntity mixin restores " +
+                "source travel dispatch and the native travel guard for participating classes."
         ))
     }
 
@@ -232,12 +253,13 @@ internal class Neo2612EntityAiContracts(
                     inherits(resolvedOwner, FLYING_NAVIGATION) && method.parameters.single().type.resolve().describe() == "boolean" ->
                     refuse("Project FlyingPathNavigation#setCanPassDoors overrides need a separate target hook", method)
                 method.nameAsString == "isControlledByLocalInstance" && method.parameters.isEmpty() && inherits(resolvedOwner, ENTITY) -> {
-                    val guard = when {
-                        supportsAlwaysLocalControl(owner, method, resolvedOwner) -> null
-                        else -> guardedSuperLocalControl(owner, method, resolvedOwner)
-                            ?: throw IllegalArgumentException("Project Entity#isControlledByLocalInstance override needs a separate target authority bridge: ${resolvedOwner.qualifiedName}")
+                    val always = supportsAlwaysLocalControl(owner, method, resolvedOwner)
+                    val guard = if (always) null else guardedSuperLocalControl(owner, method, resolvedOwner)
+                    val mobFallback = if (!always && guard == null) mobControlFallback(owner, method, resolvedOwner) else null
+                    require(always || guard != null || mobFallback != null) {
+                        "Project Entity#isControlledByLocalInstance override needs a separate target authority bridge: ${resolvedOwner.qualifiedName}"
                     }
-                    localControlOverrides += LocalControlOverride(unit, owner, method, guard)
+                    localControlOverrides += LocalControlOverride(unit, owner, method, guard, mobFallback)
                 }
                 method.nameAsString == "selector" && method.parameters.size == 1 &&
                     inherits(resolvedOwner, TARGETING_CONDITIONS) && isPredicate(method.parameters.single().type.resolve()) ->
@@ -309,15 +331,64 @@ internal class Neo2612EntityAiContracts(
         return if (noSubclasses) guard else null
     }
 
+    /**
+     * A direct Mob subclass can retain its complete method body and substitute the inherited Entity implementation
+     * at an exact super call. Keep that separate from the 26.1.2 movement/packet authority hooks. The target travel
+     * gates are restored only for classes admitted here, while the source Mob effective-AI test stays intact.
+     */
+    private fun mobControlFallback(
+        owner: ClassOrInterfaceDeclaration,
+        method: MethodDeclaration,
+        resolvedOwner: ResolvedReferenceTypeDeclaration
+    ): MethodCallExpr? {
+        if (!method.isPublic || method.isStatic || !method.type.isPrimitiveType || method.type.asString() != "boolean") return null
+        val parent = owner.extendedTypes.singleOrNull() ?: return null
+        if (runCatching { parent.resolve().asReferenceType().qualifiedName }.getOrNull() != "net.minecraft.world.entity.Mob") return null
+        val generatedHooks = setOf("isEffectiveAi", "isClientAuthoritative", "isLocalClientAuthoritative",
+            "isLocalInstanceAuthoritative", "canSimulateMovement", "modporter\$isControlledByLocalInstance", "modporter\$legacyMobControl")
+        if (owner.methods.any { it.nameAsString in generatedHooks && it.parameters.isEmpty() }) return null
+        if (units.any { unit -> unit.findFirst(ClassOrInterfaceDeclaration::class.java) { declaration ->
+            declaration !== owner && declaration.extendedTypes.isNotEmpty() &&
+                runCatching { inherits(declaration.resolve(), resolvedOwner.qualifiedName) }
+                    .getOrElse { declaration.extendedTypes.any { it.nameAsString == owner.nameAsString } }
+        }.isPresent }) return null
+        val body = method.body.orElse(null) ?: return null
+        val tail = body.statements.lastOrNull() as? ReturnStmt ?: return null
+        val fallback = tail.expression.orElse(null) as? MethodCallExpr ?: return null
+        val scope = fallback.scope.orElse(null) as? SuperExpr ?: return null
+        if (scope.typeName.isPresent || fallback.nameAsString != "isControlledByLocalInstance" || !fallback.arguments.isEmpty()) return null
+        if (runCatching { legacyMethod(fallback.nameAsString, fallback.resolve()) }.getOrDefault(false)) return fallback
+        return null
+    }
+
     private fun transportLocalControlOverride(candidate: LocalControlOverride, needsAuthorityBridge: Boolean) {
         val method = candidate.method
         method.annotations.filter { it.nameAsString in setOf("Override", "java.lang.Override") }.toList().forEach { it.remove() }
         if (needsAuthorityBridge) {
-            candidate.type.addImplementedType("$authorityHelper.Override")
+            val contract = if (candidate.mobFallback != null) "LegacyMobTravel" else "Override"
+            candidate.type.addImplementedType("$authorityHelper.$contract")
             candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
                 "@Override public boolean modporter\$isControlledByLocalInstance() { return this.isControlledByLocalInstance(); }"))
         }
-        if (candidate.guard == null) {
+        if (candidate.mobFallback != null) {
+            check(candidate.mobFallback.replace(MethodCallExpr(ThisExpr(), "modporter\$legacyMobControl")))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration("""
+                private boolean modporter${'$'}legacyMobControl() {
+                    net.minecraft.world.entity.Entity passenger = this.getControllingPassenger();
+                    if (passenger instanceof net.minecraft.world.entity.player.Player) {
+                        return ((net.minecraft.world.entity.player.Player) passenger).isLocalPlayer();
+                    }
+                    return this.isEffectiveAi();
+                }
+            """.trimIndent()))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override protected boolean isLocalClientAuthoritative() { return this.isControlledByLocalInstance(); }"))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override public boolean isClientAuthoritative() { return this.level().isClientSide() " +
+                    "? super.isClientAuthoritative() : !this.isControlledByLocalInstance(); }"))
+            candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
+                "@Override public boolean isEffectiveAi() { return !this.level().isClientSide() && !this.isNoAi(); }"))
+        } else if (candidate.guard == null) {
             // ClientPacketListener and LocalPlayer use isLocalInstanceAuthoritative in 26.1.2 where they asked the
             // source isControlledByLocalInstance. Entity.java:3506-3526 splits that check across client and server.
             candidate.type.addMember(StaticJavaParser.parseBodyDeclaration(
@@ -483,7 +554,7 @@ internal class Neo2612EntityAiContracts(
                 name == "isControlledByLocalInstance" && legacyMethod(name, resolved) -> {
                     require(call.arguments.isEmpty()) { "Legacy Entity#isControlledByLocalInstance needs no arguments: $call" }
                     if (call.scope.orElse(null) is SuperExpr &&
-                        localControlOverrides.any { it.guard != null && it.method.isAncestorOf(call) }
+                        localControlOverrides.any { it.mobFallback === call || it.guard != null && it.method.isAncestorOf(call) }
                     ) {
                         continue
                     }

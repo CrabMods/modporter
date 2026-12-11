@@ -346,6 +346,94 @@ class Neo2612EntityAiContractsTest {
         assertContains(generated, "entity instanceof Override custom")
     }
 
+    @Test fun `conditional Mob control preserves virtual calls and the side split`() {
+        val path = "fixture/ControlledMob.java"
+        val source = mapOf(path to """
+            package fixture;
+            import net.minecraft.world.entity.*;
+            import net.minecraft.world.entity.player.Player;
+
+            public class ControlledMob extends Mob {
+                private final boolean scripted;
+                private final Player pilot;
+
+                ControlledMob(boolean client, boolean noAi, boolean scripted, Player pilot) {
+                    super(client, noAi);
+                    this.scripted = scripted;
+                    this.pilot = pilot;
+                }
+
+                @Override public LivingEntity getControllingPassenger() { return pilot; }
+
+                @Override public boolean isControlledByLocalInstance() {
+                    if (!level().isClientSide() && scripted) return true;
+                    Entity passenger = getControllingPassenger();
+                    if (passenger instanceof Player player) return player.isLocalPlayer();
+                    return super.isControlledByLocalInstance();
+                }
+
+                private static String control(Entity entity) {
+                    return entity.isControlledByLocalInstance() + ":" + entity.isEffectiveAi();
+                }
+
+                public static String run() {
+                    return control(new ControlledMob(false, true, true, null)) + "," +
+                            control(new ControlledMob(false, true, false, null)) + "," +
+                            control(new ControlledMob(false, false, false, null)) + "," +
+                            control(new ControlledMob(true, true, false, new Player(true, true))) + "," +
+                            control(new ControlledMob(true, true, false, new Player(true, false)));
+                }
+            }
+        """)
+        val fixture = project("mob-control", oldApi(), source)
+        val mixins = Neo2612GeneratedMixins()
+        val family = Neo2612EntityAiContracts(fixture.root, fixture.units, fixture.solver, mixins)
+        fixture.units.forEach { unit -> family.plan(unit).forEach { it() } }
+        val migrated = print(fixture)
+        val output = migrated.getValue(path)
+        assertContains(output, "LegacyEntityAuthority.LegacyMobTravel")
+        assertContains(output, "return this.modporter\$legacyMobControl();")
+        val generated = generated(fixture, family, mixins)
+        val travelMixin = generated.values.single { it.contains("class LegacyMobControlTravelMixin") }
+        assertContains(travelMixin, "canSimulateMovement()Z\", ordinal = 1")
+        assertContains(travelMixin, "isEffectiveAi()Z\", ordinal = 1")
+        assertContains(travelMixin, "callback.cancel();")
+        assertTrue(fixture.parser.parse(travelMixin).isSuccessful)
+
+        val target = targetApi().toMutableMap()
+        target.remove("net/minecraft/world/entity/ai/navigation/FlyingPathNavigation.java")
+        val entity = "net/minecraft/world/entity/Entity.java"
+        target[entity] = target.getValue(entity).replace(
+            "public final boolean isLocalInstanceAuthoritative() { return localAuthoritative; }",
+            """
+            public final boolean isLocalInstanceAuthoritative() {
+                return level().isClientSide() ? isLocalClientAuthoritative() : !isClientAuthoritative();
+            }
+            protected boolean isLocalClientAuthoritative() { return false; }
+            public boolean isClientAuthoritative() { return false; }
+            """.trimIndent()
+        ).also { assertContains(it, "? isLocalClientAuthoritative() : !isClientAuthoritative()") }
+
+        val helper = generated.filterKeys { it.endsWith("/LegacyEntityAuthority.java") }
+        val expected = "true:false,false:false,true:true,true:false,false:false"
+        assertEquals(expected, compileAndRun("mob-control-source", oldApi() + source, "fixture.ControlledMob"))
+        assertEquals(expected, compileAndRun("mob-control-target", target + migrated + helper, "fixture.ControlledMob"))
+        val sideSplit = mapOf("fixture/SideSplit.java" to """
+            package fixture;
+            import net.minecraft.world.entity.player.Player;
+            public class SideSplit {
+                public static String run() {
+                    return new ControlledMob(false, true, true, null).isLocalInstanceAuthoritative() + "," +
+                            new ControlledMob(false, true, false, null).isLocalInstanceAuthoritative() + "," +
+                            new ControlledMob(true, true, false, new Player(true, true)).isLocalInstanceAuthoritative() + "," +
+                            new ControlledMob(true, true, false, new Player(true, false)).isLocalInstanceAuthoritative();
+                }
+            }
+        """)
+        assertEquals("true,false,true,false",
+            compileAndRun("mob-control-side-split", target + migrated + helper + sideSplit, "fixture.SideSplit"))
+    }
+
     @Test fun `legacy method references refuse before mutation`() {
         val source = mapOf("fixture/NavigationReference.java" to """
             package fixture;

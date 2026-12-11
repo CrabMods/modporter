@@ -796,12 +796,20 @@ class Neo2612ItemRecipeContractsTest {
                 Block nextBlock() { return new Block(); }
                 Item.Properties nextProperties() { return new Item.Properties(); }
                 BlockItem item() { return new BlockItem(nextBlock(), nextProperties()); }
+                java.util.function.Supplier<BlockItem> supplier() {
+                    return () -> new BlockItem(nextBlock(), nextProperties()) {
+                        @Override public String toString() { return "anonymous"; }
+                    };
+                }
             }
         """)
         val result = apply(source, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = file.readText()
         assertContains(output, "LegacyBlockItemDescriptions.create(nextBlock(), nextProperties())")
+        assertContains(output, "final net.minecraft.world.level.block.Block modporterBlock = nextBlock();")
+        assertContains(output, "return new BlockItem(modporterBlock, nextProperties().overrideDescription(modporterBlock.getDescriptionId()))")
+        assertContains(output, "return \"anonymous\";")
         val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyBlockItemDescriptions.java")
         assertContains(generated.readText(), "new BlockItem(block, properties.overrideDescription(block.getDescriptionId()))")
     }
