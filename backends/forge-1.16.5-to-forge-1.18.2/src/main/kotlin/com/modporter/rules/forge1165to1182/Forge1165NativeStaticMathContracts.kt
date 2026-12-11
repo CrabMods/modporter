@@ -7,7 +7,10 @@ internal object Forge1165NativeStaticMathContracts {
     const val sourceOwner = "net.minecraft.util.math.MathHelper"
     const val targetOwner = "net.minecraft.util.Mth"
 
-    data class Signature(val name:String,val arguments:List<TypeKind>,val result:TypeKind) {
+    data class Signature(
+        val name:String, val arguments:List<TypeKind>, val result:TypeKind, val jdkRandomFirst:Boolean=false,
+    ) {
+        val arity: Int get() = arguments.size + if (jdkRandomFirst) 1 else 0
         private fun code(kind:TypeKind):String = when(kind) {
             TypeKind.INT -> "I"
             TypeKind.LONG -> "J"
@@ -15,7 +18,7 @@ internal object Forge1165NativeStaticMathContracts {
             TypeKind.DOUBLE -> "D"
             else -> error("Unproven primitive math signature: $kind")
         }
-        fun descriptor():String = arguments.joinToString("", "(", ")") { code(it) } + code(result)
+        fun descriptor():String = arguments.joinToString("", if (jdkRandomFirst) "(Ljava/util/Random;" else "(", ")") { code(it) } + code(result)
     }
 
     private val floating = listOf(TypeKind.FLOAT,TypeKind.DOUBLE)
@@ -34,7 +37,12 @@ internal object Forge1165NativeStaticMathContracts {
         Signature("abs",listOf(TypeKind.FLOAT),TypeKind.FLOAT) to
             "Native abs(float) raw-bit equivalence is not established across the pinned JVMs",
     )
-    val scalars = angles + clamp + trigonometry + floating.flatMap {
+    val randomRanges = setOf(
+        Signature("nextInt",listOf(TypeKind.INT,TypeKind.INT),TypeKind.INT,jdkRandomFirst=true),
+        Signature("nextFloat",listOf(TypeKind.FLOAT,TypeKind.FLOAT),TypeKind.FLOAT,jdkRandomFirst=true),
+        Signature("nextDouble",listOf(TypeKind.DOUBLE,TypeKind.DOUBLE),TypeKind.DOUBLE,jdkRandomFirst=true),
+    )
+    val scalars = angles + clamp + trigonometry + randomRanges + floating.flatMap {
         listOf(
             Signature("floor",listOf(it),TypeKind.INT),
             Signature("ceil",listOf(it),TypeKind.INT),

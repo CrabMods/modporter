@@ -272,7 +272,8 @@ internal class Forge1165NativeNamespacePass private constructor(
                             mathMatches.add(execution.match(requireNotNull(evidenceProfile),f.path,line))
                             val shape=originalSignature?.takeIf { it in mathSignatures }
                             val at=select?.let(::span)
-                            val callBound=shape!=null && mathOperandsProven(t.arguments,shape.arguments.size,currentPath,trees)
+                            val callBound=shape!=null && m!=null &&
+                                mathOperandsProven(t.arguments,shape,m,currentPath,trees,old.types)
                             val raw=at?.let { f.raw.substring(it.first,it.second) }
                             val simpleQualified=raw=="MathHelper.$methodName" && mathOldImport!=null
                             if (scope!=mathOld || !callBound || shape==null || at==null || raw==null || t.typeArguments.isNotEmpty() ||
@@ -514,13 +515,26 @@ internal class Forge1165NativeNamespacePass private constructor(
         if(declaring.qualifiedName.toString()!=owner || trees.getPath(m)!=null ||
             trees.getPath(declaring)!=null || Modifier.PUBLIC !in m.modifiers ||
             Modifier.STATIC !in m.modifiers || Modifier.PUBLIC !in declaring.modifiers) return null
-        return Forge1165NativeStaticMathContracts.Signature(m.simpleName.toString(),m.parameters.map { it.asType().kind },m.returnType.kind)
+        val candidate=m.parameters.firstOrNull()?.asType() as? javax.lang.model.type.DeclaredType
+        val randomDeclaration=candidate?.asElement() as? TypeElement
+        val pkg=randomDeclaration?.enclosingElement as? javax.lang.model.element.PackageElement
+        val module=pkg?.enclosingElement as? javax.lang.model.element.ModuleElement
+        val exactRandom=randomDeclaration!=null && randomDeclaration.qualifiedName.contentEquals("java.util.Random") &&
+            trees.getPath(randomDeclaration)==null && module?.qualifiedName?.contentEquals("java.base")==true
+        val kinds=(if(exactRandom) m.parameters.drop(1) else m.parameters).map { it.asType().kind }
+        return Forge1165NativeStaticMathContracts.Signature(m.simpleName.toString(),kinds,m.returnType.kind,exactRandom)
     }
     private fun mathOperandsProven(
-        operands:List<com.sun.source.tree.ExpressionTree>, arity:Int, path:TreePath, trees:Trees,
-    ):Boolean = operands.size==arity && operands.all {
-        val kind=trees.getTypeMirror(TreePath(path,it))?.kind
-        kind!=null && kind !in setOf(TypeKind.NONE,TypeKind.ERROR,TypeKind.OTHER,TypeKind.VOID)
+        operands:List<com.sun.source.tree.ExpressionTree>, signature:Forge1165NativeStaticMathContracts.Signature,
+        method:ExecutableElement, path:TreePath, trees:Trees, types:javax.lang.model.util.Types,
+    ):Boolean {
+        if(operands.size!=signature.arity || operands.any {
+            val kind=trees.getTypeMirror(TreePath(path,it))?.kind
+            kind==null || kind in setOf(TypeKind.NONE,TypeKind.ERROR,TypeKind.OTHER,TypeKind.VOID)
+        }) return false
+        if(!signature.jdkRandomFirst) return true
+        val actual=trees.getTypeMirror(TreePath(path,operands.first())) ?: return false
+        return types.isAssignable(actual,method.parameters.first().asType())
     }
     private data class RequiredType(val start: Int,val end: Int,val qualifiedName: String,val constructorFactory:Boolean=false,
         val mathSignature:Forge1165NativeStaticMathContracts.Signature?=null)
@@ -556,7 +570,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                         val owner=(m?.enclosingElement as? TypeElement)?.qualifiedName?.toString()
                         if(mathMode && m!=null) {
                             val k=verifiedMathSignature(m,mathTarget,binding)
-                            val callBound=k!=null && mathOperandsProven(call.arguments,k.arguments.size,currentPath,binding)
+                            val callBound=k!=null && mathOperandsProven(call.arguments,k,m,currentPath,binding,j.types)
                             if(k!=null && callBound) {
                                 val select=call.methodSelect
                                 required.remove(RequiredType(p.getStartPosition(unit,select).toInt(),p.getEndPosition(unit,select).toInt(),
