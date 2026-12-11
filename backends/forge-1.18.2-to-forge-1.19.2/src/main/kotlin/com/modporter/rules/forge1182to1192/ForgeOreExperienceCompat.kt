@@ -17,6 +17,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -25,6 +26,7 @@ import java.nio.file.Path
 internal class ForgeOreExperienceCompat : Pass {
     override val name = "Forge ore per-block experience sampling"
     override val order = 19
+    override val registeredRuleIds = setOf("forge-ore-experience-compat")
     private val legacyPackage = "net.minecraft.world.level.block"
     private val legacy = "$legacyPackage.OreBlock"
     private val replacement = "com.modporter.compat.forge1192.LegacyOreBlock"
@@ -34,10 +36,10 @@ internal class ForgeOreExperienceCompat : Pass {
     private data class Edit(val from: Int, val until: Int, val value: String)
     private data class Planned(val file: Path, val text: String, val changes: List<Change>)
 
-    override fun analyze(projectDir: Path) = migrate(projectDir, false)
-    override fun apply(projectDir: Path) = migrate(projectDir, true)
+    override fun analyze(projectDir: Path) = inspect(projectDir)
+    override fun apply(projectDir: Path) = inspect(projectDir)
 
-    private fun migrate(project: Path, apply: Boolean): PassResult {
+    private fun inspect(project: Path): PassResult {
         val roots = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = roots.last()
         if (roots.any(Files::isSymbolicLink))
@@ -61,18 +63,12 @@ internal class ForgeOreExperienceCompat : Pass {
         } catch (_: Refusal) {
             return PassResult(name, emptyList(), skipped = listOf("Original OreBlock uses an unproven constructor, subclass or identity; no partial ore conversion"))
         }
-        val alreadyPresent = Files.isRegularFile(target, NOFOLLOW_LINKS)
-        if (apply) {
-            if (!alreadyPresent) {
-                Files.createDirectories(target.parent)
-                Files.writeString(target, helper)
+        return PassResult(name, emptyList(), refusals = plans.flatMap { plan ->
+            plan.changes.map { change ->
+                RuleRefusal("forge-ore-experience-compat", plan.file, change.line,
+                    "Native ore experience requires one verified shared Forge runtime; no per-mod helper was emitted")
             }
-            for (p in plans) Files.writeString(p.file, p.text)
-        }
-        val changes = plans.flatMap(Planned::changes) + if (alreadyPresent) emptyList() else listOf(
-            Change(target, 1, "Generate the shared old ore experience implementation", "", replacement,
-                Confidence.MEDIUM, "forge-ore-experience-compat-source"))
-        return PassResult(name, changes)
+        })
     }
 
     private fun localPackageCannotShadow(java: Path, pkg: String, parser: JavaParser): Boolean {

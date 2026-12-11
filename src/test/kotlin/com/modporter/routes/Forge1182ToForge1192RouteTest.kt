@@ -1339,21 +1339,16 @@ class Forge1182ToForge1192RouteTest {
         val file = java(workspace, "ore-random", original)
         val root = workspace.resolve("ore-random")
         val helper = root.resolve("src/main/java/com/modporter/compat/forge1192/LegacyOreBlock.java")
-        assertEquals(5, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
-        assertEquals(false, Files.exists(helper))
-        assertEquals(original, Files.readString(file))
-        assertEquals(5, MigrationEngine.run(root, context, options).totalChanges)
-        assertEquals(original.replace("net.minecraft.world.level.block.OreBlock", "com.modporter.compat.forge1192.LegacyOreBlock")
-            .replace("Holder<OreBlock>", "Holder<LegacyOreBlock>")
-            .replace("OreBlock::new", "LegacyOreBlock::new")
-            .replace("new OreBlock(", "new LegacyOreBlock("), Files.readString(file))
-        val source = Files.readString(helper)
-        assertEquals(true, source.contains("Random legacyExperienceRandom = new Random()"))
-        assertEquals(true, source.contains("this(properties, UniformInt.of(0, 0));"))
-        assertEquals(true, source.contains("if (silkTouch != 0) return 0;"))
-        assertEquals(true, source.contains("legacyExperienceRandom.nextInt(legacyRange.getMaxValue() - min + 1)"))
-        assertEquals(false, source.contains("callerRandom.next"))
-        assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
+        for (dry in listOf(true, false)) {
+            val result = MigrationEngine.run(root, context, options, dryRun = dry)
+            assertEquals(0, result.totalChanges)
+            val refusals = result.passResults.flatMap { it.refusals }
+                .filter { it.ruleId == "forge-ore-experience-compat" }
+            assertEquals(4, refusals.size)
+            assertEquals(true, refusals.all { "requires one verified shared Forge runtime" in it.reason })
+            assertEquals(original, Files.readString(file))
+            assertEquals(false, Files.exists(helper))
+        }
         for ((i, negative) in listOf(
             original.replace("class Demo {", "class Demo extends OreBlock {"),
             original.replace("class Demo {", "class Demo { Object concrete = OreBlock.class;"),
