@@ -3,8 +3,8 @@
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag'):
- raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|entity-type-json|pack-version|map-color-copy|entity-type-tag|structure-tag")
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate','audio','dye','criterion','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag'):
+ raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate|audio|dye|criterion|enum-codec-default|entity-type-json|pack-version|map-color-copy|entity-type-tag|structure-tag")
 r=Path(sys.argv[1]).absolute()
 installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
 structure_tag=sys.argv[-1]=='structure-tag'
@@ -12,11 +12,12 @@ entity_type_tag=sys.argv[-1]=='entity-type-tag' or structure_tag
 map_color_copy=sys.argv[-1]=='map-color-copy' or entity_type_tag
 pack_version=sys.argv[-1]=='pack-version' or map_color_copy
 entity_type_json=sys.argv[-1]=='entity-type-json'
-criterion=sys.argv[-1]=='criterion' or pack_version or entity_type_json
+enum_codec_default=sys.argv[-1]=='enum-codec-default'
+criterion=sys.argv[-1]=='criterion' or pack_version or entity_type_json or enum_codec_default
 dye=sys.argv[-1]=='dye' or criterion
 audio=sys.argv[-1]=='audio' or dye
 climate=sys.argv[-1]=='climate' or audio
-original=sys.argv[-1] in ('original','climate','audio','dye','criterion','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag')
+original=sys.argv[-1] in ('original','climate','audio','dye','criterion','enum-codec-default','entity-type-json','pack-version','map-color-copy','entity-type-tag','structure-tag')
 assert r.resolve()==r and r.parent.is_dir() and not r.exists()
 assert shutil.disk_usage(r.parent).free>=12_000_000
 j=bin_dir/'java'
@@ -141,6 +142,8 @@ if structure_tag:
  roots += ["net/minecraft/world/level/levelgen/structure/Structure","net/minecraft/world/level/levelgen/structure/StructureType"]
 if entity_type_json:
  roots += ["net/minecraft/world/entity/animal/Cow","net/minecraft/world/entity/animal/Pig","net/minecraft/world/entity/animal/Animal","net/minecraft/world/entity/AgeableMob","net/minecraft/world/entity/PathfinderMob","net/minecraft/world/entity/Mob"]
+if enum_codec_default:
+ roots += ["net/minecraft/util/GsonHelper"]
 surface={r+'.class' for r in roots}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}
