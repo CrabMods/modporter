@@ -3,6 +3,7 @@ package com.modporter.core.provenance;
 import com.sun.source.tree.CompilationUnitTree;
 import com.sun.source.tree.IdentifierTree;
 import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.Tree;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreePathScanner;
@@ -56,9 +57,27 @@ public final class VerifiedJavaNativeSpans {
     /** A whole explicit source token such as Registry.ENTITY_TYPE, not current rewritten text. */
     public record Probe(String relativeSource, String inputSourceSha256, int begin, int end, String exactText,
                         String ownerBinaryName, String memberName, boolean method, boolean requireStatic,
-                        List<String> erasedParameters) {
+                        List<String> erasedParameters, boolean requireTypeQualifier) {
         public Probe {
             erasedParameters = List.copyOf(erasedParameters);
+        }
+
+        public Probe(String file, String sha, int begin, int end, String expression, String owner, String member,
+                     boolean method, boolean requireStatic, List<String> erasedParameters) {
+            this(file, sha, begin, end, expression, owner, member, method, requireStatic, erasedParameters, false);
+        }
+
+        public static Probe qualifiedStatic(String file, String sourceHash, int begin, String expression,
+                                           String binaryOwner, String method, List<String> erasedParameters) {
+            return new Probe(file, sourceHash, begin, begin+expression.length(), expression,
+                binaryOwner, method, true, true, erasedParameters, true);
+        }
+
+        /** Certify the whole explicit new-expression, never an anonymous subclass. */
+        public static Probe constructor(String file, String sourceHash, int begin, String expression,
+                                        String binaryOwner, List<String> erasedParameters) {
+            return new Probe(file, sourceHash, begin, begin+expression.length(), expression,
+                binaryOwner, "<init>", false, false, erasedParameters);
         }
     }
 
@@ -255,8 +274,24 @@ public final class VerifiedJavaNativeSpans {
                         TypeElement owner = (TypeElement)e.getEnclosingElement();
                         demand(task.getElements().getBinaryName(owner).contentEquals(expected.ownerBinaryName()) &&
                             e.getModifiers().contains(Modifier.STATIC) == expected.requireStatic(), "different scoped native owner " + expected);
+                        if (expected.requireTypeQualifier()) {
+                            demand(node instanceof MemberSelectTree && expected.method() && expected.requireStatic(),
+                                "qualified static proof needs an explicit type qualifier");
+                            var select = (MemberSelectTree) node;
+                            Element qualifier = trees.getElement(new com.sun.source.util.TreePath(getCurrentPath(), select.getExpression()));
+                            demand(qualifier instanceof TypeElement t && t.equals(owner),
+                                "static method selected through a value instead of its native type");
+                        }
                         var type = e.asType();
-                        if (expected.method()) {
+                        if (expected.memberName().equals("<init>")) {
+                            demand(node instanceof NewClassTree c && c.getClassBody() == null &&
+                                !expected.method() && !expected.requireStatic() && e instanceof ExecutableElement &&
+                                e.getKind() == ElementKind.CONSTRUCTOR, "not an approved ordinary native constructor");
+                            var ctor = (ExecutableElement)e;
+                            demand(ctor.getParameters().stream().map(v -> types.erasure(v.asType()).toString()).toList()
+                                .equals(expected.erasedParameters()), "unproved native constructor descriptor");
+                            type = owner.asType();
+                        } else if (expected.method()) {
                             demand(e instanceof ExecutableElement && e.getKind() == ElementKind.METHOD, "not an approved method");
                             var method = (ExecutableElement)e;
                             demand(method.getParameters().stream().map(v -> types.erasure(v.asType()).toString()).toList()
@@ -270,6 +305,10 @@ public final class VerifiedJavaNativeSpans {
                             ? java.util.Optional.of(type.toString()) : java.util.Optional.<String>empty();
                         var proof = new SpanProof(expected, types.erasure(type).toString(), expectedOwners.get(expected.ownerBinaryName()), pinned);
                         demand(proven.putIfAbsent(expected, proof) == null, "ambiguous compiler span");
+                    }
+                    @Override public Void visitNewClass(NewClassTree tree, Void ignored) {
+                        proveNode(tree);
+                        return super.visitNewClass(tree, ignored);
                     }
                     @Override public Void visitMemberSelect(MemberSelectTree tree, Void ignored) {
                         proveNode(tree);

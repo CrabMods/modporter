@@ -19,15 +19,16 @@ import java.util.HexFormat
 
 /** Closed Java roots with an exact static ForgeGradle envelope, not a general build-graph resolver. */
 internal class ReviewedForge1192DimensionKey private constructor(
-    private val profile: Forge1192CertifiedDimensionKey.Profile,
+    private val profile: Forge1192CertifiedDimensionKey.Profile?,
     private val original: Path,
     private val reviewed: Map<String, String>,
     private val modern: List<Artifact>,
     private val legacy: List<Artifact>,
 ) : ReviewedRouteRuleScope {
     private val nominal = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY
-    private val ruleId = if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
-    override val name = if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
+    private val coordinates = profile == null
+    private val ruleId = if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
+    override val name = if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(ruleId)
@@ -38,10 +39,32 @@ internal class ReviewedForge1192DimensionKey private constructor(
     override fun finishProject(projectDir: Path) = Unit
 
     override fun verifyFinalOutput(projectDir: Path) {
-        val expected = checkNotNull(emittedHashes) { "No reviewed dimension-key output was emitted" }
+        val expected = checkNotNull(emittedHashes) { "No reviewed rule output was emitted" }
         require(readClosedProject(physical(projectDir)).mapValues { sha(it.value) } == expected) {
             "Later passes changed the certified output graph; this reviewed profile is not applicable"
         }
+    }
+
+    private class ReviewedEdit(
+        val original: List<VerifiedJavaNativeSpans.Probe>,
+        val target: List<VerifiedJavaNativeSpans.Probe>,
+        val staged: String,
+        val highlight: Int,
+        val owners: (List<Artifact>, Boolean) -> List<VerifiedJavaNativeSpans.Owner>,
+        val release: (String, VerifiedJavaNativeSpans.Result, VerifiedJavaNativeSpans.Result) -> String?,
+    )
+    private fun propose(file: String, before: String): ReviewedEdit? {
+        val registry = profile
+        if (registry != null) {
+            val draft = Forge1192CertifiedDimensionKey.analyze(registry, file, before).orElse(null) ?: return null
+            return ReviewedEdit(draft.originalQueries(), draft.targetQueries(), draft.stagedSourceForCompilerOnly(), 1,
+                { cp, modern -> Forge1192CertifiedDimensionKey.owners(draft, cp, modern) },
+                { code, original, target -> Forge1192CertifiedDimensionKey.releaseEdit(draft, code, original, target).orElse(null) })
+        }
+        val draft = Forge1192CertifiedCoordinateFactories.analyze(file, before).orElse(null) ?: return null
+        return ReviewedEdit(draft.inputQueries(), draft.outputQueries(), draft.stagedForTargetCompiler(), 0,
+            { cp, _ -> listOf(VerifiedJavaNativeSpans.Owner("net.minecraft.core.BlockPos", cp.first().sha256())) },
+            { code, original, target -> Forge1192CertifiedCoordinateFactories.release(draft, code, original, target).orElse(null) })
     }
 
     private fun run(project: Path, write: Boolean): PassResult {
@@ -53,17 +76,16 @@ internal class ReviewedForge1192DimensionKey private constructor(
             require(readClosedProject(original).mapValues { sha(it.value) } == reviewed) { "Original Java graph changed after review" }
             val supported = inputs.filterKeys(JAVA_PATH::matches).mapNotNull { (file, bytes) ->
                 val before = String(bytes, UTF_8)
-                Forge1192CertifiedDimensionKey.analyze(profile, file, before)
-                    .map { Triple(file, before, it) }.orElse(null)
+                propose(file, before)?.let { Triple(file, before, it) }
             }
-            require(supported.size == 1) { "Reviewed scope must contain exactly one supported native registry-key site" }
+            require(supported.size == 1) { if (coordinates) "Reviewed coordinate scope must contain supported sites in exactly one Java file" else "Reviewed scope must contain exactly one supported native registry-key site" }
             val (file, before, edit) = supported.single()
-            val line = 1 + before.take(edit.originalQueries()[1].begin()).count { it == '\n' }
+            val line = 1 + before.take(edit.original[edit.highlight].begin()).count { it == '\n' }
             val matched = execution.match(ruleId, target.resolve(file), line)
             try {
                 val beforeProof = prove(original, modern, edit, true)
                 require(beforeProof.exactJavaSourceHashes() == reviewed.filterKeys(JAVA_PATH::matches)) { "Original compiler snapshot differs from the reviewed graph" }
-                val staged = edit.stagedSourceForCompilerOnly().toByteArray(UTF_8)
+                val staged = edit.staged.toByteArray(UTF_8)
                 val expected = reviewed + (file to sha(staged))
                 val tmp = Files.createTempDirectory("modporter-reviewed-key-")
                 val output = try {
@@ -74,8 +96,8 @@ internal class ReviewedForge1192DimensionKey private constructor(
                     }
                     val targetProof = prove(tmp, legacy, edit, false)
                     require(targetProof.exactJavaSourceHashes() == expected.filterKeys(JAVA_PATH::matches)) { "Unexpected target compiler source snapshot" }
-                    Forge1192CertifiedDimensionKey.releaseEdit(edit, before, beforeProof, targetProof)
-                        .orElseThrow { IllegalArgumentException("Source/target compiler proofs or ordered classpath do not admit this edit") }
+                    edit.release(before, beforeProof, targetProof)
+                        ?: throw IllegalArgumentException("Source/target compiler proofs or ordered classpath do not admit this edit")
                 } finally {
                     Files.walk(tmp).use { paths ->
                         paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
@@ -97,10 +119,13 @@ internal class ReviewedForge1192DimensionKey private constructor(
                 }
                 matched.accept()
                 execution.recordIn(PassResult(name, listOf(Change(target.resolve(file), line,
-                    "Keep the certified native registry key", edit.originalQueries()[1].exactText(),
-                    edit.targetQueries()[1].exactText(), Confidence.HIGH, ruleId)), notes = listOf(ReportNote(
-                    "Reviewed compiler evidence", "One exact native registry role via ${profile.name}; original ${reviewed.getValue(file)}, " +
-                        "target ${expected.getValue(file)}; 2 original and 2 target ABI spans; no runtime parity claim."))))
+                    (if (coordinates) "Keep the certified native BlockPos coordinate construction" else "Keep the certified native registry key"), edit.original[edit.highlight].exactText(),
+                    edit.target[edit.highlight].exactText(), Confidence.HIGH, ruleId)), notes = listOf(ReportNote(
+                     "Reviewed compiler evidence", if (coordinates)
+                        "Exact native BlockPos coordinate construction via $COORDINATE_PROFILE; original ${reviewed.getValue(file)}, " +
+                            "target ${expected.getValue(file)}; ${edit.original.size} original and ${edit.target.size} target ABI spans."
+                        else "One exact native registry role via ${checkNotNull(profile).name}; original ${reviewed.getValue(file)}, " +
+                            "target ${expected.getValue(file)}; 2 original and 2 target ABI spans; no runtime parity claim."))))
             } catch (e: IllegalArgumentException) {
                 matched.refuse(e.message ?: "Compiler proof refused the reviewed dimension-key match")
                 execution.recordIn(PassResult(name, emptyList()))
@@ -115,15 +140,17 @@ internal class ReviewedForge1192DimensionKey private constructor(
         }
     }
 
-    private fun prove(project: Path, classpath: List<Artifact>, edit: Forge1192CertifiedDimensionKey.Draft,
+    private fun prove(project: Path, classpath: List<Artifact>, edit: ReviewedEdit,
                       modern: Boolean): VerifiedJavaNativeSpans.Result {
-        val probes = if (modern) edit.originalQueries() else edit.targetQueries()
-        val owners = Forge1192CertifiedDimensionKey.owners(edit, classpath, modern)
+        val probes = if (modern) edit.original else edit.target
+        val owners = edit.owners(classpath, modern)
         return VerifiedJavaNativeSpans.prove(project, listOf(project.resolve(ROOT)), classpath, owners, probes)
     }
 
     companion object {
         const val ID = "forge1192-reviewed-dimension-key"
+        private const val COORDINATE_ID = "forge1192-reviewed-blockpos-coordinate-factories"
+        private const val COORDINATE_PROFILE = "PUBLISHER_1201_TO_FORGE_435_BLOCKPOS_COORDINATE_FACTORIES"
         private const val ROOT = "src/main/java"
         private val HASH = Regex("[0-9a-f]{64}")
         private val SOURCE_ENVELOPE = linkedMapOf(
@@ -190,11 +217,11 @@ internal class ReviewedForge1192DimensionKey private constructor(
             }
             val lines = Files.readAllLines(manifest, UTF_8)
             val header = requireNotNull(lines.firstOrNull()) { "Missing reviewed rule input header" }.split('\t')
-            require(lines.size in 11..27 && header.size == 2 && header[0] == "profile") {
+            require(lines.size in 9..27 && header.size == 2 && header[0] == "profile") {
                 "Unknown or missing reviewed rule profile"
             }
             val profile = Forge1192CertifiedDimensionKey.Profile.values().singleOrNull { it.name == header[1] }
-                ?: throw IllegalArgumentException("Unknown or missing reviewed rule profile")
+            require(profile != null || header[1] == COORDINATE_PROFILE) { "Unknown or missing reviewed rule profile" }
             val sources = sortedMapOf<String, String>()
             val modern = mutableListOf<Artifact>()
             val legacy = mutableListOf<Artifact>()
@@ -219,7 +246,8 @@ internal class ReviewedForge1192DimensionKey private constructor(
                 "Reviewed rule admits only the exact static ForgeGradle build envelope, without sourceSets or custom build inputs"
             }
             val targetCount = if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
-            require(modern.size == 5 && legacy.size == targetCount && discovered.mapValues { sha(it.value) } == sources) {
+            val modernCount = if (profile == null) 2 else 5
+            require(modern.size == modernCount && legacy.size == targetCount && discovered.mapValues { sha(it.value) } == sources) {
                 "Reviewed Java hashes or exact compiler inputs are incomplete"
             }
             return ReviewedForge1192DimensionKey(profile, project, sources.toMap(), modern.toList(), legacy.toList())
