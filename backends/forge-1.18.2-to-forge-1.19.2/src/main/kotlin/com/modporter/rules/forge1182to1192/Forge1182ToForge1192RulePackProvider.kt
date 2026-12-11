@@ -85,10 +85,17 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
     }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
-        selectedOriginalRegistryPass(context) + listOf(PlainLanguagePackMetadata(
+        selectedOriginalDataProviderReview(context) + selectedOriginalRegistryPass(context) + listOf(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
         ), LegacyChatFactories(), BlockTickRandomSource(), NativeMissingMappings(), ForgeRegistryFieldRenames(), ForgeEventAccessors(), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(), ForgeNativeCropRandom())
+
+    private fun selectedOriginalDataProviderReview(context: MigrationContext): List<Pass> {
+        if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
+            context.source.platform != "forge@1.18.2" || context.target.platform != "forge@1.19.2") return emptyList()
+        return System.getProperty("modporter.forge1182.dataProviderSchedulingEvidence")
+            ?.let { listOf(ForgeOriginalDataProviderReview(it)) }.orEmpty()
+    }
 
     private fun selectedOriginalRegistryPass(context: MigrationContext): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()

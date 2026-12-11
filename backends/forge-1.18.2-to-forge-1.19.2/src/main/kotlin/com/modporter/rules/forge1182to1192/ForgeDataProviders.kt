@@ -109,3 +109,52 @@ internal class ForgeDataProviders : Pass {
         return PassResult(name, changes, skipped = skipped)
     }
 }
+
+internal class ForgeOriginalDataProviderReview(private val property: String) : com.modporter.core.pipeline.ProjectScopedPass {
+    private val rule = "forge-data-provider-typed-schedule-review"
+    override val name = "Forge original data-provider scheduling review"
+    override val order = -1
+    // Structured refusals count as errors for review, but must not skip later existing passes.
+    override val abortOnErrors = false
+    override val registeredRuleIds: Set<String> = setOf(rule)
+    override fun finishProject(projectDir: Path) {}
+    override fun analyze(projectDir: Path): PassResult = review(projectDir)
+    override fun apply(projectDir: Path): PassResult = review(projectDir)
+
+    private fun review(project: Path): PassResult {
+        val old = project.resolve("src/main/java").toAbsolutePath().normalize()
+        if (!Files.isDirectory(old, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        val fields = property.split('\t')
+        if (fields.size != 3 || !fields[0].matches(Regex("[0-9a-f]{64}")))
+            return fail("Invalid explicit historical data-provider SDK evidence")
+        return try {
+            val result = TypedGatherDataSchedulingProfile(Path.of(fields[1]), fields[0], Path.of(fields[2])).inspect(old)
+            val details = result.map {
+                val file = old.resolve(it.path()).normalize()
+                require(file.startsWith(old))
+                val why = when (it.reason()) {
+                    "HOLD_GENERATOR_REASSIGNED" -> "Generator alias is reassigned"
+                    "HOLD_PROVIDER_NAME_NOT_CLOSED" -> "Exact provider name purity and stability not proved"
+                    "HOLD_REQUIRE_ACTUAL_STOCK_CALLBACK" -> "Native Forge MOD-bus producer source path not proved"
+                    "HOLD_MULTIPLE_FORGE_MOD_BUS_SOURCE_EDGES" -> "Multiple Forge MOD-bus source edges require ordering review"
+                    "HOLD_NOT_STATEMENT" -> "Scheduling is not an original standalone statement"
+                    "HOLD_NATIVE_NAME_TIMING_AND_UNPROVED_GENERATOR_COHORT" ->
+                        "Provider-name and MOD-bus source proof found; native 43.5 asks for names earlier and the exact single-generator cohort is not proved"
+                    else -> throw IllegalStateException("Unexpected historical scheduling finding")
+                }
+                com.modporter.core.pipeline.RuleRefusal(rule, file, it.line(), why)
+            }
+            val notes = if (result.isEmpty()) emptyList() else listOf(
+                com.modporter.core.pipeline.ReportNote(name,
+                    "Reviewed " + result.size + " typed old var or fully qualified generator scheduling site(s); " +
+                    result.count { it.busProof().isNotEmpty() } + " have a source-proved Forge MOD-bus edge and " +
+                    result.count { it.nameProof().isNotEmpty() } + " have stable name-source evidence. " +
+                    "This diagnostic applies no edits; it does not certify provider caching, merging, or mod acceptance.")
+            )
+            PassResult(name, emptyList(), refusals = details, notes = notes)
+        } catch (ex: Exception) {
+            fail(ex.message ?: "Historical data-provider source review failed")
+        }
+    }
+    private fun fail(reason: String) = PassResult(name, emptyList(), errors = listOf(reason))
+}
