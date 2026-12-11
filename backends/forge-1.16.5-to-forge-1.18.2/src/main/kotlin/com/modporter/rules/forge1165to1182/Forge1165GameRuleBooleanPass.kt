@@ -27,7 +27,7 @@ import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
-/** Move stock ordered game rule boolean iteration and non-null native rotations observed by name. */
+/** Rebind two native GameRules boolean keys only for closed fresh rule instances. */
 internal class Forge1165GameRuleBooleanPass(private val marker:Path):Pass {
     override val name="Forge typed game rule boolean"
     override val order=99
@@ -282,7 +282,7 @@ internal class Forge1165GameRuleBooleanPass(private val marker:Path):Pass {
             fun verify() {
                 verifySdk()
                 require(Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)==markerText && cohort(root)==before) {
-                    "Legacy formatting proof input drift"
+                    "Game rule boolean proof input drift"
                 }
             }
             verify()
