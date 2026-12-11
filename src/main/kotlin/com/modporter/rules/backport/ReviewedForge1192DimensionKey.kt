@@ -26,6 +26,7 @@ internal class ReviewedForge1192DimensionKey private constructor(
     private val itemTagKey: Boolean,
     private val canonicalPair: Boolean,
     private val chunkCodec: Boolean,
+    private val featureBootstrapIntake: Boolean,
     private val original: Path,
     private val reviewed: Map<String, String>,
     private val modern: List<Artifact>,
@@ -33,16 +34,17 @@ internal class ReviewedForge1192DimensionKey private constructor(
 ) : ReviewedRouteRuleScope {
     private val worldgen = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY
     private val nominal = profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY
-    private val coordinates = profile == null && !combinedAnalysis && !blockReverseAnalysis && !tagKeyAnalysis && !itemTagKey && !canonicalPair && !chunkCodec
-    private val ruleId = if (canonicalPair) CANONICAL_PAIR_ID else if (itemTagKey) ITEM_TAG_KEY_ID else if (chunkCodec) CHUNK_CODEC_ID else if (worldgen) "forge1192-reviewed-worldgen-resource-key" else if (tagKeyAnalysis) TAG_KEY_ID else if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
-    override val name = if (canonicalPair) "Reviewed Forge 1.19.2 same-file canonical registry factories" else if (itemTagKey) "Reviewed Forge 1.19.2 native ITEM TagKey factory" else if (chunkCodec) "Reviewed Forge 1.19.2 canonical chunk codec registration" else if (worldgen) "Reviewed Forge 1.19.2 native worldgen ResourceKey factories" else if (tagKeyAnalysis) "Reviewed Forge 1.19.2 native BLOCK/BIOME TagKey analysis" else if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
+    private val coordinates = profile == null && !combinedAnalysis && !blockReverseAnalysis && !tagKeyAnalysis && !itemTagKey && !canonicalPair && !chunkCodec && !featureBootstrapIntake
+    private val ruleId = if (featureBootstrapIntake) FEATURE_BOOTSTRAP_INTAKE_ID else if (canonicalPair) CANONICAL_PAIR_ID else if (itemTagKey) ITEM_TAG_KEY_ID else if (chunkCodec) CHUNK_CODEC_ID else if (worldgen) "forge1192-reviewed-worldgen-resource-key" else if (tagKeyAnalysis) TAG_KEY_ID else if (blockReverseAnalysis) BLOCK_REVERSE_ID else if (combinedAnalysis) COMBINED_ID else if (coordinates) COORDINATE_ID else if (nominal) "forge1192-reviewed-nominal-registry-key" else ID
+    override val name = if (featureBootstrapIntake) "Reviewed Forge 1.20.1 feature builder intake (analysis only)" else if (canonicalPair) "Reviewed Forge 1.19.2 same-file canonical registry factories" else if (itemTagKey) "Reviewed Forge 1.19.2 native ITEM TagKey factory" else if (chunkCodec) "Reviewed Forge 1.19.2 canonical chunk codec registration" else if (worldgen) "Reviewed Forge 1.19.2 native worldgen ResourceKey factories" else if (tagKeyAnalysis) "Reviewed Forge 1.19.2 native BLOCK/BIOME TagKey analysis" else if (blockReverseAnalysis) "Reviewed Forge 1.19.2 built-in BLOCK reverse lookup analysis" else if (combinedAnalysis) "Reviewed Forge 1.19.2 coordinate and nominal key analysis" else if (coordinates) "Reviewed Forge 1.19.2 native BlockPos coordinate factories" else if (nominal) "Reviewed Forge 1.19.2 nominal registry key" else "Reviewed Forge 1.19.2 native dimension key"
     override val order = Int.MIN_VALUE
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(ruleId)
     private var emittedHashes: Map<String, String>? = null
 
-    override fun analyze(projectDir: Path): PassResult = if (combinedAnalysis) analyzeCombined(projectDir) else run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = if (tagKeyAnalysis)
+    override fun analyze(projectDir: Path): PassResult = if (featureBootstrapIntake) analyzeFeatureBootstrap(projectDir) else if (combinedAnalysis) analyzeCombined(projectDir) else run(projectDir, false)
+    override fun apply(projectDir: Path): PassResult = if (featureBootstrapIntake)
+        PassResult(name, emptyList(), errors = listOf("The feature builder intake profile is analysis-only")) else if (tagKeyAnalysis)
         PassResult(name, emptyList(), errors = listOf("The TagKey profile is analysis-only")) else if (blockReverseAnalysis)
         PassResult(name, emptyList(), errors = listOf("The BLOCK reverse lookup profile is analysis-only")) else if (combinedAnalysis)
         PassResult(name, emptyList(), errors = listOf("The combined reviewed profile is analysis-only")) else run(projectDir, true)
@@ -116,6 +118,45 @@ internal class ReviewedForge1192DimensionKey private constructor(
         return ReviewedEdit(draft.inputQueries(), draft.outputQueries(), draft.stagedForTargetCompiler(), 0,
             { cp, _ -> listOf(VerifiedJavaNativeSpans.Owner("net.minecraft.core.BlockPos", cp.first().sha256())) },
             { code, original, target -> Forge1192CertifiedCoordinateFactories.release(draft, code, original, target).orElse(null) })
+    }
+
+    private fun analyzeFeatureBootstrap(project: Path): PassResult {
+        val execution = RuleExecution()
+        return try {
+            val actual = physical(project)
+            val inputs = readClosedProject(actual)
+            require(actual == original && inputs.mapValues { sha(it.value) } == reviewed) { "Input changed after review" }
+            val javaInputs = inputs.filterKeys(JAVA_PATH::matches)
+            require(javaInputs.size == 1) { "A feature builder intake requires one reviewed Java source file" }
+            val (file, bytes) = javaInputs.entries.single()
+            val match = execution.match(ruleId, actual.resolve(file), 1)
+            try {
+                require(modern.map { it.sha256() } == FEATURE_BOOTSTRAP_ORIGINAL_PINS) { "Unpinned original compiler input for feature builder intake" }
+                val d = Forge1192FeatureBootstrapIntake.scan(file, String(bytes, UTF_8))
+                val proof = VerifiedJavaNativeSpans.prove(actual, listOf(actual.resolve(ROOT)), modern,
+                    Forge1192FeatureBootstrapIntake.owners(), d.original())
+                require(proof.exactJavaSourceHashes() == reviewed.filterKeys(JAVA_PATH::matches) &&
+                    proof.proven().size == d.original().size && d.callbackSites() > 0 && d.registrations().size >= 2 && proof.proven().count {
+                        it.fullyPinnedNominalType().orElse("").contains("world.level.levelgen.")
+                    } >= 2) { "Original compiler did not certify the closed ordered typed registration graph" }
+                require(readClosedProject(actual).mapValues { sha(it.value) } == reviewed) { "Input changed during compiler intake" }
+                match.accept()
+                execution.recordIn(PassResult(name, emptyList(), notes = listOf(
+                    ReportNote("Certified original feature builder roles",
+                        d.orderedRoles().joinToString(" → ") + "; " + proof.proven().size + " native binary spans, " + d.registrations().size + " distinct typed entries."),
+                    ReportNote("Read-only intake", "Original closed static registration/lookup intake checked. Datapack producer binding, generated target and Apply are not certified."))))
+            } catch (e: IllegalArgumentException) {
+                match.refuse(e.message ?: "Feature builder intake refused")
+                execution.recordIn(PassResult(name, emptyList()))
+            } catch (e: java.io.IOException) {
+                match.refuse("Feature builder intake attribution failed: " + e.javaClass.simpleName)
+                execution.recordIn(PassResult(name, emptyList()))
+            }
+        } catch (e: IllegalArgumentException) {
+            execution.recordIn(PassResult(name, emptyList(), errors = listOf(e.message ?: "Feature builder intake refused")))
+        } catch (e: java.io.IOException) {
+            execution.recordIn(PassResult(name, emptyList(), errors = listOf("Feature builder graph unavailable: " + e.javaClass.simpleName)))
+        }
     }
 
     private fun analyzeCombined(project: Path): PassResult {
@@ -297,6 +338,14 @@ internal class ReviewedForge1192DimensionKey private constructor(
         const val ID = "forge1192-reviewed-dimension-key"
         private const val CHUNK_CODEC_ID = "forge1192-reviewed-chunk-codec-register"
         private const val CHUNK_CODEC_PROFILE = "PUBLISHER_1201_TO_FORGE_435_CHUNK_CODEC_DEFERRED_REGISTER"
+        private const val FEATURE_BOOTSTRAP_INTAKE_ID = "forge1192-reviewed-feature-bootstrap-intake"
+        private const val FEATURE_BOOTSTRAP_INTAKE_PROFILE = "PUBLISHER_1201_TO_FORGE_435_FEATURE_BOOTSTRAP_INTAKE"
+        private val FEATURE_BOOTSTRAP_ORIGINAL_PINS = listOf(
+            "2c763707941873803b8b672d3d2bcef2e17ea8e3035cf13c43fa27d72ac4138a",
+            "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
+            "a42edc9cab792e39fe39bb94f3fca655ed157ff87a8af78e1d6ba5b07c4a00ab",
+            "6e38e9fc5404be7e45189aa14ca6058bc85df20d6760a212b6d48e666abf0fef",
+        )
         private const val CANONICAL_PAIR_ID = "forge1192-reviewed-canonical-registry-factory-composition"
         private const val CANONICAL_PAIR_PROFILE = "PUBLISHER_1201_TO_FORGE_435_ITEM_AND_CHUNK_CODEC_FACTORIES"
         private const val ITEM_TAG_KEY_ID = "forge1192-reviewed-item-tag-key"
@@ -385,9 +434,11 @@ internal class ReviewedForge1192DimensionKey private constructor(
             val itemTagKey = header[1] == ITEM_TAG_KEY_PROFILE
             val canonicalPair = header[1] == CANONICAL_PAIR_PROFILE
             val chunkCodec = header[1] == CHUNK_CODEC_PROFILE
+            val featureBootstrapIntake = header[1] == FEATURE_BOOTSTRAP_INTAKE_PROFILE
+            require(!featureBootstrapIntake || allowAnalysisOnly) { "Feature builder intake is analysis-only; use analyze or port --dry-run" }
             require(!tagKey || allowAnalysisOnly) { "TagKey profile is analysis-only; use analyze or port --dry-run" }
             require(!blockReverse || allowAnalysisOnly) { "BLOCK reverse lookup profile is analysis-only; use analyze or port --dry-run" }
-            require(profile != null || header[1] == COORDINATE_PROFILE || combined || blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec) { "Unknown or missing reviewed rule profile" }
+            require(profile != null || header[1] == COORDINATE_PROFILE || combined || blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || featureBootstrapIntake) { "Unknown or missing reviewed rule profile" }
             require(!combined || allowAnalysisOnly) { "Combined reviewed profile is analysis-only; use analyze or port --dry-run" }
             val sources = sortedMapOf<String, String>()
             val modern = mutableListOf<Artifact>()
@@ -412,12 +463,12 @@ internal class ReviewedForge1192DimensionKey private constructor(
             require(SOURCE_ENVELOPE.all { (rel, text) -> discovered[rel]?.contentEquals(text.toByteArray(UTF_8)) == true }) {
                 "Reviewed rule admits only the exact static ForgeGradle build envelope, without sourceSets or custom build inputs"
             }
-            val targetCount = if (combined || blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
-            val modernCount = if (combined) 6 else if (blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == null) 2 else 5
+            val targetCount = if (featureBootstrapIntake) 0 else if (combined || blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY) 1 else 2
+            val modernCount = if (featureBootstrapIntake) 4 else if (combined) 6 else if (blockReverse || tagKey || itemTagKey || canonicalPair || chunkCodec || profile == Forge1192CertifiedDimensionKey.Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) 3 else if (profile == null) 2 else 5
             require(modern.size == modernCount && legacy.size == targetCount && discovered.mapValues { sha(it.value) } == sources) {
                 "Reviewed Java hashes or exact compiler inputs are incomplete"
             }
-            return ReviewedForge1192DimensionKey(profile, combined, blockReverse, tagKey, itemTagKey, canonicalPair, chunkCodec, project, sources.toMap(), modern.toList(), legacy.toList())
+            return ReviewedForge1192DimensionKey(profile, combined, blockReverse, tagKey, itemTagKey, canonicalPair, chunkCodec, featureBootstrapIntake, project, sources.toMap(), modern.toList(), legacy.toList())
         }
     }
 }
