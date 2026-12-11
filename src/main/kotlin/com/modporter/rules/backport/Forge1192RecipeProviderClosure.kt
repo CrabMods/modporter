@@ -68,6 +68,7 @@ internal object Forge1192RecipeProviderClosure {
             if(f!=null && imp(simple,recipes+"."+simple)){
                 val (i,arity,target)=f
                 if(c.arguments.size !in arity || c.typeArguments.isPresent || !category(c.arguments[i]))return null
+                if(simple=="SimpleCookingRecipeBuilder")Forge1192CategorizedCookingRule.requireOutputCallbackParity(c.nameAsString)
                 if(simple=="SmithingTransformRecipeBuilder"&&!evidence.nativeTemplateIdentityProved)return null
                 edits[c.scope.get()]=runtime+target
                 recognized++

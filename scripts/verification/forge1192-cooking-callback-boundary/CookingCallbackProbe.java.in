@@ -1,0 +1,49 @@
+package com.modporter.fixture.cooking;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.data.recipes.SimpleCookingRecipeBuilder;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.level.ItemLike;
+@net.minecraftforge.fml.common.Mod("modporter_cooking_callback_probe")
+public final class CookingCallbackProbe {
+    private static final int[] modernOpenCounts = {3, 2, 1, 1};
+    private static final String[] names = {"smelting","blasting","smoking","campfire"};
+    private static final Item[] dynamic = {Items.f_42416_,Items.f_42580_,Items.f_42416_};
+    private static SimpleCookingRecipeBuilder original(int mode, ItemLike result) {
+        @FACTORY@
+    }
+    private static String observation(int mode, boolean throwSecond, boolean edibleFirst) {
+        List<Integer> calls=new ArrayList<>();
+        ItemLike result=()->{
+            int n=calls.size();
+            calls.add(n+1);
+            if(throwSecond && n==1) throw new IllegalStateException("second-as-item");
+            if(edibleFirst && n==0) return Items.f_42580_;
+            return dynamic[n];
+        };
+        String end;
+        try {
+            Item last=original(mode,result).m_142372_();
+            end=last==Items.f_42416_ ? "iron" : last==Items.f_42580_ ? "beef" : "unexpected";
+        } catch(IllegalStateException e) { end=e.getMessage(); }
+        int count=@SIDE@ ? modernOpenCounts[mode] : 1;
+        if(edibleFirst && @SIDE@ && mode==0) count=2;
+        String expected=(throwSecond && count>1)?"second-as-item":(edibleFirst && !@SIDE@ || edibleFirst && mode>=2)?"beef":count==2?"beef":"iron";
+        int until=throwSecond && count>1 ? 2 : count;
+        if(calls.size()!=until || !expected.equals(end))throw new AssertionError(mode+":"+calls+":"+end+" expected "+until+":"+expected);
+        return names[mode]+":throws="+throwSecond+":edible="+edibleFirst+":"+calls+":"+end;
+    }
+    public static void afterNative() throws Exception {
+        List<String> rows=new ArrayList<>();
+        for(int mode=0;mode<4;mode++) {
+            rows.add(observation(mode,false,false));
+            rows.add(observation(mode,true,false));
+            rows.add(observation(mode,false,true));
+        }
+        java.nio.file.Files.write(java.nio.file.Path.of("callback-rows.txt"),rows);
+        System.out.println("ACTUAL_NATIVE_COOKING_CALLBACK_ORDER "+rows.size());
+    }
+}

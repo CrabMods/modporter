@@ -15,6 +15,18 @@ internal object Forge1192CategorizedCookingRule {
     private val names=setOf("SimpleCookingRecipeBuilder","RecipeCategory","CategorizedCooking","CategorizedCrafting")
     data class Result(val java:String,val count:Int)
 
+    /**
+     * Modern smelting/blasting derive the book category from an open ItemLike before
+     * construction, then the constructor reads it again. The deployed legacy helpers
+     * construct once and inspect the resulting Item. Lexical ownership of the builder
+     * says nothing about the result callback/identity, so this entry cannot lower it.
+     */
+    internal fun requireOutputCallbackParity(method: String) {
+        require(method != "smelting" && method != "blasting") {
+            "Categorized cooking HOLD for ${method}: original ItemLike.asItem() observation count/order is not proven by this input profile."
+        }
+    }
+
     fun rewrite(src:String, provenWildcardPackages:Set<String>):Result? {
         val ast=runCatching { StaticJavaParser.parse(src) }.getOrNull()?:return null
         val decl=ast.packageDeclaration.orElse(null)?:return null
@@ -43,6 +55,7 @@ internal object Forge1192CategorizedCookingRule {
             val keyed=c.arguments.getOrNull(1)?.takeIf { it.isFieldAccessExpr }?.asFieldAccessExpr()?:continue
             if(keyed.scope.toString()!="RecipeCategory")continue
             if(c.arguments.size!=5||c.typeArguments.isPresent||keyed.nameAsString !in values)return null
+            requireOutputCallbackParity(c.nameAsString)
             edits+=v to "CategorizedCooking"
             edits+=keyed.scope to "CategorizedCrafting.Category"
             n++
