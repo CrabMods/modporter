@@ -143,7 +143,7 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
-    private enum ActorManifest { CRAFT, DAMAGE, ANVIL }
+    private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE }
 
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */
     static List<Path> admitCraftResult(Path manifest,String expected,boolean historical)throws Exception {
@@ -156,6 +156,10 @@ final class HistoricRegistryAndTickClasspath {
 
     static List<Path> admitAnvilRepair(Path manifest,String expected,boolean historical)throws Exception {
         return admitGuardedEventActor(manifest,expected,historical,ActorManifest.ANVIL);
+    }
+
+    static List<Path> admitFinalDamageActor(Path manifest,String expected,boolean historical)throws Exception {
+        return admitGuardedEventActor(manifest,expected,historical,ActorManifest.FINAL_DAMAGE);
     }
 
     private static List<Path> admitGuardedEventActor(Path manifest,String expected,boolean historical,ActorManifest mode)throws Exception {
@@ -185,6 +189,10 @@ final class HistoricRegistryAndTickClasspath {
         var busNames=classes("net/minecraftforge/eventbus/api/Cancelable","net/minecraftforge/eventbus/api/Event",
             "net/minecraftforge/eventbus/api/EventPriority","net/minecraftforge/eventbus/api/IEventBus");
         if(mode==ActorManifest.ANVIL)forgeNames.add("net/minecraftforge/event/entity/player/AnvilRepairEvent.class");
+        if(mode==ActorManifest.FINAL_DAMAGE){
+            baseNames.add("net/minecraft/world/damagesource/DamageSource.class");
+            forgeNames.add("net/minecraftforge/event/entity/living/LivingDamageEvent.class");
+        }
         if(mode==ActorManifest.DAMAGE){
             baseNames.add("net/minecraft/world/damagesource/DamageSource.class");
             forgeNames.add("net/minecraftforge/event/entity/living/LivingAttackEvent.class");

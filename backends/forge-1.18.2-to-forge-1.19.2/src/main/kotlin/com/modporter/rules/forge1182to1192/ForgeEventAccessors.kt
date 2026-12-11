@@ -30,11 +30,12 @@ internal class ForgeEventAccessors private constructor(
     private val placeDryReceipt: TypedBlockPlaceDryReceipt?,
     livingDeathOwnedByTypedProfile: Boolean,
     trackingOwnedByTypedProfile: Boolean,
+    finalDamageOwnedByTypedProfile: Boolean,
 ) : Pass {
-    constructor(supported: Set<String>? = null) : this(supported, false, false, null, false, false)
-    constructor() : this(null, false, false, null, false, false)
+    constructor(supported: Set<String>? = null) : this(supported, false, false, null, false, false, false)
+    constructor() : this(null, false, false, null, false, false, false)
     companion object {
-        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true, false, null, false, false)
+        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true, false, null, false, false, false)
         fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean) =
             withPrivateCallbackProfiles(entityJoin, placement, null)
         fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?) =
@@ -44,7 +45,10 @@ internal class ForgeEventAccessors private constructor(
             withVerifiedCallbackProfiles(entityJoin, placement, receipt, livingDeath, false)
         fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
                                          livingDeath: Boolean, tracking: Boolean) =
-            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking)
+            withVerifiedCallbackProfiles(entityJoin, placement, receipt, livingDeath, tracking, false)
+        fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
+                                         livingDeath: Boolean, tracking: Boolean, finalDamage: Boolean) =
+            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking, finalDamage)
     }
     override val name = "Forge typed event accessors"
     override val order = 14
@@ -75,7 +79,8 @@ internal class ForgeEventAccessors private constructor(
             setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity"), withholdUnverifiedDispatch = true),
     ).filter { (supported == null || it.source in supported) &&
         (!entityJoinOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.EntityJoinWorldEvent") &&
-        (!livingDeathOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.living.LivingDeathEvent") }
+        (!livingDeathOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.living.LivingDeathEvent") &&
+        (!finalDamageOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.living.LivingDamageEvent") }
         .map { api ->
             if (placementOwnedByTypedProfile && api.source == "net.minecraftforge.event.world.BlockEvent")
                 api.copy(parameterTypes = api.parameterTypes - "BlockEvent.EntityPlaceEvent")

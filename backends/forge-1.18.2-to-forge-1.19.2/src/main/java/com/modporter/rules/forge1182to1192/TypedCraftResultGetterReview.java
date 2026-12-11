@@ -17,12 +17,14 @@ final class TypedCraftResultGetterReview {
     private static final String LIVING_ENTITY="net.minecraft.world.entity.LivingEntity";
     private static final String ATTACK="net.minecraftforge.event.entity.living.LivingAttackEvent";
     private static final String HURT="net.minecraftforge.event.entity.living.LivingHurtEvent";
+    private static final String FINAL_DAMAGE="net.minecraftforge.event.entity.living.LivingDamageEvent";
     private static final String RESULT_EVENT="net.minecraftforge.eventbus.api.Event";
     private record Gate(String event,String owner,String oldGetter,String actor,boolean craft){}
     private static final Gate CRAFT=new Gate(CRAFT_EVENT,PLAYER_EVENT,"getPlayer",PLAYER,true);
     private static final Gate ATTACK_GATE=new Gate(ATTACK,LIVING_EVENT,"getEntityLiving",LIVING_ENTITY,false);
     private static final Gate HURT_GATE=new Gate(HURT,LIVING_EVENT,"getEntityLiving",LIVING_ENTITY,false);
     private static final Gate ANVIL=new Gate(ANVIL_EVENT,PLAYER_EVENT,"getPlayer",PLAYER,false);
+    private static final Gate FINAL_DAMAGE_GATE=new Gate(FINAL_DAMAGE,LIVING_EVENT,"getEntityLiving",LIVING_ENTITY,false);
     private record Getter(String owner,String source,String target,String type){}
     private static final List<Getter> ANVIL_STACKS=List.of(
         new Getter(ANVIL_EVENT,"getItemInput","getLeft",ITEM_STACK),
@@ -47,6 +49,10 @@ final class TypedCraftResultGetterReview {
     static List<Observation> inspectAnvil(List<HistoricJavaAttribution.Unit> units,boolean target) {
         return inspect(units,target,List.of(ANVIL));
     }
+    static List<Observation> inspectFinalDamage(List<HistoricJavaAttribution.Unit> units,boolean target){
+        return inspect(units,target,List.of(FINAL_DAMAGE_GATE));
+    }
+    private record SiteKey(String file,long position) {}
     private static Getter boundGetter(HistoricJavaAttribution.Unit u,ExecutableElement x,Gate gate,boolean target){
         if(x.getModifiers().contains(Modifier.STATIC)||!x.getParameters().isEmpty())return null;
         var actor=new Getter(gate.owner,gate.oldGetter,"getEntity",gate.actor);
@@ -83,6 +89,7 @@ final class TypedCraftResultGetterReview {
         }.scan(u.tree(),null);
 
         var out=new ArrayList<Observation>();
+        var identified=new HashSet<SiteKey>();
         for(var h:handlers.values()){
             var u=h.u;
             var bodyPath=new TreePath(h.path,h.tree.getBody());
@@ -107,6 +114,7 @@ final class TypedCraftResultGetterReview {
                                     if(q.getLeaf() instanceof LambdaExpressionTree||q.getLeaf() instanceof ClassTree)
                                         invalid.add("Native getter is deferred past the callback");
                                 sites.add(new Site(sel,getter));
+                                if(h.gate==FINAL_DAMAGE_GATE)identified.add(key(u,sel));
                             }else if(!side(u,m,h.gate,call.getArguments().size())){
                                 invalid.add("Native event observes foreign or unproved API");
                             }
@@ -141,10 +149,50 @@ final class TypedCraftResultGetterReview {
                                     reason==null?sites.size():0,reason==null?sites.stream().map(x->x.getter.source).toList():List.of(),
                                     reason==null?List.copyOf(spans):List.of()));
         }
+        if(!target&&gates.equals(List.of(FINAL_DAMAGE_GATE)))markUnownedFinalDamage(units,identified,out);
         out.sort(Comparator.comparing(Observation::path).thenComparingLong(Observation::line).thenComparing(Observation::subscriber));
         return List.copyOf(out);
     }
 
+    private static SiteKey key(HistoricJavaAttribution.Unit u,Tree tree){
+        return new SiteKey(u.relativePath(),u.trees().getSourcePositions().getStartPosition(u.tree(),tree));
+    }
+    private static void markUnownedFinalDamage(List<HistoricJavaAttribution.Unit> units,Set<SiteKey> identified,List<Observation> out){
+        for(var u:units)new TreePathScanner<Void,Void>(){
+            @Override public Void visitMethodInvocation(MethodInvocationTree t,Void unused){
+                if(t.getArguments().isEmpty()&&t.getMethodSelect() instanceof MemberSelectTree s&&
+                    s.getIdentifier().contentEquals("getEntityLiving")){
+                    var p=new TreePath(getCurrentPath(),s);
+                    mark(u.trees().getTypeMirror(new TreePath(p,s.getExpression())),s);
+                } else if(t.getArguments().isEmpty()&&t.getMethodSelect() instanceof IdentifierTree s&&
+                    s.getName().contentEquals("getEntityLiving")){
+                    for(var p=getCurrentPath().getParentPath();p!=null;p=p.getParentPath())
+                        if(p.getLeaf() instanceof ClassTree){
+                            var receiver=u.trees().getElement(p);
+                            if(receiver instanceof TypeElement owner)mark(owner.asType(),s);
+                            break;
+                        }
+                }
+                return super.visitMethodInvocation(t,unused);
+            }
+            @Override public Void visitMemberReference(MemberReferenceTree t,Void unused){
+                if(t.getName().contentEquals("getEntityLiving"))
+                    mark(u.trees().getTypeMirror(new TreePath(getCurrentPath(),t.getQualifierExpression())),t);
+                return super.visitMemberReference(t,unused);
+            }
+            void mark(TypeMirror type,Tree site){
+                var authority=u.elements().getTypeElement(FINAL_DAMAGE);
+                if(authority==null||type==null||type.getKind()==TypeKind.ERROR||
+                    !isType(u,authority.asType(),FINAL_DAMAGE)||!u.types().isSubtype(type,authority.asType())||
+                    identified.contains(key(u,site)))return;
+                var key=key(u,site);
+                if(!identified.add(key))return;
+                var line=u.tree().getLineMap().getLineNumber(key.position);
+                out.add(new Observation(key.file,line,"unowned-final-damage-site",false,
+                    "Historical final damage getter escapes the guarded private native callback scope",0,List.of(),List.of()));
+            }
+        }.scan(u.tree(),null);
+    }
     private static boolean side(HistoricJavaAttribution.Unit u,ExecutableElement m,Gate g,int argc) {
         if(m.getParameters().size()!=argc||m.getModifiers().contains(Modifier.STATIC))return false;
         var n=m.getSimpleName().toString();
@@ -159,7 +207,7 @@ final class TypedCraftResultGetterReview {
         if(owns(u,m,g.event)){
             if(argc==0)return n.equals("getAmount")&&kind==TypeKind.FLOAT||n.equals("getSource")&&
                 isType(u,m.getReturnType(),"net.minecraft.world.damagesource.DamageSource");
-            return g.event.equals(HURT)&&argc==1&&n.equals("setAmount")&&kind==TypeKind.VOID&&
+            return (g.event.equals(HURT)||g==FINAL_DAMAGE_GATE)&&argc==1&&n.equals("setAmount")&&kind==TypeKind.VOID&&
                 m.getParameters().get(0).asType().getKind()==TypeKind.FLOAT;
         }
         if(!owns(u,m,RESULT_EVENT))return false;

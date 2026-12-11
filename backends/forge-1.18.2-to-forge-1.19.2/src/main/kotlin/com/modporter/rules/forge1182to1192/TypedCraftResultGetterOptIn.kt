@@ -3,12 +3,13 @@ package com.modporter.rules.forge1182to1192
 import java.nio.file.Path
 
 internal class TypedCraftResultGetterOptIn(private val evidence: String, private val scope: Scope = Scope.CRAFT) {
-    enum class Scope(val label: String) { CRAFT("crafted-result"), DAMAGE("damage-stage"), ANVIL("anvil-repair") }
+    enum class Scope(val label: String) { CRAFT("crafted-result"), DAMAGE("damage-stage"), ANVIL("anvil-repair"), FINAL_DAMAGE("final-damage") }
     private val label get() = scope.label
     private fun reads(units: List<HistoricJavaAttribution.Unit>, target: Boolean) = when (scope) {
         Scope.CRAFT -> TypedCraftResultGetterReview.inspect(units, target)
         Scope.DAMAGE -> TypedCraftResultGetterReview.inspectDamage(units, target)
         Scope.ANVIL -> TypedCraftResultGetterReview.inspectAnvil(units, target)
+        Scope.FINAL_DAMAGE -> TypedCraftResultGetterReview.inspectFinalDamage(units, target)
     }
     data class Authority(
         val oldManifest: Path, val targetManifest: Path,
@@ -29,6 +30,7 @@ internal class TypedCraftResultGetterOptIn(private val evidence: String, private
                 Scope.CRAFT -> HistoricRegistryAndTickClasspath.admitCraftResult(path, sha, historical)
                 Scope.DAMAGE -> HistoricRegistryAndTickClasspath.admitDamageActor(path, sha, historical)
                 Scope.ANVIL -> HistoricRegistryAndTickClasspath.admitAnvilRepair(path, sha, historical)
+                Scope.FINAL_DAMAGE -> HistoricRegistryAndTickClasspath.admitFinalDamageActor(path, sha, historical)
             }
         val old = Path.of(f[1])
         val target = Path.of(f[3])
