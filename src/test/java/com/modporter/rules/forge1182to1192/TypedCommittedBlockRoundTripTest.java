@@ -40,11 +40,13 @@ class TypedCommittedBlockRoundTripTest {
         java("independent/Use.java", """
             package independent;
             import java.util.Objects;
+            import net.minecraft.world.level.block.Block;
             import net.minecraft.resources.ResourceLocation;
             import net.minecraftforge.registries.ForgeRegistries;
             public class Use {
                 static ResourceLocation inspect(ResourceLocation id) {
                     var block = Objects.requireNonNull(ForgeRegistries.BLOCKS.getValue(id));
+                    if (block.getClass() != Block.class) return null;
                     ResourceLocation key=block.getRegistryName();
                     return key;
                 }

@@ -43,7 +43,7 @@ final class TypedCommittedBlockRoundTrip {
                     }
                 }
                 all.add(new Site(u.relativePath(),u.sourceSha(), (int)u.tree().getLineMap().getLineNumber(start),
-                    reason==null,reason==null?"committed block from an adjacent native forward lookup":reason,edit));
+                    reason==null,reason==null?"exact stock Block after adjacent native forward lookup and class guard":reason,edit));
                 return super.visitMethodInvocation(call,v);
             }
         }.scan(u.tree(),null);
@@ -100,8 +100,9 @@ final class TypedCommittedBlockRoundTrip {
             return "Block lookup has no common straight-line statement list";
         var statements=surrounding.getStatements();
         int slot=positionOf(statements,statement);
-        if(slot<1) return "No immediately preceding resolved block value";
-        var prior=statements.get(slot-1);
+        if(slot<2 || !exactStockBlockGuard(u,statements.get(slot-1),block))
+            return "Registered Block subclasses may observe reverse lookup through hashCode; existing exact Block.class guard required";
+        var prior=statements.get(slot-2);
         ExpressionTree init=null;
         if(prior instanceof VariableTree d&&block.equals(binding(u,d))) init=d.getInitializer();
         if(prior instanceof ExpressionStatementTree st&&st.getExpression() instanceof AssignmentTree assignment&&
@@ -113,6 +114,27 @@ final class TypedCommittedBlockRoundTrip {
             return "The original non-null block boundary is not explicit";
         if(!sameStatementSafeBefore(u,path,at)) return "Unproved expression evaluation before registry read";
         return null;
+    }
+
+    private static boolean exactStockBlockGuard(HistoricJavaAttribution.Unit u,StatementTree statement,VariableElement block){
+        if(!(statement instanceof IfTree guard)||guard.getElseStatement()!=null||
+           !(bare(guard.getCondition()) instanceof BinaryTree comparison)||comparison.getKind()!=Tree.Kind.NOT_EQUAL_TO)
+            return false;
+        StatementTree miss=guard.getThenStatement();
+        if(miss instanceof BlockTree group && group.getStatements().size()==1) miss=group.getStatements().get(0);
+        if(!(miss instanceof ReturnTree)&&!(miss instanceof ThrowTree))return false;
+        var receiver=bare(comparison.getLeftOperand());
+        var token=bare(comparison.getRightOperand());
+        return receiver instanceof MethodInvocationTree inv && member(u,inv,"java.lang.Object","getClass",0) &&
+            inv.getTypeArguments().isEmpty() && inv.getMethodSelect() instanceof MemberSelectTree getter &&
+            getter.getExpression() instanceof IdentifierTree id && block.equals(binding(u,id)) &&
+            token instanceof MemberSelectTree cls && cls.getIdentifier().contentEquals("class") &&
+            binding(u,cls.getExpression()) instanceof TypeElement owner && exact(u,owner.asType(),BLOCK);
+    }
+
+    private static ExpressionTree bare(ExpressionTree e) {
+        while(e instanceof ParenthesizedTree wrapped) e=wrapped.getExpression();
+        return e;
     }
 
     private static boolean sameStatementSafeBefore(HistoricJavaAttribution.Unit u,TreePath read,TreePath statement){
