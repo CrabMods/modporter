@@ -41,7 +41,8 @@ final class NativeCompoundListJavacPair {
             return names.stream().noneMatch(Set.of("NBTTagCompound","NBTTagList")::contains)&&
                 constructors.stream().anyMatch(Set.of(C0,"NBTTagCompound")::contains)&&
                 constructors.stream().anyMatch(Set.of(L0,"NBTTagList")::contains)&&
-                members.containsAll(Set.of("getTagList","getCompoundTagAt"));
+                (members.containsAll(Set.of("getTagList","getCompoundTagAt"))||
+                    members.containsAll(Set.of("appendTag","getCompoundTagAt","hasNoTags")));
         }
     }
 
@@ -114,6 +115,14 @@ final class NativeCompoundListJavacPair {
                     }
                     void args(MethodInvocationTree t,int size){check(t.getTypeArguments().isEmpty()&&t.getArguments().size()==size);}
                     void done(TreePath p,String normalized){check(ops.add(p.getLeaf()));sites.add(normalized);}
+                    void freshCompound(TreePath p){
+                        check(p.getLeaf() instanceof NewClassTree);
+                        var n=(NewClassTree)p.getLeaf();var ctor=exec(p);
+                        check(compound.equals(ctor.getEnclosingElement())&&ctor.getKind()==ElementKind.CONSTRUCTOR&&
+                            ctor.getModifiers().contains(Modifier.PUBLIC)&&ctor.getParameters().isEmpty()&&n.getArguments().isEmpty()&&
+                            n.getClassBody()==null&&n.getEnclosingExpression()==null&&n.getTypeArguments().isEmpty());
+                        type(child(p,n.getIdentifier()),compound);admitted.add(n);sites.add("new:compound");
+                    }
                     void declGetter(TreePath p,TypeElement returns){
                         check(p.getLeaf() instanceof MethodInvocationTree);var t=(MethodInvocationTree)p.getLeaf();var e=exec(p);
                         if(returns.equals(list)){
@@ -156,6 +165,11 @@ final class NativeCompoundListJavacPair {
                                 args(t,0);local(receiver(p),list);name(p,"size");done(p,"size");
                             }else if(call(m,compound,old?"getInteger":"getInt","int","java.lang.String")){
                                 args(t,1);local(receiver(p),compound);name(p,"getInt");done(p,"scalar-int");
+                            }else if(call(m,compound,old?"hasNoTags":"isEmpty","boolean")){
+                                args(t,0);var instance=receiver(p);
+                                if(instance.getLeaf() instanceof MethodInvocationTree)declGetter(instance,compound);
+                                else local(instance,compound);
+                                name(p,"isEmpty");done(p,"scalar-empty");
                             }else if(call(m,compound,old?"setInteger":"putInt","void","java.lang.String","int")){
                                 args(t,2);local(receiver(p),compound);name(p,"putInt");done(p,"put-int");
                             }else if(call(m,compound,old?"setTag":"put",old?"void":BASE+"INBT","java.lang.String",BASE+(old?"NBTBase":"INBT"))){
@@ -166,7 +180,10 @@ final class NativeCompoundListJavacPair {
                                 m.getReturnType().getKind()==TypeKind.BOOLEAN&&m.getParameters().size()==1&&
                                 t.getMethodSelect() instanceof MemberSelectTree&&task.getTypes().isSameType(trees.getTypeMirror(receiver(p)),list.asType())){
                                 args(t,1);check(p.getParentPath().getLeaf() instanceof ExpressionStatementTree);
-                                local(receiver(p),list);local(child(p,t.getArguments().get(0)),compound);name(p,"add");done(p,"append-compound");
+                                local(receiver(p),list);var input=child(p,t.getArguments().get(0));
+                                if(input.getLeaf() instanceof NewClassTree)freshCompound(input);
+                                else local(input,compound);
+                                name(p,"add");done(p,"append-compound");
                             }else{
                                 check(!owner.containsKey(o));surrounding.add("call:"+o+"#"+m+":"+m.getReturnType());
                             }
@@ -190,7 +207,8 @@ final class NativeCompoundListJavacPair {
                     @Override public Void visitMemberSelect(MemberSelectTree t,Void v){use(t);return super.visitMemberSelect(t,v);}
                 }.scan(unit,null);
             }
-            check(sites.containsAll(Set.of("new:list","new:compound","append-compound","size","get-compound","scalar-int")));
+            check(sites.containsAll(Set.of("new:list","new:compound","append-compound","size","get-compound")));
+            check(sites.contains("scalar-int")||sites.contains("scalar-empty"));
             return new Proof(List.copyOf(edits),List.copyOf(sites),List.copyOf(surrounding));
         }
     }
