@@ -32,10 +32,11 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Preserve exact owned VarInt/UUID wire order and native ByteBuf release, not a shared packet ABI. */
-internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
-    override val name="Forge typed owned VarInt/UUID packet buffer"
+internal class Forge1165OwnedPacketPass(private val marker:Path, private val position:Boolean=false):Pass {
+    override val name=if(position)"Forge typed owned VarInt/BlockPos/UUID packet buffer" else "Forge typed owned VarInt/UUID packet buffer"
+    private val active=if(position) positionProfile else profile
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(active)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -66,7 +67,11 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
             val raw=requireNotNull(task.elements.getTypeElement("io.netty.buffer.ByteBuf"))
             val allocator=requireNotNull(task.elements.getTypeElement("io.netty.buffer.Unpooled"))
             val uuid=requireNotNull(task.elements.getTypeElement("java.util.UUID"))
-            require(listOf(native,raw,allocator,uuid).all { tr.getPath(it)==null })
+            val posName=if(old)"net.minecraft.util.math.BlockPos" else "net.minecraft.core.BlockPos"
+            val vecName=if(old)"net.minecraft.util.math.vector.Vector3i" else "net.minecraft.core.Vec3i"
+            val nativePos=if(position)requireNotNull(task.elements.getTypeElement(posName)) else null
+            val vec=if(position)requireNotNull(task.elements.getTypeElement(vecName)) else null
+            require((listOf(native,raw,allocator,uuid)+listOfNotNull(nativePos,vec)).all { tr.getPath(it)==null })
             val legacy=old && native.enclosedElements.any{it.simpleName.contentEquals("writeUniqueId")}
             val uuidWrite=if(legacy)"writeUniqueId" else "writeUUID"
             val uuidRead=if(legacy)"readUniqueId" else "readUUID"
@@ -83,7 +88,7 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(active,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 data class Origin(val variable:VariableElement,val writes:MutableList<String>,val reads:MutableList<String>,
                     val edit:MutableList<Edit>,val mark:RuleExecution.Match,val body:BlockTree,val onExit:BlockTree) {
                     var release=false
@@ -91,6 +96,14 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
                     val seen=mutableListOf<String>()
                 }
                 val origins=linkedMapOf<VariableElement,Origin>()
+                val decoded=linkedMapOf<VariableElement,Origin>()
+                fun allowPosType(t:Tree,o:Origin):Boolean {
+                    val r=span(t) ?:return false
+                    if(f.text.substring(r) !in setOf(posName,"BlockPos"))return false
+                    if(old)o.edit.add(Edit(r.first,r.last+1,"net.minecraft.core.BlockPos"))
+                    allowed.add(t)
+                    return true
+                }
                 fun same(m:javax.lang.model.type.TypeMirror,e:TypeElement)=task.types.isSameType(m,e.asType())
                 fun exactMethod(p:TreePath,owner:TypeElement):ExecutableElement? {
                     val m=tr.getElement(p) as? ExecutableElement?:return null
@@ -121,6 +134,16 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
                     val init=t.initializer?:return false
                     return freshUuid(TreePath(def,init))
                 }
+                fun freshPos(p0:TreePath,o:Origin):Boolean {
+                    val cls=nativePos ?:return false
+                    val p=unwrap(p0)
+                    val c=p.leaf as? NewClassTree ?:return false
+                    val m=exactMethod(p,cls) ?:return false
+                    return m.kind==ElementKind.CONSTRUCTOR && m.parameters.map { it.asType().kind }==List(3){TypeKind.INT} &&
+                        c.classBody==null && c.enclosingExpression==null && c.typeArguments.isEmpty() &&
+                        c.arguments.size==3 && c.arguments.all { tr.getTypeMirror(TreePath(p,it))?.kind==TypeKind.INT } &&
+                        allowPosType(c.identifier,o)
+                }
                 fun allocation(p:TreePath):Boolean {
                     val c=p.leaf as? MethodInvocationTree?:return false
                     val s=c.methodSelect as? MemberSelectTree?:return false
@@ -147,12 +170,12 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
                     override fun visitImport(t:ImportTree,x:Unit) {
                         val n=t.qualifiedIdentifier.toString()
                         if(!t.isStatic && n.substringAfterLast('.')=="net")blocked=true
-                        if(!t.isStatic && old && n==owner) {
+                        if(!t.isStatic && old && (n==owner || position && n==posName)) {
                             val r=span(t)
                             if(r==null || !f.text.substring(r).matches(Regex("import[ \\t]+"+Regex.escape(n)+"[ \\t]*;")))blocked=true
                             else imports.add(Edit(r.first,r.last+1,""))
                         }
-                        if(t.isStatic && n.startsWith(owner+".")) {
+                        if(t.isStatic && (n.startsWith(owner+".") || position && n.startsWith(posName+"."))) {
                             hits.add(Hit(mark(t),null,emptyList()));blocked=true
                         }
                     }
@@ -230,6 +253,21 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
                                 if(o.writes.getOrNull(o.reads.size)!=code)return false
                                 o.reads.add(code);code
                             }
+                            "writeBlockPos" -> {
+                                val cls=nativePos ?:return false
+                                if(block!==o.body || member !is ExpressionStatementTree || member.expression!==t ||
+                                    t.arguments.size!=1 || !same(method.returnType,native) || o.reads.isNotEmpty() || o.writes.size>=64 ||
+                                    !same(method.parameters.single().asType(),cls) || !freshPos(TreePath(call,t.arguments.single()),o))return false
+                                "position".also(o.writes::add)
+                            }
+                            "readBlockPos" -> {
+                                val cls=nativePos ?:return false
+                                if(block!==o.body || member !is VariableTree || member.initializer!==t || t.arguments.isNotEmpty() ||
+                                    !same(method.returnType,cls) || o.writes.getOrNull(o.reads.size)!="position")return false
+                                val v=tr.getElement(stmt) as? VariableElement ?:return false
+                                if(v.kind!=ElementKind.LOCAL_VARIABLE || !same(v.asType(),cls) || !allowPosType(member.type,o))return false
+                                decoded[v]=o;o.reads.add("position");"position"
+                            }
                             "readerIndex","writerIndex","readableBytes" -> {
                                 if(block!==o.body || member !is VariableTree || member.initializer!==t ||
                                     t.arguments.isNotEmpty() || method.returnType.kind!=TypeKind.INT)return false
@@ -248,16 +286,37 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
                             o.edit.add(Edit(r.last+1-name.length,r.last+1,if(name==uuidWrite)"writeUUID" else "readUUID"))
                         }
                         o.seen.add(when(name) {
-                            "writeVarInt",uuidWrite -> "write:$logical"
-                            "readVarInt",uuidRead -> "read:$logical"
+                            "writeVarInt",uuidWrite,"writeBlockPos" -> "write:$logical"
+                            "readVarInt",uuidRead,"readBlockPos" -> "read:$logical"
                             else -> logical
                         })
                         return true
                     }
                     if(!accept())o.escaped=true
                 }
+                val scalarReads=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Origin,Boolean>())
+                if(position)for(p in scanned) {
+                    val e=tr.getElement(p)
+                    if(e==nativePos && p.leaf !in allowed) {
+                        blocked=true;hits.add(Hit(mark(p.leaf),null,emptyList()))
+                    }
+                    val o=decoded[e] ?:continue
+                    val s=p.parentPath?.leaf as? MemberSelectTree
+                    val q=p.parentPath?.parentPath
+                    val call=q?.leaf as? MethodInvocationTree
+                    val method=q?.let { exactMethod(it,requireNotNull(vec)) }
+                    val boundary=generateSequence(p) { it.parentPath }.map { it.leaf }.takeWhile { it!==o.body }.toList()
+                    if(s?.expression!==p.leaf || call?.methodSelect!==s || method==null ||
+                        method.simpleName.toString() !in setOf("getX","getY","getZ") || Modifier.STATIC in method.modifiers ||
+                        method.parameters.isNotEmpty() || method.returnType.kind!=TypeKind.INT || call==null ||
+                        call.typeArguments.isNotEmpty() || call.arguments.isNotEmpty() ||
+                        !generateSequence(p) { it.parentPath }.any { it.leaf===o.body } ||
+                        boundary.any { it is LambdaExpressionTree || it is ClassTree || it is MethodTree || it is TryTree })o.escaped=true
+                    else scalarReads.add(o)
+                }
                 for(o in origins.values) {
-                    val valid=!o.escaped && o.release && o.writes.isNotEmpty() && o.writes==o.reads
+                    val valid=!o.escaped && o.release && o.writes.isNotEmpty() && o.writes==o.reads &&
+                        (!position || "position" in o.writes && o in scalarReads)
                     hits.add(Hit(o.mark,if(valid)o.seen.joinToString("|")else null,o.edit))
                 }
                 if(old && hits.isEmpty() && diagnostics.diagnostics.any {
@@ -303,7 +362,7 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==5 && parts[0]==profile) { "Expected owned packet profile, two stock SDKs and the corresponding pinned Mojang Netty libraries" }
+            require(parts.size==5 && parts[0]==active) { "Expected owned packet profile, two stock SDKs and the corresponding pinned Mojang Netty libraries" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val oldNetty=Path.of(parts[3]);val newNetty=Path.of(parts[4])
             val pinOld=nettyProof(oldNetty,oldNettySha);val pinNew=nettyProof(newNetty,newNettySha)
@@ -320,7 +379,7 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Packet buffer must be freshly wrapped over a pinned native Unpooled allocation, match ordered writes/reads and release in its sole finally; no raw/shared buffer, escape or cursor mutation")
+                return held(if(position)"BlockPos buffer requires a freshly owned packet, fresh exact int coordinates, paired ordered reads/writes, immediate scalar read-back and one release; borrowed buffers or exported positions are held" else "Packet buffer must be freshly wrapped over a pinned native Unpooled allocation, match ordered writes/reads and release in its sole finally; no raw/shared buffer, escape or cursor mutation")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -346,7 +405,7 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Move an owned native packet buffer while preserving VarInt/UUID byte order, cursor observations and release",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(position)"Move an owned buffer while preserving the native packed BlockPos bytes, order, cursor and release" else "Move an owned native packet buffer while preserving VarInt/UUID byte order, cursor observations and release",it.before,it.after,Confidence.HIGH,active)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed owned-varint-uuid-buffer proof failed"))
@@ -354,6 +413,7 @@ internal class Forge1165OwnedPacketPass(private val marker:Path):Pass {
     }
 
     companion object {
+        const val positionProfile="forge-native-java-owned-packed-position-buffer-v1"
         const val profile="forge-native-java-owned-varint-uuid-buffer-v1"
         private const val oldType="net.minecraft.network.PacketBuffer"
         private const val targetType="net.minecraft.network.FriendlyByteBuf"
