@@ -6,7 +6,12 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -68,35 +73,70 @@ internal class ForgeDataProviders : Pass {
                         !it.isVarArgs && it.typeAsString == "GatherDataEvent" &&
                             importsNative("GatherDataEvent", setOf(oldEvent, targetEvent))
                     }.map { it.nameAsString }.toSet() - shadowed
-                    fun eventGenerator(scope: MethodCallExpr) =
-                        scope.nameAsString == "getGenerator" && scope.arguments.isEmpty() &&
-                            scope.typeArguments.isEmpty && (scope.scope.orElse(null) as? NameExpr)?.nameAsString in events
+                    fun eventOwner(scope: MethodCallExpr): String? =
+                        (scope.scope.orElse(null) as? NameExpr)?.nameAsString?.takeIf {
+                            it in events && scope.nameAsString == "getGenerator" && scope.arguments.isEmpty() &&
+                                scope.typeArguments.isEmpty
+                        }
+
+                    // A nested executable can bind the same spelling to a different declaration.
+                    // Anonymous-class constructor arguments are evaluated here, not in that class body.
+                    fun isOwnExecutable(node: Node): Boolean {
+                        var leaf: Node = node
+                        while (leaf !== body) {
+                            val parent = leaf.parentNode.orElse(null) ?: return false
+                            if (parent is MethodDeclaration || parent is LambdaExpr || parent is TypeDeclaration<*> ||
+                                (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === leaf } == true))
+                                return false
+                            leaf = parent
+                        }
+                        return true
+                    }
+                    val writes = body.findAll(AssignExpr::class.java).mapNotNull { write ->
+                        if (!isOwnExecutable(write)) return@mapNotNull null
+                        var target = write.target
+                        while (target is EnclosedExpr) target = target.inner
+                        val name = (target as? NameExpr)?.nameAsString ?: return@mapNotNull null
+                        name to write.begin.orElseThrow()
+                    }
                     val allLocals = body.findAll(VariableDeclarator::class.java)
                     val localAliases = allLocals.mapNotNull { local ->
                         val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return@mapNotNull null
                         val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return@mapNotNull null
                         val initializer = local.initializer.orElse(null) as? MethodCallExpr ?: return@mapNotNull null
+                        val owner = eventOwner(initializer) ?: return@mapNotNull null
                         if (local.typeAsString != "DataGenerator" || !importsNative("DataGenerator", setOf(generator)) ||
-                            statement.parentNode.orElse(null) !== body || !eventGenerator(initializer) ||
+                            statement.parentNode.orElse(null) !== body ||
                             allLocals.count { it.nameAsString == local.nameAsString } != 1 ||
                             body.findAll(Parameter::class.java).any { it.nameAsString == local.nameAsString })
                             return@mapNotNull null
-                        local.nameAsString to local.end.orElseThrow()
+                        local.nameAsString to (local.end.orElseThrow() to owner)
                     }.toMap()
                     if (generators.isEmpty() && events.isEmpty() && localAliases.isEmpty()) continue
                     for (call in body.findAll(MethodCallExpr::class.java)) {
                         if (call.nameAsString != "addProvider" || call.arguments.size != 1 || call.typeArguments.isPresent ||
                             call.parentNode.orElse(null) !is ExpressionStmt ||
-                            call.findAncestor(MethodDeclaration::class.java).orElse(null) !== method) continue
+                            !isOwnExecutable(call)) continue
                         val scope = call.scope.orElse(null)
                         if (scope is NameExpr && scope.nameAsString in generators) {
                             skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: open DataGenerator parameter may override historical addProvider"
                             continue
                         }
-                        val native = (scope is NameExpr &&
-                            localAliases[scope.nameAsString]?.let { scope.begin.orElseThrow() > it } == true) ||
-                            (scope is MethodCallExpr && eventGenerator(scope))
-                        if (!native) continue
+                        val localName = (scope as? NameExpr)?.nameAsString
+                        val alias = localName?.let { localAliases[it] }?.takeIf { scope!!.begin.orElseThrow() > it.first }
+                        val visibleEvent = (scope as? MethodCallExpr)?.let(::eventOwner)
+                        if (alias == null && visibleEvent == null) continue
+                        val unstable = if (alias != null) {
+                            writes.any { (name, at) ->
+                                (name == localName && at > alias.first) || (name == alias.second && at < alias.first)
+                            }
+                        } else {
+                            writes.any { (name, _) -> name == visibleEvent }
+                        }
+                        if (unstable) {
+                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: data-generator receiver reassigned before a stock binding can be established"
+                            continue
+                        }
                         val position = call.arguments.single().begin.orElseThrow()
                         var lineStart = 0
                         repeat(position.line - 1) { lineStart = text.indexOf('\n', lineStart) + 1 }
