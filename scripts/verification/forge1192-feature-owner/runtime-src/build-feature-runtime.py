@@ -2,9 +2,10 @@
 """Build a private, unapproved library artifact from code-only verified sources."""
 import hashlib,json,os,subprocess,sys,zipfile,shutil
 from pathlib import Path
-if len(sys.argv)!=8:
+if len(sys.argv) not in (8,9) or (len(sys.argv)==9 and sys.argv[6]!="--resolved-inputs"):
  raise SystemExit("usage: build.py NEW_OUT JDK17_HOME FULL_NAMED_SDK OFFICIAL_FART SRG_TO_OFFICIAL GRADLE_CLASSPATH_LOG closure_manifest")
-out,jdk,named,fart,srg,log,digests=map(lambda s:Path(s).resolve(),sys.argv[1:]); here=Path(__file__).resolve().parent
+out,jdk,named,fart,srg=map(lambda s:Path(s).resolve(),sys.argv[1:6]); here=Path(__file__).resolve().parent
+log,digests=map(lambda s:Path(s).resolve(),sys.argv[-2:]); offline_resolution=len(sys.argv)==9
 def sha(p):
  with p.open('rb') as raw:return hashlib.file_digest(raw,'sha256').hexdigest()
 expected={
@@ -12,8 +13,15 @@ expected={
  fart:'c459a06a0ff995c31335100c84fb018f12b392bb0574b5cf9e448b10f7cb3679',
  srg:'9d8a44999f713d65954f535d2baf65707bb5f2307b56205fa9f1859a50cec2c7'}
 for p,h in expected.items():assert p.is_file() and sha(p)==h,p
-jars=[Path(x.split(' ',1)[1]).resolve(strict=True) for x in log.read_text().splitlines() if x.startswith('ACTUAL_FORGE435_CLASSPATH ')]
-assert len(jars)==101 and len(set(jars))==len(jars) and named in jars
+if offline_resolution:
+ index=json.loads(log.read_text(encoding='ascii'))
+ assert index['schema']=='modporter-local-exact-input-resolution-v1'
+ resolved=index['runtimeCompiler']
+ jars=[Path(x['path']).resolve(strict=True) for x in resolved]
+ assert [r['sha256'] for r in resolved]==[sha(p) for p in jars], 'Resolved runtime compiler bytes changed'
+else:
+ jars=[Path(x.split(' ',1)[1]).resolve(strict=True) for x in log.read_text().splitlines() if x.startswith('ACTUAL_FORGE435_CLASSPATH ')]
+assert len(jars)==101 and len(set(jars))==len(jars) and sum(sha(p)==expected[named] for p in jars)==1
 hashes=[line.split('  ',1)[0] for line in digests.read_text().splitlines()]
 assert hashes==[sha(x) for x in jars],"classpath bytes differ from actual complete official ForgeGradle build"
 assert not out.exists()

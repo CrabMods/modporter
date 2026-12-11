@@ -116,3 +116,28 @@ their publishers or your approved cache; their bytes are not included.
   exactly one stored signed witness. The separate no-copy script
   `replay_refusal_before_copy.py` exercises ambient/manifest selection and
   missing receipts without any signed fixture or production private material.
+
+### Cache shortcut: exact input discovery without a Gradle log
+
+If the selected named Forge SDK and common publisher Maven/Gradle artifacts
+already exist locally, you do not need to reconstruct the 101-entry runtime
+compiler classpath from a past workstation log or rebuild the SDK unnecessarily.
+
+1. Run `python3 -B resolve_pinned_inputs.py --bootstrap-runtime --cache-root ABS_PHYSICAL_CACHE_A --cache-root ABS_PHYSICAL_CACHE_B --new-output bootstrap.json`.
+   Include the recovered original closure and a cache containing
+   `srg_to_official_1.19.2.tsrg` (normally the ForgeGradle
+   `caches/forge_gradle/minecraft_user_repo/de/oceanlabs/mcp/mcp_config` tree).
+   You may pass several approved physical roots, not the project. The output
+   records the actual byte-matching paths and must be considered machine-local,
+   not a native build log, trusted receipt, or authority configuration.
+2. Pass the bootstrap JSON to the runtime builder in place of a Gradle log:
+   `python3 -B runtime-src/build-feature-runtime.py NEW_DIR JDK NAMED_SDK FART SRG_TO_OFFICIAL --resolved-inputs bootstrap.json runtime-src/compile-classpath-sha256.txt`.
+   The fixed source release pins and full ordered closure still apply; a name
+   or the JSON's own checksum claim alone does not establish artifact identity.
+3. Run the resolver again without `--bootstrap-runtime`, adding the new runtime
+   output as a cache root and choosing a new JSON. Pass that file to
+   `prepare_demo_manifests.py --sources SOURCES --new-manifest-directory MANIFEST_DIR --resolved-inputs ready.json`.
+   The route still validates the original 4 and target 6 pinned slots in order.
+
+This short path changes no product or test outcome; do not run stock Forge just
+because the same exact pinned SDK bytes were found through a different path.
