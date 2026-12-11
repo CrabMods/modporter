@@ -167,13 +167,14 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveScreen = "keyPressed" in before && "net.minecraft.client.input.KeyEvent" in before &&
                         "net.minecraft.client.gui.screens.Screen" in before
                     val mayMoveCustomRecipe = "CustomRecipe" in before && "net.minecraft.world.item.crafting." in before
+                    val mayMoveToolDurability = "ToolMaterial" in before && "durability" in before
                     val mayMoveInventory = "getNonEquipmentItems" in before
                     val mayMoveCompound = "getStringOr" in before && ("CompoundTag" in before || "net.minecraft.nbt." in before)
                     val mayMoveCompoundChild = "getCompoundOrEmpty" in before &&
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
                     if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveCustomRecipe) return@forEach
+                        !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveCustomRecipe && !mayMoveToolDurability) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -247,8 +248,9 @@ internal class BackportIdentifierPass : Pass {
                     val compound = if (mayMoveCompound) NeoBackportCompoundString.edits(before, unit) else emptyList()
                     val compoundChild = if (mayMoveCompoundChild) NeoBackportCompoundChild.edits(before, unit) else emptyList()
                     val customRecipe = if (mayMoveCustomRecipe) NeoBackportCustomRecipeCategory.edits(before, unit) else emptyList()
+                    val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + customRecipe + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + customRecipe + toolDurability + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -276,7 +278,8 @@ internal class BackportIdentifierPass : Pass {
                             "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
                             "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() },
                             "Preserve the native 1.21.1 CompoundTag child read and existing CustomData ownership".takeIf { compoundChild.isNotEmpty() },
-                            "Pass the same stored category to the native 1.21.1 CustomRecipe constructor".takeIf { customRecipe.isNotEmpty() }
+                            "Pass the same stored category to the native 1.21.1 CustomRecipe constructor".takeIf { customRecipe.isNotEmpty() },
+                            "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() }
                         ).joinToString("; ")
                         edits += Projection(file, before, after, description)
                     }
