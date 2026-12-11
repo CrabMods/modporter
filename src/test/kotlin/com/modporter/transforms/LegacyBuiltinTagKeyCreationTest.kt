@@ -7,7 +7,7 @@ import org.junit.jupiter.api.Test
 internal object LegacyBuiltinTagKeyCreationExamples {
     private const val old = "net.minecraftforge.registries.ForgeRegistries"
     private const val current = "net.minecraft.core.registries.BuiltInRegistries"
-    val source = """ 
+    val source = """
         package alias.casecheck;
         import net.minecraftforge.registries.ForgeRegistries;
         import net.minecraft.core.registries.BuiltInRegistries;
