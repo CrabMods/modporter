@@ -29,6 +29,7 @@ import com.modporter.rules.backport.ReviewedForge1192OwnedLootDisjunction
 import com.modporter.rules.backport.ReviewedForge1192GuardedChunkStatus
 import com.modporter.rules.backport.ReviewedForge1192PrivateStructureReference
 import com.modporter.rules.backport.ReviewedForge1192DetachedPackJsonPath
+import com.modporter.rules.backport.ReviewedForge1192PrivateGridConstructor
 import com.modporter.rules.backport.ReviewedForge1192OwnedLanguageKey
 import com.modporter.rules.backport.ReviewedForge1192PlayerDimensionCriterion
 import com.modporter.rules.backport.ReviewedForge1192PrimitiveBlockCoordinates
@@ -73,6 +74,10 @@ object MigrationEngine {
         if (ReviewedForge1192DetachedPackJsonPath.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native detached pack JSON path only consumes reviewed compiler inputs" }
             return ReviewedForge1192DetachedPackJsonPath.load(manifest,source)
+        }
+        if (ReviewedForge1192PrivateGridConstructor.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native private crafting-grid allocation only consumes reviewed compiler inputs" }
+            return ReviewedForge1192PrivateGridConstructor.load(manifest,source)
         }
         if (ReviewedForge1192OwnedLanguageKey.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native owned ResourceLocation language key only consumes reviewed compiler inputs" }
