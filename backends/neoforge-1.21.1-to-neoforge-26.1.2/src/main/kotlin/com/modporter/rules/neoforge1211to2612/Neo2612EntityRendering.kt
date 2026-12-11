@@ -574,13 +574,13 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
      * PartPose itself, ModelPart.storePose/getInitialPose, or such a source member, so a unit naming none of them
      * holds no PartPose value and its x/y/z field reads are not pose reads.
      */
-    private val poseMembers = units.flatMap { unit ->
+    private val poseHolders = units.flatMap { unit ->
         unit.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java).filter { it.elementType.toString().contains("PartPose") }
             .flatMap { field -> field.variables.map { it.nameAsString } } +
             unit.findAll(MethodDeclaration::class.java).filter { it.type.toString().contains("PartPose") }.map { it.nameAsString } +
             unit.findAll(com.github.javaparser.ast.body.RecordDeclaration::class.java).flatMap { record ->
                 record.parameters.filter { it.type.toString().contains("PartPose") }.map { it.nameAsString } }
-    }.toSet()
+    }.toSet() + setOf("PartPose", "storePose", "getInitialPose")
 
     /** Legacy armor layer sites per unit; the armour family's worn materials must have their equipment assets. */
     private val armorSites = IdentityHashMap<CompilationUnit, MutableList<String>>()
@@ -866,9 +866,10 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
 
     /** 1.21.1 PartPose public final fields are 26.1.2 record components: a read becomes the accessor call. */
     private fun bindPoses(unit: CompilationUnit) {
-        val text = com.modporter.platforms.SourceMask.mask(unit.toString())
-        val holders = listOf("PartPose", "storePose", "getInitialPose") + poseMembers
-        if (holders.none { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(text) }) return
+        // Only identifiers can carry a pose value. Inspect them without printing each whole compilation unit.
+        if (unit.findFirst(SimpleName::class.java) { it.identifier in poseHolders }.isEmpty &&
+            unit.findFirst(Name::class.java) { it.identifier in poseHolders }.isEmpty &&
+            unit.findFirst(MethodReferenceExpr::class.java) { it.identifier in poseHolders }.isEmpty) return
         for (access in unit.findAll(FieldAccessExpr::class.java)) {
             if (access.nameAsString !in POSE_FIELDS) continue
             // 1.21.1 PartPose fields are final: an assigned field is never a pose field.
