@@ -26,11 +26,13 @@ import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
-/** Rebind a known native mutable position, never the independent filter flag. */
-internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
-    override val name="Forge typed mutable position"
+/** Rebind fresh native mutable coordinates; the snapshot profile also preserves detached copies. */
+internal class Forge1165MutablePositionPass(private val marker:Path, private val snapshots:Boolean):Pass {
+    constructor(marker:Path):this(marker,false)
+    private val activeProfile=if(snapshots)snapshotProfile else profile
+    override val name=if(snapshots)"Forge typed closed block position snapshot" else "Forge typed mutable position"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(activeProfile)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -78,12 +80,15 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
                 val allowed=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Tree,Boolean>())
                 val locals=linkedMapOf<VariableElement,Local>()
                 val mutated=linkedSetOf<VariableElement>()
+                val copied=linkedSetOf<VariableElement>()
+                val copies=linkedMapOf<VariableElement,Local>()
+                val observed=linkedSetOf<VariableElement>()
                 var blocked=u.packageName?.toString()?.let { it=="net" || it.startsWith("net.") }==true
                 fun span(t:Tree):IntRange? {
                     val a=pos.getStartPosition(u,t);val b=pos.getEndPosition(u,t)
                     return if(a<0 || b<=a || b>f.text.length)null else a.toInt() until b.toInt()
                 }
-                fun mark(t:Tree)=ex.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun mark(t:Tree)=ex.match(activeProfile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun method(p:TreePath):MethodTree? {
                     var candidate:TreePath?=p
                     while(candidate!=null) {
@@ -107,6 +112,28 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
                 }
                 fun arguments(p:TreePath,args:List<ExpressionTree>,sizes:Set<Int>):Boolean =
                     args.size in sizes && args.all { tr.getTypeMirror(TreePath(p,it))?.kind==TypeKind.INT }
+                val snapshotNames=if(old)setOf("toImmutable","immutable") else setOf("immutable")
+                fun snapshot(p:TreePath):Pair<VariableElement,Local>? {
+                    if(!snapshots)return null
+                    val call=p.leaf as? MethodInvocationTree ?:return null
+                    val sel=call.methodSelect as? MemberSelectTree ?:return null
+                    if(call.arguments.isNotEmpty() || call.typeArguments.isNotEmpty() || sel.expression !is IdentifierTree)return null
+                    val sp=TreePath(p,sel)
+                    val receiver=tr.getElement(TreePath(sp,sel.expression)) as? VariableElement ?:return null
+                    val local=locals[receiver] ?:return null
+                    val member=tr.getElement(sp) as? ExecutableElement ?:return null
+                    if(member.enclosingElement!=native || type(member.returnType)!=base ||
+                        Modifier.PUBLIC !in member.modifiers || Modifier.STATIC in member.modifiers ||
+                        member.parameters.isNotEmpty() || member.simpleName.toString() !in snapshotNames ||
+                        method(p)!==local.method)return null
+                    return receiver to local
+                }
+                fun token(p:TreePath, name:String,replacement:String):Edit? {
+                    val r=span(p.leaf) ?:return null
+                    val end=r.last+1
+                    return if(end-name.length>=r.first && f.text.substring(end-name.length,end)==name)
+                        Edit(end-name.length,end,replacement)else null
+                }
                 object:TreePathScanner<Unit,Unit>() {
                     override fun visitClass(t:ClassTree,x:Unit) {
                         if(t.simpleName.contentEquals("net"))blocked=true
@@ -116,6 +143,21 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
                         if(t.name.contentEquals("net"))blocked=true
                         val p=currentPath
                         val e=tr.getElement(p) as? VariableElement
+                        if(snapshots && e!=null && type(e.asType())==base && e.kind==ElementKind.LOCAL_VARIABLE) {
+                            val init=t.initializer
+                            val origin=init?.let { snapshot(TreePath(p,it)) }
+                            val name=t.type
+                            val span=name?.let(::span)
+                            if(origin!=null && name!=null && span!=null &&
+                                tr.getElement(TreePath(p,name))==base &&
+                                f.text.substring(span) in setOf(baseName,baseName.substringAfterLast('.'))) {
+                                val snap=Local(origin.second.method,copies.size)
+                                copies[e]=snap
+                                allowed.add(name)
+                                hits.add(Hit(mark(t),"snapshot-local:${snap.ordinal}:${origin.second.ordinal}",
+                                    if(old)listOf(Edit(span.first,span.last+1,targetBase))else emptyList()))
+                            }
+                        }
                         if(type(e?.asType())==native) {
                             val m=method(p)
                             val c=t.initializer as? NewClassTree
@@ -167,7 +209,38 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
                             val recv=tr.getElement(rp) as? VariableElement
                             val local=locals[recv]
                             val e=tr.getElement(sp) as? ExecutableElement
-                            if(type(tr.getTypeMirror(rp))==native || local!=null) {
+                            val inner=snapshot(rp)
+                            val copy=copies[recv]
+                            val self=snapshot(p)
+                            if(snapshots && (self!=null || inner!=null || copy!=null ||
+                                e?.enclosingElement in setOf(base,native) && s.identifier.toString() in snapshotNames)) {
+                                if(self!=null) {
+                                    val up=p.parentPath
+                                    val declaration=up?.leaf as? VariableTree
+                                    val slot=if(declaration?.initializer===t)copies[tr.getElement(up)]else null
+                                    val outer=up?.leaf as? MemberSelectTree
+                                    val observe=up?.parentPath?.leaf as? MethodInvocationTree
+                                    val terminal=outer?.expression===t && observe?.methodSelect===outer &&
+                                        outer.identifier.toString() in axes && observe.arguments.isEmpty()
+                                    val rename=token(sp,s.identifier.toString(),"immutable")
+                                    if((slot!=null || terminal) && rename!=null) {
+                                        allowed.add(s.expression)
+                                        copied.add(self.first)
+                                        hits.add(Hit(mark(t),"snapshot:${self.second.ordinal}:${slot?.ordinal ?: -1}",
+                                            if(old && s.identifier.contentEquals("toImmutable"))listOf(rename)else emptyList()))
+                                    } else hits.add(Hit(mark(t),null,emptyList()))
+                                } else if((inner!=null || copy!=null && s.expression is IdentifierTree && method(p)===copy.method) &&
+                                    e?.enclosingElement==coordinate && s.identifier.toString() in axes &&
+                                    Modifier.PUBLIC in e.modifiers && Modifier.STATIC !in e.modifiers &&
+                                    e.returnType.kind==TypeKind.INT && e.parameters.isEmpty() &&
+                                    t.arguments.isEmpty() && t.typeArguments.isEmpty()) {
+                                    if(copy!=null && recv!=null) {
+                                        allowed.add(s.expression)
+                                        observed.add(recv)
+                                    }
+                                    hits.add(Hit(mark(t),"snapshot-read:${copy?.ordinal ?: -1}:${s.identifier}",emptyList()))
+                                } else hits.add(Hit(mark(t),null,emptyList()))
+                            } else if(type(tr.getTypeMirror(rp))==native || local!=null) {
                                 val methodName=s.identifier.toString()
                                 val at=span(s)?.last?.plus(1)
                                 val from=at?.minus(methodName.length)
@@ -205,10 +278,11 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
                         scanned.add(currentPath);super.visitMemberSelect(t,x)
                     }
                 }.scan(u,Unit)
-                if(locals.keys.any { it !in mutated })blocked=true
+                if(if(snapshots)locals.keys.any { it !in copied } || copies.keys.any { it !in observed }
+                    else locals.keys.any { it !in mutated })blocked=true
                 for(p in scanned) {
                     val e=tr.getElement(p)
-                    if((e==native || e==base || e in locals) && p.leaf !in allowed) {
+                    if((e==native || e==base || e in locals || e in copies) && p.leaf !in allowed) {
                         blocked=true;hits.add(Hit(mark(p.leaf),null,emptyList()))
                     }
                 }
@@ -255,7 +329,7 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
         return try {
             val markerText = Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val parts=markerText.removeSuffix("\n").split('\n')
-            require(parts.size==3 && parts[0]==profile) { "Expected mutable-position profile and two independently pinned stock SDKs" }
+            require(parts.size==3 && parts[0]==activeProfile) { "Expected mutable-position profile and two independently pinned stock SDKs" }
             val old=Path.of(parts[1]); val new=Path.of(parts[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(old,new)
             val root=projectDir.toAbsolutePath().normalize()
@@ -270,7 +344,8 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
             }
             if (hits.isEmpty()) return PassResult(name,emptyList())
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
-                return held("Mutable positions require fresh nonescaping stock locals, standalone three-int updates, and native integer coordinate observations")
+                return held(if(snapshots)"Block position snapshots require fresh nonescaping mutable locals and native scalar observations without world or caller escape"
+                    else "Mutable positions require fresh nonescaping stock locals, standalone three-int updates, and native integer coordinate observations")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
                 val edits=(if (entry.hits.isEmpty()) emptyList() else entry.imports+entry.hits.flatMap { it.edits })
@@ -296,7 +371,8 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Rebind exact stock local mutable coordinate construction, int writes and integer reads",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(snapshots)"Rebind native immutable snapshot without changing stored coordinates or mutation order"
+                    else "Rebind exact stock local mutable coordinate construction, int writes and integer reads",it.before,it.after,Confidence.HIGH,activeProfile)
             },errors=io.errors))
         } catch (e: Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "Typed mutable-position proof failed"))
@@ -305,6 +381,7 @@ internal class Forge1165MutablePositionPass(private val marker:Path):Pass {
 
     companion object {
         const val profile="forge-native-java-mutable-position-v1"
+        const val snapshotProfile="forge-native-java-block-position-snapshot-v1"
         private const val oldBase="net.minecraft.util.math.BlockPos"
         private const val targetBase="net.minecraft.core.BlockPos"
         private const val oldType="$oldBase.Mutable"
