@@ -36,6 +36,7 @@ import com.modporter.rules.backport.ReviewedForge1192PrimitiveBlockCoordinates
 import com.modporter.rules.backport.ReviewedForge1192OrderedBlockBounds
 import com.modporter.rules.backport.ReviewedForge1192ArmorMaterialFieldCodec
 import com.modporter.rules.backport.ReviewedForge1192NonEmptyStringFieldCodec
+import com.modporter.rules.backport.ReviewedForge1192MapCenterField
 import com.modporter.rules.backport.ReviewedForge1192GuardedBlockPosition
 import com.modporter.rules.backport.ReviewedForge1192BiomePrecipitationRead
 import com.modporter.rules.backport.ReviewedForge1192ArmorSlotAccessor
@@ -105,6 +106,10 @@ object MigrationEngine {
         if (ReviewedForge1192NonEmptyStringFieldCodec.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native non-empty string field codec only consumes reviewed compiler inputs" }
             return ReviewedForge1192NonEmptyStringFieldCodec.load(manifest,source)
+        }
+        if (ReviewedForge1192MapCenterField.selects(manifest,source)) {
+            require(ownerNativeAuthority == null) { "Native map center field only consumes reviewed compiler inputs" }
+            return ReviewedForge1192MapCenterField.load(manifest,source)
         }
         if (ReviewedForge1192GuardedBlockPosition.selects(manifest,source)) {
             require(ownerNativeAuthority == null) { "Native guarded BlockPos Position factory only consumes reviewed compiler inputs" }
