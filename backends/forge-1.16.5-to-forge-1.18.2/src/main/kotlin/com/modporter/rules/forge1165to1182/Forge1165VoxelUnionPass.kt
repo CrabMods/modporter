@@ -27,9 +27,9 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Rebind closed grid-aligned native OR without changing unoptimized shape combination to optimized join. */
-internal class Forge1165VoxelUnionPass(private val marker:Path, private val compare:Boolean=false):Pass {
-    private val selector=if(compare)compareProfile else profile
-    override val name="Forge typed unoptimized voxel union"
+internal class Forge1165VoxelUnionPass(private val marker:Path, private val compare:Boolean=false, private val optimizedList:Boolean=false):Pass {
+    private val selector=when { optimizedList -> optimizedProfile; compare -> compareProfile; else -> profile }
+    override val name=if(optimizedList)"Forge typed congruent slab voxel decomposition" else "Forge typed unoptimized voxel union"
     override val order=99
     override val registeredRuleIds=setOf(selector)
     override fun analyze(projectDir:Path)=run(projectDir,false)
@@ -172,6 +172,93 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                     }
                     return null
                 }
+                fun decomposedEnd(p:TreePath,left:Segment,right:Segment):Segment? {
+                    if(!optimizedList)return null
+                    val a=left.domain.split(',').mapNotNull { it.toDoubleOrNull() }
+                    val b=right.domain.split(',').mapNotNull { it.toDoubleOrNull() }
+                    if(a.size!=6 || b.size!=6 || (a+b).any { it*8.0%1.0!=0.0 })return null
+                    val crosssections=listOf(
+                        listOf(0.0,0.0,0.0,1.0,1.0,1.0),
+                        listOf(.125,.25,.375,.875,.75,.625),
+                        listOf(.25,.375,.125,.375,.5,.25))
+                    val axis=(0..2).firstOrNull { i ->
+                        (0..2).all { j -> i==j || a[j]==b[j] && a[j+3]==b[j+3] } &&
+                            crosssections.any { section -> (0..2).all { j ->
+                                i==j || a[j]==section[j] && a[j+3]==section[j+3]
+                            } }
+                    }?:return null
+                    val size=if(a[axis+3]<b[axis] || b[axis+3]<a[axis])2 else 1
+                    val optimize=next(p)?:return null
+                    if(optimize.method.enclosingElement!=shape || !acceptedName(optimize,"simplify","optimize") ||
+                        type(optimize.method.returnType)!=shape || optimize.method.parameters.isNotEmpty() ||
+                        Modifier.STATIC in optimize.method.modifiers)return null
+                    val boxes=next(optimize.path)?:return null
+                    val list=requireNotNull(task.elements.getTypeElement("java.util.List"))
+                    if(boxes.method.enclosingElement!=shape || !acceptedName(boxes,"toBoundingBoxList","toAabbs") ||
+                        boxes.method.parameters.isNotEmpty() || Modifier.STATIC in boxes.method.modifiers ||
+                        type(boxes.method.returnType)!=list ||
+                        type((boxes.method.returnType as? javax.lang.model.type.DeclaredType)?.typeArguments?.singleOrNull())!=aabb)return null
+                    val edits=listOf(callName(optimize,"optimize")?:return null,callName(boxes,"toAabbs")?:return null)
+                    val observe=next(boxes.path)?:return null
+                    val m=observe.method
+                    if(Modifier.STATIC in m.modifiers || tr.getPath(m)!=null)return null
+                    val domain="axis:"+axis+"/size:"+size
+                    if(m.enclosingElement==list && m.simpleName.contentEquals("size") &&
+                        m.returnType.kind==TypeKind.INT && m.parameters.isEmpty())
+                        return Segment(emptyList(),edits,domain+"/list-size")
+                    if(m.enclosingElement==list && m.simpleName.contentEquals("get") &&
+                        m.parameters.map { it.asType().kind }==listOf(TypeKind.INT) &&
+                        type(tr.getTypeMirror(observe.path))==aabb) {
+                        val i=(observe.tree.arguments.single() as? LiteralTree)?.value as? Int?:return null
+                        if(i !in 0 until size)return null
+                        val gp=observe.path.parentPath?:return null
+                        val f=gp.leaf as? MemberSelectTree?:return null
+                        val e=tr.getElement(gp) as? VariableElement?:return null
+                        if(f.expression!==observe.tree || e.enclosingElement!=aabb ||
+                            e.simpleName.toString() !in boundsFields || e.asType().kind!=TypeKind.DOUBLE ||
+                            !e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.FINAL)) || Modifier.STATIC in e.modifiers)return null
+                        return Segment(listOf(f),edits,domain+"/get:"+i+"/"+e.simpleName)
+                    }
+                    if(m.enclosingElement.toString()!="java.lang.Iterable" || !m.simpleName.contentEquals("forEach") ||
+                        m.returnType.kind!=TypeKind.VOID || type(m.parameters.singleOrNull()?.asType())?.qualifiedName?.toString()!="java.util.function.Consumer")return null
+                    val lambda=observe.tree.arguments.single() as? LambdaExpressionTree?:return null
+                    val param=lambda.parameters.singleOrNull()?:return null
+                    if(param.type?.let(::span)!=null)return null
+                    val l=TreePath(observe.path,lambda)
+                    val symbol=tr.getElement(TreePath(l,param)) as? VariableElement?:return null
+                    if(type(symbol.asType())!=aabb)return null
+                    val call=lambda.body as? MethodInvocationTree?:return null
+                    val cp=TreePath(l,call)
+                    val consumer=tr.getElement(cp) as? ExecutableElement?:return null
+                    val consumerOwner=consumer.enclosingElement as? TypeElement?:return null
+                    if(consumerOwner.qualifiedName.toString().isEmpty() || consumer.returnType.kind!=TypeKind.VOID ||
+                        consumer.parameters.map { it.asType().kind }!=List(6){TypeKind.DOUBLE} ||
+                        consumer.isVarArgs || call.arguments.size!=6 || call.typeArguments.isNotEmpty())return null
+                    if(call.methodSelect !is IdentifierTree && (call.methodSelect as? MemberSelectTree)?.let {
+                        tr.getElement(TreePath(TreePath(cp,it),it.expression)) is TypeElement && Modifier.STATIC in consumer.modifiers
+                    }!=true)return null
+                    val boundFields=mutableListOf<Tree>()
+                    val namesRead=mutableListOf<String>()
+                    for(arg in call.arguments) {
+                        val ap=TreePath(cp,arg)
+                        val fp=if(arg is BinaryTree && arg.kind==Tree.Kind.MULTIPLY) {
+                            val factor=number(TreePath(ap,arg.rightOperand))?:return null
+                            if(!factor.isFinite())return null
+                            TreePath(ap,arg.leftOperand)
+                        } else ap
+                        val f=fp.leaf as? MemberSelectTree?:return null
+                        val e=tr.getElement(fp) as? VariableElement?:return null
+                        if(e.enclosingElement!=aabb || e.simpleName.toString() !in boundsFields ||
+                            e.asType().kind!=TypeKind.DOUBLE || !e.modifiers.containsAll(setOf(Modifier.PUBLIC,Modifier.FINAL)) ||
+                            Modifier.STATIC in e.modifiers || tr.getElement(TreePath(fp,f.expression))!=symbol ||
+                            f.expression !is IdentifierTree)return null
+                        boundFields.add(f);namesRead.add(e.simpleName.toString())
+                    }
+                    if(namesRead.toSet()!=boundsFields)return null
+                    // Javac supplies an inferred named AABB node after attribution, with no source span.
+                    // It is neither rewritten nor treated as an authored explicit parameter type.
+                    return Segment(boundFields+listOfNotNull(param.type),edits,domain+"/visit:"+consumerOwner.qualifiedName+"."+consumer.simpleName+":"+namesRead.joinToString(","))
+                }
                 object:TreePathScanner<Unit,Unit>() {
                     override fun visitClass(t:ClassTree,x:Unit) {
                         if(t.simpleName.contentEquals("net"))blocked=true
@@ -213,7 +300,8 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                                 if(compare) {
                                     if(truth.domain=="AND" && left.domain=="empty" && right.domain=="empty") null
                                     else Segment(emptyList(),emptyList(),"boolean")
-                                } else terminal(p,left.domain!="empty" || right.domain!="empty")
+                                } else if(optimizedList)decomposedEnd(p,left,right)
+                                else terminal(p,left.domain!="empty" || right.domain!="empty")
                             } else null
                             val rename=callName(c,emittedName)
                             if(o!=null && left!=null && right!=null && truth!=null && end!=null && rename!=null &&
@@ -300,6 +388,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
             if (!oldValid || a.values.any { it.blocked } || hits.any { it.constant==null })
                 return held(if(compare)
                     "Voxel nonemptiness needs closed stock grid or empty shapes and native AND or ONLY_SECOND; legacy AND on the same empty singleton differs on the target"
+                    else if(optimizedList)"Ordered decomposition requires two positive congruent eighth-grid slabs and closed size, index or coordinate-only callback"
                     else "Unoptimized voxel union requires two known stock grid or empty shapes, binary OR, and only an emptiness test or a known-nonempty scalar bound; box decomposition is not equivalent")
             val output=before.map { file ->
                 val entry=a.getValue(file.file)
@@ -313,6 +402,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
                 a.any { (p,u) -> u.hits.map { it.constant } !=
                     b.getValue(p).hits.map { it.constant } })
                 return held(if(compare) "Emitted voxel nonemptiness did not rebind to the same stock geometry and argument order"
+                    else if(optimizedList)"Emitted decomposition did not rebind to the same typed ordered slab observation"
                     else "Emitted voxel union did not rebind to the same stock geometry and unoptimized scalar observation")
             val plans=before.zip(output).filter { (x,y) -> x.text!=y.text }
                 .map { (x,y) -> Forge1165NamespaceWriteback.Plan(x.file,x.text,y.text) }
@@ -328,6 +418,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
             a.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.outcome.accept() }
             execution.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
                 Change(it.path,1,if(compare) "Rebind native voxel nonemptiness without constructing a union or reordering operands"
+                    else if(optimizedList)"Preserve explicit optimized ordered stock slab shape observation"
                     else "Rebind unoptimized native voxel OR and its scalar observation without simplifying or exposing shapes",it.before,it.after,Confidence.HIGH,selector)
             },errors=io.errors))
         } catch (e: Exception) {
@@ -338,6 +429,7 @@ internal class Forge1165VoxelUnionPass(private val marker:Path, private val comp
     companion object {
         const val profile="forge-native-java-voxel-union-v1"
         const val compareProfile="forge-native-java-voxel-nonempty-v1"
+        const val optimizedProfile="forge-native-java-voxel-congruent-ordered-list-v1"
         private val compareOperations=setOf("AND","ONLY_SECOND")
         private val oldNames=listOf("net.minecraft.util.math.shapes.VoxelShapes","net.minecraft.util.math.shapes.VoxelShape",
             "net.minecraft.util.math.shapes.IBooleanFunction","net.minecraft.util.math.AxisAlignedBB")
