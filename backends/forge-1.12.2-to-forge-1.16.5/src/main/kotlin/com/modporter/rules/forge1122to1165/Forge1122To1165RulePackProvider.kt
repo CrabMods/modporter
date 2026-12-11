@@ -29,6 +29,8 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
                 if (System.getenv(Forge1122NativeClosedVectorDistancePass.TARGET_ENV) != null)
                     add(Forge1122NativeClosedVectorDistancePass())
+                if (System.getenv(Forge1122NativeYawCoordinatePass.TARGET_ENV) != null)
+                    add(Forge1122NativeYawCoordinatePass())
                 add(Forge1122NativeItemStackTagReadPass())
                 add(Forge1122NativeMathHelperRandomPass())
                 add(Forge1122ActionResultConstructorPass())
