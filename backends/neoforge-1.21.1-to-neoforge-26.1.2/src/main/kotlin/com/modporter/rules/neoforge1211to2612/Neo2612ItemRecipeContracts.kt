@@ -871,6 +871,8 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
 
     /** Preserve separately queried effects and their suppliers when an immutable food map is used by event callbacks. */
     private fun foodEffectMaps(units: List<CompilationUnit>) {
+        // The shaded CLI relocates its own Guava. Resolve and emit the source project's Guava type.
+        val immutableMapBuilder = listOf("com", "google", "common", "collect", "ImmutableMap", "Builder").joinToString(".")
         for (unit in units) for (field in unit.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java)) {
             if (!field.isStatic || !field.isFinal || field.variables.size != 1) continue
             val variable = field.variables.single()
@@ -888,7 +890,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             val builder = root as? ObjectCreationExpr ?: continue
             if (puts.isEmpty() || builder.arguments.isNotEmpty() ||
                 runCatching { builder.type.resolve().asReferenceType().qualifiedName }.getOrNull() !=
-                "com.google.common.collect.ImmutableMap.Builder") continue
+                immutableMapBuilder) continue
             val entries = puts.asReversed().map { put -> put to foodChain(put.getArgument(1))?.first.orEmpty() }
             if (entries.all { (_, effects) -> effects.isEmpty() }) continue
             require(entries.all { (put, effects) ->
@@ -907,7 +909,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             add(unit) {
                 val effectList = "java.util.List<$possibleEffect>"
                 var map: Expression = StaticJavaParser.parseExpression(
-                    "new com.google.common.collect.ImmutableMap.Builder<$ITEM, $effectList>()")
+                    "new $immutableMapBuilder<$ITEM, $effectList>()")
                 for ((put, effects) in entries) {
                     val values = MethodCallExpr(StaticJavaParser.parseExpression("java.util.List"), "of")
                     for (step in effects) {

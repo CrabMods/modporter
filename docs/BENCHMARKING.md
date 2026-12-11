@@ -318,6 +318,15 @@ case records its migration route, prerequisite ports, and runtime profiles.
 The Forge-to-NeoForge result for Urushi supplies the 1.21.1 input for its
 26.1.2 migration once the first hop passes strict acceptance.
 
+When a required integration lacks a verified target-version artifact, add the
+dependency to the batch's dependency port list and reference it from each
+affected profile. Pin the original release artifact and the source revision
+when available. Port and validate the dependency before running those profiles.
+Keep the original integration enabled and verify its behavior in the consumer.
+Record a missing source input on the dependency and continue with independent
+profiles. These prerequisite ports support the 17 cases and 51 required
+profiles listed in the batch.
+
 Use the same hashed ModPorter package for the batch. Record the input revision,
 candidate hash, and three-lane runtime receipt for each run. For a profile with
 an integration dependency, pass its mod ID to `Invoke-RouteCandidate.ps1

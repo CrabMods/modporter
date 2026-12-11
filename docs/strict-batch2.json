@@ -10,6 +10,49 @@
     "requireExactProducer": true,
     "requireFeatureEvidence": true
   },
+  "dependencyPorts": [
+    {
+      "id": "betterthirdperson",
+      "name": "Better Third Person",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:BetterThirdPerson-435044:5833474",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/better-third-person/files/5833474",
+        "sha256": "2e74076c67a78f16d696ec9ad1e3138d6ed1418544b297dbe3f4ad9cd791d059"
+      },
+      "source": null,
+      "requiredEvidence": [
+        "Independent third-person camera rotation and movement",
+        "ParCool dodge direction with a decoupled camera"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "epicfight",
+      "name": "Epic Fight",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:EpicFight-405076:7489617",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/epic-fight-mod/files/7489617",
+        "sha256": "8de1646396f3adae4c0da92575148640d69835e08b2b90692e9620915544da58"
+      },
+      "source": {
+        "repository": "https://github.com/Antikythera-Studios/epicfight",
+        "commit": "2eaeee2514bb1f0fe74f2521adcd76c1b6c5a2cf",
+        "tree": "81660d64f8d6491b1fcb1dc25845c74cd9fe2593",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Player patch stamina in Epic Fight",
+        "ParCool action cost and synchronization through Epic Fight stamina"
+      ]
+    }
+  ],
   "cases": [
     {
       "id": "algocraft",
@@ -63,12 +106,18 @@
         },
         {
           "id": "betterthirdperson",
+          "dependencyPorts": [
+            "betterthirdperson"
+          ],
           "installedMods": [
             "betterthirdperson"
           ]
         },
         {
           "id": "epicfight",
+          "dependencyPorts": [
+            "epicfight"
+          ],
           "installedMods": [
             "epicfight"
           ]
@@ -432,6 +481,9 @@
         },
         {
           "id": "epicfight",
+          "dependencyPorts": [
+            "epicfight"
+          ],
           "installedMods": [
             "epicfight"
           ]

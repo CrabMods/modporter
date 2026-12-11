@@ -44,6 +44,57 @@ class LegacyCreativeStackTagsTest {
     }
 
     @Test
+    fun `JEI receives only the proven distinct creative stack variants`() {
+        val source = """
+            import example.Items;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.nbt.ListTag;
+            import net.minecraft.nbt.StringTag;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.CreativeModeTab;
+            class Variants {
+                void add(CreativeModeTab.Output output) {
+                    output.accept(Items.SPECIAL.get());
+                    ItemStack special = new ItemStack(Items.SPECIAL.get());
+                    CompoundTag root = new CompoundTag();
+                    root.putBoolean("Unbreakable", true);
+                    ListTag lore = new ListTag();
+                    lore.add(StringTag.valueOf("{\"translate\":\"item.example.special\"}"));
+                    CompoundTag display = new CompoundTag();
+                    display.put("Lore", lore);
+                    root.put("display", display);
+                    special.setTag(root);
+                    output.accept(special);
+                }
+
+                void painting(CreativeModeTab.Output output, String variant) {
+                    ItemStack picture = new ItemStack(Items.PAINTING.get());
+                    CompoundTag child = picture.getOrCreateTagElement("EntityTag");
+                    child.putString("variant", variant);
+                    output.accept(picture);
+                }
+            }
+        """.trimIndent()
+        val variants = linkedSetOf<LegacyCreativeStackTags.JeiVariant>()
+        LegacyCreativeStackTags.migrate(source, variants)
+        assertEquals(setOf(
+            LegacyCreativeStackTags.JeiVariant("example.Items.SPECIAL.get()", LegacyCreativeStackTags.VariantKind.UNBREAKABLE),
+            LegacyCreativeStackTags.JeiVariant("example.Items.PAINTING.get()", LegacyCreativeStackTags.VariantKind.ENTITY_VARIANT)
+        ), variants)
+        val plugin = """
+            import mezz.jei.api.JeiPlugin;
+            import mezz.jei.api.IModPlugin;
+            @JeiPlugin class Integration implements IModPlugin {}
+        """.trimIndent()
+        val registered = LegacyCreativeStackTags.withJeiSubtypes(plugin, variants)
+        assertContains(registered, "registerSubtypeInterpreter(example.Items.SPECIAL.get()")
+        assertContains(registered, "registerSubtypeInterpreter(example.Items.PAINTING.get()")
+        assertContains(registered, "stack.has(net.minecraft.core.component.DataComponents.UNBREAKABLE)")
+        assertContains(registered, ".getCompound(\"EntityTag\").getString(\"variant\")")
+        assertEquals(registered, LegacyCreativeStackTags.withJeiSubtypes(registered, variants))
+    }
+
+    @Test
     fun `one local tag alias keeps a write through to its item stack`() {
         val source = """
             import net.minecraft.nbt.CompoundTag;

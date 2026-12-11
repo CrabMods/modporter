@@ -23,20 +23,23 @@ internal object LegacyCreativeStackTags {
     private const val LIST = "net.minecraft.nbt.ListTag"
     private const val STRING_TAG = "net.minecraft.nbt.StringTag"
 
-    fun migrate(source: String): String {
+    enum class VariantKind { UNBREAKABLE, ENTITY_VARIANT }
+    data class JeiVariant(val item: String, val kind: VariantKind)
+
+    fun migrate(source: String, variants: MutableSet<JeiVariant>? = null): String {
         if (!source.contains(".getOrCreateTagElement(") && !source.contains(".setTag(")) return source
         val surface = RecipeSurfaceSource.parse(StructuralRefactorPass(), source) ?: return source
         for (block in surface.unit.findAll(BlockStmt::class.java)) {
             for (index in block.statements.indices) {
-                aliasWrite(surface, block, index)
-                displayVariant(surface, block, index)
+                aliasWrite(surface, block, index, variants)
+                displayVariant(surface, block, index, variants)
             }
         }
         return surface.apply() ?: source
     }
 
     /** An immediately used, unescaped compound alias is equivalent to the existing write-through chain rule. */
-    private fun aliasWrite(surface: RecipeSurfaceSource, block: BlockStmt, index: Int) {
+    private fun aliasWrite(surface: RecipeSurfaceSource, block: BlockStmt, index: Int, variants: MutableSet<JeiVariant>?) {
         val declaration = block.statements[index]
         val alias = variable(declaration) ?: return
         if (!surface.typing.isTypeName(alias.typeAsString, TAG)) return
@@ -52,13 +55,20 @@ internal object LegacyCreativeStackTags {
         if (block.findAll(NameExpr::class.java).count { it.nameAsString == alias.nameAsString } != 1) return
         surface.replace(declaration, "")
         surface.replace(write.scope.orElseThrow(), surface.text(read))
+        if (variants != null && key == "EntityTag" && write.nameAsString == "putString" &&
+            write.arguments.size == 2 && quoted(write.getArgument(0)) == "variant" &&
+            creativeOutput(surface, block.statements.getOrNull(index + 2), receiver.nameAsString)
+        ) {
+            val stack = block.statements.getOrNull(index - 1)
+            qualifiedItem(surface, stack, receiver.nameAsString)?.let { variants += JeiVariant(it, VariantKind.ENTITY_VARIANT) }
+        }
     }
 
     /**
      * The old tag is built on a fresh stack from Unbreakable and a list of plain text or translated lore lines.
      * Move that graph to the exact native 1.21.1 components, leaving both the default and decorated variants available.
      */
-    private fun displayVariant(surface: RecipeSurfaceSource, block: BlockStmt, index: Int) {
+    private fun displayVariant(surface: RecipeSurfaceSource, block: BlockStmt, index: Int, variants: MutableSet<JeiVariant>?) {
         if (index < 8) return
         val statements = block.statements
         val finalWrite = call(statements[index]) ?: return
@@ -100,6 +110,71 @@ internal object LegacyCreativeStackTags {
         surface.replace(statements[index],
             "$stackName.set($components.UNBREAKABLE, new net.minecraft.world.item.component.Unbreakable(true));" +
                 surface.newline + surface.indentOf(statements[index]) + "$stackName.set($components.LORE, $lore);")
+        if (variants != null && creativeOutput(surface, statements.getOrNull(index + 1), stackName)) {
+            val stack = statements[previous - 3]
+            val original = call(statements.getOrNull(previous - 4))
+            val item = (variable(stack)?.initializer?.orElse(null) as? ObjectCreationExpr)?.arguments?.singleOrNull()
+            if (original?.nameAsString == "accept" && item != null && original.arguments.singleOrNull() == item) {
+                qualifiedItem(surface, stack, stackName)?.let { variants += JeiVariant(it, VariantKind.UNBREAKABLE) }
+            }
+        }
+    }
+
+    private fun creativeOutput(surface: RecipeSurfaceSource, statement: Statement?, stack: String): Boolean {
+        val publish = call(statement) ?: return false
+        val receiver = scope(publish) ?: return false
+        return publish.nameAsString == "accept" && name(publish.arguments.singleOrNull()) == stack &&
+            surface.typing.typeOf(receiver, surface.start(publish)) == "net.minecraft.world.item.CreativeModeTab.Output"
+    }
+
+    private fun qualifiedItem(surface: RecipeSurfaceSource, statement: Statement?, stack: String): String? {
+        val declaration = statement?.let(::variable) ?: return null
+        val ctor = declaration.initializer.orElse(null) as? ObjectCreationExpr ?: return null
+        if (declaration.nameAsString != stack || !surface.typing.isTypeName(ctor.type.nameWithScope, STACK)) return null
+        val getter = ctor.arguments.singleOrNull() as? MethodCallExpr ?: return null
+        val field = getter.scope.orElse(null) as? com.github.javaparser.ast.expr.FieldAccessExpr ?: return null
+        val owner = name(field.scope) ?: return null
+        if (getter.nameAsString != "get" || getter.arguments.isNotEmpty()) return null
+        val imported = surface.unit.imports.singleOrNull {
+            !it.isStatic && !it.isAsterisk && it.name.identifier == owner
+        } ?: return null
+        return "${imported.nameAsString}.${field.nameAsString}.get()"
+    }
+
+    /** Only one authored JEI plugin may own the registrations. Keep an existing subtype method intact. */
+    fun withJeiSubtypes(source: String, variants: Set<JeiVariant>): String {
+        if (variants.isEmpty() || variants.map { it.item }.toSet().size != variants.size ||
+            !source.contains("mezz.jei.api.JeiPlugin") || !source.contains("mezz.jei.api.IModPlugin")
+        ) return source
+        val surface = RecipeSurfaceSource.parse(StructuralRefactorPass(), source) ?: return source
+        val plugin = surface.unit.types.filterIsInstance<com.github.javaparser.ast.body.ClassOrInterfaceDeclaration>().singleOrNull { type ->
+            type.annotations.any { it.nameAsString == "JeiPlugin" } &&
+                type.implementedTypes.any { surface.typing.isTypeName(it.nameWithScope, "mezz.jei.api.IModPlugin") }
+        } ?: return source
+        if (plugin.methods.any { it.nameAsString == "registerItemSubtypes" }) return source
+        val method = buildString {
+            appendLine()
+            appendLine("    @Override")
+            appendLine("    public void registerItemSubtypes(mezz.jei.api.registration.ISubtypeRegistration registration) {")
+            for (variant in variants.sortedWith(compareBy(JeiVariant::item, JeiVariant::kind))) {
+                val component = when (variant.kind) {
+                    VariantKind.UNBREAKABLE -> """stack.has(net.minecraft.core.component.DataComponents.UNBREAKABLE) ? "unbreakable" : """""
+                    VariantKind.ENTITY_VARIANT -> """stack.getOrDefault(net.minecraft.core.component.DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.EMPTY).copyTag().getCompound("EntityTag").getString("variant")"""
+                }
+                appendLine("        registration.registerSubtypeInterpreter(${variant.item}, new mezz.jei.api.ingredients.subtypes.ISubtypeInterpreter<net.minecraft.world.item.ItemStack>() {")
+                appendLine("            public Object getSubtypeData(net.minecraft.world.item.ItemStack stack, mezz.jei.api.ingredients.subtypes.UidContext context) {")
+                appendLine("                String key = getLegacyStringSubtypeInfo(stack, context);")
+                appendLine("                return key.isEmpty() ? null : key;")
+                appendLine("            }")
+                appendLine("            public String getLegacyStringSubtypeInfo(net.minecraft.world.item.ItemStack stack, mezz.jei.api.ingredients.subtypes.UidContext context) {")
+                appendLine("                return $component;")
+                appendLine("            }")
+                appendLine("        });")
+            }
+            appendLine("    }")
+        }
+        surface.insert(surface.end(plugin) - 1, method.replace("\n", surface.newline))
+        return surface.apply() ?: source
     }
 
     private fun loreLine(serialized: String): String? {

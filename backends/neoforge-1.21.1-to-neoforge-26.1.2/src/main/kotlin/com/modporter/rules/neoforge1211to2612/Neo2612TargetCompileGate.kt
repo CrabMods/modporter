@@ -1,5 +1,6 @@
 package com.modporter.rules.neoforge1211to2612
 
+import com.modporter.platforms.neoforge.neoForgeGradleProcess
 import com.modporter.core.pipeline.OutcomeGatePass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
@@ -242,11 +243,9 @@ internal object Neo2612TargetCompileInputs {
         init.writeBytes(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/target-compile-inputs.init.gradle")).use { it.readBytes() })
         val output = stage.resolve("compile-inputs.json")
         val nonce = UUID.randomUUID().toString()
-        val (root, command) = invocation(project, init, output, nonce, gradleJava, offline)
         val log = stage.resolve("compile-inputs.log")
-        val builder = ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile())
-        builder.environment()["JAVA_HOME"] = gradleJava.toString()
-        builder.environment()["PATH"] = gradleJava.resolve("bin").toString() + java.io.File.pathSeparator + System.getenv("PATH").orEmpty()
+        val builder = invocation(project, init, output, nonce, gradleJava, offline)
+            .redirectErrorStream(true).redirectOutput(log.toFile())
         val process = builder.start()
         if (!process.waitFor(1200, TimeUnit.SECONDS)) {
             process.descendants().forEach { it.destroy() }
@@ -258,15 +257,14 @@ internal object Neo2612TargetCompileInputs {
     }
 
     /** The Gradle command resolving [module]'s compile inputs, run from the returned build root. */
-    fun invocation(module: Path, init: Path, output: Path, nonce: String, javaHome: Path, offline: Boolean): Pair<Path, List<String>> {
+    fun invocation(module: Path, init: Path, output: Path, nonce: String, javaHome: Path, offline: Boolean): ProcessBuilder {
         val root = Neo2612TargetRuntime.buildRoot(module)
-        val command = Neo2612TargetRuntime.gradleCommand(root)
-        command += listOf("--init-script", init.toAbsolutePath().toString(), TASK,
+        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), TASK,
             "-Dmodporter.targetCompileProject=${module.toAbsolutePath().normalize()}",
             "-Dmodporter.targetCompileOutput=${output.toAbsolutePath()}", "-Dmodporter.targetCompileNonce=$nonce",
             "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon", "--no-build-cache")
-        if (offline) command += "--offline"
-        return root to command
+        if (offline) arguments += "--offline"
+        return neoForgeGradleProcess(root, arguments, javaHome)
     }
 
     fun parse(record: String, module: Path, nonce: String): Neo2612CompileInputs {

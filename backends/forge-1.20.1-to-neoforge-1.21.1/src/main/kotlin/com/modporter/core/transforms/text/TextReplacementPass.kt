@@ -55,6 +55,16 @@ class TextReplacementPass(
 
         val javaFiles = findJavaFiles(projectDir)
         logger.info { "Found ${javaFiles.size} Java files to process" }
+        val creativeVariants = linkedSetOf<com.modporter.core.transforms.structural.LegacyCreativeStackTags.JeiVariant>()
+        val jeiPlugins = mutableListOf<Path>()
+        for (file in javaFiles) {
+            val source = file.readText()
+            if (source.contains(".setTag(") || source.contains(".getOrCreateTagElement(")) {
+                com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(source, creativeVariants)
+            }
+            if (source.contains("@JeiPlugin") && source.contains("mezz.jei.api.IModPlugin")) jeiPlugins.add(file)
+        }
+        val subtypePlugin = jeiPlugins.singleOrNull()
         val legacyDyeableLeatherItemClasses = try {
             collectLegacyDyeableLeatherItemClasses(javaFiles)
         } catch (error: StackOverflowError) {
@@ -98,7 +108,8 @@ class TextReplacementPass(
                     legacyDyeableLeatherItemClasses,
                     legacyLootCodecOwners,
                     migratedLegacyCustomEnchantments.filter { it.file == file },
-                    postHurt?.first, file in refusedRegistries, ruleExecution
+                    postHurt?.first, file in refusedRegistries, ruleExecution,
+                    if (file == subtypePlugin) creativeVariants else emptySet()
                 )
                 changes.addAll(result)
                 if (postHurt != null && result.any { it.ruleId == LegacyEnchantmentPostHurt.RULE_ID }) {
@@ -134,7 +145,8 @@ class TextReplacementPass(
         legacyCustomEnchantments: List<LegacyCustomEnchantmentRegistration>,
         postHurt: LegacyEnchantmentPostHurt.Transport?,
         refusedRegistry: Boolean,
-        ruleExecution: RuleExecution
+        ruleExecution: RuleExecution,
+        creativeVariants: Set<com.modporter.core.transforms.structural.LegacyCreativeStackTags.JeiVariant>
     ): List<Change> {
         val originalContent = file.readText()
         var content = postHurt?.source ?: originalContent
@@ -218,6 +230,7 @@ class TextReplacementPass(
 
         val beforeCreativeVariants = content
         content = com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(content)
+        content = com.modporter.core.transforms.structural.LegacyCreativeStackTags.withJeiSubtypes(content, creativeVariants)
         if (content != beforeCreativeVariants) {
             changes += Change(file, 1, "Preserve legacy creative stack variants in native item components",
                 "", "", Confidence.HIGH, com.modporter.core.transforms.structural.LegacyCreativeStackTags.RULE_ID)

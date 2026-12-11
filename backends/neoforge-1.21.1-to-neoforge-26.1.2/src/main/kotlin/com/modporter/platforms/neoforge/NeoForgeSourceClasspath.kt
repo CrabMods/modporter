@@ -61,28 +61,13 @@ class NeoForgeSourceClasspath(
             val leaf = GradleModLayout.modModule(projectDir)
             val taskPrefix = projectDir.toAbsolutePath().normalize().relativize(leaf.toAbsolutePath().normalize())
                 .joinToString(":").takeIf { it.isNotEmpty() }?.let { ":$it:" } ?: ":" // a root task path, never an unqualified name every subproject answers
-            val windows = System.getProperty("os.name").startsWith("Windows")
-            val canonical = projectDir.resolve("mod-build.ps1")
-            val pythonEntry = projectDir.resolve("scripts/run_gradle.py")
-            val usePowerShellEntry = !pythonEntry.isRegularFile() && canonical.isRegularFile()
-            // Pass Gradle arguments through JSON when launching a PowerShell script. The -File binder
-            // sees the drive colon in a Gradle -D argument as PowerShell named-parameter syntax.
-            val command = if (pythonEntry.isRegularFile()) mutableListOf(if (windows) "python" else "python3", "-B", pythonEntry.toAbsolutePath().toString(), "gradle")
-                else if (usePowerShellEntry) mutableListOf("pwsh", "-NoProfile", "-NonInteractive", "-Command",
-                    "[string[]]\$gradleArgs = ConvertFrom-Json -InputObject \$env:MODPORTER_SOURCE_GRADLE_ARGS; " +
-                        "& ./mod-build.ps1 gradle @gradleArgs; exit \$LASTEXITCODE")
-                else if (windows) mutableListOf("cmd.exe", "/d", "/c", projectDir.resolve("gradlew.bat").toAbsolutePath().toString())
-                else mutableListOf("sh", projectDir.resolve("gradlew").toAbsolutePath().toString())
             val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), "${taskPrefix}modporterSourceClasspath",
                 "-Dmodporter.sourceClasspathOutput=${manifest.toAbsolutePath()}", "-Dorg.gradle.java.home=$javaHome",
                 "--console=plain", "--no-daemon", "--no-configuration-cache", "--no-build-cache")
             if (offline) arguments += "--offline"
-            if (!usePowerShellEntry) command += arguments
             val log = Files.createFile(scratch.resolve("resolve-current.log"))
-            val builder = ProcessBuilder(command).directory(projectDir.toFile()).redirectErrorStream(true).redirectOutput(log.toFile())
-            if (usePowerShellEntry) builder.environment()["MODPORTER_SOURCE_GRADLE_ARGS"] = JsonArray(arguments.map(::JsonPrimitive)).toString()
-            builder.environment()["JAVA_HOME"] = javaHome.toString()
-            builder.environment()["PATH"] = javaHome.resolve("bin").toString() + java.io.File.pathSeparator + System.getenv("PATH").orEmpty()
+            val builder = neoForgeGradleProcess(projectDir, arguments, javaHome)
+                .redirectErrorStream(true).redirectOutput(log.toFile())
             val process = try {
                 builder.start()
             } catch (failure: IOException) {
