@@ -167,12 +167,18 @@ public final class Forge1192CertifiedDimensionKey {
 
     private static Probe member(String rel, String whole, int start, String text, String owner, String name,
                                 boolean method, List<String> erase) {
-        return new Probe(rel,sha(whole),start,start+text.length(),text,owner,name,method,true,erase);
+        return method
+            ? Probe.qualifiedStatic(rel,sha(whole),start,text,owner,name,erase)
+            : Probe.qualifiedStaticField(rel,sha(whole),start,text,owner,name);
     }
 
     public static Optional<Draft> analyze(Profile profile, String relativeSource, String before) {
         if (profile == null || !relativeSource.startsWith(ROOT+"/") || !relativeSource.endsWith(".java") ||
             relativeSource.contains("..") || relativeSource.indexOf('\\')>=0) return Optional.empty();
+        // The older explicit profiles also remove this import. A Unicode-escaped use
+        // could rebind during the staged compilation even while the two probes pass.
+        if (profile != Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY &&
+            before.contains(MODERN_IMPORT) && before.contains("\\u")) return Optional.empty();
         // Java translates Unicode escapes before tokenization. A raw-token count cannot
         // see an escaped extra use of the import we may remove. Refuse such source rather
         // than let the staged javac silently bind that other reference to a different class.
@@ -237,13 +243,15 @@ public final class Forge1192CertifiedDimensionKey {
         String callName = site.lookup ? "registryOrThrow" : "create", callOwner = site.lookup ? ACCESS : RESOURCE_KEY;
         List<String> erase = site.lookup ? List.of(RESOURCE_KEY) : CREATE_ERASURE;
         List<Probe> original = List.of(
-            new Probe(file, sha(before), site.callAt, site.callAt+site.call.length(), site.call, callOwner,
-                callName, true, !site.lookup, erase),
+            site.lookup
+                ? new Probe(file,sha(before),site.callAt,site.callAt+site.call.length(),site.call,callOwner,callName,true,false,erase)
+                : member(file,before,site.callAt,site.call,callOwner,callName,true,erase),
             member(file,before,site.fieldAt,site.field,MODERN_OWNER,site.role.name(),false,List.of()));
         int callAt = site.callAt - removed;
         List<Probe> target = List.of(
-            new Probe(file, sha(staged), callAt, callAt+site.call.length(), site.call, callOwner,
-                callName, true, !site.lookup, erase),
+            site.lookup
+                ? new Probe(file,sha(staged),callAt,callAt+site.call.length(),site.call,callOwner,callName,true,false,erase)
+                : member(file,staged,callAt,site.call,callOwner,callName,true,erase),
             member(file,staged,site.fieldAt-removed,newField,LEGACY_OWNER,newFieldName,false,List.of()));
         return Optional.of(new Draft(profile,site.role,file,before,staged,original,target));
     }

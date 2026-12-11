@@ -148,3 +148,37 @@ updated candidate built against the same main pipeline policy. Both
 profiles run the unchanged standard ModPorter Port gate with the exact
 static fixture envelope. These are compile and normal-CLI proofs, not
 an application build or runtime test.
+
+## Scope guard regressions for the legacy explicit profiles
+
+The legacy dimension and nominal profiles fail closed on a candidate that
+would remove the modern `Registries` import while an escaped Unicode source
+token can conceal another reference to it. Before tokenization, Java can
+translate such a spelling into an authentic additional reference. Removing
+the import can silently rebind that other reference even if both versions
+compile. In addition, the native static factory/field probes now require
+a real type qualifier, not an inherited static value lookup. A nominal
+`RegistryAccess.registryOrThrow` receiver remains an instance probe. None
+of these checks expands the accepted scope, changes prior pin lists, or
+changes the unconfigured pipeline.
+
+The first regression is an ordinary Port **negative** with deliberately
+nonmatching but physically authentic available compiler inputs. It proves
+that the escape is refused before attempting artifact authority. The
+before tool still reaches the expected pin refusal. The test does not
+substitute these artifacts for the historical full named SDK or claim a
+positive replay of either original profile.
+
+```sh
+python3 verify-legacy-escaped-import-reject.py FRESH_OUTPUT JDK17_BIN BEFORE_CP AFTER_CP MODERN_PROJECTION TARGET_PROJECTION MODERN_DFU TARGET_DFU JSR305 TWO_EXTRA_JAR_PATHS...
+```
+
+`LegacyNominalQualifierProof.java` separately exercises real Java
+attribution for a valid native BIOME construction on the authentic
+portable modern/target projections, and the refusal of inherited value
+qualifiers selected through the `Registries` and `ResourceKey` labels.
+Compile this witness against the guarded ModPorter JVM classes and run it
+with output-directory, modern projection, target projection, modern DFU,
+target DFU and JSR305 arguments, in that order. Use the sibling BLOCK-reverse
+modern 130-class and TagKey target 51-class projection recipes. This is
+two-sided/compiler-only evidence, not an old pinned CLI run.
