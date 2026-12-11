@@ -54,6 +54,110 @@
         "Player patch stamina in Epic Fight",
         "ParCool action cost and synchronization through Epic Fight stamina"
       ]
+    },
+    {
+      "id": "crafttweaker",
+      "name": "CraftTweaker",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "sourceRepository": "https://github.com/CraftTweaker/CraftTweaker",
+      "baselineArtifact": {
+        "coordinate": "com.blamejared.crafttweaker:CraftTweaker-neoforge-1.21.1:21.0.38",
+        "release": "https://modrinth.com/mod/crafttweaker/version/BVOSHJwc",
+        "sha256": "4c4a95ca706e1aec41145b2db32737f2aebf1fdedefda0b35b651cad3fa4abaf"
+      },
+      "source": null,
+      "requiredEvidence": [
+        "Aether-specific recipes can be added and removed through CraftTweaker scripts"
+      ]
+    },
+    {
+      "id": "zeta",
+      "name": "Zeta",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "maven.modrinth:zeta:1.1-41",
+        "release": "https://modrinth.com/mod/zeta/version/K1ud4eOu",
+        "sha256": "b33193ef4fb9ee7a66c45ab9b3d6e0ec2210f7acdd4442122a862ae5d61e3060"
+      },
+      "source": {
+        "repository": "https://github.com/VazkiiMods/Zeta",
+        "commit": "569c38ef788f27b5b26e224eb35f8e59fdc7ee13",
+        "tree": "80e8ad30a1e73fe5f56ab04c7a282fd917fe0f16",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Quark registers and enables its Zeta-backed feature modules"
+      ]
+    },
+    {
+      "id": "quark",
+      "name": "Quark",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "zeta"
+      ],
+      "baselineArtifact": {
+        "coordinate": "maven.modrinth:quark:4.1-489",
+        "release": "https://modrinth.com/mod/quark/version/PVhkl2hW",
+        "sha256": "bd7e38bc3ea20b9643b93868bfd1b0dac7673974e7f698395a6183a9c8af651b"
+      },
+      "source": {
+        "repository": "https://github.com/VazkiiMods/Quark",
+        "commit": "d1ac16463f1d4fe642e42c99599409d7f6f16794",
+        "tree": "9b5e16f1a529ca47e42aaafde137b6610a6fc7cb",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Aether accessory and Quark backpack screens open in both directions",
+        "Quark boomerangs interact with the Slider"
+      ]
+    },
+    {
+      "id": "museumcurator",
+      "name": "Museum Curator",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "maven.modrinth:museum-curator:9kudo0jl",
+        "release": "https://modrinth.com/mod/museum-curator/version/9kudo0jl",
+        "sha256": "081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b"
+      },
+      "source": {
+        "repository": "https://github.com/immortius/museumcurator",
+        "commit": "5af9526eed7393156cf052c902d7e6511a5dd17b",
+        "tree": "9afd17d66b58e1e037c8761256c89d55770f1839",
+        "module": "neoforge",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Twilight Forest exhibit contents, inserted groups, and filtered items load and render"
+      ]
+    },
+    {
+      "id": "cold_sweat",
+      "name": "Cold Sweat",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "sourceRepository": "https://github.com/Momo-Softworks/Cold-Sweat",
+      "baselineArtifact": {
+        "coordinate": "curse.maven:cold-sweat-506194:7492465",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/cold-sweat/files/7492465",
+        "sha256": "a0996a9801089aa1dfce746dbf65519bf6d9718345b5658bffb43d57f82db65e"
+      },
+      "source": null,
+      "requiredEvidence": [
+        "HotBath immersion and bath-water bottle temperature modifiers affect the player through Cold Sweat"
+      ]
     }
   ],
   "cases": [
@@ -397,12 +501,18 @@
         },
         {
           "id": "crafttweaker",
+          "dependencyPorts": [
+            "crafttweaker"
+          ],
           "installedMods": [
             "crafttweaker"
           ]
         },
         {
           "id": "quark",
+          "dependencyPorts": [
+            "quark"
+          ],
           "installedMods": [
             "quark"
           ]
@@ -424,10 +534,13 @@
         },
         {
           "id": "museumcurator",
-          "installedMods": [
+          "route": "forge@1.20.1 -> neoforge@1.21.1",
+          "dependencyPorts": [
             "museumcurator"
           ],
-          "route": "forge@1.20.1 -> neoforge@1.21.1"
+          "installedMods": [
+            "museumcurator"
+          ]
         }
       ]
     },
@@ -448,6 +561,9 @@
         },
         {
           "id": "cold-sweat",
+          "dependencyPorts": [
+            "cold_sweat"
+          ],
           "installedMods": [
             "cold_sweat"
           ]
