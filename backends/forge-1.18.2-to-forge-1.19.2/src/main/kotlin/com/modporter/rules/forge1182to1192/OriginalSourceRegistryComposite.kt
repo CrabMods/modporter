@@ -155,33 +155,33 @@ internal class OriginalSourceRegistryComposite(
         val clientKeys = runCatching { clientKeyBindingProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original client key binding phase not proved: ${it.message}")
         }
-        val entityJoin = runCatching { entityJoinCallbackProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private entity join callback not proved: ${it.message}")
-        }
-        val effectAdded = runCatching { effectAddedProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private Forge Added effect scalar observer not proved: ${it.message}")
-        }
-        val playerClone = runCatching { playerCloneProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private Forge clone int persistence callback not proved: ${it.message}")
-        }
-        val chunkLifetime = runCatching { chunkLifetimeProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private Forge chunk lifetime callback not proved: ${it.message}")
-        }
-        val tracking = runCatching { trackingProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private Forge start tracking callback not proved: ${it.message}")
-        }
-        val entityLeave = runCatching { entityLeaveProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private Forge entity leave callback not proved: ${it.message}")
-        }
-        val levelLifetime = runCatching { levelLifetimeProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private Forge level lifetime callback not proved: ${it.message}")
-        }
-        val levelTick = runCatching { levelTickProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private Forge server-side level tick callback not proved: ${it.message}")
-        }
-        val blockPlace = runCatching { blockPlaceCallbackProof?.inspect(root, exactGraph) }.getOrElse {
-            return fail("Original private block place callback not proved: ${it.message}")
-        }
+        fun callbackRequest(rule: String, label: String, profile: TypedEntityJoinCallbackOptIn?) =
+            profile?.let { TypedEntityJoinCallbackOptIn.Request(rule, label, it) }
+        // This list preserves the existing order in which distinct compiler authorities are inspected.
+        val callbackRequests = listOfNotNull(
+            callbackRequest(entityJoinCallbackRule, "Original private entity join callback not proved", entityJoinCallbackProof),
+            callbackRequest(effectAddedRule, "Original private Forge Added effect scalar observer not proved", effectAddedProof),
+            callbackRequest(playerCloneRule, "Original private Forge clone int persistence callback not proved", playerCloneProof),
+            callbackRequest(chunkLifetimeRule, "Original private Forge chunk lifetime callback not proved", chunkLifetimeProof),
+            callbackRequest(trackingRule, "Original private Forge start tracking callback not proved", trackingProof),
+            callbackRequest(entityLeaveRule, "Original private Forge entity leave callback not proved", entityLeaveProof),
+            callbackRequest(levelLifetimeRule, "Original private Forge level lifetime callback not proved", levelLifetimeProof),
+            callbackRequest(levelTickRule, "Original private Forge server-side level tick callback not proved", levelTickProof),
+            callbackRequest(blockPlaceCallbackRule, "Original private block place callback not proved", blockPlaceCallbackProof)
+        )
+        val callbackInspection = runCatching {
+            TypedEntityJoinCallbackOptIn.inspectPeers(root, exactGraph, callbackRequests)
+        }.getOrElse { return fail(it.message ?: "Original private native callback attribution failed") }
+        val callbackPlans = callbackInspection.plans
+        val entityJoin = callbackPlans[entityJoinCallbackRule]
+        val effectAdded = callbackPlans[effectAddedRule]
+        val playerClone = callbackPlans[playerCloneRule]
+        val chunkLifetime = callbackPlans[chunkLifetimeRule]
+        val tracking = callbackPlans[trackingRule]
+        val entityLeave = callbackPlans[entityLeaveRule]
+        val levelLifetime = callbackPlans[levelLifetimeRule]
+        val levelTick = callbackPlans[levelTickRule]
+        val blockPlace = callbackPlans[blockPlaceCallbackRule]
         val nativeCallbacks = listOf(
             Triple(entityJoinCallbackRule, entityJoinCallbackProof, entityJoin),
             Triple(blockPlaceCallbackRule, blockPlaceCallbackProof, blockPlace),
@@ -508,9 +508,8 @@ internal class OriginalSourceRegistryComposite(
                 }
                 requireNotNull(clientKeyBindingProof).verify(root, exactGraph, clientKeys, targetPostimages(), sites)
             }
-            for ((_, proof, plan) in nativeCallbacks) if (plan != null && plan.callbacks.isNotEmpty()) {
-                requireNotNull(proof).verify(root, exactGraph, plan, targetPostimages())
-            }
+            val callbackTargetCompilations = if (callbackPlans.values.none { it.callbacks.isNotEmpty() }) 0 else
+                TypedEntityJoinCallbackOptIn.verifyPeers(root, exactGraph, callbackRequests, callbackPlans, targetPostimages())
             for ((_, proof, plan) in livingGetters) if (plan != null && plan.reads.isNotEmpty())
                 requireNotNull(proof).verify(root, exactGraph, plan, targetPostimages())
             if (enchantment != null && enchantment.findings.isNotEmpty())
@@ -528,7 +527,11 @@ internal class OriginalSourceRegistryComposite(
                 "Verified ${a.changes.size} dictionary spans and ${b.edits().size} Registrate spans across ${modifications.size} files.")
             val attributionNotes = if (pairedPlans == null) notes else notes + ReportNote("Shared historic compiler attribution",
                 "Chat and Registrate used one attribution over an identical independently admitted original graph.")
-            val allNotes = if (c == null) attributionNotes else attributionNotes + ReportNote("Original chat proof",
+            val sharedCallbackNotes = if (callbackInspection.originalCompilations >= callbackRequests.size) attributionNotes
+                else attributionNotes + ReportNote("Shared native callback compiler attribution",
+                    "${callbackRequests.size} independently admitted profiles used ${callbackInspection.originalCompilations} original and " +
+                        "$callbackTargetCompilations target compiler attribution graphs in this transaction.")
+            val allNotes = if (c == null) sharedCallbackNotes else sharedCallbackNotes + ReportNote("Original chat proof",
                 "Verified ${c.edits().size} native Component-list insertion spans against the same historical Java graph.")
             val reportNotes = if (clientKeys?.files.isNullOrEmpty()) allNotes else allNotes + ReportNote(
                 "Shared Forge client key binding runtime",
