@@ -51,6 +51,9 @@ import java.util.jar.JarFile;
  * No Gradle project code or annotation processor is executed here.
  */
 public final class VerifiedJavaNativeSpans {
+    // Separate proof kind without changing the legacy Probe record constructor or ordinary field behavior.
+    private static final List<String> NATIVE_ENUM_CONSTANT = List.of("<native-enum-constant>");
+
     public record Artifact(Path path, String sha256) { }
 
     public record Owner(String binaryName, String authenticJarSha256) { }
@@ -78,6 +81,13 @@ public final class VerifiedJavaNativeSpans {
                                                  String binaryOwner, String field) {
             return new Probe(file, hash, begin, begin+expression.length(), expression,
                 binaryOwner, field, false, true, List.of(), true);
+        }
+
+        /** Certifies a real enum declaration member, never an ordinary same-typed field or value selector. */
+        public static Probe qualifiedNativeEnumConstant(String file, String hash, int begin, String expression,
+                                                        String binaryOwner, String member) {
+            return new Probe(file, hash, begin, begin+expression.length(), expression,
+                binaryOwner, member, false, true, NATIVE_ENUM_CONSTANT, true);
         }
 
         /** Certifies a compiled this::method reference, not absence of runtime overrides. */
@@ -321,8 +331,13 @@ public final class VerifiedJavaNativeSpans {
                                 .equals(expected.erasedParameters()), "unproved native method descriptor");
                             type = method.getReturnType();
                         } else {
-                            demand(e.getKind() == ElementKind.FIELD && expected.erasedParameters().isEmpty(),
-                                "not an approved native field");
+                            if (expected.erasedParameters().equals(NATIVE_ENUM_CONSTANT)) {
+                                demand(e.getKind() == ElementKind.ENUM_CONSTANT && owner.getKind() == ElementKind.ENUM &&
+                                    expected.requireTypeQualifier() && expected.requireStatic(), "not an approved native enum constant");
+                            } else {
+                                demand(e.getKind() == ElementKind.FIELD && expected.erasedParameters().isEmpty(),
+                                    "not an approved native field");
+                            }
                         }
                         var pinned = !expected.method() && pinnedType(type, trees, task.getElements(), expectedOwners)
                             ? java.util.Optional.of(type.toString()) : java.util.Optional.<String>empty();

@@ -3,11 +3,12 @@
 These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
 import hashlib,json,os,re,shutil,subprocess,sys,zipfile
 from pathlib import Path
-if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target'):
- raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target")
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target','climate'):
+ raise SystemExit("usage: derive-official-modern-biome-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target|climate")
 r=Path(sys.argv[1]).absolute()
 installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
-original=sys.argv[-1]=='original'
+climate=sys.argv[-1]=='climate'
+original=sys.argv[-1] in ('original','climate')
 assert r.resolve()==r and r.parent.is_dir() and not r.exists()
 assert shutil.disk_usage(r.parent).free>=12_000_000
 j=bin_dir/'java'
@@ -69,6 +70,10 @@ roots=[
 'net/minecraft/world/level/levelgen/placement/PlacedFeature','net/minecraft/world/level/levelgen/placement/PlacementModifier',
 'net/minecraftforge/common/data/DatapackBuiltinEntriesProvider','net/minecraft/data/registries/RegistriesDatapackGenerator',
 'net/minecraft/world/level/levelgen/placement/CountPlacement','net/minecraft/world/level/levelgen/placement/RepeatingPlacement','net/minecraft/util/valueproviders/IntProvider','net/minecraft/data/DataGenerator','net/minecraft/data/DataProvider','net/minecraft/data/PackOutput','net/minecraft/resources/RegistryOps']
+if climate:
+ roots += ['net/minecraft/world/level/biome/BiomeSpecialEffects','net/minecraft/world/level/biome/MobSpawnSettings',
+           'net/minecraft/core/BlockPos','net/minecraft/core/Vec3i','net/minecraft/world/level/biome/BiomeGenerationSettings',
+           'net/minecraft/world/level/LevelReader','net/minecraft/world/level/LightLayer']
 roots += ['net/minecraft/data/tags/TagsProvider','net/minecraft/data/tags/IntrinsicHolderTagsProvider',
 'net/minecraft/data/tags/BlockTagsProvider','net/minecraft/data/tags/ItemTagsProvider','net/minecraft/data/tags/BiomeTagsProvider',
 'net/minecraftforge/common/data/ExistingFileHelper','net/minecraft/data/CachedOutput','net/minecraft/data/PackOutput',
@@ -94,7 +99,8 @@ roots += ['net/minecraft/world/RandomSequence','net/minecraft/world/RandomSequen
 roots += ['net/minecraft/server/MinecraftServer','net/minecraft/server/level/ServerLevel','net/minecraft/world/level/Level','net/minecraft/nbt/NbtIo','net/minecraft/nbt/Tag','net/minecraft/world/level/storage/LevelResource','net/minecraft/server/players/PlayerList']
 roots += ['net/minecraft/world/level/storage/loot/Deserializers']
 roots += ['net/minecraft/core/HolderGetter','net/minecraft/core/HolderLookup','net/minecraft/core/Holder','net/minecraft/core/HolderSet','net/minecraft/data/registries/VanillaRegistries','net/minecraft/world/level/biome/BiomeGenerationSettings','net/minecraft/world/level/levelgen/GenerationStep','net/minecraft/data/worldgen/Carvers','net/minecraft/world/level/levelgen/carver/ConfiguredWorldCarver','net/minecraft/data/worldgen/placement/MiscOverworldPlacements','net/minecraft/world/level/biome/Biome','net/minecraft/resources/RegistryOps','net/minecraft/core/registries/BuiltInRegistries']
-roots += ['net/minecraft/world/level/levelgen/carver/CarverConfiguration','net/minecraft/world/level/levelgen/carver/WorldCarver','net/minecraft/world/level/levelgen/carver/CaveCarverConfiguration','net/minecraft/world/level/levelgen/carver/CanyonCarverConfiguration','net/minecraft/world/level/levelgen/carver/CarverDebugSettings']
+if not climate:
+ roots += ['net/minecraft/world/level/levelgen/carver/CarverConfiguration','net/minecraft/world/level/levelgen/carver/WorldCarver','net/minecraft/world/level/levelgen/carver/CaveCarverConfiguration','net/minecraft/world/level/levelgen/carver/CanyonCarverConfiguration','net/minecraft/world/level/levelgen/carver/CarverDebugSettings']
 surface={r+'.class' for r in roots}
 with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
  maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}
