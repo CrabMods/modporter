@@ -24,6 +24,10 @@ final class TypedEntityJoinCallbackReview {
     private static final String ACCESSOR="net.minecraft.world.level.LevelAccessor";
     private static final String POSITION="net.minecraft.core.BlockPos";
     private static final String TICK="net.minecraftforge.event.TickEvent";
+    private static final String PLAYER_EVENT="net.minecraftforge.event.entity.player.PlayerEvent";
+    private static final String PLAYER="net.minecraft.world.entity.player.Player";
+    private static final String SERVER_PLAYER="net.minecraft.server.level.ServerPlayer";
+    private static final String TRACKING=PLAYER_EVENT+".StartTracking";
     private static final String OLD_LEAVE="net.minecraftforge.event.entity.EntityLeaveWorldEvent";
     private static final String TARGET_LEAVE="net.minecraftforge.event.entity.EntityLeaveLevelEvent";
     private static final String WORLD_EVENT="net.minecraftforge.event.world.WorldEvent";
@@ -38,7 +42,8 @@ final class TypedEntityJoinCallbackReview {
             "EntityPlaceEvent","EntityPlaceEvent",OLD_BLOCK,TARGET_BLOCK),
         LEVEL_TICK(TICK+".WorldTickEvent",TICK+".LevelTickEvent","WorldTickEvent","LevelTickEvent",TICK,TICK),
         LEVEL_LIFETIME(WORLD_EVENT,LEVEL_EVENT,"WorldEvent","LevelEvent",WORLD_EVENT,LEVEL_EVENT),
-        ENTITY_LEAVE(OLD_LEAVE,TARGET_LEAVE,"EntityLeaveWorldEvent","EntityLeaveLevelEvent",null,null);
+        ENTITY_LEAVE(OLD_LEAVE,TARGET_LEAVE,"EntityLeaveWorldEvent","EntityLeaveLevelEvent",null,null),
+        PLAYER_TRACKING(TRACKING,TRACKING,"StartTracking","StartTracking",PLAYER_EVENT,PLAYER_EVENT);
         final String oldOwner,targetOwner,oldSimple,targetSimple,oldUmbrella,targetUmbrella;
         Scope(String oldOwner,String targetOwner,String oldSimple,String targetSimple,String oldUmbrella,String targetUmbrella){
             this.oldOwner=oldOwner;this.targetOwner=targetOwner;this.oldSimple=oldSimple;
@@ -60,7 +65,8 @@ final class TypedEntityJoinCallbackReview {
     static List<Callback> review(List<HistoricJavaAttribution.Unit> units,boolean target,Scope scope) {
         String owner=target?scope.targetOwner:scope.oldOwner;
         String umbrella=target?scope.targetUmbrella:scope.oldUmbrella;
-        String getter=target?"getLevel":"getWorld";
+        String nextGetter=scope==Scope.PLAYER_TRACKING?"getEntity":"getLevel";
+        String getter=target?nextGetter:scope==Scope.PLAYER_TRACKING?"getPlayer":"getWorld";
         var methods=new ArrayList<Method>();
         var uses=new HashMap<Element,List<Use>>();
         var typeUses=new ArrayList<Use>();
@@ -94,7 +100,7 @@ final class TypedEntityJoinCallbackReview {
                     if(observesPrivateSignature(u,x))nominalObservers.add(usage);
                 }
                 if(e instanceof TypeElement eType&&(relevantLeaf(u,eType.asType(),owner,scope)||
-                    umbrella!=null&&scope!=Scope.LEVEL_TICK&&type(u,eType.asType(),umbrella)))typeUses.add(new Use(u,path));
+                    umbrella!=null&&scope!=Scope.LEVEL_TICK&&scope!=Scope.PLAYER_TRACKING&&type(u,eType.asType(),umbrella)))typeUses.add(new Use(u,path));
             }
         }.scan(u.tree(),null);
 
@@ -117,14 +123,17 @@ final class TypedEntityJoinCallbackReview {
                     "externally callable or annotated listener signature; no nominal ABI rewrite");
                 var eventType=((DeclaredType)method.param.asType()).asElement();
                 boolean canceled=eventType.getAnnotationMirrors().stream().anyMatch(a->type(u,a.getAnnotationType(),CANCELABLE));
-                if(scope!=Scope.LEVEL_TICK&&scope!=Scope.LEVEL_LIFETIME&&scope!=Scope.ENTITY_LEAVE)
+                if(scope!=Scope.LEVEL_TICK&&scope!=Scope.LEVEL_LIFETIME&&scope!=Scope.ENTITY_LEAVE&&scope!=Scope.PLAYER_TRACKING)
                     require(canceled,"native event no longer promises cancellation");
                 if(scope==Scope.LEVEL_TICK)require(serverDominated(method,owner,target?"level":"world"),
                     "no side-effect-free initial ServerLevel or !isClientSide guard for the entire callback");
                 String leaf=scope==Scope.LEVEL_LIFETIME?((TypeElement)eventType).getQualifiedName().toString():owner;
-                boolean exactServer=scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE;
-                ExactServerGuard guarded=exactServer?existingExactServerGuard(method,leaf,owner,getter):null;
-                require(!exactServer||guarded!=null,
+                boolean tracking=scope==Scope.PLAYER_TRACKING;
+                boolean exactServer=scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||tracking;
+                ExactServerGuard guarded=exactServer?existingExactServerGuard(method,leaf,tracking?PLAYER_EVENT:owner,
+                    getter,tracking?SERVER_PLAYER:SERVER_LEVEL):null;
+                require(!exactServer||guarded!=null,tracking?
+                    "existing exact stock class check and ensuing ServerPlayer gate are required before any author effects":
                     "existing exact stock class check and ensuing ServerLevel gate are required before any author effects");
                 var candidates=uses.getOrDefault(method.symbol,List.of());
                 require(candidates.size()==1,"callback must have exactly one static, attributed registration edge");
@@ -140,7 +149,7 @@ final class TypedEntityJoinCallbackReview {
                         lifetimeType(u,paramType,leaf,spans);
                         lifetimeType(edge.use.u,edge.tokenType.getLeaf(),leaf,spans);
                         lifetimeType(u,guarded.exactClass.getLeaf(),leaf,spans);
-                    } else {
+                    } else if(!tracking) {
                         replacementType(u,paramType,scope,spans);
                         replacementType(edge.use.u,edge.tokenType.getLeaf(),scope,spans);
                         if(guarded!=null)replacementType(u,guarded.exactClass.getLeaf(),scope,spans);
@@ -187,7 +196,7 @@ final class TypedEntityJoinCallbackReview {
                             "event accessor or cancellation operation outside proved native contract");
                         if(!target&&name.equals(getter)){
                             int end=Math.toIntExact(u.trees().getSourcePositions().getEndPosition(u.tree(),s));
-                            spans.add(span(u,end-getter.length(),end,getter,"getLevel"));
+                            spans.add(span(u,end-getter.length(),end,getter,nextGetter));
                         }
                         return super.visitIdentifier(tree,unused);
                     }
@@ -205,7 +214,7 @@ final class TypedEntityJoinCallbackReview {
             var parent=spot.path.getParentPath();
             if(parent.getLeaf() instanceof ImportTree i && !i.isStatic()&&i.getQualifiedIdentifier()==spot.path.getLeaf()){
                 var symbol=spot.u.trees().getElement(spot.path);
-                if(!target && symbol instanceof TypeElement t) {
+                if(!target && scope!=Scope.PLAYER_TRACKING && symbol instanceof TypeElement t) {
                     if(scope==Scope.LEVEL_LIFETIME&&relevantLeaf(spot.u,t.asType(),owner,scope))
                         lifetimeType(spot.u,spot.path.getLeaf(),t.getQualifiedName().toString(),proof);
                     else if(type(spot.u,t.asType(),owner))proof.add(span(spot.u,spot.path.getLeaf(),scope.oldOwner,scope.targetOwner));
@@ -264,7 +273,7 @@ final class TypedEntityJoinCallbackReview {
         return type(u,t,owner);
     }
 
-    private static ExactServerGuard existingExactServerGuard(Method m,String leaf,String owner,String getter) {
+    private static ExactServerGuard existingExactServerGuard(Method m,String leaf,String owner,String getter,String guardType) {
         var u=m.u;
         var body=m.syntax.getBody();
         if(body.getStatements().size()!=1||!(body.getStatements().get(0) instanceof IfTree guard)||guard.getElseStatement()!=null)
@@ -284,7 +293,7 @@ final class TypedEntityJoinCallbackReview {
             return null;
         var st=filter.getType();
         if(st==null&&filter.getPattern() instanceof BindingPatternTree b)st=b.getVariable().getType();
-        if(st==null||!type(u,u.trees().getTypeMirror(TreePath.getPath(u.tree(),st)),SERVER_LEVEL))return null;
+        if(st==null||!type(u,u.trees().getTypeMirror(TreePath.getPath(u.tree(),st)),guardType))return null;
         return new ExactServerGuard(nominal,clazz);
     }
 
@@ -333,7 +342,7 @@ final class TypedEntityJoinCallbackReview {
         require(inv.getLeaf() instanceof MethodInvocationTree call&&call.getMethodSelect() instanceof MemberSelectTree&&
             call.getArguments().size()==4&&call.getArguments().get(3)==ref,"expected explicit Forge callback class token");
         var call=(MethodInvocationTree)inv.getLeaf();
-        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE)
+        if(scope==Scope.LEVEL_TICK||scope==Scope.LEVEL_LIFETIME||scope==Scope.ENTITY_LEAVE||scope==Scope.PLAYER_TRACKING)
             require(call.getArguments().get(1) instanceof LiteralTree b&&Boolean.TRUE.equals(b.getValue()),
                 "target event cancelability differs; only an existing literal receiveCanceled=true keeps delivery");
         var select=(MemberSelectTree)call.getMethodSelect();
@@ -379,6 +388,11 @@ final class TypedEntityJoinCallbackReview {
         }else if(scope==Scope.ENTITY_LEAVE) {
             return argc==0&&(owns(u,x,owner)&&name.equals(getter)&&type(u,ret,LEVEL)||
                 owns(u,x,ENTITY_EVENT)&&name.equals("getEntity")&&type(u,ret,ENTITY));
+        }else if(scope==Scope.PLAYER_TRACKING){
+            // Older inherited EntityEvent.getEntity has a different declared type; never
+            // silently rebind that occurrence to the target PlayerEvent covariant getter.
+            return argc==0&&(owns(u,x,PLAYER_EVENT)&&name.equals(getter)&&type(u,ret,PLAYER)||
+                owns(u,x,TRACKING)&&name.equals("getTarget")&&type(u,ret,ENTITY));
         }else if(argc==0){
             if(owns(u,x,umbrella)) return name.equals(getter)&&type(u,ret,ACCESSOR)||
                 name.equals("getState")&&type(u,ret,STATE)||name.equals("getPos")&&type(u,ret,POSITION);

@@ -29,18 +29,22 @@ internal class ForgeEventAccessors private constructor(
     private val placementOwnedByTypedProfile: Boolean,
     private val placeDryReceipt: TypedBlockPlaceDryReceipt?,
     livingDeathOwnedByTypedProfile: Boolean,
+    trackingOwnedByTypedProfile: Boolean,
 ) : Pass {
-    constructor(supported: Set<String>? = null) : this(supported, false, false, null, false)
-    constructor() : this(null, false, false, null, false)
+    constructor(supported: Set<String>? = null) : this(supported, false, false, null, false, false)
+    constructor() : this(null, false, false, null, false, false)
     companion object {
-        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true, false, null, false)
+        fun excludingTypedEntityJoin() = ForgeEventAccessors(null, true, false, null, false, false)
         fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean) =
             withPrivateCallbackProfiles(entityJoin, placement, null)
         fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?) =
             withVerifiedCallbackProfiles(entityJoin, placement, receipt, false)
         fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
                                          livingDeath: Boolean) =
-            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath)
+            withVerifiedCallbackProfiles(entityJoin, placement, receipt, livingDeath, false)
+        fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
+                                         livingDeath: Boolean, tracking: Boolean) =
+            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking)
     }
     override val name = "Forge typed event accessors"
     override val order = 14
@@ -74,6 +78,8 @@ internal class ForgeEventAccessors private constructor(
         .map { api ->
             if (placementOwnedByTypedProfile && api.source == "net.minecraftforge.event.world.BlockEvent")
                 api.copy(parameterTypes = api.parameterTypes - "BlockEvent.EntityPlaceEvent")
+            else if (trackingOwnedByTypedProfile && api.source == "net.minecraftforge.event.entity.player.PlayerEvent")
+                api.copy(parameterTypes = api.parameterTypes - "PlayerEvent.StartTracking")
             else api
         }
 
