@@ -37,6 +37,14 @@ final class NativeNbtCardinalityJavacPair {
         op("getTagId","getTagId","byte",STRING));
     private static final Operation WRITE_STRING=op("setString","putString","void",STRING,STRING);
     private static final Operation READ_STRING=op("getString","getString",STRING,STRING);
+    private static final String GZIP_ROOT="modporter$gzipRoot", GZIP_OUT="modporter$gzipOut", GZIP_DATA="modporter$gzipData";
+    private static final String OUT="java.io.OutputStream", DATA="java.io.DataOutputStream";
+    private static final String BUFFERED="java.io.BufferedOutputStream", ZIP="java.util.zip.GZIPOutputStream";
+    private static String legacyGzipBlock(String root,String output){
+        return "{ final "+TARGET+" "+GZIP_ROOT+" = "+root+"; final "+OUT+" "+GZIP_OUT+" = "+output
+            +"; final "+DATA+" "+GZIP_DATA+" = new "+DATA+"(new "+BUFFERED+"(new "+ZIP+"("+GZIP_OUT+"))); "
+            +"try { "+STREAMS+".write("+GZIP_ROOT+", "+GZIP_DATA+"); } finally { "+GZIP_DATA+".close(); } }";
+    }
     record Edit(int start,int end,String expected,String replacement) {}
     record Proof(List<Edit> edits,List<String> sites,List<String> surrounding) {}
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy)throws Exception {
@@ -47,7 +55,12 @@ final class NativeNbtCardinalityJavacPair {
     }
     static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean cardinality,
                          boolean integral,boolean textual)throws Exception {
-        check(cardinality||integral||textual);
+        return inspect(libs,filename,raw,legacy,cardinality,integral,textual,false);
+    }
+    static Proof inspect(List<Path> libs,String filename,String raw,boolean legacy,boolean cardinality,
+                         boolean integral,boolean textual,boolean gzip)throws Exception {
+        check(cardinality||integral||textual||gzip);
+        if(gzip&&legacy)check(!raw.contains(GZIP_ROOT)&&!raw.contains(GZIP_OUT)&&!raw.contains(GZIP_DATA));
         var compiler=Objects.requireNonNull(ToolProvider.getSystemJavaCompiler());
         var diagnostics=new DiagnosticCollector<JavaFileObject>();
         try(var fm=compiler.getStandardFileManager(diagnostics,Locale.ROOT,null)) {
@@ -72,7 +85,7 @@ final class NativeNbtCardinalityJavacPair {
                 var receivers=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var fresh=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
                 var copies=Collections.newSetFromMap(new IdentityHashMap<Tree,Boolean>());
-                var owners=new HashMap<Element,Element>();var used=new HashSet<Element>();int[] metrics={0,0,0};
+                var owners=new HashMap<Element,Element>();var used=new HashSet<Element>();int[] metrics={0,0,0,0};
                 class Scope extends TreePathScanner<Void,Void>{
                     Element symbol(TreePath p){return trees.getElement(p);}
                     boolean exact(TypeMirror t){return t instanceof DeclaredType a&&nbt.equals(a.asElement());}
@@ -190,6 +203,88 @@ final class NativeNbtCardinalityJavacPair {
                             default -> throw new IllegalArgumentException("NBT String consumer can expose reference identity or open behavior");
                         }
                     }
+                    boolean streamMethod(ExecutableElement f,String name,String sink) {
+                        return f.getEnclosingElement().toString().equals(STREAMS)&&f.getSimpleName().contentEquals(name)
+                            &&f.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.PUBLIC))
+                            &&f.getReturnType().getKind()==TypeKind.VOID&&f.getParameters().size()==2
+                            &&exact(f.getParameters().get(0).asType())&&f.getParameters().get(1).asType().toString().equals(sink);
+                    }
+                    void qualifiedStreamCall(TreePath p,MethodInvocationTree t,ExecutableElement f) {
+                        check(t.getMethodSelect() instanceof MemberSelectTree&&t.getTypeArguments().isEmpty()&&t.getArguments().size()==2);
+                        var sel=(MemberSelectTree)t.getMethodSelect();
+                        check(f.getEnclosingElement().equals(symbol(child(child(p,sel),sel.getExpression())))
+                            &&Set.of(STREAMS,"CompressedStreamTools").contains(span(sel.getExpression())));
+                    }
+                    TreePath wrap(TreePath p,String owner,String expected) {
+                        check(p.getLeaf() instanceof NewClassTree);
+                        var n=(NewClassTree)p.getLeaf();var f=exec(p);
+                        check(n.getClassBody()==null&&n.getEnclosingExpression()==null&&n.getTypeArguments().isEmpty()
+                            &&n.getArguments().size()==1&&f.getKind()==ElementKind.CONSTRUCTOR
+                            &&f.getEnclosingElement().toString().equals(owner)&&f.getParameters().size()==1
+                            &&f.getParameters().get(0).asType().toString().equals(expected));
+                        return child(p,n.getArguments().get(0));
+                    }
+                    @Override public Void visitBlock(BlockTree t,Void v) {
+                        if(legacy||!gzip||t.getStatements().isEmpty()||!(t.getStatements().get(0) instanceof VariableTree head)
+                            ||!head.getName().contentEquals(GZIP_ROOT))return super.visitBlock(t,v);
+                        var p=getCurrentPath();var a=t.getStatements();
+                        check(a.size()==4&&a.get(1) instanceof VariableTree&&a.get(2) instanceof VariableTree&&a.get(3) instanceof TryTree);
+                        var output=(VariableTree)a.get(1);var data=(VariableTree)a.get(2);var control=(TryTree)a.get(3);
+                        var h=child(p,head);var o=child(p,output);var d=child(p,data);var tr=child(p,control);
+                        check(exact(symbol(h).asType())&&symbol(o).asType().toString().equals(OUT)&&symbol(d).asType().toString().equals(DATA));
+                        var original=child(h,head.getInitializer());
+                        var sink=child(o,output.getInitializer());
+                        check(span(t).equals(legacyGzipBlock(span(original.getLeaf()),span(sink.getLeaf()))));
+                        var target=wrap(wrap(wrap(child(d,data.getInitializer()),DATA,OUT),BUFFERED,OUT),ZIP,OUT);
+                        check(symbol(target).equals(symbol(o)));
+                        check(control.getResources().isEmpty()&&control.getCatches().isEmpty()&&control.getFinallyBlock()!=null);
+                        var body=control.getBlock();var fin=control.getFinallyBlock();
+                        check(body.getStatements().size()==1&&fin.getStatements().size()==1
+                            &&body.getStatements().get(0) instanceof ExpressionStatementTree
+                            &&fin.getStatements().get(0) instanceof ExpressionStatementTree);
+                        var st=(ExpressionStatementTree)body.getStatements().get(0);
+                        var endst=(ExpressionStatementTree)fin.getStatements().get(0);
+                        var call=child(child(child(tr,body),st),st.getExpression());
+                        var closing=child(child(child(tr,fin),endst),endst.getExpression());
+                        check(call.getLeaf() instanceof MethodInvocationTree&&closing.getLeaf() instanceof MethodInvocationTree);
+                        var write=(MethodInvocationTree)call.getLeaf();var close=(MethodInvocationTree)closing.getLeaf();
+                        var wf=exec(call);var cf=exec(closing);
+                        check(streamMethod(wf,"write","java.io.DataOutput"));
+                        qualifiedStreamCall(call,write,wf);
+                        check(symbol(child(call,write.getArguments().get(0))).equals(symbol(h))
+                            &&symbol(child(call,write.getArguments().get(1))).equals(symbol(d)));
+                        check(close.getArguments().isEmpty()&&close.getMethodSelect() instanceof MemberSelectTree
+                            &&cf.getSimpleName().contentEquals("close")&&cf.getReturnType().getKind()==TypeKind.VOID
+                            &&!cf.getModifiers().contains(Modifier.STATIC)
+                            &&Set.of(DATA,"java.io.FilterOutputStream").contains(cf.getEnclosingElement().toString()));
+                        var sel=(MemberSelectTree)close.getMethodSelect();
+                        check(symbol(child(child(closing,sel),sel.getExpression())).equals(symbol(d)));
+                        owned(original);
+                        sites.add("terminal legacy gzip write:"+span(sink.getLeaf()));
+                        metrics[3]++;
+                        new TreePathScanner<Void,Void>(){
+                            @Override public Void visitMethodInvocation(MethodInvocationTree n,Void w){
+                                var e=exec(getCurrentPath());notReflection(e);
+                                surrounding.add("invoke:"+signature(e)+":"+trees.getTypeMirror(getCurrentPath()).toString().replaceAll("capture#[0-9]+ of ","capture of "));
+                                return super.visitMethodInvocation(n,w);
+                            }
+                            @Override public Void visitNewClass(NewClassTree n,Void w){
+                                var e=exec(getCurrentPath());check(!nbt.equals(e.getEnclosingElement()));
+                                surrounding.add("new:"+signature(e));return super.visitNewClass(n,w);
+                            }
+                            @Override public Void visitMemberReference(MemberReferenceTree n,Void w){
+                                var e=exec(getCurrentPath());notReflection(e);check(!nbt.equals(e.getEnclosingElement()));
+                                surrounding.add("ref:"+signature(e));return super.visitMemberReference(n,w);
+                            }
+                            @Override public Void scan(Tree n,Void w){
+                                if(n instanceof IdentifierTree||n instanceof MemberSelectTree){
+                                    var e=symbol(child(getCurrentPath(),n));check(e==null||!exact(e.asType()));
+                                }
+                                return super.scan(n,w);
+                            }
+                        }.scan(sink,null);
+                        return null;
+                    }
                     @Override public Void visitMethodInvocation(MethodInvocationTree t,Void v){
                         var p=getCurrentPath();var f=exec(p);var op=operation(f);
                         if(op!=null){
@@ -206,7 +301,16 @@ final class NativeNbtCardinalityJavacPair {
                                 check(begin>=start(s)&&raw.substring(begin,end).equals(op.oldName));
                                 edit(begin,end,op.targetName);
                             }
-                        }else if((integral||textual)&&f.getEnclosingElement().toString().equals(STREAMS)
+                        }else if(legacy&&gzip&&streamMethod(f,"writeCompressed",OUT)) {
+                            qualifiedStreamCall(p,t,f);
+                            check(p.getParentPath().getLeaf() instanceof ExpressionStatementTree st&&st.getExpression()==t);
+                            var st=p.getParentPath().getLeaf();
+                            var rootArg=t.getArguments().get(0); var sink=t.getArguments().get(1);
+                            owned(child(p,rootArg));
+                            sites.add("terminal legacy gzip write:"+span(sink));
+                            metrics[3]++;
+                            edit(start(st),end(st),legacyGzipBlock(span(rootArg),span(sink)));
+                        }else if((integral||textual||gzip)&&f.getEnclosingElement().toString().equals(STREAMS)
                                  &&f.getSimpleName().contentEquals("write")) {
                             check(f.getModifiers().containsAll(Set.of(Modifier.STATIC,Modifier.PUBLIC))
                                 &&f.getReturnType().getKind()==TypeKind.VOID&&f.getParameters().size()==2
@@ -248,12 +352,12 @@ final class NativeNbtCardinalityJavacPair {
                 }
                 // Forward references to private fields are held instead of moving declarations.
                 new Scope().scan(unit,null);
-                check((!cardinality||metrics[0]>0)&&(!integral||metrics[1]>0)&&(!textual||metrics[2]>0)&&used.equals(owners.keySet()));
+                check((!cardinality||metrics[0]>0)&&(!integral||metrics[1]>0)&&(!textual||metrics[2]>0)&&(!gzip||metrics[3]>0)&&used.equals(owners.keySet()));
             }
             return new Proof(List.copyOf(edits),List.copyOf(sites),List.copyOf(surrounding));
         }
     }
     private static String signature(Element e){return e.getEnclosingElement()+":"+e.asType()+":"+e.getSimpleName();}
     private static TreePath child(TreePath p,Tree t){return new TreePath(p,Objects.requireNonNull(t));}
-    private static void check(boolean b){if(!b)throw new IllegalArgumentException("Expected a fresh scalar compound with closed cardinality, integral, or content-only text storage; borrowed, nullable or escaping values are held");}
+    private static void check(boolean b){if(!b)throw new IllegalArgumentException("Expected a fresh scalar compound with closed cardinality, integral, content-only text or gzip storage; borrowed, nullable and escaping values are held");}
 }

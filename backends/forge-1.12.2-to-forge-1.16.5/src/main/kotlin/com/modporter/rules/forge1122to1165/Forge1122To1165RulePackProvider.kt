@@ -84,8 +84,9 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 val nbtCardinality=System.getenv(Forge1122NativeNbtCardinalityPass.TARGET_ENV)
                 val nbtIntegral=System.getenv(Forge1122NativeNbtCardinalityPass.INTEGRAL_TARGET_ENV)
                 val nbtTextual=System.getenv(Forge1122NativeNbtCardinalityPass.TEXT_TARGET_ENV)
-                if (nbtCardinality != null || nbtIntegral != null || nbtTextual != null) add(Forge1122NativeNbtCardinalityPass(
-                    targetSetting=nbtCardinality,integralSetting=nbtIntegral,textSetting=nbtTextual))
+                val nbtGzip=System.getenv(Forge1122NativeNbtCardinalityPass.GZIP_TARGET_ENV)
+                if (nbtCardinality != null || nbtIntegral != null || nbtTextual != null || nbtGzip != null) add(Forge1122NativeNbtCardinalityPass(
+                    targetSetting=nbtCardinality,integralSetting=nbtIntegral,textSetting=nbtTextual,gzipSetting=nbtGzip))
                 if (System.getenv(Forge1122NativeMaterialProjectionPass.TARGET_ENV) != null) add(Forge1122NativeMaterialProjectionPass())
                 if (System.getenv(Forge1122NativeCenterDistancePass.TARGET_ENV) != null) add(Forge1122NativeCenterDistancePass())
                 val lateTick=System.getenv(Forge1122NativeLateRandomTickPass.TARGET_ENV)

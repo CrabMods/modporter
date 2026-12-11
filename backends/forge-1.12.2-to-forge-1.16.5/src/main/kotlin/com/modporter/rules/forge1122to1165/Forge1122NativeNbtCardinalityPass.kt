@@ -22,10 +22,11 @@ internal class Forge1122NativeNbtCardinalityPass(
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
     private val integralSetting:String?=null,
     private val textSetting:String?=null,
+    private val gzipSetting:String?=null,
 ):ProjectScopedPass {
-    override val name=if(integralSetting==null&&textSetting==null)"Forge 1.12.2 closed native NBT cardinality" else "Forge 1.12.2 closed native scalar NBT storage"
+    override val name=if(integralSetting==null&&textSetting==null&&gzipSetting==null)"Forge 1.12.2 closed native NBT cardinality" else "Forge 1.12.2 closed native scalar NBT storage"
     override val order=84
-    override val registeredRuleIds=buildSet { if(targetSetting!=null)add(RULE); if(integralSetting!=null)add(INTEGRAL_RULE); if(textSetting!=null)add(TEXT_RULE) }
+    override val registeredRuleIds=buildSet { if(targetSetting!=null)add(RULE); if(integralSetting!=null)add(INTEGRAL_RULE); if(textSetting!=null)add(TEXT_RULE); if(gzipSetting!=null)add(GZIP_RULE) }
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
     override fun finishProject(projectDir:Path)=Unit
@@ -56,18 +57,20 @@ internal class Forge1122NativeNbtCardinalityPass(
                 val count=targetSetting!=null&&candidate(source)
                 val integral=integralSetting!=null&&"NBTTagCompound" in source&&INTEGRAL_TOKENS.containsMatchIn(source)
                 val textual=textSetting!=null&&"NBTTagCompound" in source&&TEXT_TOKENS.containsMatchIn(source)
-                if(!count&&!integral&&!textual)continue
-                val ids=buildList { if(count)add(RULE); if(integral)add(INTEGRAL_RULE); if(textual)add(TEXT_RULE) }
+                val gzip=gzipSetting!=null&&"NBTTagCompound" in source&&GZIP_TOKENS.containsMatchIn(source)
+                if(!count&&!integral&&!textual&&!gzip)continue
+                val ids=buildList { if(count)add(RULE); if(integral)add(INTEGRAL_RULE); if(textual)add(TEXT_RULE); if(gzip)add(GZIP_RULE) }
                 val matched=ids.map { matches.match(it,file,1) }
                 val checked=runCatching {
                     require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(source)) {"Escaped native NBT scalar source is held"}
-                    val targets=listOfNotNull(targetSetting?.takeIf{count},integralSetting?.takeIf{integral},textSetting?.takeIf{textual})
-                    val p=pins(targets.first(),integral||textual).getOrThrow()
+                    val targets=listOfNotNull(targetSetting?.takeIf{count},integralSetting?.takeIf{integral},textSetting?.takeIf{textual},gzipSetting?.takeIf{gzip})
+                    val p=pins(targets.first(),integral||textual||gzip).getOrThrow()
                     targets.drop(1).forEach { pin ->
-                        require(p==pins(pin,integral||textual).getOrThrow()) { "Paired scalar NBT gates require the same canonical ABI" }
+                        require(p==pins(pin,integral||textual||gzip).getOrThrow()) { "Paired scalar NBT gates require the same canonical ABI" }
                     }
                     if(textual)verifyTextOwners(p,root)
-                    val plan=NativeNbtCardinalityJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true,count,integral,textual)
+                    if(gzip)verifyGzipOwners(p,root)
+                    val plan=NativeNbtCardinalityJavacPair.inspect(listOf(p.old),file.fileName.toString(),source,true,count,integral,textual,gzip)
                     val edits=plan.edits().sortedByDescending{it.start()}
                     require(edits.isNotEmpty())
                     var ceiling=source.length
@@ -78,13 +81,14 @@ internal class Forge1122NativeNbtCardinalityPass(
                         ceiling=e.start()
                     }
                     val after=staged.toString()
-                    val bound=NativeNbtCardinalityJavacPair.inspect(listOf(p.target),file.fileName.toString(),after,false,count,integral,textual)
+                    val bound=NativeNbtCardinalityJavacPair.inspect(listOf(p.target),file.fileName.toString(),after,false,count,integral,textual,gzip)
                     require(plan.sites()==bound.sites() && plan.surrounding()==bound.surrounding()) {
                         "Target native NBT cardinality operations or surrounding call bindings differ"
                     }
                     if(write) {
-                        verify(p,root,integral||textual)
+                        verify(p,root,integral||textual||gzip)
                         if(textual)verifyTextOwners(p,root)
+                        if(gzip)verifyGzipOwners(p,root)
                         fun unchanged()=file.toRealPath()==file && Files.readAllBytes(file).contentEquals(bytes)
                         require(unchanged()){"Original validated native NBT cardinality source changed"}
                         val temporary=Files.createTempFile(file.parent,".modporter-native-nbt-cardinality-",".stage")
@@ -99,7 +103,7 @@ internal class Forge1122NativeNbtCardinalityPass(
                 if(checked.isSuccess) {
                     matched.forEach { it.accept() }
                     ids.forEach { rule ->
-                        changes+=Change(file,1,when(rule){RULE->"Closed ordered native NBT cardinality"; INTEGRAL_RULE->"Closed native integral NBT storage"; else->"Closed native content-only NBT text"},
+                        changes+=Change(file,1,when(rule){RULE->"Closed ordered native NBT cardinality"; INTEGRAL_RULE->"Closed native integral NBT storage"; TEXT_RULE->"Closed native content-only NBT text"; else->"Legacy gzip write and finally ordering"},
                             "Owned stock scalar compound",
                             "Native scalar width and operation order retained",Confidence.HIGH,rule)
                     }
@@ -107,6 +111,13 @@ internal class Forge1122NativeNbtCardinalityPass(
             }
         } catch(e:Exception) {errors+=e.message ?: e.javaClass.simpleName}
         return matches.recordIn(PassResult(name,changes,errors=errors))
+    }
+
+    private fun verifyGzipOwners(p:Pins,root:Path) {
+        val javaRoles=mapOf("java.io" to setOf("DataOutputStream","OutputStream","BufferedOutputStream"),
+            "java.util.zip" to setOf("GZIPOutputStream"))
+        Forge1122NativeOwnerSourceGuard.check(root,javaRoles)
+        p.dependencies.forEach{Forge1122NativeOwnerSourceGuard.check(it.root,javaRoles)}
     }
 
     private fun verifyTextOwners(p:Pins,root:Path) {
@@ -146,6 +157,9 @@ internal class Forge1122NativeNbtCardinalityPass(
         const val TEXT_RULE="forge1122-1165.native-nbt-content-only-text"
         const val TEXT_TARGET_ENV="MODPORTER_FORGE1122_NBT_CONTENT_TEXT_TARGET_ABI"
         private val TEXT_TOKENS=Regex("""\b(?:setString|getString)\b""")
+        const val GZIP_RULE="forge1122-1165.native-nbt-legacy-gzip-write"
+        const val GZIP_TARGET_ENV="MODPORTER_FORGE1122_NBT_LEGACY_GZIP_TARGET_ABI"
+        private val GZIP_TOKENS=Regex("""\bwriteCompressed\b""")
         private fun candidate(raw:String) =
             "NBTTagCompound" in raw && Regex("""\b(?:getSize|hasNoTags)\b""").containsMatchIn(raw)
     }
