@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Generate deterministic server-only compile SDKs from actual installed official runtime.
+These new named SDKs do not reproduce, replace, or claim existing backend artifact pins."""
+import hashlib,json,os,re,shutil,subprocess,sys,zipfile
+from pathlib import Path
+if len(sys.argv)!=7 or sys.argv[-1] not in ('original','target'):
+ raise SystemExit("usage: derive-worldgen-key-closure.py FRESH_OUTPUT STOCK_INSTALL JDK17_BIN FART_JAR SRGUTILS_JAR original|target")
+r=Path(sys.argv[1]).absolute()
+installed,bin_dir,fart,util=[Path(x).resolve(strict=True) for x in sys.argv[2:6]]
+original=sys.argv[-1]=='original'
+assert r.resolve()==r and r.parent.is_dir() and not r.exists()
+assert shutil.disk_usage(r.parent).free>=12_000_000
+j=bin_dir/'java'
+libs=installed/'libraries'
+v,mcp=('1.20.1-47.3.0','1.20.1-20230612.114412') if original else ('1.19.2-43.5.0','1.19.2-20220805.130853')
+game=libs/'net/minecraft/server'/mcp
+forge=libs/'net/minecraftforge/forge'/v
+tsrg=libs/'de/oceanlabs/mcp/mcp_config'/mcp/f'mcp_config-{mcp}-mappings-merged.txt'
+moj=game/f'server-{mcp}-mappings.txt'
+patch=forge/f'forge-{v}-server.jar'
+universal=forge/f'forge-{v}-universal.jar'
+srg=game/f'server-{mcp}-srg.jar'
+args=forge/'unix_args.txt'
+def sha(p):
+ with p.open('rb') as x:return hashlib.file_digest(x,'sha256').hexdigest()
+def bsha(x):return hashlib.sha256(x).hexdigest()
+cans={
+ 'patch':(patch,('729f188c185e1915b4f70c80676ebdd9b4f24c5de6acc2dede21dd0136cbc287' if original else '6b9bd8f6e6b7e5871d7e35d1d0516a15a76347c2399523826d63551a5d809db2')),
+ 'universal':(universal,('a3c07e6b33fe8a4b42fdb4841a37e3ffda62797366c7050c481d799d6d35831c' if original else 'a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75')),
+ 'srg':(srg,('cba463381db0c98d6da71ab879c8eee4e66146cb1af5449cf1525f159f56bba2' if original else '18c6084b06a112d1480dfd6c37d5ed92c9f8feaba3d8159719e0197813fef97a')),
+ 'merged':(tsrg,('ea4366a7c3ddf9e1857a3edb1d81887d44efd7c5c0c3d1e321fc85feead857f4' if original else '0f118fa240b8e17d7f7756a8d4faad3d8f547133ac115e2d730db770b65df684')),
+ 'official':(moj,('dca153d20defb32cfac3f069c3bf77b3e13c30ae63847637479d3137e099bb72' if original else 'e3e93dac4d886924ff3b81ce5d210925b9e4112776fdef4d0e6d5fefb062a879')),
+ 'fart':(fart,'c459a06a0ff995c31335100c84fb018f12b392bb0574b5cf9e448b10f7cb3679'),
+ 'srgutil':(util,'f10b366cdc4df20de8a50511f49fded5ea0fe8f7a476ff984a12f65a1602533e')}
+for key,(p,h2) in cans.items():assert p.is_file() and sha(p)==h2,key
+assert sha(args)==('8bf4398328de5707a6bfb5ea84d286cc20bf72884b19b83f351495f1e7cd654a' if original else '6eba42de11a8eb4050c8c2997f0f870d6a7491e7fd0b165f0ec5017902b49853')
+r.mkdir(mode=0o700)
+indexed={}; collision=[]; jvm=[j,'-Xmx420m','-XX:+UseSerialGC','-XX:ActiveProcessorCount=2']
+def zipclasses(z):
+ a=[n for n in z.namelist() if n.endswith('.class') and n!='module-info.class' and not n.startswith('META-INF/versions/')]
+ assert len(a)==len(set(a))
+ return sorted(a)
+def writezip(z,n,b):
+ i=zipfile.ZipInfo(n,(1980,1,1,0,0,0));i.compress_type=zipfile.ZIP_DEFLATED
+ z.writestr(i,b)
+def run(name,*argv):
+ with (r/(name+'.raw')).open('xb') as f:
+  subprocess.run(list(map(str,argv)),cwd=r,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=300)
+roots=[
+'net/minecraft/core/Registry','net/minecraft/core/HolderOwner','net/minecraft/core/HolderLookup',
+'net/minecraft/core/IdMap',
+'net/minecraft/resources/ResourceKey','net/minecraft/resources/ResourceLocation',
+'net/minecraft/tags/TagKey','net/minecraft/world/level/block/Block',
+'net/minecraft/world/level/block/state/BlockBehaviour','net/minecraft/world/level/biome/Biome',
+'net/minecraft/world/flag/FeatureElement','net/minecraft/world/level/ItemLike',
+'net/minecraft/core/Holder','net/minecraft/core/HolderSet',
+'net/minecraft/util/RandomSource','net/minecraft/network/chat/Component','net/minecraft/network/chat/FormattedText',
+'net/minecraft/core/registries/Registries',
+'net/minecraft/world/level/levelgen/DensityFunction','net/minecraft/world/level/levelgen/NoiseGeneratorSettings']
+surface={r+'.class' for r in roots}
+with zipfile.ZipFile(patch) as p,zipfile.ZipFile(universal) as u,zipfile.ZipFile(srg) as b:
+ maps={name:set(zipclasses(z)) for name,z in [('patch',p),('universal',u),('srg',b)]}
+ zips={'patch':p,'universal':u,'srg':b}
+ surface.intersection_update(set.union(*maps.values()))
+ for needed in ('core/Registry','resources/ResourceKey','resources/ResourceLocation','world/level/levelgen/DensityFunction','world/level/levelgen/NoiseGeneratorSettings'):
+  assert 'net/minecraft/'+needed+'.class' in surface
+ surface|={n for n in set.union(*maps.values()) if any(n.startswith(r+'$') for r in roots)}
+ with zipfile.ZipFile(r/'overlay-srg.jar','x') as out:
+  for n in sorted(surface):
+   roles=[x for x in ('patch','srg','universal') if n in maps[x]]
+   winner=roles[0]
+   data=zips[winner].read(n)
+   if 'universal' in roles and len(roles)>1:assert u.read(n)==data,(n,roles)
+   if len(roles)>1:collision.append((n,roles))
+   indexed[n]={'origin':winner,'srg':bsha(data)}
+   writezip(out,n,data)
+(r/'Bridge.java').write_text('''import java.io.File;import java.nio.file.Path;import net.minecraftforge.srgutils.IMappingFile;
+class Bridge{public static void main(String[] x)throws Exception{
+ IMappingFile.load(new File(x[0])).reverse().chain(IMappingFile.load(new File(x[1])).reverse())
+   .write(Path.of(x[2]),IMappingFile.Format.TSRG2,false);
+}}''')
+run('mapping',*jvm,'--class-path',util,r/'Bridge.java',tsrg,moj,r/'srg-to-official.tsrg')
+# Loader/library paths in the official args, plus explicit Forge FML jars. Release SDK classes win.
+picked=[]
+for line in args.read_text().splitlines():
+ if line.startswith('-DlegacyClassPath='):
+  picked.extend(installed/x for x in line.partition('=')[2].split(':'))
+for artifact in ('javafmllanguage','fmlcore','mclanguage','lowcodelanguage'):
+ picked.extend(sorted((libs/'net/minecraftforge'/artifact/v).glob('*.jar')))
+picked=list(dict.fromkeys([patch,srg,universal,*picked]))
+assert len(picked)>25 and all(p.is_file() for p in picked)
+run('rename',*jvm,'-jar',fart,'--input',r/'overlay-srg.jar','--output',r/'named-raw.jar',
+ '--map',r/'srg-to-official.tsrg','--threads','1',*[a for x in picked for a in ('--lib',str(x))])
+classmap={}
+for line in (r/'srg-to-official.tsrg').read_text().splitlines()[1:]:
+ if line and not line.startswith('\t'):
+  k,v_=line.split()[:2];classmap[k+'.class']=v_+'.class'
+reverse={}
+for name in indexed:
+ new=classmap.get(name,name)
+ assert new not in reverse,(name,reverse.get(new))
+ reverse[new]=name
+with zipfile.ZipFile(r/'named-raw.jar') as raw,zipfile.ZipFile(r/'worldgen-key-named-server-compile.jar','x') as out:
+ names=zipclasses(raw)
+ assert set(names)==set(reverse),(len(names),len(reverse),list(sorted(set(names)^set(reverse)))[:12])
+ for n in names:
+  data=raw.read(n)
+  indexed[reverse[n]].update({'namedPath':n,'named':bsha(data)})
+  writezip(out,n,data)
+named=r/'worldgen-key-named-server-compile.jar'
+assert len(indexed)==(70 if original else 59)
+assert sha(named)==('c512f99afce95de5463b119f26d53fdf4e82d1195ef8c6d1d1bff90751fa3f8f' if original else '7e120a948169b591af56e2dd0ba95596f4c817bd2085642b1a566f5481b8c8bf')
+with zipfile.ZipFile(named) as z:assert z.testzip() is None
+run('canary',j.with_name('javap'),'-p','-classpath',named,
+      ('net.minecraft.core.registries.Registries' if original else 'net.minecraft.core.Registry'),'net.minecraft.world.level.levelgen.DensityFunction','net.minecraft.world.level.levelgen.NoiseGeneratorSettings','net.minecraft.resources.ResourceLocation','net.minecraft.resources.ResourceKey')
+proof=(r/'canary.raw').read_text()
+assert (' DENSITY_FUNCTION;' if original else ' DENSITY_FUNCTION_REGISTRY;') in proof and (' NOISE_SETTINGS;' if original else ' NOISE_GENERATOR_SETTINGS_REGISTRY;') in proof and ' create(' in proof and ' cast(' in proof
+manifest={k:[str(p),sha(p)] for k,(p,*_) in cans.items()}
+receipt={'route':'Forge '+v+' server','scope':'server-only attribution ABI; no full client ABI, no source remap of installed runtime; not previous named profile',
+ 'inputs':manifest,'unixArgs':[str(args),sha(args)],'classOverlap':collision,'classes':indexed,
+ 'launchClasspath':[(str(x),sha(x)) for x in picked],
+ 'namedJar':sha(named),'mapping':sha(r/'srg-to-official.tsrg'),'classesCount':len(indexed)}
+(r/'sdk-receipt.json.gz').write_bytes(__import__('gzip').compress(json.dumps(receipt,sort_keys=True,separators=(',',':')).encode(),mtime=0))
+with (r/'raw-verified-attribution-classpath.tsv').open('x') as f:
+ for p in [named,*picked]:print(sha(p),str(p),sep='\t',file=f)
+print('SCOPED_WORLDGEN_NAMED_SERVER_SDK_EXIT0',v,sha(named),sha(r/'srg-to-official.tsrg'),sha(r/'sdk-receipt.json.gz'),len(indexed))
+for tmp in ('overlay-srg.jar','named-raw.jar'):
+ (r/tmp).unlink()
+

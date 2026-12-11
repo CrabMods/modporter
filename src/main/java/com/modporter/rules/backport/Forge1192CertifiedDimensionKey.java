@@ -24,10 +24,19 @@ public final class Forge1192CertifiedDimensionKey {
     private static final String LEGACY_NAMED_JAR = "7a0f1e5fd0ae189c8c725091f7341cc0c954a5667fe2f8a46b81cb9857bf5c53";
     public enum Profile {
         PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY,
-        PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY
+        PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY,
+        PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY
     }
     private static final String NOMINAL_MODERN_JAR = "a3867aa961f733381549b9aaa0b0ad62ab821187645f275ddad6c742284d80cf";
     private static final String NOMINAL_TARGET_DFU = "d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d";
+    private static final List<String> WORLDGEN_MODERN_CLASSPATH = List.of(
+        "c512f99afce95de5463b119f26d53fdf4e82d1195ef8c6d1d1bff90751fa3f8f",
+        "6e38e9fc5404be7e45189aa14ca6058bc85df20d6760a212b6d48e666abf0fef",
+        "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7");
+    private static final List<String> WORLDGEN_TARGET_CLASSPATH = List.of(
+        "7e120a948169b591af56e2dd0ba95596f4c817bd2085642b1a566f5481b8c8bf",
+        "d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d",
+        "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7");
     private static final String ACCESS = "net.minecraft.core.RegistryAccess";
     private static final String CODEC = "com.mojang.serialization.Codec";
     private static final String NOMINAL_MODERN_DFU = "6e38e9fc5404be7e45189aa14ca6058bc85df20d6760a212b6d48e666abf0fef";
@@ -56,7 +65,9 @@ public final class Forge1192CertifiedDimensionKey {
         LEVEL_STEM("net.minecraft.world.level.dimension.LevelStem", false),
         DIMENSION_TYPE("net.minecraft.world.level.dimension.DimensionType", false),
         BIOME("net.minecraft.world.level.biome.Biome", false),
-        CHUNK_GENERATOR("net.minecraft.world.level.chunk.ChunkGenerator", true);
+        CHUNK_GENERATOR("net.minecraft.world.level.chunk.ChunkGenerator", true),
+        DENSITY_FUNCTION("net.minecraft.world.level.levelgen.DensityFunction", false),
+        NOISE_SETTINGS("net.minecraft.world.level.levelgen.NoiseGeneratorSettings", false);
 
         final String leaf;
         final boolean codec;
@@ -64,6 +75,10 @@ public final class Forge1192CertifiedDimensionKey {
         NominalRole(String leaf, boolean codec) {
             this.leaf = leaf;
             this.codec = codec;
+        }
+
+        String targetField() {
+            return this == NOISE_SETTINGS ? "NOISE_GENERATOR_SETTINGS_REGISTRY" : name() + "_REGISTRY";
         }
 
         String fullType() {
@@ -78,11 +93,17 @@ public final class Forge1192CertifiedDimensionKey {
         Pattern.compile("\\b((?:net\\.minecraft\\.resources\\.)?ResourceKey\\.create)\\(\\s*" + KEY_EXPRESSION + "\\s*,");
     private static final Pattern NOMINAL_NATIVE_LOOKUP =
         Pattern.compile("\\b(" + ATOM + "(?:\\.registryAccess\\(\\))?\\.registryOrThrow)\\(\\s*" + KEY_EXPRESSION + "\\s*\\)");
+    private static final String WORLDGEN_KEY_EXPRESSION =
+        KEY_EXPRESSION.replace(ROLES, "DENSITY_FUNCTION|NOISE_SETTINGS");
+    private static final Pattern WORLDGEN_FACTORY =
+        Pattern.compile("\\b((?:net\\.minecraft\\.resources\\.)?ResourceKey\\.create)\\(\\s*" + WORLDGEN_KEY_EXPRESSION + "\\s*,");
     private record NominalSite(int callAt, int fieldAt, String call, String field, NominalRole role, boolean lookup) { }
 
     private static List<String> expectedClasspath(Profile profile, boolean modern) {
         if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY)
             return modern ? MODERN_CLASS_PATH : LEGACY_CLASS_PATH;
+        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY)
+            return modern ? WORLDGEN_MODERN_CLASSPATH : WORLDGEN_TARGET_CLASSPATH;
         if (!modern) return List.of(LEGACY_NAMED_JAR, NOMINAL_TARGET_DFU);
         return List.of(NOMINAL_MODERN_JAR, MODERN_CLASS_PATH.get(1), NOMINAL_MODERN_DFU,
             MODERN_CLASS_PATH.get(3), MODERN_CLASS_PATH.get(4));
@@ -145,7 +166,13 @@ public final class Forge1192CertifiedDimensionKey {
     public static Optional<Draft> analyze(Profile profile, String relativeSource, String before) {
         if (profile == null || !relativeSource.startsWith(ROOT+"/") || !relativeSource.endsWith(".java") ||
             relativeSource.contains("..") || relativeSource.indexOf('\\')>=0) return Optional.empty();
-        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY)
+        // Java translates Unicode escapes before tokenization. A raw-token count cannot
+        // see an escaped extra use of the import we may remove. Refuse such source rather
+        // than let the staged javac silently bind that other reference to a different class.
+        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY &&
+            before.contains("\\u")) return Optional.empty();
+        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY ||
+            profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY)
             return analyzeNominal(profile, relativeSource, before);
         Matcher m = ROLE.matcher(before);
         if (!m.find()) return Optional.empty();
@@ -170,7 +197,8 @@ public final class Forge1192CertifiedDimensionKey {
 
     private static Optional<Draft> analyzeNominal(Profile profile, String file, String before) {
         var found = new java.util.ArrayList<NominalSite>();
-        for (Pattern pattern : List.of(NOMINAL_FACTORY, NOMINAL_NATIVE_LOOKUP)) {
+        for (Pattern pattern : profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY
+            ? List.of(WORLDGEN_FACTORY) : List.of(NOMINAL_FACTORY, NOMINAL_NATIVE_LOOKUP)) {
             var m = pattern.matcher(before);
             while (m.find()) {
                 found.add(new NominalSite(m.start(1), m.start(2), m.group(1), m.group(2),
@@ -195,7 +223,7 @@ public final class Forge1192CertifiedDimensionKey {
             if (endImport >= before.length() || before.charAt(endImport) != '\n') return Optional.empty();
             removed = ++endImport - importAt;
         }
-        String newFieldName = site.role.name() + "_REGISTRY", newField = LEGACY_OWNER + "." + newFieldName;
+        String newFieldName = site.role.targetField(), newField = LEGACY_OWNER + "." + newFieldName;
         String prefix = qualified ? before.substring(0,site.fieldAt)
             : before.substring(0,importAt)+before.substring(endImport,site.fieldAt);
         String staged = prefix + newField + before.substring(site.fieldAt + site.field.length());
@@ -210,6 +238,14 @@ public final class Forge1192CertifiedDimensionKey {
             new Probe(file, sha(staged), callAt, callAt+site.call.length(), site.call, callOwner,
                 callName, true, !site.lookup, erase),
             member(file,staged,site.fieldAt-removed,newField,LEGACY_OWNER,newFieldName,false,List.of()));
+        if (profile == Profile.PUBLISHER_1201_TO_FORGE_435_WORLDGEN_RESOURCE_KEY) {
+            original = List.of(
+                Probe.qualifiedStatic(file,sha(before),site.callAt,site.call,RESOURCE_KEY,"create",CREATE_ERASURE),
+                Probe.qualifiedStaticField(file,sha(before),site.fieldAt,site.field,MODERN_OWNER,site.role.name()));
+            target = List.of(
+                Probe.qualifiedStatic(file,sha(staged),callAt,site.call,RESOURCE_KEY,"create",CREATE_ERASURE),
+                Probe.qualifiedStaticField(file,sha(staged),site.fieldAt-removed,newField,LEGACY_OWNER,newFieldName));
+        }
         return Optional.of(new Draft(profile,site.role,file,before,staged,original,target));
     }
 
@@ -221,7 +257,7 @@ public final class Forge1192CertifiedDimensionKey {
             !sha(plan.staged).equals(legacy.exactJavaSourceHashes().get(plan.relative)) ||
             !sameProjectBeyondEdit(plan,modern,legacy) ||
             !coversExactly(plan,plan.originalQueries,modern.proven(),expectedClasspath(plan.profile,true).get(0)) ||
-            !coversExactly(plan,plan.targetQueries,legacy.proven(),LEGACY_NAMED_JAR))
+            !coversExactly(plan,plan.targetQueries,legacy.proven(),expectedClasspath(plan.profile,false).get(0)))
             return Optional.empty();
         return Optional.of(plan.staged);
     }
