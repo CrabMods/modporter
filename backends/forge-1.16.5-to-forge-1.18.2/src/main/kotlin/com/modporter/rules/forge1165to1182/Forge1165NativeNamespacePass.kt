@@ -37,7 +37,10 @@ import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Proof work observed in direct route tests; no command-line switch. */
-internal enum class Forge1165NamespaceProofWork { MAPPING_PIN, CLASS_CATALOGUE, TARGET_PACKAGE_OR_TYPE, TARGET_SOURCE_BINDING }
+internal enum class Forge1165NamespaceProofWork { MAPPING_PIN, MAPPING_TEXT, CLASS_CATALOGUE, TARGET_PACKAGE_OR_TYPE, TARGET_SOURCE_BINDING }
+internal data class Forge1165MappingIO(
+    val readBytes:Int, val fullPayloadBytes:Int, val decodedTextChars:Int, val scratchBufferBytes:Int,
+)
 
 /**
  * Source namespace only. It never substitutes a removed class, a changed class kind,
@@ -56,6 +59,7 @@ internal class Forge1165NativeNamespacePass private constructor(
     private val clampMode: Boolean,
     private val scalarMode: Boolean,
     private val observeProof: ((Forge1165NamespaceProofWork) -> Unit)?,
+    private val observeMappingIO: ((Forge1165MappingIO) -> Unit)?,
 ) : Pass {
     override val name = modeName(cornerMode,angleMode,clampMode,scalarMode)
     private val mathMode = angleMode || clampMode || scalarMode
@@ -117,15 +121,47 @@ internal class Forge1165NativeNamespacePass private constructor(
             bytes.decodeToString(throwOnInvalidSequence=true)
         }
     }
+    private val mappingLimit = 16_000_000
+
+    private fun mappingDigestMatches(digest:ByteArray,expected:String) {
+        require(HexFormat.of().formatHex(digest)==expected) {
+            "Namespace mapping does not match independently pinned producer bytes"
+        }
+    }
     private fun pinned(path: Path, expected: String): String {
         observeProof?.invoke(Forge1165NamespaceProofWork.MAPPING_PIN)
         requirePhysical(path)
-        val bytes=Files.newInputStream(path,java.nio.file.StandardOpenOption.READ,NOFOLLOW_LINKS).use { it.readNBytes(16_000_001) }
-        require(bytes.size<=16_000_000) { "Unexpected mapping inventory size" }
-        require(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)) == expected) {
-            "Namespace mapping does not match independently pinned producer bytes"
+        val bytes=Files.newInputStream(path,java.nio.file.StandardOpenOption.READ,NOFOLLOW_LINKS).use {
+            it.readNBytes(mappingLimit+1)
         }
-        return bytes.decodeToString(throwOnInvalidSequence = true)
+        require(bytes.size<=mappingLimit) { "Unexpected mapping inventory size" }
+        mappingDigestMatches(MessageDigest.getInstance("SHA-256").digest(bytes),expected)
+        observeProof?.invoke(Forge1165NamespaceProofWork.MAPPING_TEXT)
+        val text=bytes.decodeToString(throwOnInvalidSequence=true)
+        observeMappingIO?.invoke(Forge1165MappingIO(bytes.size,bytes.size,text.length,0))
+        return text
+    }
+    private fun verifyMappingPin(path:Path,expected:String) {
+        observeProof?.invoke(Forge1165NamespaceProofWork.MAPPING_PIN)
+        requirePhysical(path)
+        val digest=MessageDigest.getInstance("SHA-256")
+        val buffer=ByteArray(65536)
+        var total=0
+        Files.newInputStream(path,java.nio.file.StandardOpenOption.READ,NOFOLLOW_LINKS).use { input ->
+            while(true) {
+                val remaining=mappingLimit+1-total
+                val count=input.read(buffer,0,minOf(remaining,buffer.size))
+                if(count<0) break
+                if(count==0) continue
+                total+=count
+                require(total<=mappingLimit) { "Unexpected mapping inventory size" }
+                digest.update(buffer,0,count)
+            }
+        }
+        // These are fixed SHA pins of the known producer text. The full byte check
+        // still runs; a check-only caller doesn't need to materialize that text.
+        observeMappingIO?.invoke(Forge1165MappingIO(total,0,0,buffer.size))
+        mappingDigestMatches(digest.digest(),expected)
     }
     private fun catalog(): Map<String,String> {
         observeProof?.invoke(Forge1165NamespaceProofWork.CLASS_CATALOGUE)
@@ -164,11 +200,10 @@ internal class Forge1165NativeNamespacePass private constructor(
         val sdkSnapshot=listOf(sourceSdk,targetSdk,tsrg,official,marker).associateWith(::identity)
         authority.revalidate(); rejectIndirectClasspath(sourceSdk); rejectIndirectClasspath(targetSdk)
         require(readPhysical(marker,16384)==markerPreimage) { "Native namespace selection changed" }
-        // Native static math validates the marker's mapping inputs but doesn't consume
-        // the namespace catalogue. Retain the exact SHA/UTF-8 checks without constructing it.
+        // Static math needs exact producer mapping identities, not their decoded text.
         val replacements=if(mathMode) {
-            pinned(tsrg,pinTsrg)
-            pinned(official,pinOfficial)
+            verifyMappingPin(tsrg,pinTsrg)
+            verifyMappingPin(official,pinOfficial)
             emptyMap()
         } else catalog()
         val root=projectDir.toAbsolutePath().normalize()
@@ -474,7 +509,7 @@ internal class Forge1165NativeNamespacePass private constructor(
         }
         val verify = {
             authority.revalidate(); rejectIndirectClasspath(sourceSdk); rejectIndirectClasspath(targetSdk)
-            pinned(tsrg,pinTsrg); pinned(official,pinOfficial)
+            verifyMappingPin(tsrg,pinTsrg); verifyMappingPin(official,pinOfficial)
             require(sdkSnapshot.all { (p,before)->identity(p)==before } && readPhysical(marker,16384)==markerPreimage) {
                 "Native namespace input snapshot changed"
             }
@@ -670,7 +705,8 @@ internal class Forge1165NativeNamespacePass private constructor(
 
         internal fun optInObserved(marker:Path?, selectCorners:Boolean=false, selectAngles:Boolean=false,
             selectClamps:Boolean=false, selectScalars:Boolean=false,
-            observeProof: ((Forge1165NamespaceProofWork) -> Unit)?=null):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
+            observeProof: ((Forge1165NamespaceProofWork) -> Unit)?=null,
+            observeMappingIO: ((Forge1165MappingIO) -> Unit)?=null):Pass? = marker?.toAbsolutePath()?.normalize()?.let { p ->
             object : Pass {
                 override val name=modeName(selectCorners,selectAngles,selectClamps,selectScalars)
                 override val order=99
@@ -690,7 +726,7 @@ internal class Forge1165NativeNamespacePass private constructor(
                     require(lines.size==5 && lines[0]==expected) { "Expected selected native profile and four pinned files" }
                     val a=Path.of(lines[1]); val b=Path.of(lines[2])
                     Forge1165NativeNamespacePass(a,b,Path.of(lines[3]),Path.of(lines[4]),
-                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles,selectClamps,selectScalars,observeProof).run(projectDir,write)
+                        Forge1165To1182PinnedSdkPair.open(a,b),p,raw,selectCorners,selectAngles,selectClamps,selectScalars,observeProof,observeMappingIO).run(projectDir,write)
                 } catch(ex:Exception) {
                     PassResult(name,emptyList(),errors=listOf(ex.message ?: "Namespace identity rejected"))
                 }
