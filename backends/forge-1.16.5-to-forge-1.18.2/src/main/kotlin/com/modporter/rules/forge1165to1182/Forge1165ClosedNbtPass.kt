@@ -27,11 +27,13 @@ import javax.tools.SimpleJavaFileObject
 import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
-/** Closed native NBT integer and UUID accesses; never changes a public save boundary. */
-internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
-    override val name="Forge typed closed integer and UUID NBT"
+/** Closed native NBT accesses; never changes a public save boundary. */
+internal class Forge1165ClosedNbtPass(private val marker:Path, private val stringsOnly:Boolean):Pass {
+    constructor(marker:Path):this(marker,false)
+    private val activeProfile=if(stringsOnly)stringProfile else profile
+    override val name=if(stringsOnly)"Forge typed closed String NBT" else "Forge typed closed integer and UUID NBT"
     override val order=99
-    override val registeredRuleIds=setOf(profile)
+    override val registeredRuleIds=setOf(activeProfile)
     override fun analyze(projectDir:Path)=run(projectDir,false)
     override fun apply(projectDir:Path)=run(projectDir,true)
 
@@ -69,7 +71,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
             val trees=Trees.instance(task)
             val owner=if(old)oldType else targetType
             val spellings=setOf(owner,owner.substringAfterLast('.'))
-            val operations=if(old)legacyOperations else targetOperations
+            val operations=if(stringsOnly)stringOperations else if(old)legacyOperations else targetOperations
             val results=linkedMapOf<Path,Result>()
             for(u in units) {
                 val f=byUri.getValue(u.sourceFile.toUri())
@@ -87,7 +89,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
                 fun edit(t:Tree, expected:Set<String>,replace:String):Edit?=span(t)?.let {
                     if(f.text.substring(it) in expected) Edit(it.first,it.last+1,replace) else null
                 }
-                fun note(t:Tree)=trace.match(profile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
+                fun note(t:Tree)=trace.match(activeProfile,f.file,u.lineMap.getLineNumber(pos.getStartPosition(u,t).coerceAtLeast(0)).toInt())
                 fun binary(m:ExecutableElement?,type:String):Boolean {
                     if(m==null || trees.getPath(m)!=null || Modifier.PUBLIC !in m.modifiers || Modifier.STATIC in m.modifiers)return false
                     val o=m.enclosingElement as? TypeElement ?:return false
@@ -100,7 +102,8 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
                     val sig=m.parameters.map { label(it.asType()) }+label(m.returnType)
                     return n.takeIf { sig==signatures[n] }
                 }
-                fun key(t:ExpressionTree?):String?=(t as? LiteralTree)?.value as? String
+                fun literalString(t:Tree?):String?=(t as? LiteralTree)?.value as? String
+                fun key(t:ExpressionTree?):String?=literalString(t)?.takeIf { !stringsOnly || fitsModifiedUtf(it) }
                 fun literalUuid(path:TreePath):Boolean {
                     val p=unwrap(path)
                     val node=p.leaf as? NewClassTree ?:return false
@@ -222,6 +225,11 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
                                 val k=key(call.arguments.firstOrNull()) ?:return false
                                 val after=op(target) ?:return false
                                 when(after) {
+                                    "putString" -> {
+                                        val value=literalString(unwrap(TreePath(target,call.arguments[1])).leaf) ?:return false
+                                        if(!fitsModifiedUtf(value))return false
+                                    }
+                                    "contains" -> if((call.arguments[1] as? LiteralTree)?.value!=8)return false
                                     "putInt" -> if(trees.getTypeMirror(TreePath(target,call.arguments[1]))?.kind!=TypeKind.INT)return false
                                     "putUUID" -> if(!nonNullUuid(TreePath(target,call.arguments[1])))return false
                                     "getUUID" -> if(!guarded(target,o,k))return false
@@ -285,7 +293,7 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
         return try {
             val raw=Forge1165TranslatableConstructorPass.readNativeInput(marker,16384)
             val values=raw.removeSuffix("\n").split('\n')
-            require(values.size==3 && values[0]==profile) { "Expected native integer/UUID NBT profile plus two pinned SDKs" }
+            require(values.size==3 && values[0]==activeProfile) { "Expected the selected closed native NBT profile plus two pinned SDKs" }
             val a=Path.of(values[1]);val b=Path.of(values[2])
             val verifySdk=Forge1165TranslatableConstructorPass.openNativeValuePair(a,b)
             val root=projectDir.toAbsolutePath().normalize()
@@ -300,7 +308,9 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
             }
             if(hits.isEmpty())return PassResult(name,emptyList())
             if(!valid || old.values.any { it.blocked } || hits.any { it.origin?.let { c->c.escaped || c.uses.isEmpty() }!=false })
-                return held("NBT requires a fresh native local, literal keys, proven nonnull UUID writes and same-key hasUUID guards on reads")
+                return held(if(stringsOnly)
+                    "String NBT requires a fresh native local, literal Modified UTF keys/values and, for contains, the exact String tag type"
+                    else "NBT requires a fresh native local, literal keys, proven nonnull UUID writes and same-key hasUUID guards on reads")
             val output=before.map { f->
                 val group=old.getValue(f.file)
                 val tags=group.hits.map { requireNotNull(it.origin) }
@@ -327,7 +337,8 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
                 else Forge1165NamespaceWriteback.Outcome(plans.map { it.path }.toSet(),emptyList())
             old.filterKeys { it in io.written }.values.flatMap { it.hits }.forEach { it.mark.accept() }
             trace.recordIn(PassResult(name,plans.filter { it.path in io.written }.map {
-                Change(it.path,1,"Remap exact closed native integer and UUID NBT",it.before,it.after,Confidence.HIGH,profile)
+                Change(it.path,1,if(stringsOnly)"Remap exact closed native String NBT" else "Remap exact closed native integer and UUID NBT",
+                    it.before,it.after,Confidence.HIGH,activeProfile)
             },errors=io.errors))
         } catch(e:Exception) {
             PassResult(name,emptyList(),errors=listOf(e.message ?: "NBT source proof failed"))
@@ -336,13 +347,33 @@ internal class Forge1165ClosedNbtPass(private val marker:Path):Pass {
 
     companion object {
         const val profile="forge-native-java-closed-nbt-int-uuid-v1"
+        const val stringProfile="forge-native-java-closed-nbt-string-v1"
+
+        private fun fitsModifiedUtf(value:String):Boolean {
+            var size=0
+            for(unit in value) {
+                // DataOutput.writeUTF counts UTF-16 code units; NUL is two bytes and each surrogate three.
+                size+=when(unit.code) {
+                    in 1..0x7F -> 1
+                    in 0..0x7FF -> 2
+                    else -> 3
+                }
+                if(size>65535)return false
+            }
+            return true
+        }
+
         private const val oldType="net.minecraft.nbt.CompoundNBT"
         private const val targetType="net.minecraft.nbt.CompoundTag"
         private const val uuidType="java.util.UUID"
         private const val stringType="java.lang.String"
         private val targetOperations=listOf("putInt","getInt","putUUID","getUUID","hasUUID").associateWith { it }
+        private val stringOperations=listOf("putString","getString","contains").associateWith { it }
         private val legacyOperations=targetOperations+mapOf("putUniqueId" to "putUUID","getUniqueId" to "getUUID","hasUniqueId" to "hasUUID")
         private val signatures=mapOf(
+            "putString" to listOf(stringType,stringType,"VOID"),
+            "getString" to listOf(stringType,stringType),
+            "contains" to listOf(stringType,"INT","BOOLEAN"),
             "putInt" to listOf(stringType,"INT","VOID"),
             "getInt" to listOf(stringType,"INT"),
             "putUUID" to listOf(stringType,uuidType,"VOID"),
