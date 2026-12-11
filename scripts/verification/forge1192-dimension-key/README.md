@@ -103,3 +103,48 @@ factory change. That does not make the publisher thin declaration fixture a
 whole Forge 47 build graph. Neither native interning lifetime/GC (modern weak
 values versus old strong synchronized map), arbitrary escaping values,
 custom roots/processors, nor any broader migration is claimed or enabled.
+
+## Separate nominal registry-key profile
+
+Choose the header `profile<TAB>PUBLISHER_1201_TO_FORGE_435_NOMINAL_REGISTRY_KEY`
+to evaluate one **nominally authenticated registry role**. The previous
+`PUBLISHER_1201_TO_FORGE_435_DIMENSION_KEY` remains available, unchanged in
+accepted inputs and output, and neither profile is selected by default. The
+same closed ForgeGradle envelope, fresh output requirement, and external
+whole-graph review manifest apply. The nominal profile accepts a single
+source site (not an arbitrary build or multi-project configuration).
+
+Only the `DIMENSION`, `LEVEL_STEM`, `DIMENSION_TYPE`, `BIOME`, and
+`CHUNK_GENERATOR` roles are reviewed. The nominal type authenticates
+`ResourceKey<Registry<Level>>` separately from
+`ResourceKey<Registry<LevelStem>>` even though both registry roots have
+the same resource ID. For the codec-backed registry, the proof pins the
+nested `Codec<? extends ChunkGenerator>` together with the appropriate
+DFU artifact. Source-owned classes with the same qualified name cannot
+authenticate any part of the nominal signature. The role recognizer
+preserves the genuine `ResourceKey.create` or `RegistryAccess.registryOrThrow`
+call, including the receiver; it only replaces the authenticated field.
+Qualified references do not create or remove imports. A same-spelled
+authored `registryOrThrow` is refused, even when it compiles. No claim is
+made about the behavior of alternative RegistryAccess implementations,
+source initialization, native intern/GC lifetime, or gameplay.
+
+Use the same derivation script with `--nominal-roles`. It reproduces the
+78-class narrow modern named declaration archive
+`a3867aa961f733381549b9aaa0b0ad62ab821187645f275ddad6c742284d80cf`.
+Use that first entry in the modern classpath manifest, followed by the
+same four dependencies in their existing order. For the nominal target
+classpath, append DataFixerUpper 5.0.28
+`d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d`
+after the Forge 43.5 named SDK. The declarations are evidence for this
+closed profile, not a full Forge 47 SDK. Authentication of the original
+Forge ResourceKey source patch is described above.
+
+The same `verify-cli-profile.py` accepts two optional trailing manifests
+(nominal source and nominal target) to replay the original controls plus
+the nominal role/consumer matrix, the wrong native-owner refusal, and
+dry-run/default-off controls. Run it with the published prior CLI and the
+updated candidate built against the same main pipeline policy. Both
+profiles run the unchanged standard ModPorter Port gate with the exact
+static fixture envelope. These are compile and normal-CLI proofs, not
+an application build or runtime test.

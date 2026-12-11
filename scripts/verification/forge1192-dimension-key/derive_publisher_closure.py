@@ -1,7 +1,8 @@
 import urllib.request,hashlib,json,zipfile,io,re,subprocess,sys,os
 from pathlib import Path
-if len(sys.argv)!=4:
- raise SystemExit("usage: derive_publisher_closure.py NEW_OUTPUT_DIR JDK17_HOME PINNED_FART_JAR")
+if len(sys.argv) not in (4,5) or len(sys.argv)==5 and sys.argv[4]!="--nominal-roles":
+ raise SystemExit("usage: derive_publisher_closure.py NEW_OUTPUT_DIR JDK17_HOME PINNED_FART_JAR [--nominal-roles]")
+nominal=len(sys.argv)==5
 out=Path(sys.argv[1]).resolve()
 out.mkdir()
 jdk=Path(sys.argv[2]).resolve()
@@ -32,6 +33,10 @@ wanted={'net.minecraft.core.registries.Registries','net.minecraft.resources.Reso
  'net.minecraft.world.level.EntityGetter','net.minecraft.world.level.CollisionGetter','net.minecraft.world.level.CommonLevelAccessor','net.minecraft.world.level.SignalGetter',
  'net.minecraft.world.level.Material','net.minecraft.world.level.LevelSimulatedReader','net.minecraft.world.level.LevelTimeAccess','net.minecraft.world.level.biome.BiomeManager',
  'net.minecraft.ResourceLocationException','net.minecraft.util.ExtraCodecs','net.minecraft.util.StringRepresentable'}
+if nominal:
+ wanted.update({'net.minecraft.world.level.dimension.LevelStem','net.minecraft.world.level.biome.Biome',
+  'net.minecraft.world.level.dimension.DimensionType','net.minecraft.world.level.chunk.ChunkGenerator',
+  'net.minecraft.world.level.BlockAndTintGetter','net.minecraft.world.level.LevelSimulatedRW','net.minecraft.world.level.LevelWriter'})
 obs=out/'official-subset-obfuscated.jar'
 originals={}
 with zipfile.ZipFile(io.BytesIO(data['client'])) as z,zipfile.ZipFile(obs,'x',zipfile.ZIP_DEFLATED) as p:
@@ -61,5 +66,6 @@ with zipfile.ZipFile(named) as j:
  'exactObfMembersSha256':originals,'namedMembersSha256':actual,'toolSha256':hashlib.file_digest(tool.open('rb'),'sha256').hexdigest(),
  'namedJarSha256':hashlib.file_digest(named.open('rb'),'sha256').hexdigest()}
 (out/'native-subset-provenance.json').write_text(json.dumps(receipt,indent=2)+'\n')
-assert receipt['namedJarSha256']=='7b1b0a438bd92e606e9507dbf20f22b6bf68864d0ce557de7685ef7c2033a4a4'
+expected='a3867aa961f733381549b9aaa0b0ad62ab821187645f275ddad6c742284d80cf' if nominal else '7b1b0a438bd92e606e9507dbf20f22b6bf68864d0ce557de7685ef7c2033a4a4'
+assert receipt['namedJarSha256']==expected
 print('ACTUAL_OFFICIAL_ASM_NAMED_ONE_KEY_CLOSURE',len(actual),named.stat().st_size,receipt['namedJarSha256'])

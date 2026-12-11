@@ -13,6 +13,11 @@ import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.ArrayType;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.Elements;
 import javax.tools.Diagnostic;
 import javax.tools.DiagnosticCollector;
 import javax.tools.JavaFileObject;
@@ -57,7 +62,7 @@ public final class VerifiedJavaNativeSpans {
         }
     }
 
-    public record SpanProof(Probe site, String erasedReturnOrFieldType, String authenticatedOwnerJarSha256) { }
+    public record SpanProof(Probe site, String erasedReturnOrFieldType, String authenticatedOwnerJarSha256, java.util.Optional<String> fullyPinnedNominalType) { }
 
     /** Only the compiler proof path can mint a certificate; no digest-only public constructor. */
     public static final class Result {
@@ -116,6 +121,21 @@ public final class VerifiedJavaNativeSpans {
         Path absolute = path.toAbsolutePath().normalize();
         demand(absolute.equals(path) && absolute.equals(path.toRealPath()), "nonphysical compiler input: " + path);
         return absolute;
+    }
+
+    private static boolean pinnedType(TypeMirror type, Trees trees, Elements elements, Map<String,String> owners) {
+        if (type instanceof DeclaredType d) {
+            if (!(d.asElement() instanceof TypeElement owner) || trees.getPath(owner) != null ||
+                !owners.containsKey(elements.getBinaryName(owner).toString())) return false;
+            TypeMirror enclosing = d.getEnclosingType();
+            if (enclosing.getKind() != javax.lang.model.type.TypeKind.NONE && !pinnedType(enclosing, trees, elements, owners)) return false;
+            return d.getTypeArguments().stream().allMatch(t -> pinnedType(t, trees, elements, owners));
+        }
+        if (type instanceof ArrayType a) return pinnedType(a.getComponentType(), trees, elements, owners);
+        if (type instanceof WildcardType w)
+            return (w.getExtendsBound() == null || pinnedType(w.getExtendsBound(), trees, elements, owners)) &&
+                (w.getSuperBound() == null || pinnedType(w.getSuperBound(), trees, elements, owners));
+        return type.getKind().isPrimitive();
     }
 
     public static Result prove(Path project, List<Path> effectiveRoots, List<Artifact> completeClasspath,
@@ -246,7 +266,9 @@ public final class VerifiedJavaNativeSpans {
                             demand(e.getKind() == ElementKind.FIELD && expected.erasedParameters().isEmpty(),
                                 "not an approved native field");
                         }
-                        var proof = new SpanProof(expected, types.erasure(type).toString(), expectedOwners.get(expected.ownerBinaryName()));
+                        var pinned = !expected.method() && pinnedType(type, trees, task.getElements(), expectedOwners)
+                            ? java.util.Optional.of(type.toString()) : java.util.Optional.<String>empty();
+                        var proof = new SpanProof(expected, types.erasure(type).toString(), expectedOwners.get(expected.ownerBinaryName()), pinned);
                         demand(proven.putIfAbsent(expected, proof) == null, "ambiguous compiler span");
                     }
                     @Override public Void visitMemberSelect(MemberSelectTree tree, Void ignored) {
