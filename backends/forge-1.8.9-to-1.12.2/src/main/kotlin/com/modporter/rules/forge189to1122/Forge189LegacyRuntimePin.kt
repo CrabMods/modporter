@@ -20,6 +20,15 @@ internal object Forge189LegacyRuntimePin {
     const val worldEventCoordinate = "$module:1.7.0"
     const val entityEventCoordinate = "$module:1.8.0"
     const val playerEventCoordinate = "$module:1.9.0"
+    const val stackTagEqualityCoordinate = "$module:1.14.0"
+    private const val frozenV114 = "2e0694d9bffa2c3b86cd677e748337148d53ec2c568199230d849735c87e758f"
+    private val stackTagsNative = mapOf(
+        "nativeStackTagsOld" to "a1fda9fe5ca41bbfc9e5a9331d61512154ec23bb5aea99b2f3af8d540a375b66",
+        "nativeStackTagsTarget" to "63d12b87a151d6a7a5ef12e5ca3fa59573a65ae248eca896b31392ba64998a3d",
+        "nativeStackTagsMatrix" to "a5b4cd69a368998920d848a97a114cebc9294f7a7321b3264149569d28bd9606",
+        "nativeStackTagsGeneratedShared" to "e895f387fee66248a8ccf81d9400d4552a3ac52ad76284a15493bdfaf6c66de9",
+        "nativeStackTagsWrongVersion" to "e3fbf3b5a6528ae1fbbbe976cf11be84bb63203280c6c1b24c66e192b37b7403"
+    )
     const val enchantmentLevelCoordinate = "$module:1.13.0"
     private const val frozenV113 = "d7155f8232f23c17fd8a638672d2c4244985e11c2cdcadc84b7b735d319608ae"
     private val enchantmentNative = mapOf(
@@ -187,7 +196,7 @@ internal object Forge189LegacyRuntimePin {
     private val classes = listOf("LegacyRuntimeAbi", "LegacyRuntimeMod", "LegacyWorldDifficulty")
 
     data class Profile(val version: String, val ranged: Boolean, val melee: Boolean = false, val blockRead: Boolean = false,
-                       val ray: Boolean = false, val nbt: Boolean = false, val hurt: Boolean = false, val worldEvent: Boolean = false, val entityEvent: Boolean = false, val playerEvent: Boolean = false, val playerClone: Boolean = false, val livingAttack: Boolean = false, val livingDrops: Boolean = false, val enchantmentLevel: Boolean = false) {
+                       val ray: Boolean = false, val nbt: Boolean = false, val hurt: Boolean = false, val worldEvent: Boolean = false, val entityEvent: Boolean = false, val playerEvent: Boolean = false, val playerClone: Boolean = false, val livingAttack: Boolean = false, val livingDrops: Boolean = false, val enchantmentLevel: Boolean = false, val stackTagEquality: Boolean = false) {
         val artifactName: String get() = "forge1122-legacy-runtime-$version.jar"
     }
     val difficultyOnly = Profile("1.0.0", false)
@@ -209,6 +218,8 @@ internal object Forge189LegacyRuntimePin {
 
     val legacyPlayerEvent = Profile("1.9.0",false,playerEvent=true)
 
+    val legacyStackTagEquality = Profile("1.14.0",false,livingDrops=true,enchantmentLevel=true,stackTagEquality=true)
+
     val legacyEnchantmentLevel = Profile("1.13.0",false,livingDrops=true,enchantmentLevel=true)
 
     val legacyLivingDrops = Profile("1.12.0",false,livingDrops=true)
@@ -228,6 +239,7 @@ internal object Forge189LegacyRuntimePin {
         worldEventCoordinate -> legacyWorldEvent
         entityEventCoordinate -> legacyEntityEvent
         playerEventCoordinate -> legacyPlayerEvent
+        stackTagEqualityCoordinate -> legacyStackTagEquality
         enchantmentLevelCoordinate -> legacyEnchantmentLevel
         livingDropsCoordinate -> legacyLivingDrops
         livingAttackCoordinate -> legacyLivingAttack
@@ -243,6 +255,22 @@ internal object Forge189LegacyRuntimePin {
         }
         require(pin.entry.packagePrefixes == listOf(pkg.replace('/', '.'))) {
             "Forge legacy runtime pin has ambiguous source package ownership"
+        }
+        if (profile.stackTagEquality) {
+            require(pin.entry.sha256.equals(frozenV114, ignoreCase = true)) {
+                "Forge legacy stack tag equality runtime is not the audited 1.14.0 artifact pin"
+            }
+            pin.verify()
+            JarFile(pin.artifact.toFile()).use { requireCanonicalArchive(it,profile) }
+            val receipt=Properties()
+            Files.newInputStream(pin.receipt).use(receipt::load)
+            require(receipt.getProperty("runtimeSha256")==frozenV114 &&
+                receipt.getProperty("stackTagEqualityAbi")==ForgeTypedLegacyStackTagEqualityRuntime.abi &&
+                receipt.getProperty("inheritedLegacyRuntimeV113Sha256")==frozenV113 &&
+                stackTagsNative.all { (key,digest) -> receipt.getProperty(key)==digest }) {
+                "Pinned stack tag equality runtime lacks the exact old and target tag comparison evidence"
+            }
+            return pin
         }
         if (profile.enchantmentLevel) {
             require(pin.entry.sha256.equals(frozenV113, ignoreCase = true)) {
@@ -467,7 +495,7 @@ internal object Forge189LegacyRuntimePin {
 
     internal fun requireCanonicalArchive(jar: JarFile, profile: Profile) {
         require(profile == difficultyRangedAndMelee || profile == difficultyRangedMeleeAndBlockRead ||
-            profile == difficultyRangedMeleeBlockReadAndRay || profile == legacyNbt || profile == legacyHurt || profile == legacyWorldEvent || profile == legacyEntityEvent || profile == legacyPlayerEvent || profile == legacyPlayerClone || profile == legacyLivingAttack || profile == legacyLivingDrops || profile == legacyEnchantmentLevel)
+            profile == difficultyRangedMeleeBlockReadAndRay || profile == legacyNbt || profile == legacyHurt || profile == legacyWorldEvent || profile == legacyEntityEvent || profile == legacyPlayerEvent || profile == legacyPlayerClone || profile == legacyLivingAttack || profile == legacyLivingDrops || profile == legacyEnchantmentLevel || profile == legacyStackTagEquality)
         val gav = "$module:${profile.version}"
         val closure = classes + listOf("ai/LegacyRangedAttackMob", "ai/LegacyRangedAttackGoal",
             "LegacyMeleeRuntimeAbi", "ai/LegacyMeleeAttackGoal", "ai/LegacyMeleeSwing", "ai/LegacyMeleeSwing\$1") +
@@ -481,7 +509,8 @@ internal object Forge189LegacyRuntimePin {
             (if (profile.playerClone || profile.livingAttack || profile.livingDrops) listOf("LegacyPlayerCloneSlot") else emptyList()) +
             (if (profile.livingAttack || profile.livingDrops) listOf("LegacyLivingAttackSlots") else emptyList()) +
             (if (profile.livingDrops) listOf("LegacyLivingDropsSlot") else emptyList()) +
-            (if (profile.enchantmentLevel) listOf("LegacyEnchantmentLevel") else emptyList())
+            (if (profile.enchantmentLevel) listOf("LegacyEnchantmentLevel") else emptyList()) +
+            (if (profile.stackTagEquality) listOf("LegacyStackTagEquality") else emptyList())
         val classEntries = closure.map { "$pkg$it.class" }
         val expected = (classEntries + "META-INF/MANIFEST.MF").toSet()
         val observed = jar.entries().asSequence().map { it.name }.toList()

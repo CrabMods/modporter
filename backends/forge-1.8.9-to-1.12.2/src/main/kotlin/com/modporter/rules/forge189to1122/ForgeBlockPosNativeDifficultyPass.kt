@@ -32,7 +32,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             ForgeTypedLegacyNbtRuntime.Capability.HURT else ForgeTypedLegacyNbtRuntime.Capability.NBT) : Pass {
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
-    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL) "Forge shared legacy enchantment level"
+    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY) "Forge shared legacy stack tag equality"
+        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL) "Forge shared legacy enchantment level"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS) "Forge shared legacy living drops list"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK, ForgeTypedLegacyNbtRuntime.Capability.LIVING_ATTACK_ON_V112)) "Forge shared legacy living attack slots"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V111, ForgeTypedLegacyNbtRuntime.Capability.PLAYER_CLONE_ON_V112)) "Forge shared legacy player clone slots"
@@ -98,6 +99,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             if (cap.requiresV18Cohabitation) Forge189LegacyRuntimePin.verifyV18Cohabitation(runtime)
             val snapshot=sources.associate { it.path to it.text }
             when(cap) {
+                ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY ->
+                    ForgeTypedLegacyStackTagEqualityRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL ->
                     ForgeTypedLegacyEnchantmentRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS ->
