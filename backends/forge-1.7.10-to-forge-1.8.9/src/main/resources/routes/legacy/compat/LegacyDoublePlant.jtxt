@@ -1,0 +1,313 @@
+package $C;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockDoublePlant;
+import net.minecraft.block.properties.IProperty;
+import net.minecraft.block.state.BlockState;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.creativetab.CreativeTabs;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Items;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.stats.StatList;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.BlockPos;
+import net.minecraft.world.IBlockAccess;
+import net.minecraft.world.World;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+
+/**
+ * The source double plant: metadata bit 8 marks the upper half, the lower half's low bits name the plant. The
+ * target plant keeps variant, half and facing in its state and sets them when constructed; a ported plant carries
+ * them at their defaults next to its source metadata, and every hook works from the metadata as the source did.
+ */
+public class LegacyDoublePlant extends BlockDoublePlant {
+    public static final String[] field_149892_a = new String[] {"sunflower", "syringa", "grass", "fern", "rose", "paeonia"};
+    private IIcon[] legacyBottomIcons;
+    private IIcon[] legacyTopIcons;
+    public IIcon[] sunflowerIcons;
+
+    public LegacyDoublePlant() {
+        super();
+    }
+
+    @Override
+    protected BlockState createBlockState() {
+        return new BlockState(this, new IProperty[] { LegacyBlocks.METADATA, VARIANT, HALF, FACING });
+    }
+
+    @Override
+    public IBlockState getStateFromMeta(int meta) {
+        return this.getDefaultState().withProperty(LegacyBlocks.METADATA, Integer.valueOf(meta & 15));
+    }
+
+    @Override
+    public int getMetaFromState(IBlockState state) {
+        return ((Integer) state.getValue(LegacyBlocks.METADATA)).intValue();
+    }
+
+    @Override
+    public IBlockState getActualState(IBlockState state, IBlockAccess world, BlockPos pos) {
+        return state;
+    }
+
+    private static int legacyMeta(IBlockAccess world, BlockPos pos) {
+        IBlockState state = world.getBlockState(pos);
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    public static boolean func_149887_c(int meta) {
+        return (meta & 8) != 0;
+    }
+
+    public static int func_149890_d(int meta) {
+        return meta & 7;
+    }
+
+    /** The plant type at a position: the lower half's, read through the upper half. */
+    public int func_149885_e(IBlockAccess world, int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        int meta = legacyMeta(world, pos);
+        return !func_149887_c(meta) ? meta & 7 : legacyMeta(world, pos.down()) & 7;
+    }
+
+    @Override
+    public EnumPlantType getVariant(IBlockAccess world, BlockPos pos) {
+        return EnumPlantType.byMetadata(this.func_149885_e(world, pos.getX(), pos.getY(), pos.getZ()));
+    }
+
+    @Override
+    public boolean isReplaceable(World world, BlockPos pos) {
+        return world.getBlockState(pos).getBlock().getMaterial().isReplaceable();
+    }
+
+    @Override
+    protected void checkAndDropBlock(World world, BlockPos pos, IBlockState state) {
+        if (!this.canBlockStay(world, pos, state)) {
+            int meta = legacyMeta(world, pos);
+            if (!func_149887_c(meta)) {
+                this.dropBlockAsItem(world, pos, this.getStateFromMeta(meta), 0);
+                if (world.getBlockState(pos.up()).getBlock() == this) {
+                    world.setBlockState(pos.up(), Blocks.air.getDefaultState(), 2);
+                }
+            }
+            world.setBlockState(pos, Blocks.air.getDefaultState(), 2);
+        }
+    }
+
+    @Override
+    public boolean canBlockStay(World world, BlockPos pos, IBlockState state) {
+        IBlockState here = world.getBlockState(pos);
+        if (here.getBlock() != this) {
+            return super.canBlockStay(world, pos, here);
+        }
+        if (func_149887_c(this.getMetaFromState(here))) {
+            return world.getBlockState(pos.down()).getBlock() == this;
+        }
+        // the target's lower-half check: the plant above and the soil below, as the source checked them
+        return super.canBlockStay(world, pos, here);
+    }
+
+    @Override
+    public Item getItemDropped(IBlockState state, Random random, int fortune) {
+        int meta = this.getMetaFromState(state);
+        if (func_149887_c(meta)) {
+            return null;
+        }
+        int type = func_149890_d(meta);
+        return type != 3 && type != 2 ? Item.getItemFromBlock(this) : null;
+    }
+
+    @Override
+    public int damageDropped(IBlockState state) {
+        int meta = this.getMetaFromState(state);
+        return func_149887_c(meta) ? 0 : meta & 7;
+    }
+
+    @Override
+    @SideOnly(Side.CLIENT)
+    public int colorMultiplier(IBlockAccess world, BlockPos pos, int pass) {
+        int type = this.func_149885_e(world, pos.getX(), pos.getY(), pos.getZ());
+        return type != 2 && type != 3 ? 16777215 : world.getBiomeGenForCoords(pos).getGrassColorAtPos(pos);
+    }
+
+    /** The source placement: the lower half with its metadata, the upper half as plain 8. */
+    public void func_149889_c(World world, int x, int y, int z, int meta, int flags) {
+        BlockPos pos = new BlockPos(x, y, z);
+        world.setBlockState(pos, this.getStateFromMeta(meta), flags);
+        world.setBlockState(pos.up(), this.getStateFromMeta(8), flags);
+    }
+
+    @Override
+    public void placeAt(World world, BlockPos pos, EnumPlantType type, int flags) {
+        this.func_149889_c(world, pos.getX(), pos.getY(), pos.getZ(), type.getMeta(), flags);
+    }
+
+    /** The source placer set the upper half with the placer's facing. */
+    public void legacyPlacedBy(World world, int x, int y, int z, net.minecraft.entity.EntityLivingBase placer, ItemStack stack) {
+        int facing = ((net.minecraft.util.MathHelper.floor_double((double) (placer.rotationYaw * 4.0F / 360.0F) + 0.5D) & 3) + 2) % 4;
+        world.setBlockState(new BlockPos(x, y + 1, z), this.getStateFromMeta(8 | facing), 2);
+    }
+
+    /** The target harvest goes through the source harvest, which a ported subclass may override. */
+    @Override
+    public void harvestBlock(World world, EntityPlayer player, BlockPos pos, IBlockState state, TileEntity tile) {
+        this.harvestBlock(world, player, pos.getX(), pos.getY(), pos.getZ(), this.getMetaFromState(state));
+    }
+
+    public void harvestBlock(World world, EntityPlayer player, int x, int y, int z, int meta) {
+        if (world.isRemote || player.getCurrentEquippedItem() == null || player.getCurrentEquippedItem().getItem() != Items.shears
+            || func_149887_c(meta) || !this.legacyShear(world, new BlockPos(x, y, z), meta, player)) {
+            BlockPos pos = new BlockPos(x, y, z);
+            super.harvestBlock(world, player, pos, this.getStateFromMeta(meta), world.getTileEntity(pos));
+        }
+    }
+
+    @Override
+    public void onBlockHarvested(World world, BlockPos pos, IBlockState state, EntityPlayer player) {
+        int meta = this.getMetaFromState(state);
+        if (func_149887_c(meta)) {
+            if (world.getBlockState(pos.down()).getBlock() == this) {
+                if (!player.capabilities.isCreativeMode) {
+                    int below = legacyMeta(world, pos.down());
+                    int type = func_149890_d(below);
+                    if (type != 3 && type != 2) {
+                        world.destroyBlock(pos.down(), true);
+                    } else {
+                        if (!world.isRemote && player.getCurrentEquippedItem() != null
+                            && player.getCurrentEquippedItem().getItem() == Items.shears) {
+                            this.legacyShear(world, pos, below, player);
+                        }
+                        world.setBlockToAir(pos.down());
+                    }
+                } else {
+                    world.setBlockToAir(pos.down());
+                }
+            }
+        } else if (player.capabilities.isCreativeMode && world.getBlockState(pos.up()).getBlock() == this) {
+            world.setBlockState(pos.up(), Blocks.air.getDefaultState(), 2);
+        }
+    }
+
+    private boolean legacyShear(World world, BlockPos pos, int meta, EntityPlayer player) {
+        int type = func_149890_d(meta);
+        if (type != 3 && type != 2) {
+            return false;
+        }
+        player.triggerAchievement(StatList.mineBlockStatArray[Block.getIdFromBlock(this)]);
+        spawnAsEntity(world, pos, new ItemStack(Blocks.tallgrass, 2, type == 3 ? 2 : 1));
+        return true;
+    }
+
+    /** The source plant was removed like any block; the target plant's own removal reads its half property. */
+    @Override
+    public boolean removedByPlayer(World world, BlockPos pos, EntityPlayer player, boolean willHarvest) {
+        return world.setBlockToAir(pos);
+    }
+
+    public IIcon getIcon(int side, int meta) {
+        return func_149887_c(meta) ? this.legacyBottomIcons[0] : this.legacyBottomIcons[meta & 7];
+    }
+
+    public IIcon func_149888_a(boolean top, int type) {
+        return top ? this.legacyTopIcons[type] : this.legacyBottomIcons[type];
+    }
+
+    public void registerBlockIcons(IIconRegister register) {
+        this.legacyBottomIcons = new IIcon[field_149892_a.length];
+        this.legacyTopIcons = new IIcon[field_149892_a.length];
+        for (int i = 0; i < this.legacyBottomIcons.length; ++i) {
+            this.legacyBottomIcons[i] = register.registerIcon("double_plant_" + field_149892_a[i] + "_bottom");
+            this.legacyTopIcons[i] = register.registerIcon("double_plant_" + field_149892_a[i] + "_top");
+        }
+        this.sunflowerIcons = new IIcon[2];
+        this.sunflowerIcons[0] = register.registerIcon("double_plant_sunflower_front");
+        this.sunflowerIcons[1] = register.registerIcon("double_plant_sunflower_back");
+    }
+
+    @Override
+    @SideOnly(Side.CLIENT)
+    public void getSubBlocks(Item item, CreativeTabs tab, List<ItemStack> list) {
+        for (int i = 0; i < field_149892_a.length; ++i) {
+            list.add(new ItemStack(item, 1, i));
+        }
+    }
+
+    @Override
+    public int getDamageValue(World world, BlockPos pos) {
+        int meta = legacyMeta(world, pos);
+        return func_149887_c(meta) ? func_149890_d(legacyMeta(world, pos.down())) : func_149890_d(meta);
+    }
+
+    @Override
+    public boolean canGrow(World world, BlockPos pos, IBlockState state, boolean client) {
+        int type = this.func_149885_e(world, pos.getX(), pos.getY(), pos.getZ());
+        return type != 2 && type != 3;
+    }
+
+    @Override
+    public boolean canUseBonemeal(World world, Random random, BlockPos pos, IBlockState state) {
+        return true;
+    }
+
+    @Override
+    public void grow(World world, Random random, BlockPos pos, IBlockState state) {
+        spawnAsEntity(world, pos, new ItemStack(this, 1, this.func_149885_e(world, pos.getX(), pos.getY(), pos.getZ())));
+    }
+
+    @Override
+    public boolean isShearable(ItemStack item, IBlockAccess world, BlockPos pos) {
+        int meta = legacyMeta(world, pos);
+        int type = func_149890_d(meta);
+        return func_149887_c(meta) && (type == 3 || type == 4);
+    }
+
+    @Override
+    public List<ItemStack> onSheared(ItemStack item, IBlockAccess world, BlockPos pos, int fortune) {
+        List<ItemStack> drops = new ArrayList<ItemStack>();
+        int type = func_149890_d(legacyMeta(world, pos));
+        if (type == 3 || type == 2) {
+            drops.add(new ItemStack(Blocks.tallgrass, 2, type == 3 ? 2 : 1));
+        }
+        return drops;
+    }
+
+    @Override
+    @SideOnly(Side.CLIENT)
+    public EnumOffsetType getOffsetType() {
+        return EnumOffsetType.NONE;
+    }
+
+    // ---- calls through a target plant type --------------------------------------------------------------
+
+    /** A source plant icon call on any plant: a ported plant's own, else the target's sprite for that half. */
+    public static IIcon icon(BlockDoublePlant plant, boolean top, int type) {
+        if (plant instanceof LegacyDoublePlant) {
+            return ((LegacyDoublePlant) plant).func_149888_a(top, type);
+        }
+        IBlockState state = plant.getDefaultState().withProperty(HALF, top ? EnumBlockHalf.UPPER : EnumBlockHalf.LOWER)
+            .withProperty(VARIANT, EnumPlantType.byMetadata(type));
+        return LegacyTextures.stateIcon(state);
+    }
+
+    public static int type(BlockDoublePlant plant, IBlockAccess world, int x, int y, int z) {
+        if (plant instanceof LegacyDoublePlant) {
+            return ((LegacyDoublePlant) plant).func_149885_e(world, x, y, z);
+        }
+        return plant.getVariant(world, new BlockPos(x, y, z)).getMeta();
+    }
+
+    public static void place(BlockDoublePlant plant, World world, int x, int y, int z, int meta, int flags) {
+        if (plant instanceof LegacyDoublePlant) {
+            ((LegacyDoublePlant) plant).func_149889_c(world, x, y, z, meta, flags);
+        } else {
+            plant.placeAt(world, new BlockPos(x, y, z), EnumPlantType.byMetadata(meta), flags);
+        }
+    }
+}

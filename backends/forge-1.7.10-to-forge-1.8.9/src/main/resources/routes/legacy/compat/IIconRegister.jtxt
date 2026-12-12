@@ -1,0 +1,6 @@
+package $C;
+
+/** Registers a source SDK texture name ("domain:path") for the current atlas. */
+public interface IIconRegister {
+    IIcon registerIcon(String name);
+}

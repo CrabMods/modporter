@@ -1,0 +1,430 @@
+package $C;
+
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.WorldRenderer;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.client.renderer.vertex.VertexFormat;
+import net.minecraft.client.renderer.vertex.VertexFormatElement;
+
+/**
+ * The source SDK Tessellator (client only). One shared {@link #instance} as before; its vertex state belongs to
+ * the calling thread, because target block models are built on chunk worker threads. Vertices are kept with the
+ * source attributes and drawn through a private target tessellator, or handed to a {@link Sink} while a legacy
+ * block renderer is captured into a model.
+ */
+public class LegacyTessellator {
+    public static final LegacyTessellator instance = new LegacyTessellator();
+    public static boolean renderingWorldRenderer;
+    public boolean defaultTexture;
+    public int textureID;
+
+    /** Receives finished vertices instead of drawing them; see {@link LegacyTessellator#capture}. */
+    public interface Sink {
+        void vertex(int mode, double x, double y, double z, double u, double v, int color, int brightness, int normal,
+                    boolean texture, boolean colored, boolean lit, boolean normals);
+    }
+
+    static final class State {
+        double[] pos = new double[3 * 1024];
+        double[] uv = new double[2 * 1024];
+        int[] attr = new int[3 * 1024];
+        int vertexCount;
+        int drawMode;
+        boolean isDrawing;
+        boolean hasTexture;
+        boolean hasBrightness;
+        boolean hasColor;
+        boolean hasNormals;
+        boolean isColorDisabled;
+        double textureU;
+        double textureV;
+        int brightness;
+        int color;
+        int normal;
+        double xOffset;
+        double yOffset;
+        double zOffset;
+        Sink sink;
+        Tessellator target;
+        boolean flushParticles;
+
+        void reset() {
+            vertexCount = 0;
+        }
+
+        void grow() {
+            if (vertexCount * 3 + 3 > pos.length) {
+                pos = java.util.Arrays.copyOf(pos, pos.length * 2);
+                uv = java.util.Arrays.copyOf(uv, uv.length * 2);
+                attr = java.util.Arrays.copyOf(attr, attr.length * 2);
+            }
+        }
+    }
+
+    private static final ThreadLocal<State> STATE = new ThreadLocal<State>() {
+        @Override
+        protected State initialValue() {
+            return new State();
+        }
+    };
+
+    public LegacyTessellator() {
+    }
+
+    private static State state() {
+        return STATE.get();
+    }
+
+    /** Routes this thread's vertices to [sink] (null restores drawing) and returns the previous sink. */
+    public static Sink capture(Sink sink) {
+        State s = state();
+        Sink previous = s.sink;
+        s.sink = sink;
+        return previous;
+    }
+
+    /**
+     * Runs [body] the way the source chunk renderer ran a block renderer: already drawing quads, translated so
+     * the block at [x, y, z] lands at the origin, with every vertex going to [sink]. This thread's own drawing
+     * state is set aside meanwhile, so a capture can happen inside another draw.
+     */
+    public static void captureBlock(int x, int y, int z, Sink sink, Runnable body) {
+        State outer = STATE.get();
+        State inner = new State();
+        inner.sink = sink;
+        inner.isDrawing = true;
+        inner.drawMode = 7;
+        inner.xOffset = -x;
+        inner.yOffset = -y;
+        inner.zOffset = -z;
+        STATE.set(inner);
+        try {
+            body.run();
+            if (inner.isDrawing) {
+                instance.draw();
+            }
+        } finally {
+            STATE.set(outer);
+        }
+    }
+
+    /**
+     * Runs a source particle renderer [body] the way the source effect renderer did: already drawing quads, its
+     * vertices going into the target's particle [buffer] (in that buffer's format), lit with [brightness] unless
+     * it sets its own. A draw inside it drew the batch so far, as the source's did, and the batch goes on.
+     */
+    public static void renderParticle(WorldRenderer buffer, int brightness, Runnable body) {
+        State outer = STATE.get();
+        State inner = new State();
+        inner.isDrawing = true;
+        inner.drawMode = 7;
+        inner.flushParticles = true;
+        inner.sink = new Sink() {
+            @Override
+            public void vertex(int mode, double x, double y, double z, double u, double v, int color, int light,
+                               int normal, boolean texture, boolean colored, boolean lit, boolean normals) {
+                int packed = lit ? light : brightness;
+                for (VertexFormatElement element : buffer.getVertexFormat().getElements()) {
+                    if (element == DefaultVertexFormats.POSITION_3F) {
+                        buffer.pos(x, y, z);
+                    } else if (element == DefaultVertexFormats.TEX_2F) {
+                        buffer.tex(u, v);
+                    } else if (element == DefaultVertexFormats.COLOR_4UB) {
+                        if (colored) buffer.color(color & 255, color >> 8 & 255, color >> 16 & 255, color >>> 24);
+                        else buffer.color(255, 255, 255, 255);
+                    } else if (element == DefaultVertexFormats.TEX_2S) {
+                        buffer.lightmap(packed >> 16 & 65535, packed & 65535);
+                    } else if (element == DefaultVertexFormats.NORMAL_3B) {
+                        buffer.normal((byte) normal / 127.0F, (byte) (normal >> 8) / 127.0F, (byte) (normal >> 16) / 127.0F);
+                    }
+                }
+                buffer.endVertex();
+            }
+        };
+        STATE.set(inner);
+        try {
+            body.run();
+            if (inner.isDrawing) {
+                emitAll(inner);
+            }
+        } finally {
+            STATE.set(outer);
+        }
+    }
+
+    private static void emitAll(State s) {
+        for (int i = 0; i < s.vertexCount; i++) {
+            emit(s, s.sink, i);
+        }
+        s.reset();
+    }
+
+    public int draw() {
+        State s = state();
+        if (!s.isDrawing) {
+            throw new IllegalStateException("Not tesselating!");
+        }
+        s.isDrawing = false;
+        int count = s.vertexCount;
+        if (count > 0) {
+            if (s.sink != null) {
+                for (int i = 0; i < count; i++) {
+                    emit(s, s.sink, i);
+                }
+            } else {
+                drawNow(s);
+            }
+        }
+        s.reset();
+        if (s.flushParticles) {
+            Tessellator shared = Tessellator.getInstance();
+            VertexFormat format = shared.getWorldRenderer().getVertexFormat();
+            shared.draw();
+            shared.getWorldRenderer().begin(7, format);
+        }
+        return count * 32;
+    }
+
+    private static void emit(State s, Sink sink, int i) {
+        sink.vertex(s.drawMode, s.pos[i * 3], s.pos[i * 3 + 1], s.pos[i * 3 + 2], s.uv[i * 2], s.uv[i * 2 + 1],
+            s.attr[i * 3], s.attr[i * 3 + 1], s.attr[i * 3 + 2], s.hasTexture, s.hasColor, s.hasBrightness, s.hasNormals);
+    }
+
+    private static void drawNow(State s) {
+        if (s.target == null) {
+            s.target = new Tessellator(2097152);
+        }
+        VertexFormat format = new VertexFormat();
+        format.addElement(DefaultVertexFormats.POSITION_3F);
+        if (s.hasColor) {
+            format.addElement(DefaultVertexFormats.COLOR_4UB);
+        }
+        if (s.hasTexture) {
+            format.addElement(DefaultVertexFormats.TEX_2F);
+        }
+        if (s.hasBrightness) {
+            format.addElement(DefaultVertexFormats.TEX_2S);
+        }
+        if (s.hasNormals) {
+            format.addElement(DefaultVertexFormats.NORMAL_3B);
+            format.addElement(DefaultVertexFormats.PADDING_1B);
+        }
+        WorldRenderer out = s.target.getWorldRenderer();
+        out.begin(s.drawMode, format);
+        for (int i = 0; i < s.vertexCount; i++) {
+            for (VertexFormatElement element : format.getElements()) {
+                if (element == DefaultVertexFormats.POSITION_3F) {
+                    out.pos(s.pos[i * 3], s.pos[i * 3 + 1], s.pos[i * 3 + 2]);
+                } else if (element == DefaultVertexFormats.COLOR_4UB) {
+                    int c = s.attr[i * 3];
+                    out.color(c & 255, c >> 8 & 255, c >> 16 & 255, c >>> 24);
+                } else if (element == DefaultVertexFormats.TEX_2F) {
+                    out.tex(s.uv[i * 2], s.uv[i * 2 + 1]);
+                } else if (element == DefaultVertexFormats.TEX_2S) {
+                    int b = s.attr[i * 3 + 1];
+                    out.lightmap(b >> 16 & 65535, b & 65535);
+                } else if (element == DefaultVertexFormats.NORMAL_3B) {
+                    int n = s.attr[i * 3 + 2];
+                    out.normal((byte) n / 127.0F, (byte) (n >> 8) / 127.0F, (byte) (n >> 16) / 127.0F);
+                }
+            }
+            out.endVertex();
+        }
+        s.target.draw();
+    }
+
+    public void startDrawingQuads() {
+        startDrawing(7);
+    }
+
+    public void startDrawing(int mode) {
+        State s = state();
+        if (s.isDrawing) {
+            throw new IllegalStateException("Already tesselating!");
+        }
+        s.isDrawing = true;
+        s.reset();
+        s.drawMode = mode;
+        s.hasNormals = false;
+        s.hasColor = false;
+        s.hasTexture = false;
+        s.hasBrightness = false;
+        s.isColorDisabled = false;
+    }
+
+    /** Whether this thread is between startDrawing and draw. */
+    public static boolean drawing() {
+        return state().isDrawing;
+    }
+
+    public boolean isDrawing() {
+        return state().isDrawing;
+    }
+
+    /** Eight 32-bit entries per source vertex, independent of the enabled attributes. */
+    public int rawBufferIndex() {
+        return state().vertexCount * 8;
+    }
+
+    /** A deep snapshot of vertices and their enabled attributes. Translation and drawing state
+     * belong to the receiving tessellator and must not be replaced on restore. */
+    public static final class VertexState {
+        private final double[] positions;
+        private final double[] texture;
+        private final int[] attributes;
+        private final boolean hasTexture, hasBrightness, hasColor, hasNormals;
+
+        private VertexState(State s, float x, float y, float z) {
+            if (s.vertexCount % 4 != 0) throw new IllegalStateException("Incomplete quad in vertex state");
+            positions = new double[s.vertexCount * 3];
+            texture = new double[s.vertexCount * 2];
+            attributes = new int[s.vertexCount * 3];
+            hasTexture = s.hasTexture;
+            hasBrightness = s.hasBrightness;
+            hasColor = s.hasColor;
+            hasNormals = s.hasNormals;
+            float[] distances = new float[s.vertexCount / 4];
+            java.util.PriorityQueue<Integer> order = new java.util.PriorityQueue<>(Math.max(1, distances.length),
+                (a, b) -> Float.compare(distances[b], distances[a]));
+            for (int q = 0; q < distances.length; q++) {
+                float dx = center(s.pos, q * 12) - x;
+                float dy = center(s.pos, q * 12 + 1) - y;
+                float dz = center(s.pos, q * 12 + 2) - z;
+                distances[q] = dx * dx + dy * dy + dz * dz;
+                order.add(q);
+            }
+            for (int q = 0; q < distances.length; q++) {
+                int src = order.remove();
+                System.arraycopy(s.pos, src * 12, positions, q * 12, 12);
+                System.arraycopy(s.uv, src * 8, texture, q * 8, 8);
+                System.arraycopy(s.attr, src * 12, attributes, q * 12, 12);
+            }
+        }
+
+        private static float center(double[] p, int i) {
+            return ((float) p[i] + (float) p[i + 3] + (float) p[i + 6] + (float) p[i + 9]) * 0.25F;
+        }
+    }
+
+    public VertexState getVertexState(float x, float y, float z) {
+        State s = state();
+        VertexState result = new VertexState(s, x + (float) s.xOffset, y + (float) s.yOffset, z + (float) s.zOffset);
+        setVertexState(result);
+        return result;
+    }
+
+    public void setVertexState(VertexState saved) {
+        State s = state();
+        // Keep capacity for subsequent vertices, including the empty-state case.
+        if (s.pos.length < saved.positions.length) {
+            s.pos = new double[saved.positions.length];
+            s.uv = new double[saved.texture.length];
+            s.attr = new int[saved.attributes.length];
+        }
+        System.arraycopy(saved.positions, 0, s.pos, 0, saved.positions.length);
+        System.arraycopy(saved.texture, 0, s.uv, 0, saved.texture.length);
+        System.arraycopy(saved.attributes, 0, s.attr, 0, saved.attributes.length);
+        s.vertexCount = saved.positions.length / 3;
+        s.hasTexture = saved.hasTexture;
+        s.hasBrightness = saved.hasBrightness;
+        s.hasColor = saved.hasColor;
+        s.hasNormals = saved.hasNormals;
+    }
+
+    public void setTextureUV(double u, double v) {
+        State s = state();
+        s.hasTexture = true;
+        s.textureU = u;
+        s.textureV = v;
+    }
+
+    public void setBrightness(int brightness) {
+        State s = state();
+        s.hasBrightness = true;
+        s.brightness = brightness;
+    }
+
+    public void setColorOpaque_F(float r, float g, float b) {
+        setColorOpaque((int) (r * 255.0F), (int) (g * 255.0F), (int) (b * 255.0F));
+    }
+
+    public void setColorRGBA_F(float r, float g, float b, float a) {
+        setColorRGBA((int) (r * 255.0F), (int) (g * 255.0F), (int) (b * 255.0F), (int) (a * 255.0F));
+    }
+
+    public void setColorOpaque(int r, int g, int b) {
+        setColorRGBA(r, g, b, 255);
+    }
+
+    public void setColorRGBA(int r, int g, int b, int a) {
+        State s = state();
+        if (s.isColorDisabled) {
+            return;
+        }
+        r = Math.max(0, Math.min(255, r));
+        g = Math.max(0, Math.min(255, g));
+        b = Math.max(0, Math.min(255, b));
+        a = Math.max(0, Math.min(255, a));
+        s.hasColor = true;
+        s.color = a << 24 | b << 16 | g << 8 | r;
+    }
+
+    public void func_154352_a(byte r, byte g, byte b) {
+        setColorOpaque(r & 255, g & 255, b & 255);
+    }
+
+    public void addVertexWithUV(double x, double y, double z, double u, double v) {
+        setTextureUV(u, v);
+        addVertex(x, y, z);
+    }
+
+    public void addVertex(double x, double y, double z) {
+        State s = state();
+        s.grow();
+        int i = s.vertexCount;
+        s.pos[i * 3] = x + s.xOffset;
+        s.pos[i * 3 + 1] = y + s.yOffset;
+        s.pos[i * 3 + 2] = z + s.zOffset;
+        s.uv[i * 2] = s.textureU;
+        s.uv[i * 2 + 1] = s.textureV;
+        s.attr[i * 3] = s.color;
+        s.attr[i * 3 + 1] = s.brightness;
+        s.attr[i * 3 + 2] = s.normal;
+        s.vertexCount++;
+    }
+
+    public void setColorOpaque_I(int color) {
+        setColorOpaque(color >> 16 & 255, color >> 8 & 255, color & 255);
+    }
+
+    public void setColorRGBA_I(int color, int alpha) {
+        setColorRGBA(color >> 16 & 255, color >> 8 & 255, color & 255, alpha);
+    }
+
+    public void disableColor() {
+        state().isColorDisabled = true;
+    }
+
+    public void setNormal(float x, float y, float z) {
+        State s = state();
+        s.hasNormals = true;
+        byte bx = (byte) (int) (x * 127.0F);
+        byte by = (byte) (int) (y * 127.0F);
+        byte bz = (byte) (int) (z * 127.0F);
+        s.normal = bx & 255 | (by & 255) << 8 | (bz & 255) << 16;
+    }
+
+    public void setTranslation(double x, double y, double z) {
+        State s = state();
+        s.xOffset = x;
+        s.yOffset = y;
+        s.zOffset = z;
+    }
+
+    public void addTranslation(float x, float y, float z) {
+        State s = state();
+        s.xOffset += x;
+        s.yOffset += y;
+        s.zOffset += z;
+    }
+}

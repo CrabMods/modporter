@@ -1,0 +1,123 @@
+package $C;
+
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import net.minecraft.entity.passive.EntityVillager;
+import net.minecraft.init.Items;
+import net.minecraft.item.ItemStack;
+import net.minecraft.village.MerchantRecipe;
+import net.minecraft.village.MerchantRecipeList;
+import java.util.LinkedHashMap;
+import java.util.function.BiConsumer;
+import net.minecraft.launchwrapper.Launch;
+import net.minecraftforge.fml.common.registry.VillagerRegistry;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/**
+ * Forge 1.8.9 still registers numeric IDs and skins, but its native getter reduces every
+ * watched value modulo five. LegacyVillagerPlugin delegates only explicitly registered
+ * professions here, at the native points of selection and offer generation. All ported
+ * JARs share the same callbacks, even if their helper packages differ.
+ */
+public final class LegacyVillagers {
+    private static final int VANILLA_PROFESSIONS = 5;
+    private static final String KEY = "modporter.legacy.professions.v1";
+    private static final Field BUYING = ReflectionHelper.findField(EntityVillager.class, "buyingList", "field_70963_i");
+
+    private LegacyVillagers() {}
+
+    @SuppressWarnings("unchecked")
+    private static Map<Integer, List<BiConsumer<EntityVillager, MerchantRecipeList>>> registrations() {
+        synchronized (Launch.blackboard) {
+            Object shared = Launch.blackboard.get(KEY);
+            if (shared == null) {
+                shared = new LinkedHashMap<Integer, List<BiConsumer<EntityVillager, MerchantRecipeList>>>();
+                Launch.blackboard.put(KEY, shared);
+            }
+            return (Map<Integer, List<BiConsumer<EntityVillager, MerchantRecipeList>>>) shared;
+        }
+    }
+
+    public static void registerVillagerId(VillagerRegistry registry, int id) {
+        if (id < VANILLA_PROFESSIONS) throw new IllegalArgumentException("Invalid extra profession " + id);
+        registry.registerVillagerId(id);
+        registrations().putIfAbsent(id, new ArrayList<BiConsumer<EntityVillager, MerchantRecipeList>>());
+    }
+
+    public static void registerVillageTradeHandler(VillagerRegistry registry, int id, final IVillageTradeHandler handler) {
+        if (id < VANILLA_PROFESSIONS) throw new IllegalArgumentException("Unsupported vanilla profession " + id);
+        registrations().putIfAbsent(id, new ArrayList<BiConsumer<EntityVillager, MerchantRecipeList>>());
+        registrations().get(id).add(new BiConsumer<EntityVillager, MerchantRecipeList>() {
+            public void accept(EntityVillager villager, MerchantRecipeList candidates) {
+                handler.manipulateTradesForVillager(villager, candidates, villager.getRNG());
+            }
+        });
+    }
+
+    public static boolean registered(int id) {
+        return id >= VANILLA_PROFESSIONS && registrations().containsKey(id)
+                && VillagerRegistry.getRegisteredVillagers().contains(id);
+    }
+
+    public static void applyRandomTrade(EntityVillager villager, Random random) {
+        List<Integer> ids = new ArrayList<Integer>();
+        for (int id : VillagerRegistry.getRegisteredVillagers()) if (registered(id)) ids.add(id);
+        if (ids.isEmpty()) {
+            VillagerRegistry.setRandomProfession(villager, random);
+            return;
+        }
+        int index = random.nextInt(VANILLA_PROFESSIONS + ids.size());
+        villager.setProfession(index < VANILLA_PROFESSIONS ? index : ids.get(index - VANILLA_PROFESSIONS));
+    }
+
+    public static boolean populate(EntityVillager villager) {
+        int id = villager.getProfession();
+        if (!registered(id)) return false;
+        try {
+            addOffers(villager, 1);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+        return true;
+    }
+
+    private static void addOffers(EntityVillager villager, int count) throws IllegalAccessException {
+        Random random = villager.getRNG();
+        MerchantRecipeList candidates = new MerchantRecipeList();
+        for (BiConsumer<EntityVillager, MerchantRecipeList> handler : registrations().get(villager.getProfession())) {
+            handler.accept(villager, candidates);
+        }
+        if (candidates.isEmpty() && random.nextFloat() < 1.0F) {
+            candidates.add(new MerchantRecipe(new ItemStack(Items.gold_ingot, 8 + random.nextInt(2), 0), Items.emerald));
+        }
+        Collections.shuffle(candidates);
+        MerchantRecipeList offers = (MerchantRecipeList) BUYING.get(villager);
+        if (offers == null) BUYING.set(villager, offers = new MerchantRecipeList());
+        for (int i = 0; i < count && i < candidates.size(); ++i) addWithCheck(offers, candidates.get(i));
+    }
+
+    public static void addWithCheck(MerchantRecipeList offers, MerchantRecipe recipe) {
+        for (int i = 0; i < offers.size(); ++i) {
+            MerchantRecipe existing = offers.get(i);
+            if (sameIds(recipe, existing)) {
+                if (recipe.getItemToBuy().stackSize < existing.getItemToBuy().stackSize ||
+                    recipe.getSecondItemToBuy() != null && recipe.getSecondItemToBuy().stackSize < existing.getSecondItemToBuy().stackSize) {
+                    offers.set(i, recipe);
+                }
+                return;
+            }
+        }
+        offers.add(recipe);
+    }
+
+    private static boolean sameIds(MerchantRecipe a, MerchantRecipe b) {
+        if (a.getItemToBuy().getItem() != b.getItemToBuy().getItem() || a.getItemToSell().getItem() != b.getItemToSell().getItem()) return false;
+        ItemStack second = a.getSecondItemToBuy();
+        ItemStack other = b.getSecondItemToBuy();
+        return second == null && other == null || second != null && other != null && second.getItem() == other.getItem();
+    }
+}

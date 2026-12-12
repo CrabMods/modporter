@@ -1,0 +1,16 @@
+package $C;
+
+/**
+ * The 1.7.10 block access of a mod world subclass. The source let such a world answer block, metadata and
+ * block-setting requests itself; its topmost class implements this, and the target's state access and the
+ * source calls the compat runtime makes reach these methods.
+ */
+public interface LegacyWorldAccess {
+    net.minecraft.block.Block legacyGetBlock(int x, int y, int z);
+    int legacyGetBlockMetadata(int x, int y, int z);
+    default boolean legacySetBlock(int x, int y, int z, net.minecraft.block.Block block) {
+        return legacySetBlock(x, y, z, block, 0, 3);
+    }
+    boolean legacySetBlock(int x, int y, int z, net.minecraft.block.Block block, int meta, int flags);
+    boolean legacySetBlockMetadataWithNotify(int x, int y, int z, int meta, int flags);
+}

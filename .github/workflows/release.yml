@@ -120,7 +120,7 @@ jobs:
 
       - name: Fetch pinned Gradle distributions
         if: steps.verify-restored.outcome != 'success'
-        uses: CrabMods/modporter-dependencies@af2d66687f3e85954f3c1cd21dd70cd788c8ab35
+        uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
         with:
           mode: fetch
           pipeline: modporter-release
@@ -178,6 +178,7 @@ jobs:
         with:
           distribution: temurin
           java-version: |
+            8
             17
             21
             25
@@ -186,6 +187,12 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+
+      - name: Reuse pinned raw Forge inputs
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/legacy-inputs
+          key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
 
       - name: Download the candidate that will be published
         if: inputs.verify-published != true
@@ -223,13 +230,13 @@ jobs:
           path: ${{ runner.temp }}/modporter-inputs
 
       - name: Prepare Maven sources for the isolated release build
-        uses: CrabMods/modporter-dependencies@af2d66687f3e85954f3c1cd21dd70cd788c8ab35
+        uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
         with:
           mode: init
           pipeline: modporter-release
           output: ${{ runner.temp }}/modporter-dependencies.init.gradle
 
-      - name: Verify SDK resolution and both routes from the JAR alone
+      - name: Verify SDK resolution and all enabled routes from the JAR alone
         shell: pwsh
         env:
           VERIFY_PUBLISHED: ${{ inputs.verify-published }}
@@ -247,6 +254,7 @@ jobs:
             --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
             --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
             --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
+            --java-8 $env:JAVA_HOME_8_X64 --legacy-cache (Join-Path $env:RUNNER_TEMP "legacy-inputs") `
             --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 `
             --maven-init-script (Join-Path $env:RUNNER_TEMP "modporter-dependencies.init.gradle")
 
@@ -362,10 +370,15 @@ jobs:
               $proof.verified -ne $true -or
               $proof.candidateSha256 -cne $actualHash -or
               $proof.legacyForgeSdk -ne 'net.minecraftforge:forge:1.20.1-47.1.33' -or
-              $routes.Count -ne 2 -or
+              $routes.Count -ne 3 -or
               $routes[0].from -ne 'forge@1.20.1' -or $routes[0].to -ne 'neoforge@1.21.1' -or
               $routes[1].from -ne 'neoforge@1.21.1' -or $routes[1].to -ne 'neoforge@26.1.2' -or
-              !$routes[0].built.Count -or !$routes[1].built.Count
+              $routes[2].from -ne 'forge@1.7.10' -or $routes[2].to -ne 'forge@1.8.9' -or
+              $routes[2].producer -cne $actualHash -or
+              $routes[2].inputs -cne (Get-FileHash scripts/legacy_forge_inputs.json -Algorithm SHA256).Hash.ToLowerInvariant() -or
+              $routes[2].sourceSDK -cnotmatch '^[a-f0-9]{64}$' -or $routes[2].targetSDK -cnotmatch '^[a-f0-9]{64}$' -or
+              $routes[2].sdkLock -cnotmatch '^[a-f0-9]{64}$' -or $routes[2].reportSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+              !$routes[0].built.Count -or !$routes[1].built.Count -or $routes[2].built.Count -ne 1
             ) {
               throw "Cold standalone receipt does not verify the published JAR on $hostId"
             }

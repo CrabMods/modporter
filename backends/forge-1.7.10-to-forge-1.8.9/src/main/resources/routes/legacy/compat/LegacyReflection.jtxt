@@ -1,0 +1,65 @@
+package $C;
+
+import java.lang.reflect.Field;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import net.minecraft.block.Block;
+import net.minecraft.entity.monster.EntityEnderman;
+
+/**
+ * Reflection on source SDK fields the target renamed or retyped. Such a field resolves to a stand-in here, whose
+ * reads and writes go to the target's state in the source shape; every other field is the class's own.
+ */
+public final class LegacyReflection {
+    /** Stand-in for the source Forge field EntityEnderman.carriable (block to carriable). */
+    public static IdentityHashMap<Block, Boolean> endermanCarriable;
+    private static final Field ENDERMAN_CARRIABLE = standIn("endermanCarriable");
+
+    private LegacyReflection() {
+    }
+
+    private static Field standIn(String name) {
+        try {
+            return LegacyReflection.class.getDeclaredField(name);
+        } catch (NoSuchFieldException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Field bridged(Class<?> owner, String name) {
+        if ("carriable".equals(name) && owner == EntityEnderman.class) return ENDERMAN_CARRIABLE;
+        return null;
+    }
+
+    public static Field getDeclaredField(Class<?> owner, String name) throws NoSuchFieldException {
+        Field field = bridged(owner, name);
+        return field != null ? field : owner.getDeclaredField(name);
+    }
+
+    public static Field getField(Class<?> owner, String name) throws NoSuchFieldException {
+        Field field = bridged(owner, name);
+        return field != null ? field : owner.getField(name);
+    }
+
+    public static Object get(Field field, Object instance) throws IllegalAccessException {
+        if (ENDERMAN_CARRIABLE.equals(field)) {
+            IdentityHashMap<Block, Boolean> carriable = new IdentityHashMap<Block, Boolean>();
+            for (Block block : Block.blockRegistry) {
+                if (EntityEnderman.getCarriable(block)) carriable.put(block, Boolean.TRUE);
+            }
+            return carriable;
+        }
+        return field.get(instance);
+    }
+
+    public static void set(Field field, Object instance, Object value) throws IllegalAccessException {
+        if (ENDERMAN_CARRIABLE.equals(field)) {
+            Map<?, ?> carriable = (Map<?, ?>) value;
+            for (Block block : Block.blockRegistry) {
+                EntityEnderman.setCarriable(block, Boolean.TRUE.equals(carriable.get(block)));
+            }
+            return;
+        }
+        field.set(instance, value);
+    }
+}

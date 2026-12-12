@@ -1,0 +1,49 @@
+package $C;
+
+import java.lang.reflect.Method;
+import net.minecraft.network.Packet;
+import net.minecraft.server.management.PlayerManager;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/** Access to the real per-chunk watcher. A lookup with create=false must never load a chunk. */
+public final class LegacyChunkWatcher {
+    private static final Method LOOKUP = ReflectionHelper.findMethod(PlayerManager.class, null,
+        new String[] {"getPlayerInstance", "func_72690_a"}, int.class, int.class, boolean.class);
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static final Method SEND = ReflectionHelper.findMethod((Class) LOOKUP.getReturnType(), null,
+        new String[] {"sendToAllPlayersWatchingChunk", "func_151251_a"}, Packet.class);
+    private final Object watcher;
+
+    private LegacyChunkWatcher(Object watcher) {
+        this.watcher = watcher;
+    }
+
+    public static LegacyChunkWatcher find(PlayerManager manager, int x, int z, boolean create) {
+        try {
+            Object result = LOOKUP.invoke(manager, x, z, create);
+            return result == null ? null : new LegacyChunkWatcher(result);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Chunk watcher lookup failed", error);
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static final Method UPDATE = ReflectionHelper.findMethod((Class) LOOKUP.getReturnType(), null,
+        new String[] {"onUpdate", "func_73254_a"});
+
+    public void sendChunkUpdate() {
+        try {
+            UPDATE.invoke(watcher);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Chunk watcher update failed", error);
+        }
+    }
+
+    public void sendToAllPlayersWatchingChunk(Packet packet) {
+        try {
+            SEND.invoke(watcher, packet);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Chunk watcher broadcast failed", error);
+        }
+    }
+}

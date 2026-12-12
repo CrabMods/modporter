@@ -1,0 +1,107 @@
+package $C;
+
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.inventory.Container;
+import net.minecraft.inventory.ContainerChest;
+import net.minecraft.inventory.IInventory;
+import net.minecraft.inventory.InventoryLargeChest;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.IChatComponent;
+import net.minecraft.world.ILockableContainer;
+import net.minecraft.world.LockCode;
+
+/**
+ * The player a source SDK inventory callback acts for. Source openInventory()/closeInventory() took no player; a
+ * bridge receiving the target's player makes it current while the legacy method (and the inventories it
+ * delegates to) run.
+ */
+public final class LegacyInventories {
+    private static final ThreadLocal<EntityPlayer> CURRENT = new ThreadLocal<EntityPlayer>();
+
+    private LegacyInventories() {
+    }
+
+    public static EntityPlayer player() {
+        return CURRENT.get();
+    }
+
+    public static EntityPlayer enter(EntityPlayer player) {
+        EntityPlayer previous = CURRENT.get();
+        CURRENT.set(player);
+        return previous;
+    }
+
+    public static void exit(EntityPlayer previous) {
+        CURRENT.set(previous);
+    }
+
+    public static InventoryLargeChest largeChest(String name, IInventory first, IInventory second) {
+        ILockableContainer left = lockable(first);
+        ILockableContainer right = first == second ? left : lockable(second);
+        if (left == first && right == second) {
+            return new InventoryLargeChest(name, left, right);
+        }
+        return new CompositeChest(name, left, right, first, second);
+    }
+
+    private static ILockableContainer lockable(IInventory inventory) {
+        if (inventory == null || inventory instanceof ILockableContainer) {
+            return (ILockableContainer) inventory;
+        }
+        return new ContainerAdapter(inventory);
+    }
+
+    private static final class CompositeChest extends InventoryLargeChest {
+        private final IInventory first;
+        private final IInventory second;
+
+        private CompositeChest(String name, ILockableContainer left, ILockableContainer right,
+                               IInventory first, IInventory second) {
+            super(name, left, right);
+            this.first = first;
+            this.second = second;
+        }
+
+        @Override
+        public boolean isPartOfLargeChest(IInventory inventory) {
+            return inventory != null && (inventory == first || inventory == second
+                    || super.isPartOfLargeChest(inventory));
+        }
+    }
+
+    private static final class ContainerAdapter implements ILockableContainer {
+        private final IInventory delegate;
+        private LockCode lock = LockCode.EMPTY_CODE;
+
+        private ContainerAdapter(IInventory delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override public int getSizeInventory() { return delegate.getSizeInventory(); }
+        @Override public ItemStack getStackInSlot(int slot) { return delegate.getStackInSlot(slot); }
+        @Override public ItemStack decrStackSize(int slot, int count) { return delegate.decrStackSize(slot, count); }
+        @Override public ItemStack removeStackFromSlot(int slot) { return delegate.removeStackFromSlot(slot); }
+        @Override public void setInventorySlotContents(int slot, ItemStack stack) { delegate.setInventorySlotContents(slot, stack); }
+        @Override public int getInventoryStackLimit() { return delegate.getInventoryStackLimit(); }
+        @Override public void markDirty() { delegate.markDirty(); }
+        @Override public boolean isUseableByPlayer(EntityPlayer player) { return delegate.isUseableByPlayer(player); }
+        @Override public void openInventory(EntityPlayer player) { delegate.openInventory(player); }
+        @Override public void closeInventory(EntityPlayer player) { delegate.closeInventory(player); }
+        @Override public boolean isItemValidForSlot(int slot, ItemStack stack) { return delegate.isItemValidForSlot(slot, stack); }
+        @Override public int getField(int id) { return delegate.getField(id); }
+        @Override public void setField(int id, int value) { delegate.setField(id, value); }
+        @Override public int getFieldCount() { return delegate.getFieldCount(); }
+        @Override public void clear() { delegate.clear(); }
+        @Override public String getName() { return delegate.getName(); }
+        @Override public boolean hasCustomName() { return delegate.hasCustomName(); }
+        @Override public IChatComponent getDisplayName() { return delegate.getDisplayName(); }
+        @Override public boolean isLocked() { return lock != null && !lock.isEmpty(); }
+        @Override public LockCode getLockCode() { return lock; }
+        @Override public void setLockCode(LockCode code) { lock = code; }
+        @Override public String getGuiID() { return "minecraft:chest"; }
+        @Override public Container createContainer(InventoryPlayer inventory, EntityPlayer player) {
+            return new ContainerChest(inventory, this, player);
+        }
+    }
+}

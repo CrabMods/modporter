@@ -56,7 +56,7 @@ class LegacyBenchmarkReceiptCacheTest {
     @Test
     fun `the frozen world is supplied again without launching its generator`() {
         val key = LegacyBenchmarkReceiptCache.digest(listOf("server and generation settings"))
-        val cache = temp.resolve("worlds")
+        val cache = temp.resolve("worlds").resolve(".")
         val world = Files.createDirectory(temp.resolve("generated"))
         Files.writeString(world.resolve("level.dat"), "fixture")
         val firstLog = temp.resolve("first.log")
@@ -67,6 +67,7 @@ class LegacyBenchmarkReceiptCacheTest {
             world
         }, copy))
         val second = LegacyBenchmarkReceiptCache.worldFixture(cache, key, secondLog, { error("generator launched again") }, copy)
+        assertEquals(first.toRealPath(), first)
         assertEquals(first, second)
         assertEquals("seeded and stopped", Files.readString(secondLog))
     }

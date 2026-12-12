@@ -1,0 +1,8 @@
+package $C;
+
+public final class LegacyDiggingParticle extends net.minecraft.client.particle.EntityDiggingFX {
+    public LegacyDiggingParticle(net.minecraft.world.World world, double x, double y, double z,
+                                 double vx, double vy, double vz, net.minecraft.block.Block block, int metadata) {
+        super(world, x, y, z, vx, vy, vz, block.getStateFromMeta(metadata));
+    }
+}

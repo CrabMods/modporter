@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.modporter"
-version = "0.5.3"
+version = "0.5.5"
 
 repositories {
     mavenCentral()
@@ -272,20 +272,32 @@ tasks.register<Test>("privateRealModBenchmark") {
     }
 }
 
+val forge1710ToForge189 = layout.projectDirectory.dir("backends/forge-1.7.10-to-forge-1.8.9")
 val forge1201ToNeo1211 = layout.projectDirectory.dir("backends/forge-1.20.1-to-neoforge-1.21.1")
 
 kotlin {
     jvmToolchain(17)
     sourceSets.named("main") {
+        kotlin.srcDir(forge1710ToForge189.dir("src/main/kotlin"))
         kotlin.srcDir(forge1201ToNeo1211.dir("src/main/kotlin"))
+    }
+    sourceSets.named("test") {
+        kotlin.srcDir(forge1710ToForge189.dir("src/test/kotlin"))
     }
 }
 
 sourceSets.named("main") {
+    resources.srcDir(forge1710ToForge189.dir("src/main/resources"))
     resources.srcDir(forge1201ToNeo1211.dir("src/main/resources"))
+}
+sourceSets.named("test") {
+    resources.srcDir(forge1710ToForge189.dir("src/test/resources"))
 }
 
 tasks.processResources {
+    filesMatching("rules/com.modporter.rules.RulePackProvider") {
+        path = "META-INF/services/com.modporter.rules.RulePackProvider"
+    }
     val wrapperResourceName = "gradle-wrapper.payload"
     inputs.property("legacyResolverWrapperResourceName", wrapperResourceName)
     from("gradle/wrapper") {

@@ -1,0 +1,14 @@
+package $C;
+
+/** A texture region of the source SDK: atlas coordinates of one registered sprite. */
+public interface IIcon {
+    int getIconWidth();
+    int getIconHeight();
+    float getMinU();
+    float getMaxU();
+    float getInterpolatedU(double u);
+    float getMinV();
+    float getMaxV();
+    float getInterpolatedV(double v);
+    String getIconName();
+}

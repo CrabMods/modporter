@@ -1,0 +1,29 @@
+package $C;
+
+import java.util.Locale;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.potion.Potion;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.ModContainer;
+
+/** Source potions: numeric ids and (source, target) instant effects. */
+public final class LegacyPotions {
+    private LegacyPotions() {
+    }
+
+    /** The registry name of a source potion: the constructing mod's domain and the potion's id. */
+    public static ResourceLocation location(int id) {
+        ModContainer mod = Loader.instance().activeModContainer();
+        String domain = mod == null ? "minecraft" : mod.getModId().toLowerCase(Locale.ROOT);
+        return new ResourceLocation(domain, "potion_" + id);
+    }
+
+    /**
+     * A source instant effect of [source] on [target]: without a source, plain magic; with one, the target's
+     * indirect magic caused by the source, as the source dealt it.
+     */
+    public static void affectEntity(Potion potion, EntityLivingBase source, EntityLivingBase target, int amplifier, double health) {
+        potion.affectEntity(source == null ? null : target, source, target, amplifier, health);
+    }
+}

@@ -1,0 +1,109 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockSlab;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.world.World;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+
+/**
+ * The source slab item: placing a slab onto the matching half of the same slab (same damage) makes the double slab.
+ * Halves are told apart by source metadata bit 8, as the source item did.
+ */
+public class LegacyItemSlab extends ItemBlock {
+    private final boolean legacyDouble;
+    private final BlockSlab legacySingle;
+    private final BlockSlab legacyFull;
+
+    public LegacyItemSlab(Block block, BlockSlab single, BlockSlab full, boolean isDouble) {
+        super(block);
+        this.legacySingle = single;
+        this.legacyFull = full;
+        this.legacyDouble = isDouble;
+        this.setMaxDamage(0);
+        this.setHasSubtypes(true);
+    }
+
+    private static int legacyMeta(World world, BlockPos pos) {
+        IBlockState state = world.getBlockState(pos);
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    @SideOnly(Side.CLIENT)
+    public IIcon getIconFromDamage(int damage) {
+        return LegacyTextures.blockIcon(Block.getBlockFromItem(this), 2, damage);
+    }
+
+    @Override
+    public int getMetadata(int damage) {
+        return damage;
+    }
+
+    @Override
+    public String getUnlocalizedName(ItemStack stack) {
+        return this.legacySingle.getUnlocalizedName(stack.getItemDamage());
+    }
+
+    @Override
+    public boolean onItemUse(ItemStack stack, EntityPlayer player, World world, BlockPos pos, EnumFacing facing,
+                             float hitX, float hitY, float hitZ) {
+        if (this.legacyDouble) {
+            return super.onItemUse(stack, player, world, pos, facing, hitX, hitY, hitZ);
+        }
+        if (stack.stackSize == 0 || !player.canPlayerEdit(pos, facing, stack)) {
+            return false;
+        }
+        int side = facing.getIndex();
+        Block block = world.getBlockState(pos).getBlock();
+        int meta = legacyMeta(world, pos);
+        int type = meta & 7;
+        boolean top = (meta & 8) != 0;
+        if ((side == 1 && !top || side == 0 && top) && block == this.legacySingle && type == stack.getItemDamage()) {
+            this.makeDouble(stack, world, pos, type);
+            return true;
+        }
+        return this.mergeBeside(stack, world, pos.offset(facing)) || super.onItemUse(stack, player, world, pos, facing, hitX, hitY, hitZ);
+    }
+
+    @Override
+    @SideOnly(Side.CLIENT)
+    public boolean canPlaceBlockOnSide(World world, BlockPos pos, EnumFacing facing, EntityPlayer player, ItemStack stack) {
+        int side = facing.getIndex();
+        Block block = world.getBlockState(pos).getBlock();
+        int meta = legacyMeta(world, pos);
+        boolean top = (meta & 8) != 0;
+        if ((side == 1 && !top || side == 0 && top) && block == this.legacySingle && (meta & 7) == stack.getItemDamage()) {
+            return true;
+        }
+        BlockPos beside = pos.offset(facing);
+        Block other = world.getBlockState(beside).getBlock();
+        return other == this.legacySingle && (legacyMeta(world, beside) & 7) == stack.getItemDamage()
+            || super.canPlaceBlockOnSide(world, pos, facing, player, stack);
+    }
+
+    private boolean mergeBeside(ItemStack stack, World world, BlockPos pos) {
+        Block block = world.getBlockState(pos).getBlock();
+        int type = legacyMeta(world, pos) & 7;
+        if (block != this.legacySingle || type != stack.getItemDamage()) {
+            return false;
+        }
+        this.makeDouble(stack, world, pos, type);
+        return true;
+    }
+
+    private void makeDouble(ItemStack stack, World world, BlockPos pos, int type) {
+        IBlockState full = this.legacyFull.getStateFromMeta(type);
+        if (world.checkNoEntityCollision(this.legacyFull.getCollisionBoundingBox(world, pos, full))
+            && world.setBlockState(pos, full, 3)) {
+            world.playSoundEffect(pos.getX() + 0.5F, pos.getY() + 0.5F, pos.getZ() + 0.5F, this.legacyFull.stepSound.getPlaceSound(),
+                (this.legacyFull.stepSound.getVolume() + 1.0F) / 2.0F, this.legacyFull.stepSound.getFrequency() * 0.8F);
+            --stack.stackSize;
+        }
+    }
+}

@@ -1,0 +1,49 @@
+package $C;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.item.EntityMinecart;
+
+/** Source minecart callbacks that the target folded into one block state. */
+public final class LegacyMinecarts {
+    /** A ported cart keeps its source metadata callback as a plain method; the source default was 0. */
+    private static final ClassValue<Method> DISPLAY_DATA = new ClassValue<Method>() {
+        @Override
+        protected Method computeValue(Class<?> type) {
+            for (Class<?> current = type; current != null && current != EntityMinecart.class; current = current.getSuperclass()) {
+                try {
+                    Method method = current.getDeclaredMethod("func_145822_p");
+                    if (method.getReturnType() != int.class) continue;
+                    method.setAccessible(true);
+                    return method;
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+            return null;
+        }
+    };
+
+    private LegacyMinecarts() {
+    }
+
+    public static IBlockState displayState(EntityMinecart cart, Block block) {
+        return block.getStateFromMeta(defaultDisplayData(cart));
+    }
+
+    private static int defaultDisplayData(EntityMinecart cart) {
+        Method method = DISPLAY_DATA.get(cart.getClass());
+        if (method == null) return 0;
+        try {
+            return (Integer) method.invoke(cart);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new RuntimeException(cause);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

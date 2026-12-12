@@ -1,0 +1,66 @@
+package $C;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The source SDK block render handler registry (client only). Custom render types are numbered from 42 as
+ * before; a legacy block of such a type draws through its handler, in the world as a captured model.
+ */
+public final class LegacyRenderingRegistry {
+    private static final Map<Integer, ISimpleBlockRenderingHandler> BLOCKS = new HashMap<Integer, ISimpleBlockRenderingHandler>();
+    private static final List<String> ARMOUR = new ArrayList<String>();
+    private static final int VANILLA_ARMOUR_PREFIXES = 5;
+    private static int nextRenderId = 42;
+
+    public static net.minecraftforge.fml.client.registry.RenderingRegistry instance() {
+        return net.minecraftforge.fml.relauncher.ReflectionHelper.getPrivateValue(
+            net.minecraftforge.fml.client.registry.RenderingRegistry.class, null, "INSTANCE");
+    }
+
+    private LegacyRenderingRegistry() {
+    }
+
+    public static int getNextAvailableRenderId() {
+        return nextRenderId++;
+    }
+
+    public static void registerBlockHandler(ISimpleBlockRenderingHandler handler) {
+        registerBlockHandler(handler.getRenderId(), handler);
+    }
+
+    public static void registerBlockHandler(int renderId, ISimpleBlockRenderingHandler handler) {
+        BLOCKS.put(Integer.valueOf(renderId), handler);
+        LegacyItemRenderers.activate();
+    }
+
+    public static void renderInventoryBlock(net.minecraftforge.fml.client.registry.RenderingRegistry registry,
+            LegacyRenderBlocks renderer, net.minecraft.block.Block block, int meta, int renderId) {
+        java.util.Objects.requireNonNull(registry);
+        ISimpleBlockRenderingHandler handler = blockHandler(renderId);
+        if (handler != null) handler.renderInventoryBlock(block, meta, renderId, renderer);
+    }
+
+    static ISimpleBlockRenderingHandler blockHandler(int renderId) {
+        return BLOCKS.get(Integer.valueOf(renderId));
+    }
+
+    /** Whether a custom render type draws its item as a 3D block (RenderBlocks.renderItemIn3d). */
+    static boolean renderItemAsFull3DBlock(int renderId) {
+        ISimpleBlockRenderingHandler handler = BLOCKS.get(Integer.valueOf(renderId));
+        return handler != null && handler.shouldRender3DInInventory(renderId);
+    }
+
+    /** Appends an armour texture prefix after the five source prefixes and returns its render index. */
+    /** A prefix addNewArmourRendererPrefix added, by the render index it returned. */
+    static String armourPrefix(int renderIndex) {
+        return ARMOUR.get(renderIndex - VANILLA_ARMOUR_PREFIXES);
+    }
+
+    public static int addNewArmourRendererPrefix(String prefix) {
+        ARMOUR.add(prefix);
+        return VANILLA_ARMOUR_PREFIXES + ARMOUR.size() - 1;
+    }
+}

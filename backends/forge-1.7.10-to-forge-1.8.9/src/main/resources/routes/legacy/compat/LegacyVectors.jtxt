@@ -1,0 +1,121 @@
+package $C;
+
+import java.lang.reflect.Field;
+import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.util.MathHelper;
+import net.minecraft.util.Vec3;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/**
+ * The 1.7.10 vectors and boxes were mutable: mods kept scratch instances, filled out-parameters and moved boxes in
+ * place, and the box factory stored its six bounds as given. The target declares the same fields final and orders
+ * the bounds in its constructor. On the target's Java 8 runtime a final instance field written through an
+ * accessible field is seen by every later read, so each source write updates the same object it did before, with
+ * every alias of it, and the source operations below keep their in-place and unordered results.
+ */
+public final class LegacyVectors {
+    private static final Field X = ReflectionHelper.findField(Vec3.class, "xCoord", "field_72450_a");
+    private static final Field Y = ReflectionHelper.findField(Vec3.class, "yCoord", "field_72448_b");
+    private static final Field Z = ReflectionHelper.findField(Vec3.class, "zCoord", "field_72449_c");
+    private static final Field MIN_X = ReflectionHelper.findField(AxisAlignedBB.class, "minX", "field_72340_a");
+    private static final Field MIN_Y = ReflectionHelper.findField(AxisAlignedBB.class, "minY", "field_72338_b");
+    private static final Field MIN_Z = ReflectionHelper.findField(AxisAlignedBB.class, "minZ", "field_72339_c");
+    private static final Field MAX_X = ReflectionHelper.findField(AxisAlignedBB.class, "maxX", "field_72336_d");
+    private static final Field MAX_Y = ReflectionHelper.findField(AxisAlignedBB.class, "maxY", "field_72337_e");
+    private static final Field MAX_Z = ReflectionHelper.findField(AxisAlignedBB.class, "maxZ", "field_72334_f");
+
+    private LegacyVectors() {}
+
+    private static double write(Field field, Object target, double value) {
+        try {
+            field.setDouble(target, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("cannot write " + field.getName(), e);
+        }
+    }
+
+    public static double setX(Vec3 vector, double value) { return write(X, vector, value); }
+    public static double setY(Vec3 vector, double value) { return write(Y, vector, value); }
+    public static double setZ(Vec3 vector, double value) { return write(Z, vector, value); }
+    public static double setMinX(AxisAlignedBB box, double value) { return write(MIN_X, box, value); }
+    public static double setMinY(AxisAlignedBB box, double value) { return write(MIN_Y, box, value); }
+    public static double setMinZ(AxisAlignedBB box, double value) { return write(MIN_Z, box, value); }
+    public static double setMaxX(AxisAlignedBB box, double value) { return write(MAX_X, box, value); }
+    public static double setMaxY(AxisAlignedBB box, double value) { return write(MAX_Y, box, value); }
+    public static double setMaxZ(AxisAlignedBB box, double value) { return write(MAX_Z, box, value); }
+
+    private static void components(Vec3 vector, double x, double y, double z) {
+        setX(vector, x);
+        setY(vector, y);
+        setZ(vector, z);
+    }
+
+    /** The source factory: the bounds exactly as given, even when a minimum exceeds its maximum. */
+    public static AxisAlignedBB box(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        return setBounds(new AxisAlignedBB(minX, minY, minZ, maxX, maxY, maxZ), minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    public static AxisAlignedBB setBounds(AxisAlignedBB box, double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        setMinX(box, minX);
+        setMinY(box, minY);
+        setMinZ(box, minZ);
+        setMaxX(box, maxX);
+        setMaxY(box, maxY);
+        setMaxZ(box, maxZ);
+        return box;
+    }
+
+    public static void setBB(AxisAlignedBB box, AxisAlignedBB from) {
+        setBounds(box, from.minX, from.minY, from.minZ, from.maxX, from.maxY, from.maxZ);
+    }
+
+    public static AxisAlignedBB copy(AxisAlignedBB box) {
+        return box(box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ);
+    }
+
+    /** Moves the box itself and returns it. */
+    public static AxisAlignedBB offset(AxisAlignedBB box, double x, double y, double z) {
+        return setBounds(box, box.minX + x, box.minY + y, box.minZ + z, box.maxX + x, box.maxY + y, box.maxZ + z);
+    }
+
+    public static AxisAlignedBB getOffsetBoundingBox(AxisAlignedBB box, double x, double y, double z) {
+        return box(box.minX + x, box.minY + y, box.minZ + z, box.maxX + x, box.maxY + y, box.maxZ + z);
+    }
+
+    public static AxisAlignedBB expand(AxisAlignedBB box, double x, double y, double z) {
+        return box(box.minX - x, box.minY - y, box.minZ - z, box.maxX + x, box.maxY + y, box.maxZ + z);
+    }
+
+    public static AxisAlignedBB contract(AxisAlignedBB box, double x, double y, double z) {
+        return box(box.minX + x, box.minY + y, box.minZ + z, box.maxX - x, box.maxY - y, box.maxZ - z);
+    }
+
+    public static double squareDistanceTo(Vec3 vector, double x, double y, double z) {
+        double dx = x - vector.xCoord;
+        double dy = y - vector.yCoord;
+        double dz = z - vector.zCoord;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    public static void rotateAroundX(Vec3 vector, float angle) {
+        float cos = MathHelper.cos(angle);
+        float sin = MathHelper.sin(angle);
+        components(vector, vector.xCoord, vector.yCoord * (double) cos + vector.zCoord * (double) sin,
+            vector.zCoord * (double) cos - vector.yCoord * (double) sin);
+    }
+
+    public static void rotateAroundY(Vec3 vector, float angle) {
+        float cos = MathHelper.cos(angle);
+        float sin = MathHelper.sin(angle);
+        components(vector, vector.xCoord * (double) cos + vector.zCoord * (double) sin, vector.yCoord,
+            vector.zCoord * (double) cos - vector.xCoord * (double) sin);
+    }
+
+    public static void rotateAroundZ(Vec3 vector, float angle) {
+        float cos = MathHelper.cos(angle);
+        float sin = MathHelper.sin(angle);
+        components(vector, vector.xCoord * (double) cos + vector.yCoord * (double) sin,
+            vector.yCoord * (double) cos - vector.xCoord * (double) sin, vector.zCoord);
+    }
+}

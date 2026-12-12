@@ -1,0 +1,6 @@
+package $C;
+
+/** The source tick of a ported tile entity, which source code could call directly whatever canUpdate() said. */
+public interface LegacyTileEntity {
+    void updateEntity();
+}

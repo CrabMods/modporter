@@ -1,0 +1,36 @@
+package $C;
+
+import java.lang.reflect.Method;
+import java.util.WeakHashMap;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraftforge.event.entity.living.LivingDropsEvent;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/**
+ * The source exposed one nextInt(200) - looting roll to all subscribers. The target instead
+ * consumes a float internally and exposes no roll. Keep the legacy distribution and event
+ * sharing for ported handlers. The new vanilla rare-drop decision is independent.
+ */
+public final class LegacyDropRoll {
+    private static final WeakHashMap<LivingDropsEvent, Integer> VALUES = new WeakHashMap<>();
+    private static final Method ELIGIBLE = ReflectionHelper.findMethod(EntityLivingBase.class, null,
+        new String[]{"canDropLoot", "func_146066_aG"});
+
+    private LegacyDropRoll() {}
+
+    public static synchronized int value(LivingDropsEvent event) {
+        Integer saved = VALUES.get(event);
+        if (saved != null) return saved;
+        EntityLivingBase living = event.entityLiving;
+        int roll = 0;
+        try {
+            if (event.recentlyHit && (Boolean) ELIGIBLE.invoke(living) && living.worldObj.getGameRules().getBoolean("doMobLoot")) {
+                roll = living.getRNG().nextInt(200) - event.lootingLevel;
+            }
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot check loot eligibility", error);
+        }
+        VALUES.put(event, roll);
+        return roll;
+    }
+}

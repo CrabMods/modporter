@@ -1,0 +1,627 @@
+package $C;
+
+import java.util.function.BiConsumer;
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.BlockPos;
+import net.minecraft.world.IBlockAccess;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldType;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+
+/** Source SDK world access by coordinates and metadata, expressed with target block states. */
+public final class LegacyWorld {
+    public static boolean setChunkBlock(Chunk chunk, int x, int y, int z, Block block, int meta) {
+        BlockPos pos = new BlockPos((chunk.xPosition << 4) + x, y, (chunk.zPosition << 4) + z);
+        return chunk.setBlockState(pos, block.getStateFromMeta(meta)) != null;
+    }
+
+    public static TileEntity getOrCreateTileEntity(Chunk chunk, int x, int y, int z) {
+        BlockPos pos = new BlockPos((chunk.xPosition << 4) + x, y, (chunk.zPosition << 4) + z);
+        return chunk.getTileEntity(pos, Chunk.EnumCreateEntityType.IMMEDIATE);
+    }
+
+    public static float strength(Block block, net.minecraft.entity.player.EntityPlayer player, World world,
+                                 int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        net.minecraft.block.state.IBlockState state = world.getBlockState(pos);
+        if (state.getBlock() != block) state = block.getDefaultState();
+        return net.minecraftforge.common.ForgeHooks.blockStrength(state, player, world, pos);
+    }
+
+    public static net.minecraft.world.EnumDifficulty setDifficulty(World world, net.minecraft.world.EnumDifficulty value) {
+        world.getWorldInfo().setDifficulty(value);
+        return value;
+    }
+
+    // The old collision query had a reusable list owned by the world, not a global shared list.
+    private static final java.util.Map<World, java.util.List<net.minecraft.util.AxisAlignedBB>> COLLISIONS =
+        new java.util.WeakHashMap<>();
+
+    public static synchronized java.util.List<net.minecraft.util.AxisAlignedBB> collisionBuffer(World world) {
+        java.util.Objects.requireNonNull(world);
+        if (!COLLISIONS.containsKey(world)) COLLISIONS.put(world, new java.util.ArrayList<>());
+        return COLLISIONS.get(world);
+    }
+
+    public static synchronized java.util.List<net.minecraft.util.AxisAlignedBB> collisionBuffer(
+            World world, java.util.List<net.minecraft.util.AxisAlignedBB> boxes) {
+        COLLISIONS.put(java.util.Objects.requireNonNull(world), boxes);
+        return boxes;
+    }
+
+    private static final class ItemMerge {
+        static final java.lang.reflect.Method COMBINE = net.minecraftforge.fml.relauncher.ReflectionHelper.findMethod(
+            EntityItem.class, null, new String[] {"combineItems", "func_70289_a"}, EntityItem.class);
+    }
+
+    public static boolean combine(EntityItem first, EntityItem second) {
+        try {
+            return (Boolean) ItemMerge.COMBINE.invoke(first, second);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Could not combine dropped items", error);
+        }
+    }
+
+    private static final class Lighting {
+        static final java.lang.reflect.Method RELIGHT = net.minecraftforge.fml.relauncher.ReflectionHelper.findMethod(
+            Chunk.class, null, new String[] {"relightBlock", "func_76615_h"}, int.class, int.class, int.class);
+        static final java.lang.reflect.Method OCCLUSION = net.minecraftforge.fml.relauncher.ReflectionHelper.findMethod(
+            Chunk.class, null, new String[] {"propagateSkylightOcclusion", "func_76595_e"}, int.class, int.class);
+    }
+
+    public static void relight(Chunk chunk, int x, int y, int z) {
+        try {
+            Lighting.RELIGHT.invoke(chunk, x, y, z);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Unable to update column lighting", error);
+        }
+    }
+
+    public static void propagateSkylight(Chunk chunk, int x, int z) {
+        try {
+            Lighting.OCCLUSION.invoke(chunk, x, z);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Unable to propagate skylight occlusion", error);
+        }
+    }
+
+    public static String[] signLines(net.minecraft.util.IChatComponent[] lines) {
+        String[] text = new String[lines.length];
+        for (int i = 0; i < lines.length; i++) text[i] = lines[i] == null ? null : lines[i].getUnformattedText();
+        return text;
+    }
+
+    public static Chunk loadChunk(net.minecraft.world.chunk.IChunkProvider provider, int x, int z) {
+        if (provider instanceof net.minecraft.world.gen.ChunkProviderServer)
+            return ((net.minecraft.world.gen.ChunkProviderServer) provider).loadChunk(x, z);
+        return provider.provideChunk(x, z);
+    }
+
+    public static net.minecraft.entity.IEntityLivingData initialSpawn(net.minecraft.entity.EntityLiving entity,
+            net.minecraft.entity.IEntityLivingData data) {
+        return entity.onInitialSpawn(entity.worldObj.getDifficultyForLocation(new BlockPos(entity)), data);
+    }
+
+    public static net.minecraft.util.Vec3 livingPosition(net.minecraft.entity.EntityLivingBase entity, float partial) {
+        return new net.minecraft.util.Vec3(entity.prevPosX + (entity.posX - entity.prevPosX) * partial,
+            entity.prevPosY + (entity.posY - entity.prevPosY) * partial,
+            entity.prevPosZ + (entity.posZ - entity.prevPosZ) * partial);
+    }
+
+    private LegacyWorld() {
+    }
+
+    /** Source Entity initializes this flag to true. Target movement unconditionally uses that path. */
+    public static boolean slidesOnCollision(net.minecraft.entity.Entity entity) {
+        java.util.Objects.requireNonNull(entity);
+        return true;
+    }
+
+    /** A source SDK event coordinate: the target position's, or 0 where the source event had no block. */
+    public static int x(BlockPos pos) {
+        return pos == null ? 0 : pos.getX();
+    }
+
+    public static int y(BlockPos pos) {
+        return pos == null ? 0 : pos.getY();
+    }
+
+    public static int z(BlockPos pos) {
+        return pos == null ? 0 : pos.getZ();
+    }
+
+    /** A source SDK event side: the face index, or -1 where the source event had no block. */
+    /** Particle types the source client spawned by name; the target added the others. */
+    private static boolean sourceParticle(net.minecraft.util.EnumParticleTypes type) {
+        switch (type) {
+            case BARRIER: case WATER_DROP: case ITEM_TAKE: case MOB_APPEARANCE: return false;
+            default: return true;
+        }
+    }
+
+    /**
+     * The source spawned particles by name, with crack particles naming an item or block id and its metadata;
+     * names the source client did not know spawned nothing.
+     */
+    public static void spawnParticle(World world, String name, double x, double y, double z, double vx, double vy, double vz) {
+        net.minecraft.util.EnumParticleTypes type = particleType(name);
+        if (type != null) world.spawnParticle(type, x, y, z, vx, vy, vz, particleArguments(type, name));
+    }
+
+    /** The server broadcast of a named particle burst; names the source client did not know reached no one. */
+    public static void spawnServerParticle(net.minecraft.world.WorldServer world, String name, double x, double y, double z,
+                                           int count, double dx, double dy, double dz, double speed) {
+        net.minecraft.util.EnumParticleTypes type = particleType(name);
+        if (type != null) world.spawnParticle(type, x, y, z, count, dx, dy, dz, speed, particleArguments(type, name));
+    }
+
+    private static net.minecraft.util.EnumParticleTypes particleType(String name) {
+        for (net.minecraft.util.EnumParticleTypes type : net.minecraft.util.EnumParticleTypes.values()) {
+            if (!sourceParticle(type)) continue;
+            String key = type.getParticleName();
+            if (type.hasArguments() ? name.startsWith(key) : key.equals(name)) return type;
+        }
+        return null;
+    }
+
+    private static int[] particleArguments(net.minecraft.util.EnumParticleTypes type, String name) {
+        if (!type.hasArguments()) return new int[0];
+        String[] parts = name.split("_", 3);
+        int id = Integer.parseInt(parts[1]);
+        int meta = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
+        if (type == net.minecraft.util.EnumParticleTypes.ITEM_CRACK) return new int[] {id, meta};
+        return new int[] {id | meta << 12};
+    }
+
+    /** One block's render update; the target redraws the same neighbourhood for a one-block range. */
+    public static void markBlockForRenderUpdate(World world, int x, int y, int z) {
+        world.markBlockRangeForRenderUpdate(x, y, z, x, y, z);
+    }
+
+    private static final java.lang.reflect.Field TILE_METADATA = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        net.minecraft.tileentity.TileEntity.class, "blockMetadata", "field_145847_g");
+    private static final java.lang.reflect.Field HIT_POSITION = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        net.minecraft.util.MovingObjectPosition.class, "blockPos", "field_178783_e");
+
+    /** The cached metadata a tile entity reports until it next reads its block; renderers set it for drawing. */
+    public static int setTileMetadata(net.minecraft.tileentity.TileEntity tile, int meta) {
+        try {
+            TILE_METADATA.setInt(tile, meta);
+            return meta;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public static int setTileX(net.minecraft.tileentity.TileEntity tile, int x) {
+        BlockPos pos = tile.getPos();
+        tile.setPos(new BlockPos(x, pos.getY(), pos.getZ()));
+        return x;
+    }
+
+    public static int setTileY(net.minecraft.tileentity.TileEntity tile, int y) {
+        BlockPos pos = tile.getPos();
+        tile.setPos(new BlockPos(pos.getX(), y, pos.getZ()));
+        return y;
+    }
+
+    public static int setTileZ(net.minecraft.tileentity.TileEntity tile, int z) {
+        BlockPos pos = tile.getPos();
+        tile.setPos(new BlockPos(pos.getX(), pos.getY(), z));
+        return z;
+    }
+
+    private static BlockPos hitPosition(net.minecraft.util.MovingObjectPosition hit) {
+        BlockPos pos = hit.getBlockPos();
+        return pos == null ? BlockPos.ORIGIN : pos;
+    }
+
+    private static int setHit(net.minecraft.util.MovingObjectPosition hit, BlockPos pos, int value) {
+        try {
+            HIT_POSITION.set(hit, pos);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public static int setHitX(net.minecraft.util.MovingObjectPosition hit, int x) {
+        BlockPos pos = hitPosition(hit);
+        return setHit(hit, new BlockPos(x, pos.getY(), pos.getZ()), x);
+    }
+
+    public static int setHitY(net.minecraft.util.MovingObjectPosition hit, int y) {
+        BlockPos pos = hitPosition(hit);
+        return setHit(hit, new BlockPos(pos.getX(), y, pos.getZ()), y);
+    }
+
+    public static int setHitZ(net.minecraft.util.MovingObjectPosition hit, int z) {
+        BlockPos pos = hitPosition(hit);
+        return setHit(hit, new BlockPos(pos.getX(), pos.getY(), z), z);
+    }
+
+    /**
+     * The source offset between an entity's position and the bottom of its box, and its step smoothing height.
+     * The target places every entity at the bottom of its box with no smoothing, so both read as zero there and a
+     * written value has nothing left to move.
+     */
+    public static float removedOffset(net.minecraft.entity.Entity entity, float value) {
+        return value;
+    }
+
+    /** The source creature target became the living attack target; anything else clears it. */
+    public static net.minecraft.entity.Entity setAttackTarget(net.minecraft.entity.EntityLiving creature, net.minecraft.entity.Entity target) {
+        creature.setAttackTarget(target instanceof net.minecraft.entity.EntityLivingBase ? (net.minecraft.entity.EntityLivingBase) target : null);
+        // A cleared source target also dropped the attacker that the target's hurt-by task would take up next.
+        if (target == null) creature.setRevengeTarget(null);
+        return target;
+    }
+
+    private static final java.lang.reflect.Field BLOCK_TYPE = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        net.minecraft.tileentity.TileEntity.class, "blockType", "field_145854_h");
+
+    /** The source public field TileEntity.blockType, as it is, without the target getter's world lookup. */
+    public static net.minecraft.block.Block blockType(net.minecraft.tileentity.TileEntity tile) {
+        try {
+            return (net.minecraft.block.Block) BLOCK_TYPE.get(tile);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public static net.minecraft.block.Block setBlockType(net.minecraft.tileentity.TileEntity tile, net.minecraft.block.Block block) {
+        try {
+            BLOCK_TYPE.set(tile, block);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+        return block;
+    }
+
+    /** The source creature's target: a source mob took up its attacker when hit, the target's hurt-by task later. */
+    public static net.minecraft.entity.Entity attackTarget(net.minecraft.entity.EntityLiving creature) {
+        net.minecraft.entity.EntityLivingBase target = creature.getAttackTarget();
+        if (target == null && creature instanceof net.minecraft.entity.monster.EntityMob) target = creature.getAITarget();
+        return target;
+    }
+
+    /** The source name of a target particle and its arguments, as the source client parsed it. */
+    public static String particleName(net.minecraft.util.EnumParticleTypes type, int... arguments) {
+        String key = type.getParticleName();
+        if (!type.hasArguments()) return key;
+        int first = arguments.length > 0 ? arguments[0] : 0;
+        if (type == net.minecraft.util.EnumParticleTypes.ITEM_CRACK) return key + first + "_" + (arguments.length > 1 ? arguments[1] : 0);
+        return key + (first & 4095) + "_" + (first >> 12 & 15);
+    }
+
+    public static int side(net.minecraft.util.EnumFacing face) {
+        return face == null ? -1 : face.getIndex();
+    }
+
+    public static int meta(IBlockState state) {
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    public static int getBlockMetadata(IBlockAccess world, int x, int y, int z) {
+        if (world instanceof LegacyWorldAccess) return ((LegacyWorldAccess) world).legacyGetBlockMetadata(x, y, z);
+        IBlockState state = world.getBlockState(new BlockPos(x, y, z));
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    public static TileEntity getExistingTileEntity(Chunk chunk, int x, int y, int z) {
+        BlockPos pos = new BlockPos((chunk.xPosition << 4) + x, y, (chunk.zPosition << 4) + z);
+        return chunk.getTileEntity(pos, Chunk.EnumCreateEntityType.CHECK);
+    }
+
+    public static void playRecord(World world, String record, int x, int y, int z) {
+        world.playRecord(new BlockPos(x, y, z), record);
+    }
+
+    public static void playRecord(String record, int x, int y, int z, BiConsumer<BlockPos, String> parent) {
+        parent.accept(new BlockPos(x, y, z), record);
+    }
+
+    public static int setPickupDelay(EntityItem item, int delay) {
+        item.setPickupDelay(delay);
+        return delay;
+    }
+
+    public static boolean setBlockMetadataWithNotify(World world, int x, int y, int z, int meta, int flags) {
+        if (world instanceof LegacyWorldAccess) return ((LegacyWorldAccess) world).legacySetBlockMetadataWithNotify(x, y, z, meta, flags);
+        return rawSetBlockMetadataWithNotify(world, x, y, z, meta, flags);
+    }
+
+    /** The source metadata write of a world that does not answer it itself. */
+    public static boolean rawSetBlockMetadataWithNotify(World world, int x, int y, int z, int meta, int flags) {
+        if (!writable(world, x, y, z)) {
+            return false;
+        }
+
+        BlockPos pos = new BlockPos(x, y, z);
+        Chunk chunk = world.getChunkFromBlockCoords(pos);
+        ExtendedBlockStorage section = chunk.getBlockStorageArray()[y >> 4];
+        if (section == null) {
+            return false;
+        }
+
+        int localX = x & 15;
+        int localY = y & 15;
+        int localZ = z & 15;
+        IBlockState previous = section.get(localX, localY, localZ);
+        Block block = previous.getBlock();
+        if (block.getMetaFromState(previous) == meta) {
+            return false;
+        }
+
+        IBlockState next = block.getStateFromMeta(meta & 15);
+        if (next.getBlock() != block || block.getMetaFromState(next) != (meta & 15)) {
+            throw new IllegalStateException("Block state cannot hold the legacy metadata " + meta + " at " + pos);
+        }
+
+        // In 1.7.10 this operation writes metadata in the existing chunk section.
+        // A normal 1.8.9 setBlockState can invalidate a modded tile through shouldRefresh.
+        section.set(localX, localY, localZ, next);
+        chunk.setChunkModified();
+        if (block.hasTileEntity(next)) {
+            TileEntity tile = chunk.getTileEntity(pos, Chunk.EnumCreateEntityType.IMMEDIATE);
+            if (tile != null) {
+                tile.updateContainingBlockInfo();
+            }
+        }
+        world.markAndNotifyBlock(pos, chunk, previous, next, flags);
+        return true;
+    }
+
+    public static boolean setBlock(World world, int x, int y, int z, Block block) {
+        if (world instanceof LegacyWorldAccess) return ((LegacyWorldAccess) world).legacySetBlock(x, y, z, block);
+        return setBlock(world, x, y, z, block, 0, 3);
+    }
+
+    public static boolean setBlock(World world, int x, int y, int z, Block block, int meta, int flags) {
+        if (world instanceof LegacyWorldAccess) return ((LegacyWorldAccess) world).legacySetBlock(x, y, z, block, meta, flags);
+        if (!writable(world, x, y, z)) {
+            return false;
+        }
+        return world.setBlockState(new BlockPos(x, y, z), block.getStateFromMeta(meta & 15), flags);
+    }
+
+    private static final class SourceConstruction {
+        final net.minecraft.world.storage.ISaveHandler saves;
+        final net.minecraft.world.WorldSettings settings;
+        final net.minecraft.world.storage.MapStorage mapStorage;
+        final net.minecraft.world.storage.WorldInfo info;
+        final net.minecraft.world.WorldProvider provider;
+
+        SourceConstruction(net.minecraft.world.storage.ISaveHandler saves, net.minecraft.world.WorldSettings settings,
+                           net.minecraft.world.storage.MapStorage mapStorage, net.minecraft.world.storage.WorldInfo info,
+                           net.minecraft.world.WorldProvider provider) {
+            this.saves = saves;
+            this.settings = settings;
+            this.mapStorage = mapStorage;
+            this.info = info;
+            this.provider = provider;
+        }
+    }
+
+    private static final ThreadLocal<SourceConstruction> CONSTRUCTION = new ThreadLocal<SourceConstruction>();
+    private static net.minecraft.world.storage.ISaveHandler sharedStorageHandler;
+    private static net.minecraft.world.storage.MapStorage sharedStorage;
+    private static final java.lang.reflect.Field INFO_DIMENSION = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        net.minecraft.world.storage.WorldInfo.class, "dimension", "field_76105_j");
+    private static final java.lang.reflect.Field MAP_STORAGE = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        World.class, "mapStorage", "field_72988_C");
+    private static final java.lang.reflect.Field CHUNK_PROVIDER = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        World.class, "chunkProvider", "field_73020_y");
+    private static final java.lang.reflect.Field PER_WORLD_STORAGE = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        World.class, "perWorldStorage");
+    private static final java.lang.reflect.Method CREATE_CHUNK_PROVIDER = net.minecraftforge.fml.relauncher.ReflectionHelper.findMethod(
+        World.class, null, new String[] {"createChunkProvider", "func_72970_h"});
+    private static final java.lang.reflect.Method CALCULATE_INITIAL_WEATHER = net.minecraftforge.fml.relauncher.ReflectionHelper.findMethod(
+        World.class, null, new String[] {"calculateInitialWeather", "func_72947_a"});
+
+    /**
+     * The start of the source server-world constructor, run while its target superclass constructor's arguments
+     * are evaluated: the shared map storage of the save handler, the world description it loaded (renamed) or a new
+     * one from the settings, and its dimension. The rest runs when the world's own fields initialize.
+     */
+    public static net.minecraft.world.storage.ISaveHandler sourceConstruction(net.minecraft.world.storage.ISaveHandler saves,
+            String name, net.minecraft.world.WorldSettings settings, net.minecraft.world.WorldProvider provider) {
+        synchronized (LegacyWorld.class) {
+            if (sharedStorageHandler != saves || sharedStorage == null) {
+                sharedStorage = new net.minecraft.world.storage.MapStorage(saves);
+                sharedStorageHandler = saves;
+            }
+        }
+        net.minecraft.world.storage.MapStorage mapStorage = sharedStorage;
+        net.minecraft.world.storage.WorldInfo info = saves.loadWorldInfo();
+        if (provider == null) {
+            int dimension = info == null ? 0 : vanillaDimension(info);
+            provider = net.minecraft.world.WorldProvider.getProviderForDimension(dimension);
+        }
+        if (info == null) {
+            info = new net.minecraft.world.storage.WorldInfo(settings, name);
+        } else {
+            info.setWorldName(name);
+        }
+        CONSTRUCTION.set(new SourceConstruction(saves, settings, mapStorage, info, provider));
+        return saves;
+    }
+
+    public static net.minecraft.world.storage.WorldInfo constructionInfo() {
+        return CONSTRUCTION.get().info;
+    }
+
+    public static net.minecraft.world.WorldProvider constructionProvider() {
+        return CONSTRUCTION.get().provider;
+    }
+
+    /**
+     * The end of the source server-world constructor, run by the world's first field initializer: the world joins its
+     * dimension, creates its chunk provider and per-world storage, initializes a new description, loads its villages
+     * and computes its initial light and weather. Returns whether this world was built by that constructor.
+     */
+    public static boolean finishConstruction(World world) {
+        SourceConstruction construction = CONSTRUCTION.get();
+        if (construction == null || construction.info != world.getWorldInfo()) {
+            return false;
+        }
+        CONSTRUCTION.remove();
+        try {
+            MAP_STORAGE.set(world, construction.mapStorage);
+            world.provider.registerWorld(world);
+            CHUNK_PROVIDER.set(world, CREATE_CHUNK_PROVIDER.invoke(world));
+            net.minecraft.world.storage.MapStorage perWorld = world instanceof net.minecraft.world.WorldServer
+                ? new net.minecraft.world.storage.MapStorage(new net.minecraftforge.common.WorldSpecificSaveHandler(
+                    (net.minecraft.world.WorldServer) world, construction.saves))
+                : new net.minecraft.world.storage.MapStorage((net.minecraft.world.storage.ISaveHandler) null);
+            PER_WORLD_STORAGE.set(world, perWorld);
+            if (!world.getWorldInfo().isInitialized()) {
+                try {
+                    world.initialize(construction.settings);
+                } catch (Throwable failure) {
+                    net.minecraft.crash.CrashReport report = net.minecraft.crash.CrashReport.makeCrashReport(failure, "Exception initializing level");
+                    try {
+                        world.addWorldInfoToCrashReport(report);
+                    } catch (Throwable ignored) {
+                    }
+                    throw new net.minecraft.util.ReportedException(report);
+                }
+                world.getWorldInfo().setServerInitialized(true);
+            }
+            // The source stored villages under this name whatever the dimension.
+            net.minecraft.village.VillageCollection villages =
+                (net.minecraft.village.VillageCollection) perWorld.loadData(net.minecraft.village.VillageCollection.class, "villages");
+            if (villages == null) {
+                world.villageCollectionObj = new net.minecraft.village.VillageCollection(world);
+                perWorld.setData("villages", world.villageCollectionObj);
+            } else {
+                world.villageCollectionObj = villages;
+                world.villageCollectionObj.setWorldsForAll(world);
+            }
+            world.calculateInitialSkylight();
+            CALCULATE_INITIAL_WEATHER.invoke(world);
+            return true;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IllegalStateException(cause);
+        }
+    }
+
+    private static int vanillaDimension(net.minecraft.world.storage.WorldInfo info) {
+        try {
+            return INFO_DIMENSION.getInt(info);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The source block write of a chunk section: the new block keeps the metadata stored there. */
+    public static void setSectionBlock(ExtendedBlockStorage section, int x, int y, int z, Block block) {
+        IBlockState previous = section.get(x, y, z);
+        section.set(x, y, z, block.getStateFromMeta(previous.getBlock().getMetaFromState(previous)));
+    }
+
+    /** The source metadata write of a chunk section: the block stored there takes the metadata. */
+    public static void setSectionMetadata(ExtendedBlockStorage section, int x, int y, int z, int meta) {
+        section.set(x, y, z, section.get(x, y, z).getBlock().getStateFromMeta(meta & 15));
+    }
+
+    /** The source tick of a tile entity: a ported one's own update, else the target tick of a ticking one. */
+    public static void updateEntity(TileEntity tile) {
+        if (tile instanceof LegacyTileEntity) {
+            ((LegacyTileEntity) tile).updateEntity();
+        } else if (tile instanceof net.minecraft.util.ITickable) {
+            ((net.minecraft.util.ITickable) tile).update();
+        }
+    }
+
+    private static final java.lang.reflect.Method UPDATE_FALL_STATE = net.minecraftforge.fml.relauncher.ReflectionHelper.findMethod(
+        net.minecraft.entity.Entity.class, null, new String[] {"updateFallState", "func_180433_a"},
+        double.class, boolean.class, Block.class, BlockPos.class);
+
+    /** The block an entity lands on, as the target's movement chooses it: below its feet, or a fence-like one below that. */
+    public static BlockPos fallPos(net.minecraft.entity.Entity entity) {
+        BlockPos pos = new BlockPos(net.minecraft.util.MathHelper.floor_double(entity.posX),
+            net.minecraft.util.MathHelper.floor_double(entity.posY - 0.20000000298023224D),
+            net.minecraft.util.MathHelper.floor_double(entity.posZ));
+        if (entity.worldObj.getBlockState(pos).getBlock().getMaterial() == net.minecraft.block.material.Material.air) {
+            Block below = entity.worldObj.getBlockState(pos.down()).getBlock();
+            if (below instanceof net.minecraft.block.BlockFence || below instanceof net.minecraft.block.BlockWall
+                    || below instanceof net.minecraft.block.BlockFenceGate) {
+                return pos.down();
+            }
+        }
+        return pos;
+    }
+
+    /** The source fall update of an entity, with the block the target's movement would pass. */
+    public static void updateFallState(net.minecraft.entity.Entity entity, double dy, boolean onGround) {
+        BlockPos pos = fallPos(entity);
+        try {
+            UPDATE_FALL_STATE.invoke(entity, dy, onGround, entity.worldObj.getBlockState(pos).getBlock(), pos);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IllegalStateException(cause);
+        }
+    }
+
+    private static final java.lang.reflect.Field REMOTE = net.minecraftforge.fml.relauncher.ReflectionHelper.findField(
+        World.class, "isRemote", "field_72995_K");
+
+    /** The source let a world subclass choose its side after construction; the target fixes it in the constructor. */
+    public static boolean setRemote(World world, boolean remote) {
+        try {
+            REMOTE.setBoolean(world, remote);
+            return remote;
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public static boolean writable(World world, int x, int y, int z) {
+        java.util.Objects.requireNonNull(world);
+        return x >= -30000000 && x < 30000000 && z >= -30000000 && z < 30000000 && y >= 0 && y < 256
+                && (world.isRemote || world.getWorldInfo().getTerrainType() != WorldType.DEBUG_WORLD);
+    }
+
+    /**
+     * The source's top solid-or-liquid height of a column: one above the highest movement-blocking block that is
+     * neither leaves nor foliage, scanning down to y 1, else -1.
+     */
+    public static int topSolidOrLiquidBlock(World world, int x, int z) {
+        Chunk chunk = world.getChunkFromBlockCoords(new BlockPos(x, 0, z));
+        for (int y = chunk.getTopFilledSegment() + 15; y > 0; --y) {
+            Block block = chunk.getBlock(x & 15, y, z & 15);
+            if (block.getMaterial().blocksMovement() && block.getMaterial() != net.minecraft.block.material.Material.leaves
+                    && !block.isFoliage(world, new BlockPos(x, y, z))) {
+                return y + 1;
+            }
+        }
+        return -1;
+    }
+
+    /** The source height of a block access: a mod access's own, a world's provider height, else 256. */
+    public static int height(IBlockAccess world) {
+        if (world instanceof LegacyBlockAccess) return ((LegacyBlockAccess) world).getHeight();
+        if (world instanceof World) return ((World) world).getHeight();
+        return 256;
+    }
+
+    /** The source list was raw: any class selected entities, an interface that no entity class extends included. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static java.util.List entitiesWithinAABB(World world, Class type, net.minecraft.util.AxisAlignedBB box) {
+        return world.getEntitiesWithinAABB(type, box);
+    }
+}

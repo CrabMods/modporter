@@ -1,0 +1,20 @@
+package $C;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.ModelBase;
+import net.minecraft.client.renderer.entity.RenderSlime;
+import net.minecraft.client.renderer.entity.layers.LayerSlimeGel;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+public class LegacySlimeRenderer extends RenderSlime {
+    public LegacySlimeRenderer(ModelBase body, ModelBase gel, float shadow) {
+        super(Minecraft.getMinecraft().getRenderManager(), body, shadow);
+        for (Object layer : layerRenderers) {
+            if (layer instanceof LayerSlimeGel) {
+                ReflectionHelper.setPrivateValue(LayerSlimeGel.class, (LayerSlimeGel) layer, gel, "slimeModel", "field_177160_b");
+                return;
+            }
+        }
+        throw new IllegalStateException("No native slime gel layer");
+    }
+}

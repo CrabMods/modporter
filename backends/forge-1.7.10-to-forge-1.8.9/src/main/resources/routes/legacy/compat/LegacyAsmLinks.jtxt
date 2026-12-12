@@ -1,0 +1,50 @@
+package $C;
+
+import codechicken.lib.asm.ObfMapping;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+
+/** Stack-compatible emitters for SDK members removed before the target. */
+public final class LegacyAsmLinks {
+    private LegacyAsmLinks() {
+    }
+
+    public static ObfMapping position(ObfMapping position, ObfMapping axis) {
+        return new ObfMapping(position.s_owner, position.s_name, position.s_desc) {
+            @Override
+            public void visitFieldInsn(MethodVisitor visitor, int opcode) {
+                if (opcode != Opcodes.GETFIELD) {
+                    throw new IllegalArgumentException("A position operand must be a field read");
+                }
+                position.visitMethodInsn(visitor, Opcodes.INVOKEVIRTUAL);
+                axis.visitMethodInsn(visitor, Opcodes.INVOKEVIRTUAL);
+            }
+        };
+    }
+
+    public static ObfMapping mask(int mask) {
+        return new ObfMapping("", "mask", "(I)I") {
+            @Override
+            public void visitMethodInsn(MethodVisitor visitor, int opcode) {
+                if (opcode != Opcodes.INVOKESTATIC) {
+                    throw new IllegalArgumentException("A metadata mask must replace a static call");
+                }
+                visitor.visitLdcInsn(mask);
+                visitor.visitInsn(Opcodes.IAND);
+            }
+        };
+    }
+
+    public static ObfMapping offsets(String axis) {
+        return new ObfMapping(Offsets.class.getName().replace('.', '/'), axis, "[I");
+    }
+
+    public static final class Offsets {
+        public static final int[] X = {0, 0, 0, 0, -1, 1};
+        public static final int[] Y = {-1, 1, 0, 0, 0, 0};
+        public static final int[] Z = {0, 0, -1, 1, 0, 0};
+
+        private Offsets() {
+        }
+    }
+}

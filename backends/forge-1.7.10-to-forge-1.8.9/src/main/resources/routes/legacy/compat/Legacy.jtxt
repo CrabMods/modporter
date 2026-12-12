@@ -1,0 +1,10 @@
+package $C;
+
+/** Expressions for source SDK calls that have no effect on the target. */
+public final class Legacy {
+    private Legacy() {
+    }
+
+    public static void noop() {
+    }
+}

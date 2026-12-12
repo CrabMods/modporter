@@ -1,0 +1,60 @@
+package $C;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+import net.minecraft.nbt.CompressedStreamTools;
+import net.minecraft.nbt.NBTSizeTracker;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.network.PacketBuffer;
+
+/** Source SDK gzip byte-array NBT helpers the target removed. */
+public final class LegacyNbt {
+    private LegacyNbt() {
+    }
+
+    /** A 1.7 packet carries a signed length followed by gzip bytes. The target uses an unframed tag. */
+    public static NBTTagCompound readPacketTag(PacketBuffer buffer) throws IOException {
+        int length = buffer.readShort();
+        if (length < 0) return null;
+        byte[] data = new byte[length];
+        buffer.readBytes(data);
+        return decompress(data, new NBTSizeTracker(2097152L));
+    }
+
+    public static void writePacketTag(PacketBuffer buffer, NBTTagCompound tag) throws IOException {
+        java.util.Objects.requireNonNull(buffer);
+        if (tag == null) {
+            buffer.writeShort(-1);
+            return;
+        }
+        byte[] data = compress(tag);
+        buffer.writeShort((short) data.length);
+        buffer.writeBytes(data);
+    }
+
+    public static NBTTagCompound decompress(byte[] bytes, NBTSizeTracker tracker) throws IOException {
+        DataInputStream in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(new ByteArrayInputStream(bytes))));
+        try {
+            return CompressedStreamTools.read(in, tracker);
+        } finally {
+            in.close();
+        }
+    }
+
+    public static byte[] compress(NBTTagCompound tag) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(new GZIPOutputStream(bytes));
+        try {
+            CompressedStreamTools.write(tag, out);
+        } finally {
+            out.close();
+        }
+        return bytes.toByteArray();
+    }
+}

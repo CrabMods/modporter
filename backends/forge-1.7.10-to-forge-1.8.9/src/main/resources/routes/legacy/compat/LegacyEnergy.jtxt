@@ -1,0 +1,28 @@
+package $C;
+
+import ic2.api.energy.EnergyNet;
+import ic2.api.energy.tile.IEnergyAcceptor;
+import ic2.api.energy.tile.IEnergyEmitter;
+import ic2.api.energy.tile.IEnergyTile;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.EnumFacing;
+
+public final class LegacyEnergy {
+    private LegacyEnergy() {}
+
+    private static IEnergyTile lookup(TileEntity tile) {
+        if (tile instanceof IEnergyTile) return (IEnergyTile) tile;
+        if (tile == null || EnergyNet.instance == null || tile.getWorld() == null) return null;
+        return EnergyNet.instance.getSubTile(tile.getWorld(), tile.getPos());
+    }
+
+    public static boolean accepts(IEnergyAcceptor sink, TileEntity source, EnumFacing face) {
+        IEnergyTile emitter = lookup(source);
+        return emitter instanceof IEnergyEmitter && sink.acceptsEnergyFrom((IEnergyEmitter) emitter, face);
+    }
+
+    public static boolean emits(IEnergyEmitter source, TileEntity sink, EnumFacing face) {
+        IEnergyTile acceptor = lookup(sink);
+        return acceptor instanceof IEnergyAcceptor && source.emitsEnergyTo((IEnergyAcceptor) acceptor, face);
+    }
+}

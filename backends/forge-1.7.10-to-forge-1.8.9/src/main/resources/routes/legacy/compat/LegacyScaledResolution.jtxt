@@ -1,0 +1,37 @@
+package $C;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.ScaledResolution;
+import net.minecraft.util.MathHelper;
+
+/** The source's GUI scaling of a given size; the target computes the same, but only for the display size. */
+public class LegacyScaledResolution extends ScaledResolution {
+    private final double scaledWidthD;
+    private final double scaledHeightD;
+    private final int scaledWidth;
+    private final int scaledHeight;
+    private final int scaleFactor;
+
+    public LegacyScaledResolution(Minecraft minecraft, int width, int height) {
+        super(minecraft);
+        int factor = 1;
+        int limit = minecraft.gameSettings.guiScale == 0 ? 1000 : minecraft.gameSettings.guiScale;
+        while (factor < limit && width / (factor + 1) >= 320 && height / (factor + 1) >= 240) {
+            ++factor;
+        }
+        if (minecraft.isUnicode() && factor % 2 != 0 && factor != 1) {
+            --factor;
+        }
+        this.scaleFactor = factor;
+        this.scaledWidthD = (double) width / (double) factor;
+        this.scaledHeightD = (double) height / (double) factor;
+        this.scaledWidth = MathHelper.ceiling_double_int(this.scaledWidthD);
+        this.scaledHeight = MathHelper.ceiling_double_int(this.scaledHeightD);
+    }
+
+    @Override public int getScaledWidth() { return scaledWidth; }
+    @Override public int getScaledHeight() { return scaledHeight; }
+    @Override public double getScaledWidth_double() { return scaledWidthD; }
+    @Override public double getScaledHeight_double() { return scaledHeightD; }
+    @Override public int getScaleFactor() { return scaleFactor; }
+}

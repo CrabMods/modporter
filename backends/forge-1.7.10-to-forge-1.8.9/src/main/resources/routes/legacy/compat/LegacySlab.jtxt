@@ -1,0 +1,130 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockSlab;
+import net.minecraft.block.material.Material;
+import net.minecraft.block.properties.IProperty;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.init.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.world.IBlockAccess;
+import net.minecraft.world.World;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+
+/**
+ * The source slab: metadata bit 8 marks a top half, a double slab is a full block. The target slab keeps its half in
+ * a state property instead; a ported slab keeps its source metadata (LegacyBlocks.METADATA), so every target slab
+ * hook that reads the half reads bit 8 here, the way the source slab and the source Forge hooks did.
+ */
+public abstract class LegacySlab extends BlockSlab {
+    private boolean legacyDouble;
+
+    public LegacySlab(boolean full, Material material) {
+        super(material);
+        this.legacyDouble = full;
+        if (full) {
+            this.fullBlock = true;
+            this.setBlockBounds(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F);
+        }
+        this.setLightOpacity(255);
+    }
+
+    private static int legacyMeta(IBlockAccess world, BlockPos pos) {
+        IBlockState state = world.getBlockState(pos);
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    @Override
+    public boolean isDouble() {
+        return this.legacyDouble;
+    }
+
+    @Override
+    public IProperty<?> getVariantProperty() {
+        return LegacyBlocks.METADATA;
+    }
+
+    @Override
+    public Object getVariant(ItemStack stack) {
+        return Integer.valueOf(stack.getMetadata() & 7);
+    }
+
+    @Override
+    public void setBlockBoundsBasedOnState(IBlockAccess world, BlockPos pos) {
+        if (this.legacyDouble) {
+            this.setBlockBounds(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F);
+        } else if ((legacyMeta(world, pos) & 8) != 0) {
+            this.setBlockBounds(0.0F, 0.5F, 0.0F, 1.0F, 1.0F, 1.0F);
+        } else {
+            this.setBlockBounds(0.0F, 0.0F, 0.0F, 1.0F, 0.5F, 1.0F);
+        }
+    }
+
+    /** The source renderer culled a neighbour's face only against opaque cubes. */
+    @Override
+    public boolean doesSideBlockRendering(IBlockAccess world, BlockPos pos, EnumFacing face) {
+        return this.isOpaqueCube();
+    }
+
+    @Override
+    public IBlockState onBlockPlaced(World world, BlockPos pos, EnumFacing facing, float hitX, float hitY, float hitZ, int meta,
+                                     EntityLivingBase placer) {
+        int side = facing.getIndex();
+        return this.getStateFromMeta(this.legacyDouble ? meta : side != 0 && (side == 1 || (double) hitY <= 0.5D) ? meta : meta | 8);
+    }
+
+    @Override
+    public int damageDropped(IBlockState state) {
+        return state.getBlock().getMetaFromState(state) & 7;
+    }
+
+    /** Source Forge: a slab's top face is solid on a top half, every face on a double slab. */
+    @Override
+    public boolean isSideSolid(IBlockAccess world, BlockPos pos, EnumFacing side) {
+        return (legacyMeta(world, pos) & 8) == 8 && side == EnumFacing.UP || this.isFullBlock();
+    }
+
+    @Override
+    public boolean canCreatureSpawn(IBlockAccess world, BlockPos pos, EntityLiving.SpawnPlacementType type) {
+        return (legacyMeta(world, pos) & 8) == 8 || this.isFullBlock();
+    }
+
+    /** The source slab did not refuse silk touch: a double slab, a full cube without a tile, harvests itself. */
+    @Override
+    protected boolean canSilkHarvest() {
+        return this.isFullCube() && !this.isBlockContainer;
+    }
+
+    @Override
+    @SideOnly(Side.CLIENT)
+    public boolean shouldSideBeRendered(IBlockAccess world, BlockPos pos, EnumFacing facing) {
+        if (this.legacyDouble) {
+            return super.shouldSideBeRendered(world, pos, facing);
+        }
+        int side = facing.getIndex();
+        if (side != 1 && side != 0 && !super.shouldSideBeRendered(world, pos, facing)) {
+            return false;
+        }
+        boolean top = (legacyMeta(world, pos.offset(facing.getOpposite())) & 8) != 0;
+        Block neighbour = world.getBlockState(pos).getBlock();
+        int neighbourMeta = legacyMeta(world, pos);
+        if (top) {
+            return side == 0 || side == 1 && super.shouldSideBeRendered(world, pos, facing) || !isSlab(neighbour) || (neighbourMeta & 8) == 0;
+        }
+        return side == 1 || side == 0 && super.shouldSideBeRendered(world, pos, facing) || !isSlab(neighbour) || (neighbourMeta & 8) != 0;
+    }
+
+    /** The source slab picked the vanilla half slab for a slab it did not know. */
+    @Override
+    @SideOnly(Side.CLIENT)
+    public Item getItem(World world, BlockPos pos) {
+        return isSlab(this) ? Item.getItemFromBlock(this) : this == Blocks.double_stone_slab ? Item.getItemFromBlock(Blocks.stone_slab)
+            : this == Blocks.double_wooden_slab ? Item.getItemFromBlock(Blocks.wooden_slab) : Item.getItemFromBlock(Blocks.stone_slab);
+    }
+}

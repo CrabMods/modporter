@@ -60,6 +60,8 @@ class PortCommand : CliktCommand(
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
+    private val sdkLock by option("--sdk-lock", help = "Route-specific SDK and library checksums")
+        .path(mustExist = true, canBeDir = false)
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
@@ -96,6 +98,7 @@ class PortCommand : CliktCommand(
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
+        val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val sourceRoot = request.sourceRoot
         val projectDir = out ?: sourceRoot.resolveSibling("${sourceRoot.fileName}-$suffix")
@@ -125,7 +128,8 @@ class PortCommand : CliktCommand(
             offline = offline,
             resolveDeps = resolveDeps,
             addToolCredit = addToolCredit,
-            portCandidates = candidates
+            portCandidates = candidates,
+            sdkPair = sdk
         )
 
         echo("===========================================")
@@ -172,6 +176,8 @@ class AnalyzeCommand : CliktCommand(
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
+    private val sdkLock by option("--sdk-lock", help = "Route-specific SDK and library checksums")
+        .path(mustExist = true, canBeDir = false)
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
@@ -184,8 +190,9 @@ class AnalyzeCommand : CliktCommand(
         val context = request.context
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
+        val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         echo("Analyzing mod at: ${request.sourceRoot} (route: ${context.route.id})")
-        val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates), dryRun = true)
+        val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates, sdkPair = sdk), dryRun = true)
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)

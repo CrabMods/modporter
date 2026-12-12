@@ -1,0 +1,112 @@
+package $C;
+
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.ListIterator;
+import java.util.Map;
+import java.util.Spliterator;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.FMLLog;
+import net.minecraftforge.fml.common.registry.GameData;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+import net.minecraftforge.oredict.OreDictionary;
+import org.apache.logging.log4j.Level;
+
+public final class LegacyOreDictionary {
+    private static final Map<List<ItemStack>, ArrayList<ItemStack>> VIEWS = new IdentityHashMap<>();
+
+    private LegacyOreDictionary() {
+    }
+
+    private static final class Index {
+        private static final Field STACK_TO_ID = ReflectionHelper.findField(OreDictionary.class, "stackToId");
+
+        @SuppressWarnings("unchecked")
+        private static Map<Integer, List<Integer>> byStack() {
+            try {
+                return (Map<Integer, List<Integer>>) STACK_TO_ID.get(null);
+            } catch (IllegalAccessException exception) {
+                throw new IllegalStateException("Cannot read the Forge ore registration order", exception);
+            }
+        }
+    }
+
+    public static int getOreID(ItemStack stack) {
+        Item item = stack == null ? null : stack.getItem();
+        if (item == null) {
+            return -1;
+        }
+        ResourceLocation name = item.delegate.getResourceName();
+        if (name == null) {
+            FMLLog.log(Level.DEBUG, "Attempted to find ore IDs for an unregistered object (%s)", stack);
+            return -1;
+        }
+        int id = GameData.getItemRegistry().getId(name);
+        Map<Integer, List<Integer>> byStack = Index.byStack();
+        // The old singular lookup preferred wildcard registrations, then took the first matching id.
+        List<Integer> ids = byStack.get(id);
+        if (ids == null || ids.isEmpty()) {
+            int metadataKey = id | ((stack.getItemDamage() + 1) << 16);
+            ids = byStack.get(metadataKey);
+        }
+        return ids == null || ids.isEmpty() ? -1 : ids.get(0);
+    }
+
+    public static synchronized ArrayList<ItemStack> getOres(String name) {
+        List<ItemStack> list = OreDictionary.getOres(name);
+        return VIEWS.computeIfAbsent(list, ReadOnlyArrayList::new);
+    }
+
+    /** The source API exposed an ArrayList-shaped read-only view that kept seeing registrations. */
+    private static final class ReadOnlyArrayList extends ArrayList<ItemStack> {
+        private final List<ItemStack> view;
+
+        private ReadOnlyArrayList(List<ItemStack> view) {
+            this.view = view;
+        }
+
+        @Override public ItemStack get(int index) { return view.get(index); }
+        @Override public int size() { return view.size(); }
+        @Override public boolean isEmpty() { return view.isEmpty(); }
+        @Override public boolean contains(Object value) { return view.contains(value); }
+        @Override public boolean containsAll(Collection<?> values) { return view.containsAll(values); }
+        @Override public int indexOf(Object value) { return view.indexOf(value); }
+        @Override public int lastIndexOf(Object value) { return view.lastIndexOf(value); }
+        @Override public Object[] toArray() { return view.toArray(); }
+        @Override public <T> T[] toArray(T[] array) { return view.toArray(array); }
+        @Override public Iterator<ItemStack> iterator() { return view.iterator(); }
+        @Override public ListIterator<ItemStack> listIterator() { return view.listIterator(); }
+        @Override public ListIterator<ItemStack> listIterator(int index) { return view.listIterator(index); }
+        @Override public Spliterator<ItemStack> spliterator() { return view.spliterator(); }
+        @Override public void forEach(Consumer<? super ItemStack> action) { view.forEach(action); }
+        @Override public List<ItemStack> subList(int from, int to) { return view.subList(from, to); }
+        @Override public boolean equals(Object other) { return other == this || view.equals(other); }
+        @Override public int hashCode() { return view.hashCode(); }
+        @Override public String toString() { return view.toString(); }
+
+        @Override public ItemStack set(int index, ItemStack stack) { throw new UnsupportedOperationException(); }
+        @Override public boolean add(ItemStack stack) { throw new UnsupportedOperationException(); }
+        @Override public void add(int index, ItemStack stack) { throw new UnsupportedOperationException(); }
+        @Override public boolean addAll(Collection<? extends ItemStack> stacks) { throw new UnsupportedOperationException(); }
+        @Override public boolean addAll(int index, Collection<? extends ItemStack> stacks) { throw new UnsupportedOperationException(); }
+        @Override public ItemStack remove(int index) { throw new UnsupportedOperationException(); }
+        @Override public boolean remove(Object value) { throw new UnsupportedOperationException(); }
+        @Override public boolean removeAll(Collection<?> values) { throw new UnsupportedOperationException(); }
+        @Override public boolean retainAll(Collection<?> values) { throw new UnsupportedOperationException(); }
+        @Override public boolean removeIf(Predicate<? super ItemStack> predicate) { throw new UnsupportedOperationException(); }
+        @Override public void replaceAll(UnaryOperator<ItemStack> operation) { throw new UnsupportedOperationException(); }
+        @Override public void sort(Comparator<? super ItemStack> comparator) { throw new UnsupportedOperationException(); }
+        @Override protected void removeRange(int from, int to) { throw new UnsupportedOperationException(); }
+        @Override public void clear() { throw new UnsupportedOperationException(); }
+    }
+}

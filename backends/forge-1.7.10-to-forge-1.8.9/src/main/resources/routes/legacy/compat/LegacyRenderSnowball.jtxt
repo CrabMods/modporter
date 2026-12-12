@@ -1,0 +1,24 @@
+package $C;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.RenderSnowball;
+import net.minecraft.entity.Entity;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+
+/** A source thrown-item renderer drawing an item with a fixed damage value; the target's draws damage 0. */
+public class LegacyRenderSnowball extends RenderSnowball<Entity> {
+    private final Item item;
+    private final int damage;
+
+    public LegacyRenderSnowball(Item item, int damage) {
+        super(Minecraft.getMinecraft().getRenderManager(), item, Minecraft.getMinecraft().getRenderItem());
+        this.item = item;
+        this.damage = damage;
+    }
+
+    @Override
+    public ItemStack func_177082_d(Entity entity) {
+        return new ItemStack(this.item, 1, this.damage);
+    }
+}

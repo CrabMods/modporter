@@ -1,0 +1,25 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.item.ItemBlock;
+
+/** The source item block whose damage is its block's metadata, drawn with another block's side icon. */
+public class LegacyItemBlockWithMetadata extends ItemBlock {
+    private final Block legacyIconBlock;
+
+    public LegacyItemBlockWithMetadata(Block block, Block iconBlock) {
+        super(block);
+        this.legacyIconBlock = iconBlock;
+        this.setMaxDamage(0);
+        this.setHasSubtypes(true);
+    }
+
+    public IIcon getIconFromDamage(int damage) {
+        return LegacyTextures.blockIcon(this.legacyIconBlock, 2, damage);
+    }
+
+    @Override
+    public int getMetadata(int damage) {
+        return damage;
+    }
+}

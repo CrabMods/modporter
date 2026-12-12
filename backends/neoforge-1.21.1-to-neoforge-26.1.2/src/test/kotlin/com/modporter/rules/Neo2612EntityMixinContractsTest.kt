@@ -510,10 +510,11 @@ class Neo2612EntityMixinContractsTest {
         val source = "example/LegacyNametag.java"
         val fixture = setup("nameplate-veto", linkedMapOf(source to policy, "example/Veto.java" to evidence),
             clientMixins = listOf("LegacyNametag"))
-        val original = fixture.units.first().getType(0).asClassOrInterfaceDeclaration().methods.single().body.orElseThrow().toString()
+        // Compare the body itself, independently of the host printer's line ending.
+        val original = fixture.units.first().getType(0).asClassOrInterfaceDeclaration().methods.single().body.orElseThrow().clone()
         fixture.units.forEach { unit -> fixture.planner.plan(unit).forEach { it() } }
         val (helper, state) = fixture.printed()
-        assertEquals(original, fixture.units.first().getType(0).asClassOrInterfaceDeclaration().methods.single().body.orElseThrow().toString())
+        assertEquals(original, fixture.units.first().getType(0).asClassOrInterfaceDeclaration().methods.single().body.orElseThrow())
         assertContains(helper, "public static void decide(")
         assertFalse(helper.contains("@Mixin") || helper.contains("@Inject") || helper.contains("extends EntityRenderer"))
         assertEquals(setOf("LegacyNametag"), fixture.mixins.retired(fixture.root).getValue("test.mixins.json"))

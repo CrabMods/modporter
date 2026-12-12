@@ -1,0 +1,69 @@
+package $C;
+
+import net.minecraft.util.EnumFacing;
+
+/**
+ * Source SDK ForgeDirection semantics over the target's EnumFacing. The six faces keep their names and side ids;
+ * the source's UNKNOWN direction is null, and every helper here treats null exactly as the source treated UNKNOWN.
+ */
+public final class LegacyDirections {
+    /** The source SDK's UNKNOWN direction. */
+    public static final EnumFacing UNKNOWN = null;
+    public static final int[] OPPOSITES = {1, 0, 3, 2, 5, 4, 6};
+    public static final int[][] ROTATION_MATRIX = {
+        {0, 1, 4, 5, 3, 2, 6}, {0, 1, 5, 4, 2, 3, 6}, {5, 4, 2, 3, 0, 1, 6}, {4, 5, 2, 3, 1, 0, 6},
+        {2, 3, 1, 0, 4, 5, 6}, {3, 2, 0, 1, 4, 5, 6}, {0, 1, 2, 3, 4, 5, 6}};
+    private static final EnumFacing[] ALL = {
+        EnumFacing.DOWN, EnumFacing.UP, EnumFacing.NORTH, EnumFacing.SOUTH, EnumFacing.WEST, EnumFacing.EAST, null};
+
+    private LegacyDirections() {
+    }
+
+    public static int ordinal(EnumFacing direction) {
+        return direction == null ? 6 : direction.ordinal();
+    }
+
+    public static String name(EnumFacing direction) {
+        return direction == null ? "UNKNOWN" : direction.name();
+    }
+
+    public static int offsetX(EnumFacing direction) {
+        return direction == null ? 0 : direction.getFrontOffsetX();
+    }
+
+    public static int offsetY(EnumFacing direction) {
+        return direction == null ? 0 : direction.getFrontOffsetY();
+    }
+
+    public static int offsetZ(EnumFacing direction) {
+        return direction == null ? 0 : direction.getFrontOffsetZ();
+    }
+
+    public static int flag(EnumFacing direction) {
+        return 1 << ordinal(direction);
+    }
+
+    public static EnumFacing getOrientation(int id) {
+        return id >= 0 && id < EnumFacing.VALUES.length ? EnumFacing.VALUES[id] : UNKNOWN;
+    }
+
+    public static EnumFacing getOpposite(EnumFacing direction) {
+        return getOrientation(OPPOSITES[ordinal(direction)]);
+    }
+
+    public static EnumFacing getRotation(EnumFacing direction, EnumFacing axis) {
+        return getOrientation(ROTATION_MATRIX[ordinal(axis)][ordinal(direction)]);
+    }
+
+    /** All seven source directions in source order, UNKNOWN (null) last. */
+    public static EnumFacing[] values() {
+        return ALL.clone();
+    }
+
+    public static EnumFacing valueOf(String name) {
+        if ("UNKNOWN".equals(name)) {
+            return UNKNOWN;
+        }
+        return EnumFacing.valueOf(name);
+    }
+}

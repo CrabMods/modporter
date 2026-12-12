@@ -134,7 +134,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         val actions = mutableListOf<() -> Unit>()
         Neo2612CookingAndIngredientTemplates.plan(unit, types).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
         itemNameBlockItems(unit)
-        customModelData(unit, actions)
+        // Neo2612ExactCustomModelData owns this conversion and proves integer precision.
         craftingRemainders(unit, actions)
         craftNotifications(unit, actions)
         recipeKeys(unit, actions)
@@ -1252,24 +1252,6 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         var suffix = 0
         while (name in used) name = base + ++suffix
         return name
-    }
-
-    /** Use the same one-float representation as vanilla CustomModelDataExpandFix. */
-    private fun customModelData(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
-            if (creation.type.nameAsString != "CustomModelData" || creation.arguments.size != 1) continue
-            val source = runCatching { creation.resolve() }.getOrNull() ?: continue
-            if (source.declaringType().qualifiedName != "net.minecraft.world.item.component.CustomModelData" ||
-                source.numberOfParams != 1 || source.getParam(0).type.describe() != "int"
-            ) continue
-            require(creation.anonymousClassBody.isEmpty) { "Legacy CustomModelData must use its native constructor: $creation" }
-            actions += {
-                val value = CastExpr(com.github.javaparser.ast.type.PrimitiveType.floatType(), creation.getArgument(0).clone())
-                fun list() = MethodCallExpr(StaticJavaParser.parseExpression("java.util.List"), "of")
-                creation.setArgument(0, list().addArgument(value))
-                repeat(3) { creation.addArgument(list()) }
-            }
-        }
     }
 
     /**

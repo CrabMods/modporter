@@ -1,0 +1,10 @@
+package $C;
+
+import java.util.Random;
+import net.minecraft.entity.passive.EntityVillager;
+import net.minecraft.village.MerchantRecipeList;
+
+/** The 1.7.10 FML villager trade handler; see LegacyVillagers. */
+public interface IVillageTradeHandler {
+    void manipulateTradesForVillager(EntityVillager villager, MerchantRecipeList recipeList, Random random);
+}

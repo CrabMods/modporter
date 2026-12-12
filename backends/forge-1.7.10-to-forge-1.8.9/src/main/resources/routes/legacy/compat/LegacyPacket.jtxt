@@ -1,0 +1,23 @@
+package $C;
+
+import com.google.common.collect.BiMap;
+import java.util.Map;
+import net.minecraft.network.EnumConnectionState;
+import net.minecraft.network.EnumPacketDirection;
+import net.minecraft.network.INetHandler;
+import net.minecraft.network.Packet;
+
+/** Retain the source base class for subclasses while implementing the target packet interface. */
+public abstract class LegacyPacket implements Packet<INetHandler> {
+    public boolean hasPriority() {
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static BiMap<Integer, Class<? extends Packet>> clientbound(EnumConnectionState state) {
+        Map<EnumPacketDirection, BiMap<Integer, Class<? extends Packet>>> maps =
+            (Map<EnumPacketDirection, BiMap<Integer, Class<? extends Packet>>>) LegacyFields.get(
+                state, EnumConnectionState.class, "directionMaps", "field_179247_h");
+        return maps.get(EnumPacketDirection.CLIENTBOUND);
+    }
+}

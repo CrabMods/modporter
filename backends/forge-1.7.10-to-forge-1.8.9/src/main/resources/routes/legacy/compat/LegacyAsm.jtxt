@@ -1,0 +1,15 @@
+package $C;
+
+import java.util.List;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodNode;
+
+public final class LegacyAsm {
+    private LegacyAsm() {
+    }
+
+    @SuppressWarnings("unchecked")
+    public static List<MethodNode> methods(ClassNode node) {
+        return (List<MethodNode>) node.methods;
+    }
+}

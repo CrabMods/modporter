@@ -1,0 +1,61 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.monster.EntityEnderman;
+import net.minecraft.item.Item;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/** Single-evaluation block calls and the two components of the old carried-block state. */
+public final class LegacyBlockCalls {
+    private static final java.lang.reflect.Method WALK = ReflectionHelper.findMethod(Entity.class, null,
+        new String[]{"canTriggerWalking", "func_70041_e_"});
+    private LegacyBlockCalls() {}
+
+    public static final String[] DYE_NAMES = new String[16];
+    static {
+        for (net.minecraft.item.EnumDyeColor color : net.minecraft.item.EnumDyeColor.values())
+            DYE_NAMES[color.getDyeDamage()] = color.getUnlocalizedName();
+    }
+
+    public static int damage(Block block, int meta) {
+        return block.damageDropped(block.getStateFromMeta(meta));
+    }
+
+    public static Item item(Block block, int meta, java.util.Random random, int fortune) {
+        return block.getItemDropped(block.getStateFromMeta(meta), random, fortune);
+    }
+
+    public static void harvest(Block block, String tool, int level, int meta) {
+        block.setHarvestLevel(tool, level, block.getStateFromMeta(meta));
+    }
+
+    public static boolean triggersWalking(Entity entity) {
+        try {
+            return (Boolean) WALK.invoke(entity);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot check walking trigger", e);
+        }
+    }
+
+    public static int carriedMetadata(EntityEnderman entity) {
+        IBlockState state = entity.getHeldBlockState();
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    public static void setCarriedBlock(EntityEnderman entity, Block block) {
+        entity.setHeldBlockState(block.getStateFromMeta(carriedMetadata(entity)));
+    }
+
+    public static void setCarriedMetadata(EntityEnderman entity, int meta) {
+        entity.setHeldBlockState(entity.getHeldBlockState().getBlock().getStateFromMeta(meta));
+    }
+
+    @SuppressWarnings("unchecked")
+    public static java.util.List<net.minecraft.entity.player.EntityPlayerMP> watching(LegacyChunkWatcher wrapper) {
+        Object actual = LegacyFields.get(wrapper, LegacyChunkWatcher.class, "watcher", "watcher");
+        return (java.util.List<net.minecraft.entity.player.EntityPlayerMP>) LegacyFields.get(actual, actual.getClass(),
+            "playersWatchingChunk", "field_73263_b");
+    }
+}

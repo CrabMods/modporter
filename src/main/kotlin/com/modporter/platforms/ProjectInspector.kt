@@ -98,6 +98,10 @@ object ProjectInspector {
                 evidence += "${root.relativize(file)}: minecraft=$value"
             }
         }
+        val legacySdkVersions = linkedSetOf<String>()
+        val gradlePropertiesFile = dir.resolve("gradle.properties").takeIf { it.isRegularFile() }
+            ?: root.resolve("gradle.properties").takeIf { it.isRegularFile() }
+        val gradleProperties = gradlePropertiesFile?.readText().orEmpty()
         for (file in listOf(root.resolve("gradle.properties"), dir.resolve("gradle.properties")).distinct().filter { it.isRegularFile() }) {
             val properties = Properties().apply { file.inputStream().use { load(it) } }
             listOf("minecraft_version", "minecraftVersion", "mc_version", "mcVersion").forEach { key ->
@@ -105,7 +109,12 @@ object ProjectInspector {
             }
         }
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
-            val active = SourceMask.appliedBuildCode(file.readText())
+            val raw = file.readText()
+            val legacyForge = LegacyForgeGradleEvidence.inspect(raw, gradleProperties) { name -> dir.resolve(name).takeIf { it.isRegularFile() }?.readText() }
+            if (legacyForge.sdk != null) legacySdkVersions += legacyForge.sdk.minecraft
+            if (legacyForge.isLegacyForgeBuild) loader("forge", file)
+            legacyForge.minecraftVersions.forEach { version(it, file) }
+            val active = SourceMask.appliedBuildCode(raw)
             if (Regex("""(?m)^\s*["']FMLModType["']\s*:\s*["']LIBRARY["']\s*,?\s*$""").containsMatchIn(active)) {
                 libraryManifest = file
             }
@@ -143,12 +152,14 @@ object ProjectInspector {
             files.filter { it.isRegularFile() && it.extension == "java" }.sorted().forEach { file ->
                 val active = SourceMask.mask(file.readText())
                 if (buildLoaders.isEmpty()) {
-                    if (Regex("""\bimport\s+(?:static\s+)?net\.minecraftforge\.""").containsMatchIn(active)) loader("forge", file)
+                    if (Regex("""\bimport\s+(?:static\s+)?(?:net\.minecraftforge\.|cpw\.mods\.fml\.)""").containsMatchIn(active)) {
+                        loader("forge", file)
+                    }
                     if (Regex("""\bimport\s+(?:static\s+)?net\.neoforged\.""").containsMatchIn(active)) loader("neoforge", file)
                     if (Regex("""\bimport\s+(?:static\s+)?net\.fabricmc\.""").containsMatchIn(active)) loader("fabric", file)
                 }
             }
         }
-        return ModuleFacts(dir, loaders, versions, evidence.distinct())
+        return ModuleFacts(dir, loaders, legacySdkVersions.ifEmpty { versions }, evidence.distinct())
     }
 }

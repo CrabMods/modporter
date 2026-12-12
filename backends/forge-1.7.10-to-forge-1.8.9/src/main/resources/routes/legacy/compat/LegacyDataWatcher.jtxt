@@ -1,0 +1,48 @@
+package $C;
+
+import java.lang.reflect.Field;
+import net.minecraft.entity.DataWatcher;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.monster.EntityEnderman;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/**
+ * Vanilla data watcher slots whose source layout the target changed, read and written in the source layout. The
+ * source enderman kept its carried block id in byte slot 16 and its metadata in byte slot 17; the target keeps the
+ * block state id in short slot 16.
+ */
+public final class LegacyDataWatcher {
+    private static final Field OWNER = ReflectionHelper.findField(DataWatcher.class, "owner", "field_151511_a");
+
+    private LegacyDataWatcher() {
+    }
+
+    private static Entity owner(DataWatcher watcher) {
+        try {
+            return (Entity) OWNER.get(watcher);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static boolean carriedSlot(DataWatcher watcher, int id) {
+        return (id == 16 || id == 17) && owner(watcher) instanceof EntityEnderman;
+    }
+
+    public static byte getWatchableObjectByte(DataWatcher watcher, int id) {
+        if (!carriedSlot(watcher, id)) return watcher.getWatchableObjectByte(id);
+        int state = watcher.getWatchableObjectShort(16) & 65535;
+        return (byte) (id == 16 ? state & 4095 : state >> 12 & 15);
+    }
+
+    public static <T> void updateObject(DataWatcher watcher, int id, T value) {
+        if (!(value instanceof Byte) || !carriedSlot(watcher, id)) {
+            watcher.updateObject(id, value);
+            return;
+        }
+        int state = watcher.getWatchableObjectShort(16) & 65535;
+        int part = ((Byte) value).intValue() & 255;
+        state = id == 16 ? state & ~4095 | part : state & 4095 | (part & 15) << 12;
+        watcher.updateObject(16, Short.valueOf((short) state));
+    }
+}

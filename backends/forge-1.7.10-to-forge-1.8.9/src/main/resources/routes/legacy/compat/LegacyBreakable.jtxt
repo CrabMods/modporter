@@ -1,0 +1,16 @@
+package $C;
+
+public abstract class LegacyBreakable extends net.minecraft.block.BlockBreakable {
+    private final String legacyTexture;
+    protected IIcon blockIcon;
+
+    protected LegacyBreakable(String name, net.minecraft.block.material.Material material, boolean ignoreSimilarity) {
+        super(material, ignoreSimilarity);
+        legacyTexture = name;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public void registerBlockIcons(IIconRegister register) {
+        blockIcon = register.registerIcon(legacyTexture);
+    }
+}

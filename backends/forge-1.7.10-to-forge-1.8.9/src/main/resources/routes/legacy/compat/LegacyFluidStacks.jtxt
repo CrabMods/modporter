@@ -1,0 +1,19 @@
+package $C;
+
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraftforge.fluids.FluidRegistry;
+import net.minecraftforge.fluids.FluidStack;
+
+/** Preserves the old numeric constructors' argument evaluation and Forge registry lookup. */
+public final class LegacyFluidStacks {
+    private LegacyFluidStacks() {
+    }
+
+    public static FluidStack fromId(int id, int amount) {
+        return new FluidStack(FluidRegistry.getFluid(id), amount);
+    }
+
+    public static FluidStack fromId(int id, int amount, NBTTagCompound tag) {
+        return new FluidStack(FluidRegistry.getFluid(id), amount, tag);
+    }
+}

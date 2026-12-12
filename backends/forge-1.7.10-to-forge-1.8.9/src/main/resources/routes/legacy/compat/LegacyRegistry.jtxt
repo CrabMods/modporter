@@ -1,0 +1,119 @@
+package $C;
+
+import com.google.common.collect.HashBasedTable;
+import com.google.common.collect.Table;
+import net.minecraft.block.Block;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.launchwrapper.Launch;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.registry.GameRegistry;
+
+/**
+ * Source SDK custom item stack registry. The table lives on the launch blackboard so that every ported mod
+ * shares one registry, as all mods shared the source SDK's.
+ */
+public final class LegacyRegistry {
+    private static final String KEY = "modporter.legacy.customItemStacks";
+
+    /**
+     * The legacy String modId overload delegated without forwarding modId. In 1.8.9 a
+     * fourth string instead becomes an ItemBlock constructor argument. Keep both old
+     * overloads here so javac still selects between a mod id and an Object[] argument.
+     */
+    public static Block registerBlock(Block block, Class<? extends net.minecraft.item.ItemBlock> type,
+                                      String name, String modId, Object... args) {
+        return GameRegistry.registerBlock(block, type, name, args);
+    }
+
+    public static Block registerBlock(Block block, Class<? extends net.minecraft.item.ItemBlock> type,
+                                      String name, Object... args) {
+        return GameRegistry.registerBlock(block, type, name, args);
+    }
+
+    public static net.minecraftforge.fml.common.MissingModsException missingMods(
+            java.util.Set<net.minecraftforge.fml.common.versioning.ArtifactVersion> dependencies) {
+        net.minecraftforge.fml.common.ModContainer mod = Loader.instance().activeModContainer();
+        return new net.minecraftforge.fml.common.MissingModsException(dependencies,
+            mod == null ? "unknown" : mod.getModId(), mod == null ? "Unknown" : mod.getName());
+    }
+
+    private LegacyRegistry() {
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Table<String, String, ItemStack> custom() {
+        synchronized (Launch.blackboard) {
+            Object table = Launch.blackboard.get(KEY);
+            if (table == null) {
+                table = HashBasedTable.<String, String, ItemStack>create();
+                Launch.blackboard.put(KEY, table);
+            }
+            return (Table<String, String, ItemStack>) table;
+        }
+    }
+
+    /** The source registry name of [object], "domain:path", or null when it is not registered. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static String getNameForObject(net.minecraft.util.RegistryNamespaced registry, Object object) {
+        Object name = registry.getNameForObject(object);
+        return name == null ? null : name.toString();
+    }
+
+    /** The object registered under a source registry name; a name without a domain is in "minecraft". */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static <T> T getObject(net.minecraft.util.RegistryNamespaced<? super net.minecraft.util.ResourceLocation, T> registry, String name) {
+        return registry.getObject(new net.minecraft.util.ResourceLocation(name));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static boolean containsKey(net.minecraft.util.RegistryNamespaced registry, String name) {
+        return registry.containsKey(new net.minecraft.util.ResourceLocation(name));
+    }
+
+    public static void registerCustomItemStack(String name, ItemStack stack) {
+        custom().put(Loader.instance().activeModContainer().getModId(), name, stack);
+    }
+
+    public static ItemStack findItemStack(String modId, String name, int stackSize) {
+        ItemStack found = custom().get(modId, name);
+        if (found == null) {
+            Item item = GameRegistry.findItem(modId, name);
+            if (item != null) {
+                found = new ItemStack(item, 0, 0);
+            }
+        }
+        if (found == null) {
+            Block block = GameRegistry.findBlock(modId, name);
+            if (block != null && block != net.minecraft.init.Blocks.air && Item.getItemFromBlock(block) != null) {
+                found = new ItemStack(block, 0, Short.MAX_VALUE);
+            }
+        }
+        if (found == null) {
+            return null;
+        }
+        ItemStack copy = found.copy();
+        copy.stackSize = Math.min(stackSize, copy.getMaxStackSize());
+        return copy;
+    }
+
+    /** The source registry keys: "domain:path" strings for a namespaced registry. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static java.util.Set keys(net.minecraft.util.RegistrySimple registry) {
+        java.util.Set<Object> keys = new java.util.LinkedHashSet<Object>();
+        for (Object key : registry.getKeys()) {
+            keys.add(key instanceof net.minecraft.util.ResourceLocation ? key.toString() : key);
+        }
+        return java.util.Collections.unmodifiableSet(keys);
+    }
+
+    /** The object under a source key as it was: every source registry name had a domain. */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static Object getObjectByKey(net.minecraft.util.RegistrySimple registry, Object key) {
+        if (key instanceof String && registry instanceof net.minecraft.util.RegistryNamespaced) {
+            String name = (String) key;
+            return name.indexOf(':') < 0 ? null : registry.getObject(new net.minecraft.util.ResourceLocation(name));
+        }
+        return registry.getObject(key);
+    }
+}

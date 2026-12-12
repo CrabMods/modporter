@@ -1,0 +1,18 @@
+package $C;
+
+import net.minecraft.entity.passive.EntitySheep;
+import net.minecraft.item.EnumDyeColor;
+
+/** Exposes the source metadata-indexed palette through the target sheep API. */
+public final class LegacyFleece {
+    public static final float[][] COLORS = new float[EnumDyeColor.values().length][];
+
+    static {
+        for (EnumDyeColor color : EnumDyeColor.values()) {
+            COLORS[color.getMetadata()] = EntitySheep.getDyeRgb(color);
+        }
+    }
+
+    private LegacyFleece() {
+    }
+}

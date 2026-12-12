@@ -1,0 +1,11 @@
+package $C;
+
+/**
+ * The 1.7.10 height query of a mod block access. A source block access declared its height; a target world keeps
+ * it, and any other access has the source chunk cache's 256.
+ */
+public interface LegacyBlockAccess {
+    default int getHeight() {
+        return 256;
+    }
+}

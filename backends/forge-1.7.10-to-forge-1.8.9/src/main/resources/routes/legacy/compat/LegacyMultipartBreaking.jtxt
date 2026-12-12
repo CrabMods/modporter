@@ -1,0 +1,42 @@
+package $C;
+
+import codechicken.lib.render.uv.UV;
+import codechicken.lib.render.uv.UVTransformation;
+import codechicken.lib.vec.Vector3;
+import codechicken.multipart.TMultiPart;
+import java.util.function.Consumer;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.client.renderer.WorldRenderer;
+
+/** Reuse a multipart renderer's geometry, emitting its breaking overlay in the target's active draw batch. */
+public final class LegacyMultipartBreaking {
+    private LegacyMultipartBreaking() {
+    }
+
+    private static final IIcon UNIT_FACE = new IIcon() {
+        @Override public int getIconWidth() { return 16; }
+        @Override public int getIconHeight() { return 16; }
+        @Override public float getMinU() { return 0; }
+        @Override public float getMaxU() { return 1; }
+        @Override public float getMinV() { return 0; }
+        @Override public float getMaxV() { return 1; }
+        @Override public float getInterpolatedU(double u) { return (float) (u / 16); }
+        @Override public float getInterpolatedV(double v) { return (float) (v / 16); }
+        @Override public String getIconName() { return "destroy_stage"; }
+    };
+
+    public static void draw(TMultiPart part, Vector3 offset, UVTransformation transform,
+                            Consumer<LegacyRenderBlocks> geometry) {
+        LegacyRenderBlocks renderer = new LegacyRenderBlocks(part.world());
+        renderer.setOverrideBlockTexture(UNIT_FACE);
+        WorldRenderer target = Tessellator.getInstance().getWorldRenderer();
+        LegacyTessellator.captureBlock(part.x(), part.y(), part.z(),
+            (mode, x, y, z, u, v, color, light, normal, textured, colored, lit, normals) -> {
+                UV uv = new UV(u, v);
+                transform.apply(uv);
+                target.pos(x + offset.x, y + offset.y, z + offset.z).tex(uv.u, uv.v)
+                    .normal((byte) normal / 127F, (byte) (normal >> 8) / 127F, (byte) (normal >> 16) / 127F)
+                    .endVertex();
+            }, () -> geometry.accept(renderer));
+    }
+}

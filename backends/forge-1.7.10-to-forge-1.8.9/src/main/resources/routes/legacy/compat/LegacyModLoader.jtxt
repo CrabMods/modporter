@@ -1,0 +1,29 @@
+package $C;
+
+import com.google.common.base.Throwables;
+import java.util.Objects;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.event.FMLPostInitializationEvent;
+
+public final class LegacyModLoader {
+    private LegacyModLoader() {
+    }
+
+    public static Object buildSoftDependProxy(FMLPostInitializationEvent event, String modId, String className) {
+        Objects.requireNonNull(event);
+        return buildSoftDependProxy(modId, className);
+    }
+
+    public static Object buildSoftDependProxy(String modId, String className) {
+        if (!Loader.isModLoaded(modId)) {
+            return null;
+        }
+        try {
+            ClassLoader loader = Loader.instance().getModClassLoader();
+            return Class.forName(className, true, loader).newInstance();
+        } catch (Exception exception) {
+            Throwables.propagateIfPossible(exception);
+            return null;
+        }
+    }
+}
