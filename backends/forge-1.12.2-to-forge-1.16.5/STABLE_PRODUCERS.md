@@ -725,3 +725,48 @@ cache initialization, then restores it. This distinguishes a live
 iteration (16 cached keys) from an implicit fresh array (24). The probe must restore
 the shared array on every exit from the mutation scope. These are scoped Java
 and SDK checks, not a loaded Forge world, a client test, or whole-project acceptance.
+
+## Signed rotation groups
+
+Two opt-in profiles extend the signed-axis contract. Neither is a fallback:
+
+* `MODPORTER_FORGE1122_STOCK_GEOMETRY=mcp-20210309-signed-rotation` requires a
+  signed basis and a serialized rotation enum, without the shared cache. Do not
+  configure the transformed JARs. No resource is needed or added.
+* `mcp-20210309-signed-rotation-at` also requires the coupled frame cache and both
+  authenticated compiler inputs from the preceding section. Only the cache uses
+  the shared field, not the rotation enum's two fresh `values()` arrays.
+
+Use the same old and target stock compiler inputs and Guava pin as for signed
+axes. In addition, point the following variables at regular files:
+
+| Variable | Required API | SHA-256 |
+|---|---|---|
+| `MODPORTER_FORGE1122_STOCK_TROVE` | Trove 3.0.3 | `3c8616203d61a12a7e3487e8b34f3c198c2b5ba9e90da0c7ea32d99cd4958012` |
+| `MODPORTER_FORGE1122_STOCK_VECMATH` | Vecmath 1.5.2 | `09adf7955baa6bddf57a4bdbf9a91cf690261314969b59a18085ece1e05eccf9` |
+
+These are external dependencies. Keep both on the actual compiler and runtime
+classpaths. This source pass does not install them, add build dependencies, or
+assert that either library is in a standard 1.16.5 game.
+
+Each enum member must reference two distinct, perpendicular axes from the same
+proved six-direction declaration. All 24 ordered pairs must occur exactly once.
+The constructor derives the third axis by the checked cross product. East, up
+and south map to those three directions, respectively. The two private arrays
+use the original native ordinals. A direct write and its opposite must install
+the forward and inverse entries together. All six cardinal accessors must read
+the forward permutation. The pass neither derives new rotation algebra nor
+replaces the authored lookup tables, coordinate transforms or matrix logic.
+
+The old serializer has one abstract getter, `getName()`. The mapped interface
+requires `getString()`. Keep the original public getter and its cached value;
+the new override forwards to it. The pass refuses conflicting methods, opaque
+uses of the direction tables, and unverified consumers. Check the old graph
+and both sides of the new graph as one transaction. A mapped rerun must still
+prove the bridge, coordinate bindings and any required access declaration.
+
+For independent acceptance, invoke both getter paths and compare the signed
+basis, inverse lookups, cardinal vectors, opposite rotations, integer overflow,
+IEEE-754 coordinates and both matrix copies. Check the centered and block-corner
+transforms separately. An SDK consumer test does not establish Forge loading,
+rendering, network or world behavior of a complete mod.

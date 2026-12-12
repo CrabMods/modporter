@@ -19,13 +19,17 @@ final class SignedFrameAttribution {
                 bases.add((TypeElement) unit.element(owner));
                 return SignedAxisAttribution.prove(unit, source);
             }
-            var frame = new SignedFrameAttribution(unit, source);
-            var plan = frame.prove();
-            used.add(frame.basis);
-            return plan;
+            return consume(unit, source, used);
         }, (unit, source) -> SignedAxisAttribution.passive(unit, selected));
         require(!used.isEmpty() && bases.equals(used), "Every frame must consume a verified local basis");
         return result;
+    }
+
+    static Plan consume(Unit unit, boolean legacy, Set<TypeElement> used) {
+        var frame = new SignedFrameAttribution(unit, legacy);
+        var plan = frame.prove();
+        used.add(frame.basis);
+        return plan;
     }
 
     private final Unit unit;

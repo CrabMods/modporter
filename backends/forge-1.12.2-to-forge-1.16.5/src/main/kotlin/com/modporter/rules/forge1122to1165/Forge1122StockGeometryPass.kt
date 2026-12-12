@@ -20,9 +20,11 @@ internal class Forge1122StockGeometryPass(
     override val name = "Forge 1.12.2 integral vector carriers and enum offsets"
     override val order = 108
     private val shared = mode == SHARED_MODE
-    private val frames = mode == FRAME_MODE
-    private val signed = frames || mode == AXIS_MODE
+    private val frames = mode == FRAME_MODE || mode == ROTATION_AT
+    private val rotation = mode == ROTATION || mode == ROTATION_AT
+    private val signed = frames || rotation || mode == AXIS_MODE
     private val role = when {
+        rotation -> ROTATION_RULE
         frames -> FRAME_RULE
         signed -> AXIS_RULE
         shared -> TABLE_RULE
@@ -47,6 +49,16 @@ internal class Forge1122StockGeometryPass(
             "972139718abc8a4893fa78cba8cf7b2c903f35c97aaf44fa3031b0669948b480", "publisher Guava 21.0"),
     )
 
+    private fun rotationLibraries(): List<Path> {
+        if (!rotation) return emptyList()
+        return listOf(
+            StockResourceFiles.checked(System.getenv(TROVE),
+                "3c8616203d61a12a7e3487e8b34f3c198c2b5ba9e90da0c7ea32d99cd4958012", "Trove 3.0.3"),
+            StockResourceFiles.checked(System.getenv(VECMATH),
+                "09adf7955baa6bddf57a4bdbf9a91cf690261314969b59a18085ece1e05eccf9", "Vecmath 1.5.2"),
+        )
+    }
+
     private fun axis(module: Path, session: StableProjectAttribution.Session): Plan {
         require((frames || atClient == null && atServer == null) &&
             System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV) == null &&
@@ -55,8 +67,9 @@ internal class Forge1122StockGeometryPass(
         val pins = verified()
         val controls = if (frames) StockDirectionAccess.capture(atClient, atServer) else emptyList()
         val targets = if (frames) controls.map { it.path } else listOf(pins.client, pins.server)
+        val libraries = rotationLibraries()
         val graph = NativeSubscriptionCohort(root) {
-            require(verified() == pins)
+            require(verified() == pins && rotationLibraries() == libraries)
             controls.forEach { it.verify() }
         }
         val parser = JavaParser(ParserConfiguration().setStoreTokens(true)
@@ -80,10 +93,22 @@ internal class Forge1122StockGeometryPass(
             "A mapped frame must already carry its verified shared direction declaration"
         }
         val basisTypes = PROTECTED + mapOf("java.lang" to setOf("String", "Enum", "IllegalArgumentException"))
-        Forge1122NativeOwnerSourceGuard.check(root, if (frames) basisTypes + mapOf(
+        Forge1122NativeOwnerSourceGuard.check(root, if (rotation) basisTypes + mapOf(
+            "net.minecraft.util" to setOf("Direction", "EnumFacing", "IStringSerializable"),
+            "java.lang" to setOf("String", "Enum", "IllegalArgumentException", "NullPointerException", "Override"),
+            "java.util" to setOf("Locale"),
+            "com.google.common.collect" to setOf("Maps", "Table", "HashBasedTable"),
+            "com.google.common.base" to setOf("Preconditions"),
+            "javax.vecmath" to setOf("Matrix3f", "Matrix4f"),
+            "gnu.trove.map" to setOf("TIntObjectMap"),
+            "gnu.trove.map.hash" to setOf("TIntObjectHashMap"),
+        ) else if (frames) basisTypes + mapOf(
             "com.google.common.collect" to setOf("Table", "HashBasedTable")) else basisTypes)
         val selected = legacy.ifEmpty { mapped }
-        fun inspect(binary: Path, sources: Map<Path, String>, oldBinding: Boolean) = if (frames)
+        fun inspect(binary: Path, sources: Map<Path, String>, oldBinding: Boolean) = if (rotation)
+            SignedRotationAttribution.inspect(session, listOf(binary, pins.guava) + libraries, sources, selected,
+                oldBinding, frames)
+        else if (frames)
             SignedFrameAttribution.inspect(session, listOf(binary, pins.guava), sources, selected, oldBinding)
         else SignedAxisAttribution.inspect(session, listOf(binary, pins.guava), sources, selected, oldBinding)
         val originals = graph.compilerInputs()
@@ -112,7 +137,11 @@ internal class Forge1122StockGeometryPass(
                 baseline = result
             }
         }
-        return Plan.sources(graph, if (frames) FRAME_NOTE else AXIS_NOTE)
+        return Plan.sources(graph, when {
+            rotation -> ROTATION_NOTE
+            frames -> FRAME_NOTE
+            else -> AXIS_NOTE
+        })
     }
 
     private fun prepare(module: Path): Plan {
@@ -192,6 +221,15 @@ internal class Forge1122StockGeometryPass(
 
     companion object {
         const val ENV = "MODPORTER_FORGE1122_STOCK_GEOMETRY"
+        const val ROTATION = "mcp-20210309-signed-rotation"
+        const val ROTATION_AT = "mcp-20210309-signed-rotation-at"
+        const val ROTATION_RULE = "forge1122-1165.stock-signed-rotation"
+        const val TROVE = "MODPORTER_FORGE1122_STOCK_TROVE"
+        const val VECMATH = "MODPORTER_FORGE1122_STOCK_VECMATH"
+        private val ROTATION_NOTE = ReportNote("Signed orthogonal rotation",
+            "Retain both direction permutations and the public serialized-name getter. " +
+                "Keep Trove and Vecmath available to every consumer. A companion frame table also requires " +
+                "the shared access declaration at build and load time.")
         const val FRAME_MODE = "mcp-20210309-signed-frame-at"
         const val FRAME_RULE = "forge1122-1165.stock-signed-frame"
         private val FRAME_NOTE = ReportNote("Direction frame table",
@@ -213,7 +251,11 @@ internal class Forge1122StockGeometryPass(
         // enabled named-Forge writer could have already changed a subset before those snapshots.
         fun requireOneWriterProfile(keys: Set<String>) {
             if (ENV !in keys) return
-            val allowed = setOf(
+            val support = setOf(TROVE, VECMATH)
+            require(keys.none { it in support } || System.getenv(ENV) in setOf(ROTATION, ROTATION_AT)) {
+                "Only the signed rotation profiles accept matrix and primitive-map libraries"
+            }
+            val allowed = support + setOf(
                 ENV, CLIENT, SERVER, GUAVA, Forge1122StatePropertiesPass.SOURCE_ABI_ENV,
                 StockDirectionAccess.CLIENT, StockDirectionAccess.SERVER,
                 Forge1122ProjectVariantsPass.ENV, Forge1122ProjectVariantsPass.OLD_CLIENT,

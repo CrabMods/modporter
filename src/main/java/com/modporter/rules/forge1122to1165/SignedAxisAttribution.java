@@ -49,6 +49,17 @@ final class SignedAxisAttribution {
         return new SignedAxisAttribution(unit, legacy).check();
     }
 
+    /** Expose just the already checked enum identities and axis dimensions to a coupled consumer. */
+    static Plan dimensions(Unit unit, boolean legacy, Map<TypeElement, Map<Element, Integer>> inventory) {
+        var signed = new SignedAxisAttribution(unit, legacy);
+        var plan = signed.check();
+        var result = new HashMap<Element, Integer>();
+        signed.vectors.forEach((symbol, v) ->
+            result.put(symbol, v.x() != 0 ? 0 : v.y() != 0 ? 1 : 2));
+        require(inventory.put(signed.axis, Map.copyOf(result)) == null, "Duplicate signed basis");
+        return plan;
+    }
+
     // Direct symbolic consumers are rejected by Session. Also exclude dynamic discovery
     // (class loading, reflection, foreign factories) anywhere outside the selected units.
     static void passive(Unit unit, Set<Path> selected) {
