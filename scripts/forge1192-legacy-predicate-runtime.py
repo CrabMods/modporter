@@ -25,6 +25,10 @@ class Family(NamedTuple):
     artifact: str
 
 FAMILIES = {
+    "blocknames": Family(
+        "17697fb1c42264592e2404a75e0b39202d3ea5c49416240286dc44fe40ce4a37",
+        "e6f42a7883c97050aa70642f36ea36b0fb93a94773b923eae417b3ac205506b9",
+        "blocknames", "block registry names", "BlockNames", (), "legacy-block-names"),
     "jei": Family(
         "9cc5e5139064407e8c3f88dace0ff7dd7f5431fecd4abbc569cb09b0b031fb39",
         "81c8543ce4c5e6a0e26266bdb84219b1dfe883eeebbc78892118bd939d874604",
@@ -125,9 +129,9 @@ def build(args):
     java = physical(args.java)
     javac = physical(java.with_name("javac"))
     sdk = pinned(args.named_sdk,
-        "03abb3b7f7ebbf59ecd1dbf2c2c0321e8918168a2bc90842c930864fc30ed7f2" if spec.short == "jei" else SDK)
+        "03abb3b7f7ebbf59ecd1dbf2c2c0321e8918168a2bc90842c930864fc30ed7f2" if spec.short in {"jei", "blocknames"} else SDK)
     bridge = pinned(args.mapping, "9d8a44999f713d65954f535d2baf65707bb5f2307b56205fa9f1859a50cec2c7"
-                    if spec.short in {"jei", "renderquads"} else MAPPING)
+                    if spec.short in {"jei", "renderquads", "blocknames"} else MAPPING)
     fart = pinned(args.fart, FART)
     source = pinned(args.source, spec.source)
     final = new_output(args.output)
@@ -140,31 +144,52 @@ def build(args):
         jar = pinned(Path(row), sha)
         require(jar not in cp and len(cp) < 161, "Duplicate or excessive compiler operands")
         cp.append(jar)
-    jei_libs = []
+    remap_libs = []
+    notices = {}
+    if spec.short == "blocknames":
+        top = Path(__file__).resolve().parents[1]
+        for file, fingerprint in {
+            "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+            "NOTICE": "e60904f5daf8d7dc5c336deaac359cf1519458197f1793d22bb1ba4d8aee7c6b",
+        }.items():
+            notices["META-INF/" + file] = pinned(top / file, fingerprint).read_bytes()
+        ordered = "".join(digest(jar) + "\n" for jar in cp[1:]).encode("ascii")
+        require(len(cp) == 101 and sha256(ordered).hexdigest() ==
+                "971830feb71ed051049510e2428141d3fdcaa1bd0920df2e1a467c5f91ce20fc",
+                "Expected the ordered stock target classpath for block names")
+        guava = pinned(cp[5], "d5be94d65e87bd219fb3193ad1517baa55a3b88fc91d21cf735826ab5af087b9")
+        remap_libs = ["--lib", str(guava)]
     if spec.short == "jei":
         ordered = "".join(digest(jar) + "\n" for jar in cp[1:]).encode("ascii")
         require(len(cp) == 103 and sha256(ordered).hexdigest() ==
                 "e9a556e66836c5a434a19d9a9f0e13053e2e2d7fe40ae78f34a8bc703509b223",
                 "Expected the ordered stock target classpath followed by JEI common and Forge APIs")
-        jei_libs = ["--lib", str(cp[-2]), "--lib", str(cp[-1])]
+        remap_libs = ["--lib", str(cp[-2]), "--lib", str(cp[-1])]
     expected_classes = {f"{API}/{name}.class" for name in (spec.primary, *spec.private_names)}
     with TemporaryDirectory(prefix="forge1192-shared-legacy-predicate-") as temporary:
         tmp = Path(temporary)
         classes = tmp / "classes"
         classes.mkdir()
-        subprocess.run([str(javac), "--release", "17", "-proc:none", "-g:none", "-cp", os.pathsep.join(map(str, cp)),
+        extra_compile = (["-J-Xmx183m", "-J-XX:ActiveProcessorCount=1", "-J-XX:+UseSerialGC", "-J-XX:-UsePerfData",
+                          "-Xlint:all,-processing,-classfile", "-Werror", "-implicit:none", "-encoding", "UTF-8"]
+                         if spec.short == "blocknames" else [])
+        subprocess.run([str(javac), *extra_compile, "--release", "17", "-proc:none", "-g:none", "-cp", os.pathsep.join(map(str, cp)),
                         "-d", str(classes), str(source)], check=True)
         named = tmp / "named.jar"
         zip_bytes(named, {f.relative_to(classes).as_posix(): f.read_bytes() for f in classes.rglob("*.class")})
         srg = tmp / "srg.jar"
-        subprocess.run([str(java), "-Xmx455m", "-jar", str(fart), "--input", str(named), "--output", str(srg),
-                        "--map", str(bridge), "--reverse", "--threads", "2", "--lib", str(sdk), *jei_libs], check=True)
+        budget = (["-Xmx305m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=1", "-XX:-UsePerfData"]
+                  if spec.short == "blocknames" else ["-Xmx455m"])
+        threads = "1" if spec.short == "blocknames" else "2"
+        subprocess.run([str(java), *budget, "-jar", str(fart), "--input", str(named), "--output", str(srg),
+                        "--map", str(bridge), "--reverse", "--threads", threads, "--lib", str(sdk), *remap_libs], check=True)
         content = {k: val for k, val in load_zip(srg).items() if k.endswith(".class")}
         require(set(content) == expected_classes, "Shared runtime class set changed")
         content[MANIFEST] = f"Manifest-Version: 1.0\r\nAutomatic-Module-Name: {MODULE}\r\n\r\n".encode()
+        license_id = "Apache-2.0" if spec.short == "blocknames" else "MIT"
         content[MODS] = f'''modLoader="lowcodefml"
 loaderVersion="[1,)"
-license="MIT"
+license="{license_id}"
 [[mods]]
 modId="{MOD_ID}"
 version="{VERSION}"
@@ -177,6 +202,9 @@ versionRange="[43.5.0]"
 ordering="NONE"
 side="BOTH"
 '''.encode()
+        if spec.short == "blocknames":
+            content.update(notices)
+            content["pack.mcmeta"] = b'{"pack":{"pack_format":9,"forge:resource_pack_format":9,"forge:data_pack_format":10,"description":"ModPorter legacy block names"}}'
         if spec.short == "renderquads":
             content[MODS] = content[MODS].replace(b"legacy quad copies runtime", b"legacy quad copies")
             content["pack.mcmeta"] = b'{"pack":{"pack_format":9,"description":"ModPorter legacy render quads"}}'
@@ -210,6 +238,18 @@ def package(args):
             n.startswith(OLD_PACKAGE+"/"+spec.primary) for n in files), "Embedded shared runtime already occupies the consumer")
     require(any(f"{API}/{spec.primary}".encode() in val for n, val in files.items() if n.endswith(".class")),
             "No compiled shared helper reference in consumer")
+    if spec.short == "blocknames":
+        links = set()
+        for name, data in files.items():
+            if name.endswith(".class"):
+                require(len(data) <= 4_000_000 and not name.startswith("META-INF/versions/"),
+                        "Block names packaging needs a single class view")
+                owner, _ = class_owners(data, links)
+                require(not owner.startswith(BLOCK_NAMES.rpartition(b"/")[0] + b"/"),
+                        "Embedded block names implementation")
+            if name.endswith(".jar"):
+                require(sha256(data).hexdigest() != spec.runtime, "Shared block names runtime already nested")
+        require(links, "No typed block names method reference")
     raw = files[MODS].decode("utf-8")
     config = tomllib.loads(raw)
     require(re.fullmatch("[a-z][a-z0-9_]{1,63}", args.mod_id) and args.mod_id != MOD_ID and
@@ -229,7 +269,7 @@ ordering="AFTER"
 side="BOTH"
 '''
         tomllib.loads(raw)
-    metadata = json.loads(files.get(METADATA, b'{"jars":[]}'))
+    metadata = (unique_json if spec.short == "blocknames" else json.loads)(files.get(METADATA, b'{"jars":[]}'))
     require(isinstance(metadata, dict) and isinstance(metadata.get("jars"), list), "Wrong existing JarJar metadata")
     require(not any(r.get("identifier") == ARTIFACT or r.get("path") == NESTED for r in metadata["jars"]),
             "Existing JarJar path or runtime identity conflicts")
@@ -259,12 +299,25 @@ def audit_parts():
     return roles
 
 
-def class_owners(data):
+BLOCK_NAMES = b"com/modporter/compat/forge1192/blocknames/BlockNames"
+_BLOCK = b"Lnet/minecraft/world/level/block/Block;"
+_KEY = b"Lnet/minecraft/resources/ResourceLocation;"
+_STRING = b"Ljava/lang/String;"
+BLOCK_NAME_LINKS = {
+    (b"read", b"(" + _BLOCK + b")" + _KEY),
+    (b"assign", b"(" + _BLOCK + _KEY + b")" + _BLOCK),
+    (b"assign", b"(" + _BLOCK + _STRING + b")" + _BLOCK),
+    (b"assign", b"(" + _BLOCK + _STRING + _STRING + b")" + _BLOCK),
+}
+
+
+def class_owners(data, block_names=None):
     """Read CONSTANT_Class names, not coincidentally matching raw bytes or Java string literals."""
     require(len(data) >= 12 and data[:4] == bytes.fromhex("cafebabe"), "Invalid class in audited archive")
     pool_count = int.from_bytes(data[8:10],"big")
     utf8 = {}
     classes = {}
+    references, types = [], {}
     i, pos = 1, 10
     sizes = {3:4,4:4,5:8,6:8,8:2,9:4,10:4,11:4,12:4,15:3,16:2,17:4,18:4,19:2,20:2}
     while i < pool_count:
@@ -284,6 +337,13 @@ def class_owners(data):
             pos += 2
         else:
             require(tag in sizes and pos+sizes[tag] <= len(data), "Unsupported class constant pool element")
+            if block_names is not None and tag in (9, 10, 11, 12):
+                left = int.from_bytes(data[pos:pos+2], "big")
+                right = int.from_bytes(data[pos+2:pos+4], "big")
+                if tag == 12:
+                    types[i] = (left, right)
+                else:
+                    references.append((tag, left, right))
             pos += sizes[tag]
             if tag in (5,6):
                 i += 1
@@ -291,6 +351,15 @@ def class_owners(data):
     require(pos+6 <= len(data) and all(v in utf8 for v in classes.values()), "Invalid audited class-owner table")
     owner = int.from_bytes(data[pos+2:pos+4],"big")
     require(owner in classes, "Missing declaring class in audited archive")
+    if block_names is not None:
+        for tag, c, ref in references:
+            if c not in classes or utf8[classes[c]] != BLOCK_NAMES:
+                continue
+            require(tag == 10 and ref in types, "Incompatible block names member reference")
+            name, descriptor = types[ref]
+            link = (utf8.get(name), utf8.get(descriptor))
+            require(link in BLOCK_NAME_LINKS, "Unknown block names method descriptor")
+            block_names.add(link)
     return utf8[classes[owner]], {utf8[index] for index in classes.values()}
 
 
@@ -323,6 +392,7 @@ def audit(args):
         initial = digest(path)
         role_seen = set()
         claims = set()
+        block_names = set()
         with zipfile.ZipFile(path) as z:
             files = {}
             total = 0
@@ -365,7 +435,7 @@ def audit(args):
                     continue
                 v=re.fullmatch(r"META-INF/versions/[0-9]+/(.+)",name)
                 real=v.group(1) if v else name
-                owner, refs=class_owners(read(name,4_000_000))
+                owner, refs=class_owners(read(name,4_000_000), block_names)
                 # Class-file UTF-8 encodes supplementary characters as two UTF-16 surrogate units.
                 units = real[:-6].encode("utf-16-be")
                 expected = b"".join(chr(int.from_bytes(units[i:i+2],"big")).encode("utf-8","surrogatepass")
@@ -386,6 +456,11 @@ def audit(args):
                 deps=[i for i in config.get("dependencies",{}).get(mod,[]) if i.get("modId")==mod_id]
                 if not rows and not deps and family not in claims and nested not in files:
                     continue
+                if family == "blocknames":
+                    if not block_names:
+                        findings.add("MISSING_BLOCK_NAMES_LINK "+mod)
+                    if any(n.startswith("META-INF/versions/") and n.endswith(".class") for n in files):
+                        findings.add("MULTI_RELEASE_BLOCK_NAMES "+mod)
                 if len(rows)!=1 or rows[0].get("isObfuscated") is not True or rows[0] != {"identifier":artifact,"path":nested,"isObfuscated":True,
                     "version":{"range":f"[{VERSION}]","artifactVersion":VERSION}}:
                     findings.add("RUNTIME_METADATA_MISMATCH "+mod+" "+family)
