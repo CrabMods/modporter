@@ -15,6 +15,7 @@ from .qualified_h1 import (ALLOWED_PACKAGE, Compiler, MAX_PROFILE, SOURCE, TARGE
                            _source_groups, checked_bytes, profile_inputs)
 from .route import (BUILD, Entry, decode, digest, inspect, json_object, pin_lock, properties,
                     render_json, require, scan, source_layout, tree_digest)
+from .yarn_layout import project as project_layout
 from fabric_port import write_tree
 from fabric_yarn_classes import TINY, yarn_index
 from fabric_yarn_route_preflight import DECLARATION
@@ -44,15 +45,16 @@ LOADER = {
 def identity():
     folder = RULES.parent
     files = [folder / name for name in (
-        "route.py", "artifact.py", "qualified_layout.py", "qualified_h1.py", "yarn_h1.py")]
+        "route.py", "artifact.py", "qualified_layout.py", "qualified_h1.py", "yarn_h1.py", "yarn_layout.py")]
     files += [folder.parent / name for name in (
-        "fabric_port.py", "fabric_yarn_classes.py", "fabric_yarn_route_preflight.py", "fabric_h1_dispatch.py")]
+        "fabric_port.py", "fabric_yarn_classes.py", "fabric_yarn_route_preflight.py", "fabric_h1_dispatch.py",
+        "fabric_sdk_preflight.py")]
     files += [RULES / name for name in (*PASSES, TEMPLATE)]
     return digest(render_json({p.relative_to(folder.parent).as_posix(): digest(p.read_bytes()) for p in files}))
 
 
 def profile_check(doc, tree, raw_lock):
-    require(isinstance(doc, dict) and set(doc) - {"hud_clients"} == {
+    require(isinstance(doc, dict) and set(doc) - {"hud_clients", "build_inputs"} == {
         "schema", "kind", "source_tree_sha256", "sdk_lock_sha256", "inputs", "mappings"}
         and doc["kind"] == PROFILE and type(doc["schema"]) is int and doc["schema"] == 1,
         "unrecognized Yarn H1 profile")
@@ -711,6 +713,10 @@ def stage(source, lock_path, profile_path, trusted, work, intent_path=None, inte
                         compiler.path((old, *old_libs)), compiler.path((new, *new_libs)), impacts, reviews,
                         tree, source, doc.get("hud_clients"))
     docs = review_documents(impacts, basis, reviews)
+    build = None
+    if "build_inputs" in doc:
+        changed, build = project_layout(staged, source, lock, doc["build_inputs"], YARN)
+        staged.update(changed)
     require(tree_digest(scan(source)) == doc["source_tree_sha256"], "source changed during attribution")
     changes = [{"path": name, "before": digest(tree[name].contents) if name in tree else None,
                 "after": digest(staged[name].contents)} for name in sorted(staged) if tree.get(name) != staged[name]]
@@ -728,6 +734,8 @@ def stage(source, lock_path, profile_path, trusted, work, intent_path=None, inte
         "artifact_build": "NOT_RUN", "effective_target_graph": "NOT_VERIFIED", "handoff": "NOT_ADMITTED",
         "linux_candidate": "NOT_RUN", "linux_headless": "NOT_RUN",
     }
+    if build is not None:
+        diagnostic["gradle_projection"] = build
     require(len(render_json(diagnostic)) <= 900 * 1024, "Yarn pass report exceeds provider limits")
     return staged, diagnostic
 

@@ -434,6 +434,24 @@ def native():
         report.update({k: len(applied[k]) for k in ("bindings", "changes", "held_sites",
                                                     "target_javac_errors_without_processors")})
 
+        if "gradle_projection" in applied:
+            gradle = applied["gradle_projection"]
+            check(gradle["status"] == "DECLARATIONS_PROJECTED" and gradle["archive"] == "NOT_BUILT"
+                  and gradle["task_graph"] == "NOT_VERIFIED" and gradle["actual_variants"] == "NOT_RESOLVED",
+                  "source projection promoted")
+            from fabric.route import BUILD, PROPERTIES, WRAPPER, properties
+            original = scan(args.src)
+            check({row["path"] for row in applied["changes"]} >= {BUILD, WRAPPER, PROPERTIES}
+                  and properties(staged)["minecraft_version"] == "1.21.1"
+                  and gradle["dependency_roles"] == dry["gradle_projection"]["dependency_roles"],
+                  "unwitnessed or authorization-dependent Gradle edit")
+            for name, entry in original.items():
+                if name.endswith(("pack.mcmeta", "gradle-wrapper.jar", "settings.gradle")):
+                    check(entry == staged[name], "unexpected build or pack metadata mutation")
+            report["build_edits"] = [BUILD, PROPERTIES, WRAPPER]
+            report["mod_dependency_roles"] = len(gradle["dependency_roles"])
+            report["gradle_graph"] = gradle["task_graph"]
+
         wire = applied["play_s2c"]
         if wire["status"] == "ATTRIBUTED":
             meta = wire["resource"]

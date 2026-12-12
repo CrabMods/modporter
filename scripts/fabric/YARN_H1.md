@@ -1,4 +1,4 @@
-# Fabric Yarn H1: attributed Java pass
+# Fabric Yarn H1: attributed Java and Gradle projection
 
 This is a producer **subpass**, not the optional class-only diagnostic,
 a wrapper-based build or a substitute for a released mod. It makes real
@@ -29,7 +29,7 @@ projection profile. Do not combine them. The existing official-mapped
 rules, code identity and constructor scope. A Yarn intent cannot authorize
 its behavior, nor vice versa.
 
-The profile is a JSON object with the following keys (only `hud_clients` is optional):
+The profile is a JSON object with the following keys (`hud_clients` and `build_inputs` are optional):
 
 - `schema`: integer 1; `kind`: `fabric-yarn-h1-inputs.v1`.
 - `source_tree_sha256`: the reviewed `fabric.route.tree_digest` of the source,
@@ -43,6 +43,9 @@ The profile is a JSON object with the following keys (only `hud_clients` is opti
   `1.20.1` and `1.21.1`, using the same path/SHA-256 record as each mapping.
   Use the exact `HUD_CLIENTS` hashes. These are private resource inputs,
   not compile dependencies, published files or replacement server binaries.
+- `build_inputs` (optional): reviewed files and mod coordinate pairs for the
+  bounded single-project Gradle projection below. Omit this key for Java
+  attribution alone.
 - `inputs`: the isolated classpath roles of the qualified schema (same file
   specs). `tools` is the same ordered trusted toolchain. Here `old_api` and
   `new_api` are reviewed genuine **Yarn-named** API jars (including original
@@ -272,6 +275,58 @@ of the producer. A detected sheet is then **held**, not replaced.
   No visual exception applies outside the approved sites. Verify refmap,
   actual reload order, pack changes, both drawing paths and compatibility
   with other renderers in a running client before release.
+
+## Single-project Gradle projection
+
+If supplied, `build_inputs` extends the **same** H1 producer on its attributed
+tree. It is covered by the private profile digest and therefore the exact
+review basis. A new basis is not a reusable approval: compare each impact and
+its sites before authorizing the new profile. Do not put pins, local paths
+or operator approvals in a public sample project.
+
+- `distribution`, `marker` and `implementation`: three separate external
+  `{path, sha256}` records for a Gradle 9.2+ (9.x) binary ZIP, the
+  `net.fabricmc.fabric-loom-remap` 1.14.x marker POM and its matching Loom
+  implementation JAR. The selected SDK lock must match the distribution
+  and the **authored** wrapper JAR. Retain the wrapper and launcher bytes.
+  Verify that this wrapper honors the distribution checksum before use.
+- `dependencies`: an array of `{before, after}` pairs. Each side contains a
+  stable literal `gav` (group:artifact:version) and a `file` record for the
+  original mod JAR. A classified file also requires a `module` record for
+  its published Gradle metadata. Both ordinary external Java API and runtime
+  variants must uniquely name that artifact and bind its digest. This does
+  not prove actual variant selection. Verify exact publishers independently
+  **before** pinning. Do not point this at the processed named API JARs.
+- Bind each source dependency by group, artifact and literal or property
+  version. Both ends must agree on Fabric ID and each descriptor must
+  match its own pinned version. Only a delimited game token may change in
+  the artifact name. Multiple roles can share one pair; role, include
+  scope and exclusions are preserved. Unused pairs, stale source versions,
+  unbound roles and unrelated module changes fail closed.
+
+The rule handles a deliberately small Groovy grammar: one remapping plugin
+and Maven publication, game-suffixed archive and descriptor versions, literal
+main roots, supported repositories, Maven-coordinate declarations, a Java
+compile task, `withSourcesJar()`, a package-filtered classified JAR, license
+rename, explicit archives and a three-artifact publication. It preserves
+author comments and task roles rather than regenerating a minimal build.
+It updates the wrapper URL and checksum, selects Java 21 and the reviewed
+platform and mod versions, and uses the typed base archive property for the
+removed Gradle conventions. For Mixin registrations the projected Loom
+configuration requests the legacy annotation processor explicitly with a
+derived refmap name. It does not change Mixin compatibility levels, existing
+pack metadata or descriptor predicates. A missing/ambiguous role is not an
+invitation to drop sources, integrations, publications or resources.
+
+`gradle_projection` is declaration evidence only. In particular, the
+`primary_task` and `projected_primary_name` describe **expectations**. The
+producer does not evaluate Gradle, resolve variants, read credentials, upload
+or publish anything. It cannot establish the effective compile path,
+transitive closure, processor output, distributable remap, launch or pack
+compatibility. Verify those against the original task graph and its actual
+outputs before considering handoff. In particular, do not substitute a
+classified development JAR, an independently assembled test archive or a
+publisher build for the real first-hop primary.
 
 ## Verification
 

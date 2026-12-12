@@ -33,7 +33,7 @@ class FabricBundledProducerTests(unittest.TestCase):
         rules = paths(provider.split("private val yarnRules = listOf(", 1)[1].split(")", 1)[0])
         self.assertFalse((core | yarn | projected) & rules)
         self.assertEqual(rules, {
-            "fabric_h1_dispatch.py", "fabric/yarn_h1.py",
+            "fabric_h1_dispatch.py", "fabric/yarn_h1.py", "fabric/yarn_layout.py", "fabric_sdk_preflight.py",
             "fabric/yarn/YarnContract.java", "fabric/yarn/YarnPass.java", "fabric/yarn/PayloadPass.java",
             "fabric/yarn/FoodPass.java", "fabric/yarn/DebugPass.java", "fabric/yarn/PositionedPass.java",
             "fabric/yarn/AtlasPass.java", "fabric/yarn/AtlasBounds.java", "fabric/yarn/AtlasCells.java",
