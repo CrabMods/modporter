@@ -55,6 +55,42 @@ class Neo2612ExactCustomModelDataTest {
     private fun replacement(value: String) =
         "new $owner(java.util.List.of((float) ($value)), java.util.List.of(), java.util.List.of(), java.util.List.of())"
 
+    @Test fun registeredSelectorsAndTheirAssertionsPreserveIntegerIdentity() {
+        val registry = """
+            package example;
+            class Registry {
+                static final Entry FIRST = add(103);
+                static final Entry LAST = add(16_777_216);
+                private static Entry add(int key) { return new Entry(key); }
+                public static class Entry {
+                    private final int selector;
+                    public Entry(int id) { this.selector = id; }
+                    public int selector() { return selector; }
+                }
+            }
+        """.trimIndent()
+        val emitter = """
+            package example;
+            import net.minecraft.world.item.component.CustomModelData;
+            class Emitter {
+                Object model(Registry.Entry entry) { return new CustomModelData(entry.selector()); }
+                void assertEquals(int a, int b) {}
+                void verify(Registry.Entry entry, CustomModelData data) {
+                    assertEquals(entry.selector(), data.value());
+                }
+                int arbitrary(CustomModelData data) { return data.value(); }
+            }
+        """.trimIndent()
+        val result = migrate(mapOf("Registry" to registry, "Emitter" to emitter)).getValue("Emitter")
+        assertTrue(replacement("entry.selector()") in result, result)
+        assertTrue("new java.math.BigDecimal((double) data.floats().get(0)).intValueExact()" in result, result)
+        assertTrue("return data.value();" in result, result)
+        val inexact = registry.replace("16_777_216", "16_777_217")
+        assertEquals(emitter, migrate(mapOf("Registry" to inexact, "Emitter" to emitter)).getValue("Emitter"))
+        val dynamic = registry.replace("add(103)", "add(Integer.parseInt(System.getProperty(\"key\")))")
+        assertEquals(emitter, migrate(mapOf("Registry" to dynamic, "Emitter" to emitter)).getValue("Emitter"))
+    }
+
     @Test fun exactIntegerAndFreshLocalArrayRetainEvaluationSite() {
         val input = """
             package example;

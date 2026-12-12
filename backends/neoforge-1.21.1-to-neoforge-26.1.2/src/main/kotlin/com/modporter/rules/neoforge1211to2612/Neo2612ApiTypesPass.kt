@@ -1092,7 +1092,8 @@ class Neo2612ApiTypesPass(
                         if (itemRecipes.replaces(call)) continue
                         // A call that cannot be any candidate owner's method needs no resolution to be left alone.
                         val resolved = try { Neo2612Resolution.method(call, types()) } catch (failure: RuntimeException) {
-                            if (Neo2612Resolution.cannotBeOwnedBy(call, possible.map { it.owner }.toSet(), types())) continue else throw failure
+                            if (Neo2612Resolution.excludesRegistryGet(call, possible.map { it.owner to it.parameters }) ||
+                                Neo2612Resolution.cannotBeOwnedBy(call, possible.map { it.owner }.toSet(), types())) continue else throw failure
                         }
                         val owner = resolved.declaringType().qualifiedName
                         val parameters = (0 until resolved.numberOfParams).map { resolved.getParam(it).type.describe() }
@@ -1288,7 +1289,7 @@ class Neo2612ApiTypesPass(
                         actions += Neo2612PayloadContracts.repairClientSends(unit, clientSends, types())
                     }
                     actions += Neo2612PropertyContracts.plan(unit, types())
-                    actions += Neo2612ExactCustomModelData.plan(unit, types())
+                    actions += Neo2612ExactCustomModelData.plan(unit, types(), projectUnits)
                     actions += Neo2612Registrations.plan(unit, constructorIds, types(), projectUnits)
                     actions += Neo2612LibraryFactoryIdentities.plan(unit)
                     actions += Neo2612LibraryLifecycleStacks.plan(project, unit)

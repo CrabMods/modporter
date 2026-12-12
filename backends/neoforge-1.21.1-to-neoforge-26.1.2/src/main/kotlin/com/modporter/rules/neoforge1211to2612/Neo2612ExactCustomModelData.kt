@@ -2,7 +2,11 @@ package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ArrayAccessExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
@@ -28,7 +32,7 @@ internal object Neo2612ExactCustomModelData {
     internal const val OWNER = "net.minecraft.world.item.component.CustomModelData"
     private const val LIMIT = 16_777_216L
 
-    fun plan(unit: CompilationUnit, types: TypeSolver): List<() -> Unit> =
+    fun plan(unit: CompilationUnit, types: TypeSolver, project: List<CompilationUnit>): List<() -> Unit> =
         unit.findAll(ObjectCreationExpr::class.java).mapNotNull { creation ->
             if (creation.type.nameAsString != "CustomModelData" ||
                 creation.arguments.size != 1 || creation.scope.isPresent || creation.anonymousClassBody.isPresent) return@mapNotNull null
@@ -37,15 +41,15 @@ internal object Neo2612ExactCustomModelData {
                 constructor.getParam(0).type.describe() != "int") return@mapNotNull null
             val value = creation.getArgument(0)
             if (creation.comment.isPresent || creation.allContainedComments.isNotEmpty() ||
-                !exactInteger(value) && !exactArrayRead(value)) return@mapNotNull null
+                !exactInteger(value) && !exactArrayRead(value) && !registeredSelector(value, project)) return@mapNotNull null
             // Fully-qualified package names must not name a local value or a nested source type.
             val context = JavaParserFactory.getContext(creation, types)
             if (listOf("java", "net").any { context.solveSymbol(it).isSolved || context.solveType(it).isSolved })
                 return@mapNotNull null
-            val template = "new $OWNER(java.util.List.of((float) ($value)), java.util.List.of(), java.util.List.of(), java.util.List.of())"
+            val template = construction(value.toString())
             val action: () -> Unit = {
                 check(creation.arguments.singleOrNull() === value && creation.findCompilationUnit().orElse(null) === unit &&
-                    "new $OWNER(java.util.List.of((float) ($value)), java.util.List.of(), java.util.List.of(), java.util.List.of())" == template) {
+                    construction(value.toString()) == template) {
                     "CustomModelData source changed before transport: $creation"
                 }
                 val replacement = StaticJavaParser.parseExpression<ObjectCreationExpr>(template)
@@ -54,7 +58,74 @@ internal object Neo2612ExactCustomModelData {
                 }
             }
             action
+        } + assertedSelectors(unit, project)
+
+    fun construction(value: String) =
+        "new $OWNER(java.util.List.of((float) ($value)), java.util.List.of(), java.util.List.of(), java.util.List.of())"
+
+    /** Trace an immutable int property back to a private registration factory and every literal
+     * in the source registry. A constructor call elsewhere or an override invalidates that proof. */
+    private fun registeredSelector(expression: Expression, project: List<CompilationUnit>): Boolean {
+        val read = expression as? MethodCallExpr ?: return false
+        if (read.arguments.isNotEmpty()) return false
+        val getter = runCatching { read.resolve() }.getOrNull() ?: return false
+        if (getter.returnType.describe() != "int") return false
+        val name = getter.declaringType().qualifiedName
+        val record = project.asSequence().flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java).asSequence() }
+            .singleOrNull { it.nameAsString == name.substringAfterLast('.') && it.fullyQualifiedName.orElse(null) == name } ?: return false
+        val method = record.getMethodsByName(read.nameAsString).singleOrNull { it.parameters.isEmpty() } ?: return false
+        val body = method.body.orElse(null)?.statements?.singleOrNull() as? com.github.javaparser.ast.stmt.ReturnStmt ?: return false
+        val field = (body.expression.orElse(null) as? NameExpr)?.nameAsString ?: return false
+        val property = record.getFieldByName(field).orElse(null) ?: return false
+        if (!property.isPrivate || !property.isFinal || property.isStatic || property.variables.singleOrNull()?.typeAsString != "int") return false
+        val constructor = record.constructors.singleOrNull() ?: return false
+        val write = constructor.body.findAll(AssignExpr::class.java).singleOrNull {
+            it.operator == AssignExpr.Operator.ASSIGN && it.target.toString() == "this.$field"
+        } ?: return false
+        val parameter = (write.value as? NameExpr)?.nameAsString ?: return false
+        val index = constructor.parameters.indexOfFirst { it.nameAsString == parameter && it.typeAsString == "int" }
+        if (index < 0 || constructor.body.findAll(NameExpr::class.java).count { it.nameAsString == parameter } != 1) return false
+        val label = record.nameAsString
+        if (project.any { u -> u.findAll(ClassOrInterfaceDeclaration::class.java).any { type ->
+                type.extendedTypes.any { it.nameAsString == label }
+            } || u.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any {
+                it.identifier == "new" && it.scope.toString().substringAfterLast('.') == label
+            } }) return false
+        val creation = project.asSequence().flatMap { it.findAll(ObjectCreationExpr::class.java).asSequence() }
+            .singleOrNull { it.type.nameAsString == label } ?: return false
+        if (creation.anonymousClassBody.isPresent || creation.arguments.size != constructor.parameters.size ||
+            runCatching { creation.resolve().declaringType().qualifiedName }.getOrNull() != name) return false
+        val supplied = creation.getArgument(index) as? NameExpr ?: return false
+        val factory = creation.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (!factory.isPrivate || !factory.isStatic || factory.parameters.any { it.isVarArgs }) return false
+        val arg = factory.parameters.indexOfFirst { it.nameAsString == supplied.nameAsString && it.typeAsString == "int" }
+        if (arg < 0 || factory.findAll(NameExpr::class.java).count { it.nameAsString == supplied.nameAsString } != 1) return false
+        val owner = factory.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (owner.getMethodsByName(factory.nameAsString).size != 1 ||
+            owner.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any { it.identifier == factory.nameAsString }) return false
+        val calls = owner.findAll(MethodCallExpr::class.java).filter { it.nameAsString == factory.nameAsString }
+        return calls.isNotEmpty() && calls.all { site ->
+            !site.scope.isPresent && site.arguments.size == factory.parameters.size && exactInteger(site.getArgument(arg))
         }
+    }
+
+    /** Compare the first native float channel exactly. Fractional and out-of-range data fail the
+     * original assertion instead of truncating to an apparently correct integer. */
+    private fun assertedSelectors(unit: CompilationUnit, project: List<CompilationUnit>): List<() -> Unit> {
+        if (unit.imports.none { it.nameAsString == OWNER }) return emptyList()
+        return unit.findAll(MethodCallExpr::class.java).mapNotNull { call ->
+            if (call.nameAsString != "value" || call.arguments.isNotEmpty()) return@mapNotNull null
+            val value = call.scope.orElse(null) as? NameExpr ?: return@mapNotNull null
+            val check = call.parentNode.orElse(null) as? MethodCallExpr ?: return@mapNotNull null
+            if (check.nameAsString != "assertEquals" || check.arguments.size !in 2..3 || check.getArgument(1) !== call ||
+                runCatching { value.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull() != OWNER ||
+                !registeredSelector(check.getArgument(0), project)) return@mapNotNull null
+            val replacement = StaticJavaParser.parseExpression<Expression>(
+                "new java.math.BigDecimal((double) $value.floats().get(0)).intValueExact()")
+            val edit: () -> Unit = { kotlin.check(call.replace(replacement)) }
+            edit
+        }
+    }
 
     private fun exactInteger(expression: Expression): Boolean {
         val value = integer(unwrap(expression)) ?: return false

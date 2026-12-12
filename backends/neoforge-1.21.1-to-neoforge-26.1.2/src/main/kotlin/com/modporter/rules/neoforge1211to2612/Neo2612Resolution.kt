@@ -249,6 +249,27 @@ internal object Neo2612Resolution {
      * qualified call only those of its receiver's type. When none of those types is or extends an owner, the call is
      * provably none of the owners' methods. Anything not typable keeps the answer false.
      */
+    /** A lost lambda receiver does not make a string key or index a ResourceKey.
+     * Keep ambiguous calls (including null and unbound method invocations) under the ownership gate. */
+    fun excludesRegistryGet(call: MethodCallExpr, candidates: List<Pair<String, List<String>>>): Boolean {
+        if (call.nameAsString != "get" || call.arguments.size != 1 || candidates.isEmpty() ||
+            candidates.any { (owner, params) ->
+                owner !in setOf("net.minecraft.core.Registry", "net.minecraft.core.DefaultedRegistry",
+                    "net.minecraft.core.MappedRegistry", "net.minecraft.core.DefaultedMappedRegistry") ||
+                    params.singleOrNull() !in setOf("net.minecraft.resources.ResourceKey", "net.minecraft.resources.ResourceLocation")
+            }) return false
+        val key = call.getArgument(0)
+        if (key is LiteralExpr) return key !is NullLiteralExpr
+        if (key is BinaryExpr && key.operator == BinaryExpr.Operator.PLUS &&
+            (key.left is StringLiteralExpr || key.right is StringLiteralExpr)) return true
+        // Do not use a context-dependent type inferred for a generic method invocation.
+        if (key !is NameExpr && key !is FieldAccessExpr && key !is MethodCallExpr) return false
+        val type = runCatching {
+            if (key is MethodCallExpr) key.resolve().returnType else key.calculateResolvedType()
+        }.getOrNull() ?: return false
+        return type.isPrimitive || type.isReferenceType && type.asReferenceType().qualifiedName in setOf("java.lang.String", "java.util.UUID")
+    }
+
     fun cannotBeOwnedBy(call: MethodCallExpr, owners: Set<String>, types: TypeSolver): Boolean = runCatching {
         fun reaches(type: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration) =
             type.qualifiedName in owners || type.getAllAncestors().any { it.qualifiedName in owners }

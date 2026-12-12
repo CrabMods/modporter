@@ -255,7 +255,109 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
     /** Topmost project classes inheriting a vanilla 1.21.1 ENTITYBLOCK_ANIMATED, for the block layer family. */
     val inheritedAnimated: Map<String, String> get() = renderShapes.animated
 
+    // BlockEntityRendererProvider.Context now exposes a model resolver. Preserve the
+    // context value across method boundaries only when every call supplies a field
+    // populated by that exact getter and the callee uses it solely for model draws.
+    private val forwardedDispatchers = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
+
+    private fun bindForwardedDispatchers() {
+        val methods = units.filter { unit -> unit.imports.any { it.nameAsString == DISPATCHER || it.isAsterisk && it.nameAsString == DISPATCHER.substringBeforeLast('.') } }.flatMap { u -> u.findAll(MethodDeclaration::class.java).filter { m ->
+            m.parameters.size == 1 && m.getParameter(0).typeAsString.substringAfterLast('.') == "BlockRenderDispatcher" &&
+                (m.getParameter(0).type as? ClassOrInterfaceType)?.let(::qualified) == DISPATCHER
+        } }
+        if (methods.isEmpty()) return
+        data class ContextField(val type: ClassOrInterfaceType, val getter: MethodCallExpr)
+        val origins = mutableMapOf<Pair<String, String>, ContextField>()
+        for (unit in units) for (type in unit.types.filterIsInstance<ClassOrInterfaceDeclaration>()) {
+            if (type.fields.none { it.variables.any { v -> v.typeAsString.substringAfterLast('.') == "BlockRenderDispatcher" } }) continue
+            if (type.implementedTypes.none { qualified(it) == BLOCK_ENTITY_RENDERER }) continue
+            val constructor = type.constructors.singleOrNull() ?: continue
+            val context = constructor.parameters.singleOrNull {
+                (it.type as? ClassOrInterfaceType)?.let(::qualified) == RENDERER_CONTEXT
+            } ?: continue
+            for (field in type.fields.filter { it.isFinal && !it.isStatic }) {
+                val variable = field.variables.singleOrNull() ?: continue
+                val declared = variable.type as? ClassOrInterfaceType ?: continue
+                if (variable.initializer.isPresent || qualified(declared) != DISPATCHER) continue
+                val id = (type.fullyQualifiedName.orElse(null) ?: continue) to variable.nameAsString
+                val write = constructor.body.findAll(AssignExpr::class.java).singleOrNull {
+                    it.operator == AssignExpr.Operator.ASSIGN && dispatcherField(it.target) == id
+                } ?: continue
+                val getter = write.value as? MethodCallExpr ?: continue
+                if (getter.nameAsString != "getBlockRenderDispatcher" || getter.arguments.isNotEmpty() ||
+                    getter.scope.orElse(null)?.toString() != context.nameAsString || declaringType(getter) != RENDERER_CONTEXT) continue
+                origins[id] = ContextField(declared, getter)
+            }
+        }
+        val selected = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceType, Boolean>())
+        val getters = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<MethodCallExpr, Boolean>())
+        for (method in methods) {
+            val parameter = method.getParameter(0)
+            val refs = method.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }
+            if (refs.isEmpty() || refs.any { ref ->
+                    val renderer = ref.parentNode.orElse(null) as? MethodCallExpr
+                    val draw = renderer?.parentNode?.orElse(null) as? MethodCallExpr
+                    renderer == null || renderer.scope.orElse(null) !== ref || renderer.nameAsString != "getModelRenderer" ||
+                        renderer.arguments.isNotEmpty() || draw == null || draw.scope.orElse(null) !== renderer ||
+                        draw.nameAsString != "renderModel" || draw.arguments.size != 11 || declaringType(draw) != MODEL_RENDERER
+                }) continue
+            val signature = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: continue
+            val calls = units.flatMap { u -> u.findAll(MethodCallExpr::class.java).filter {
+                it.nameAsString == method.nameAsString && it.arguments.size == 1 &&
+                    runCatching { it.resolve().qualifiedSignature }.getOrNull() == signature
+            } }
+            if (calls.isEmpty()) continue
+            val sources = calls.map { dispatcherField(it.getArgument(0))?.let(origins::get) }
+            if (sources.any { it == null }) continue
+            forwardedDispatchers.addAll(refs)
+            selected += parameter.type.asClassOrInterfaceType()
+            for (source in sources.filterNotNull()) {
+                selected += source.type
+                getters += source.getter
+            }
+        }
+        for (getter in getters) actions.getOrPut(getter.findCompilationUnit().get()) { mutableListOf() } += {
+            getter.setName("blockModelResolver")
+        }
+        for (declared in selected) {
+            val unit = declared.findCompilationUnit().get()
+            actions.getOrPut(unit) { mutableListOf() } += {
+                declared.replace(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.client.renderer.block.BlockModelResolver"))
+                if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "BlockRenderDispatcher" }) {
+                    unit.imports.removeIf { it.nameAsString == DISPATCHER }
+                }
+            }
+        }
+    }
+
+    /** A helper may store its buffer and the layer it was acquired with, then iterate
+     * a different set of model layers. Keep the capture and the quad filter separate. */
+    private fun storedLayer(buffer: Expression): Expression? {
+        val id = dispatcherField(buffer) ?: return null
+        val type = buffer.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+        if (type.fullyQualifiedName.orElse(null) != id.first || !vertexConsumer(buffer)) return null
+        fun privateField(name: String) = type.fields.singleOrNull { it.isPrivate && !it.isStatic &&
+            it.variables.singleOrNull()?.nameAsString == name && !it.variables.single().initializer.isPresent }
+        if (privateField(id.second) == null) return null
+        val writes = type.findAll(AssignExpr::class.java)
+        val write = writes.singleOrNull { dispatcherField(it.target) == id } ?: return null
+        val get = write.value as? MethodCallExpr ?: return null
+        if (get.nameAsString != "getBuffer" || get.arguments.size != 1 || !bufferSource(get.scope.orElse(null))) return null
+        val layer = get.getArgument(0) as? NameExpr ?: return null
+        val setter = write.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (setter.parameters.none { it.nameAsString == layer.nameAsString &&
+                (it.type as? ClassOrInterfaceType)?.let(::qualified) == "net.minecraft.client.renderer.RenderType" }) return null
+        val body = setter.body.orElse(null)?.statements ?: return null
+        val index = body.indexOfFirst { it === write.parentNode.orElse(null) }
+        val assign = (body.getOrNull(index - 1) as? ExpressionStmt)?.expression as? AssignExpr ?: return null
+        val field = assign.target as? FieldAccessExpr ?: return null
+        if (field.scope !is ThisExpr || assign.value.toString() != layer.nameAsString || privateField(field.nameAsString) == null ||
+            writes.count { dispatcherField(it.target) == (id.first to field.nameAsString) } != 1) return null
+        return field.clone()
+    }
+
     init {
+        bindForwardedDispatchers()
         for (unit in units) {
             try {
                 renderShapes.plan(unit).takeIf { it.isNotEmpty() }?.let { actions.getOrPut(unit) { mutableListOf() } += it }
@@ -731,8 +833,9 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                         require(minecraft) { "1.21.1 $owner#${call.nameAsString} on a renderer other than Minecraft's has no legacy model consumer transport: $call" }
                         val buffer = call.getArgument(index) as? MethodCallExpr
                         val fromSource = buffer != null && buffer.nameAsString == "getBuffer" && buffer.arguments.size == 1 && bufferSource(buffer.scope.orElse(null))
-                        val heldModelBuffer = owner == MODEL_RENDERER && call.nameAsString == "renderModel" &&
-                            call.arguments.size == 11 && sameHeldLayer(call.getArgument(index), call.getArgument(10))
+                        val modelDraw = owner == MODEL_RENDERER && call.nameAsString == "renderModel" && call.arguments.size == 11
+                        val stored = if (modelDraw && !fromSource) storedLayer(call.getArgument(index)) else null
+                        val heldModelBuffer = modelDraw && (stored != null || sameHeldLayer(call.getArgument(index), call.getArgument(10)))
                         // A VertexConsumer the caller holds receives the quads of the layer the caller names (tesselateBlock with
                         // its render type), as 1.21.1 putBulkData wrote them.
                         val heldConsumer = !fromSource && owner == MODEL_RENDERER && call.nameAsString == "tesselateBlock" && call.arguments.size == 12 &&
@@ -759,7 +862,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                                 buffer.arguments.addFirst(source)
                             } else if (heldModelBuffer) {
                                 val wrapped = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyBlockRenderer"), "held")
-                                    .addArgument(call.getArgument(index).clone()).addArgument(call.getArgument(10).clone())
+                                    .addArgument(call.getArgument(index).clone()).addArgument(stored ?: call.getArgument(10).clone())
                                 call.setArgument(index, wrapped)
                             }
                             call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockRenderer"))
@@ -876,6 +979,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
 
     /** Minecraft's renderer or model shaper ([minecraftChain]) or a local variable holding Minecraft's renderer ([heldDispatchers]). */
     private fun dispatcherScope(scope: Node?): Boolean {
+        if (scope != null && scope in forwardedDispatchers) return true
         if (minecraftChain(scope)) return true
         if (dispatcherField(scope)?.let { it in contextDispatchers } == true) return true
         if (scope is MethodCallExpr && scope.nameAsString == "getBlockModelShaper" && scope.arguments.isEmpty()) return dispatcherScope(scope.scope.orElse(null))
@@ -946,9 +1050,11 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                 }
             }
         }
-        if (removed.isNotEmpty() && unit.findAll(ClassOrInterfaceType::class.java).none { type ->
-                type.nameAsString == "BlockRenderDispatcher" && removed.none { it.isAncestorOf(type) }
-            }) actions += { unit.imports.removeIf { it.nameAsString == DISPATCHER } }
+        if (removed.isNotEmpty()) actions += {
+            if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "BlockRenderDispatcher" }) {
+                unit.imports.removeIf { it.nameAsString == DISPATCHER }
+            }
+        }
     }
 
     /** The caller has already acquired this exact, unchanged renderer layer. */

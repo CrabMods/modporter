@@ -251,7 +251,7 @@ internal object Neo2612SourceAssertions {
             value.matches(Regex("""\w+\.getLong\(\w+\)""")) && "import net.minecraft.nbt.CompoundTag;" in before ->
                 value.dropLast(1).replace(".getLong(", ".getLongOr(") + ", 0L)"
             value.matches(Regex("""new CustomModelData\(\w+\.\w+\(\)\)""")) && "import net.minecraft.world.item.component.CustomModelData;" in before ->
-                "new CustomModelData(java.util.List.of((float) ${value.removePrefix("new CustomModelData(").dropLast(1)}), java.util.List.of(), java.util.List.of(), java.util.List.of())"
+                Neo2612ExactCustomModelData.construction(value.removePrefix("new CustomModelData(").dropLast(1))
             value.matches(Regex("""CycleButton\.builder\(\w+::\w+\)""")) && "import net.minecraft.client.gui.components.CycleButton;" in before -> {
                 val chain = Regex(Regex.escape(value) + """(?:\s*\.\w+\([^()]*\))*?\s*\.withInitialValue\((\w+)\)""")
                 val initial = chain.findAll(SourceMask.mask(before)).singleOrNull()?.groupValues?.get(1) ?: return null

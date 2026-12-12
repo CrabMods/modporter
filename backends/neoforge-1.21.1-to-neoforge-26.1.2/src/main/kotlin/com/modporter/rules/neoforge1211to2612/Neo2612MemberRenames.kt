@@ -42,24 +42,6 @@ internal class Neo2612MemberRenames {
     /** Owners whose files need symbols. */
     val owners: Set<String> get() = rules.map { it.owner }.toSet()
 
-    /** A lost lambda receiver does not make a string key or index a ResourceKey.
-     * Keep ambiguous calls (including null and unbound method invocations) under the ownership gate. */
-    private fun excludesRegistryGet(call: MethodCallExpr, candidates: List<Rule>): Boolean {
-        if (call.nameAsString != "get" || call.arguments.size != 1 || candidates.isEmpty() ||
-            candidates.any { it.owner != "net.minecraft.core.Registry" ||
-                it.parameters != listOf("net.minecraft.resources.ResourceKey") }) return false
-        val key = call.getArgument(0)
-        if (key is LiteralExpr) return key !is NullLiteralExpr
-        if (key is BinaryExpr && key.operator == BinaryExpr.Operator.PLUS &&
-            (key.left is StringLiteralExpr || key.right is StringLiteralExpr)) return true
-        // Do not use a context-dependent type inferred for a generic method invocation.
-        if (key !is NameExpr && key !is FieldAccessExpr && key !is MethodCallExpr) return false
-        val type = runCatching {
-            if (key is MethodCallExpr) key.resolve().returnType else key.calculateResolvedType()
-        }.getOrNull() ?: return false
-        return type.isPrimitive || type.isReferenceType && type.asReferenceType().qualifiedName in setOf("java.lang.String", "java.util.UUID")
-    }
-
     /** Actions keyed by the node they rewrite; the caller orders them innermost first. */
     fun plan(unit: CompilationUnit, types: TypeSolver, replaced: (MethodCallExpr) -> Boolean = { false }): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
@@ -68,7 +50,7 @@ internal class Neo2612MemberRenames {
             if (replaced(call)) continue
             val candidates = byName[call.nameAsString]?.filter { it.parameters.size == call.arguments.size } ?: continue
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
-                if (excludesRegistryGet(call, candidates)) continue
+                if (Neo2612Resolution.excludesRegistryGet(call, candidates.map { it.owner to it.parameters })) continue
                 if (Neo2612Resolution.cannotBeOwnedBy(call, candidates.map { it.owner }.toSet(), types)) continue
                 // The target compiler rejects a source name that no target owner keeps.
                 if (candidates.all { absentInTarget(it) }) continue

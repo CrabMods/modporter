@@ -53,6 +53,25 @@ class Neo2612BakedModelsTest {
                     renderer.getModelRenderer().renderModel(pose, vertices, state, model, 1, 1, 1, 0, 0, ModelData.EMPTY, RenderType.cutout());
                 }
             }
+            class ForwardedRenderer implements BlockEntityRenderer<Object> {
+                protected final BlockRenderDispatcher dispatcher;
+                ForwardedRenderer(BlockEntityRendererProvider.Context context, boolean ignored) {
+                    this.dispatcher = context.getBlockRenderDispatcher();
+                }
+                void submit(Helper helper) { helper.render(dispatcher); }
+            }
+            class Helper {
+                private VertexConsumer vertices;
+                private RenderType captured;
+                void bind(MultiBufferSource buffers, RenderType selected) {
+                    this.captured = selected;
+                    this.vertices = buffers.getBuffer(selected);
+                }
+                void render(BlockRenderDispatcher forwarded) {
+                    RenderType filter = RenderType.cutout();
+                    forwarded.getModelRenderer().renderModel(null, vertices, null, null, 1, 1, 1, 0, 0, ModelData.EMPTY, filter);
+                }
+            }
         """, file = "RenderProbe.java")
         val sdk = api()
         put(sdk, "com/mojang/blaze3d/vertex/PoseStack.java",
@@ -98,6 +117,11 @@ class Neo2612BakedModelsTest {
         assertContains(printed, "final VertexConsumer vertices = buffers.getBuffer(type);")
         assertContains(printed, "LegacyBlockRenderer.held(vertices, type)")
         assertContains(printed, "LegacyBlockRenderer.held(vertices, RenderType.cutout())")
+        assertContains(printed, "context.blockModelResolver()")
+        assertContains(printed, "net.minecraft.client.renderer.block.BlockModelResolver forwarded")
+        assertContains(printed, "LegacyBlockRenderer.held(vertices, this.captured)")
+        assertContains(printed, "ModelData.EMPTY, filter)")
+        assertFalse("LegacyBlockRenderer.held(vertices, filter)" in printed)
     }
 
     /** 1.21.1 / NeoForge 21.1 declarations the sources name. */
