@@ -12,23 +12,20 @@ class ForgeEntityEventGetterPassTest {
     private val pass = ForgeEntityEventGetterPass()
 
     @Test
-    fun `typed living subscriber preserves independent entity changes but holds the live drops list`() {
+    fun `typed living subscriber refuses all three virtual aliases without altering CRLF comments or strings`() {
         val pre = handler("forest.growth", "LivingDropsEvent", "net.minecraftforge.event.entity.living.LivingDropsEvent",
             "Object a = evt.entity; Object b = evt.entityLiving; evt.drops.clear();\n" +
                 "// evt.entity or evt.drops\nString literal = \"evt.entity\";")
             .replace("\n", "\r\n")
         val file = put(temp, "Handlers.java", pre)
-        val analyzed = pass.analyze(temp)
-        assertEquals(2, analyzed.changeCount)
-        assertEquals(1, analyzed.skipped.count { "LivingDropsEvent.drops" in it })
-        assertEquals(pre, Files.readString(file))
-        val result = pass.apply(temp)
-        assertEquals(2, result.changeCount)
-        assertTrue(result.skipped.single().contains(ForgeTypedLegacyLivingDropsRuntime.profile))
-        val expected = pre.replace("evt.entity;", "evt.getEntity();")
-            .replace("evt.entityLiving;", "evt.getEntityLiving();")
-        assertEquals(expected, Files.readString(file))
-        assertEquals(0, pass.apply(temp).changeCount)
+        for (report in listOf(pass.analyze(temp), pass.apply(temp), pass.apply(temp))) {
+            assertEquals(0, report.changeCount)
+            assertEquals(3, report.refusals.size)
+            assertTrue(report.refusals.all { it.file == file && "external subtype" in it.reason })
+            val drops = report.refusals.single { "LivingDropsEvent.drops" in it.reason }
+            assertTrue("original non-virtual list read" in drops.reason && ForgeNativeEventSlots.profile in drops.reason)
+            assertEquals(pre, Files.readString(file))
+        }
     }
 
     @Test
@@ -40,11 +37,12 @@ class ForgeEntityEventGetterPassTest {
         val a = put(temp.resolve("living"), "Handlers.java", original)
         val b = put(temp.resolve("player"), "Handlers.java", player)
         val result = pass.apply(temp)
-        assertEquals(1, result.changeCount)
-        assertEquals(1, result.skipped.size)
-        assertTrue("LivingDropsEvent.drops" in result.skipped.single())
+        assertEquals(0, result.changeCount)
+        assertEquals(2, result.refusals.size)
+        assertTrue("LivingDropsEvent.drops" in result.refusals.single { it.file == a }.reason)
+        assertTrue("PlayerDropsEvent.drops" in result.refusals.single { it.file == b }.reason)
         assertEquals(original, Files.readString(a))
-        assertEquals(player.replace("evt.drops", "evt.getDrops()"), Files.readString(b))
+        assertEquals(player, Files.readString(b))
     }
 
     @Test
@@ -53,46 +51,45 @@ class ForgeEntityEventGetterPassTest {
             "Object old = evt.original; Object now = evt.entityPlayer;",
             annotation = "@net.minecraftforge.fml.common.eventhandler.SubscribeEvent")
         val file = put(temp, "Handlers.java", pre)
-        val analyzed = pass.analyze(temp)
-        assertEquals(0, analyzed.changeCount)
-        assertEquals(2, analyzed.skipped.size)
-        assertEquals(pre, Files.readString(file))
-        val result = pass.apply(temp)
-        assertEquals(0, result.changeCount)
-        assertEquals(2, result.skipped.size)
-        assertTrue(result.skipped.any { "Clone.original" in it && ForgeTypedLegacyPlayerCloneRuntime.profile in it })
-        assertTrue(result.skipped.any { "Clone.entityPlayer" in it && ForgeTypedLegacyPlayerCloneRuntime.profile in it })
-        assertEquals(pre, Files.readString(file))
+        for (report in listOf(pass.analyze(temp), pass.apply(temp))) {
+            assertEquals(0, report.changeCount)
+            assertEquals(2, report.refusals.size)
+            assertTrue(report.refusals.any { "Clone.original" in it.reason && ForgeNativeEventSlots.profile in it.reason })
+            assertTrue(report.refusals.any { "Clone.entityPlayer" in it.reason && ForgeNativeEventSlots.profile in it.reason })
+            assertEquals(pre, Files.readString(file))
+        }
     }
 
     @Test
-    fun `constructing owner and clone death accessor preserve typed callbacks in independent namespaces`() {
+    fun `separate namespaces retain constructing and clone slots even without a local subclass`() {
         val create = handler("storage.birth", "EntityConstructing", "net.minecraftforge.event.entity.EntityEvent.EntityConstructing",
             "Object actor = evt.entity; register(actor);\n// do not move old entity property registration")
         val clone = handler("travel.restore", "PlayerEvent.Clone", "net.minecraftforge.event.entity.player.PlayerEvent",
             "if (evt.wasDeath) copy(evt.original, evt.entityPlayer);")
         val a = put(temp.resolve("first"), "Handlers.java", create)
         val b = put(temp.resolve("second"), "Handlers.java", clone)
-        val analyzed = pass.analyze(temp)
-        assertEquals(2, analyzed.changeCount)
-        assertEquals(2, analyzed.skipped.size)
-        val result = pass.apply(temp)
-        assertEquals(2, result.changeCount)
-        assertEquals(2, result.skipped.size)
-        assertEquals(create.replace("evt.entity;", "evt.getEntity();"), Files.readString(a))
-        assertEquals(clone.replace("evt.wasDeath", "evt.isWasDeath()"), Files.readString(b))
-        assertEquals(0, pass.apply(temp).changeCount)
+        for (report in listOf(pass.analyze(temp), pass.apply(temp), pass.apply(temp))) {
+            assertEquals(0, report.changeCount)
+            assertEquals(4, report.refusals.size)
+            assertTrue("getEntity()" in report.refusals.single { it.file == a }.reason)
+            assertTrue("isWasDeath()" in report.refusals.single { "wasDeath" in it.reason }.reason)
+            assertEquals(2, report.refusals.count { ForgeNativeEventSlots.profile in it.reason })
+            assertEquals(create, Files.readString(a))
+            assertEquals(clone, Files.readString(b))
+        }
     }
 
     @Test
-    fun `clone accessor moves only verified native fields and never writes`() {
+    fun `unrelated clone and writes are not reported as virtual reads`() {
         val foreign = handler("separate.foreign", "Clone", "another.PlayerEvent.Clone",
             "boolean keep = evt.wasDeath; Object owner = evt.original;")
         val write = handler("state.invalid", "Clone", "net.minecraftforge.event.entity.player.PlayerEvent.Clone",
             "evt.wasDeath = true;")
         val a = put(temp.resolve("foreign"), "Handlers.java", foreign)
         val b = put(temp.resolve("bad"), "Handlers.java", write)
-        assertEquals(0, pass.apply(temp).changeCount)
+        val result = pass.apply(temp)
+        assertEquals(0, result.changeCount)
+        assertTrue(result.refusals.isEmpty())
         assertEquals(foreign, Files.readString(a))
         assertEquals(write, Files.readString(b))
     }
@@ -113,7 +110,9 @@ class ForgeEntityEventGetterPassTest {
         cases.forEachIndexed { n, pre ->
             val folder = temp.resolve("neg$n")
             val path = put(folder, "Handlers.java", pre)
-            assertEquals(0, pass.apply(folder).changeCount)
+            val result = pass.apply(folder)
+            assertEquals(0, result.changeCount)
+            assertTrue(result.refusals.isEmpty())
             assertEquals(pre, Files.readString(path))
         }
     }
@@ -140,12 +139,12 @@ class ForgeEntityEventGetterPassTest {
         val file = put(temp, "Handlers.java", pre)
         val result = pass.apply(temp)
         assertEquals(0, result.changeCount)
-        assertTrue(result.skipped.any { "getEntity" in it })
+        assertTrue("Project event subtype already defines getEntity()" in result.refusals.single().reason)
         assertEquals(pre, Files.readString(file))
     }
 
     @Test
-    fun `both exact join field reads stay nonvirtual without changing another native event`() {
+    fun `join and neighboring native reads all require nonvirtual dispatch`() {
         val join = handler("neutral.join", "EntityJoinWorldEvent", "net.minecraftforge.event.entity.EntityJoinWorldEvent",
             "Object world = evt.world; Object entity = evt.entity;")
         val nearby = handler("neutral.other", "LivingUpdateEvent", "net.minecraftforge.event.entity.living.LivingEvent.LivingUpdateEvent",
@@ -153,12 +152,67 @@ class ForgeEntityEventGetterPassTest {
         val joinFile = put(temp, "Join.java", join)
         val nearbyFile = put(temp, "Nearby.java", nearby)
         for (report in listOf(pass.analyze(temp), pass.apply(temp))) {
-            assertEquals(1, report.changeCount)
-            assertEquals(2, report.refusals.size)
-            assertTrue(report.refusals.all { it.file == joinFile && "external subtype" in it.reason })
+            assertEquals(0, report.changeCount)
+            assertEquals(3, report.refusals.size)
+            assertEquals(2, report.refusals.count { it.file == joinFile && "external subtype" in it.reason })
+            assertTrue("getEntityLiving()" in report.refusals.single { it.file == nearbyFile }.reason)
             assertEquals(join, Files.readString(joinFile))
+            assertEquals(nearby, Files.readString(nearbyFile))
         }
-        assertEquals(nearby.replace("evt.entityLiving","evt.getEntityLiving()"), Files.readString(nearbyFile))
+    }
+
+    @Test
+    fun `all published subscriber owners retain each direct slot without needing a visible subtype`() {
+        val entity = mapOf("entity" to "getEntity")
+        val living = entity + ("entityLiving" to "getEntityLiving")
+        val player = living + ("entityPlayer" to "getEntityPlayer")
+        val item = entity + ("entityItem" to "getEntityItem")
+        val roles = mapOf(
+            "EntityEvent" to entity,
+            "EntityEvent.EntityConstructing" to entity,
+            "EntityJoinWorldEvent" to entity + ("world" to "getWorld"),
+            "EntityTravelToDimensionEvent" to entity,
+            "living.LivingEvent" to living,
+            "living.LivingEvent.LivingUpdateEvent" to living,
+            "living.LivingEvent.LivingJumpEvent" to living,
+            "living.LivingAttackEvent" to living,
+            "living.LivingHurtEvent" to living,
+            "living.LivingDeathEvent" to living,
+            "living.LivingSetAttackTargetEvent" to living,
+            "living.LivingDropsEvent" to living + ("drops" to "getDrops"),
+            "player.PlayerEvent" to player,
+            "player.PlayerEvent.Clone" to player + mapOf("original" to "getOriginal", "wasDeath" to "isWasDeath"),
+            "player.PlayerDropsEvent" to player + ("drops" to "getDrops"),
+            "player.ArrowLooseEvent" to player,
+            "player.ArrowNockEvent" to player,
+            "item.ItemEvent" to item,
+            "item.ItemTossEvent" to item + ("player" to "getPlayer")
+        )
+        val expected = roles.entries.mapIndexed { index, (event, slots) ->
+            val body = slots.keys.joinToString("\n") { "accept(evt.$it);" }
+            val text = handler("open.case$index", event.substringAfterLast('.'),
+                "net.minecraftforge.event.entity.$event", body)
+                .replace("hook(", "hook(final ")
+            val file = put(temp.resolve("case$index"), "Handlers.java", text)
+            file to (text to slots)
+        }.toMap()
+        for (report in listOf(pass.analyze(temp), pass.apply(temp))) {
+            assertTrue(report.errors.isEmpty() && report.skipped.isEmpty())
+            assertTrue(report.fallbacks.isEmpty() && report.acceptedMatches.isEmpty())
+            assertEquals(0, report.changeCount)
+            assertEquals(45, report.refusals.size)
+            for ((file, pair) in expected) {
+                val (text, slots) = pair
+                assertEquals(text, Files.readString(file))
+                for ((slot, getter) in slots) {
+                    val line = text.lines().indexOfFirst { "accept(evt.$slot);" in it } + 1
+                    val refusal = report.refusals.single { it.file == file && it.line == line }
+                    assertEquals("forge189-entity-event-getter", refusal.ruleId)
+                    assertTrue(".$slot is a non-virtual field read" in refusal.reason)
+                    assertTrue("target $getter() may dispatch to an external subtype" in refusal.reason)
+                }
+            }
+        }
     }
 
     private fun put(dir: Path, name: String, body: String): Path {

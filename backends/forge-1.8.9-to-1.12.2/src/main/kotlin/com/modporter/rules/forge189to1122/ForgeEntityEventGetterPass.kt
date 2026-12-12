@@ -17,8 +17,6 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.type.TypeParameter
-import com.modporter.core.pipeline.Change
-import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
@@ -26,12 +24,12 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
-/** Lexical Forge subscriber field moves, with explicit holds for known unsafe virtual getter aliases. */
+/** A subscriber parameter is an open receiver, even if this project declares no subtype. */
 internal class ForgeEntityEventGetterPass : Pass {
     override val name = "Forge entity event field access"
     override val order = 2
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, true)
+    override fun analyze(projectDir: Path): PassResult = inspect(projectDir)
+    override fun apply(projectDir: Path): PassResult = inspect(projectDir)
 
     private data class Source(val file: Path, val text: String, val unit: CompilationUnit) {
         val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -44,13 +42,11 @@ internal class ForgeEntityEventGetterPass : Pass {
         }
     }
     private data class Getter(val name: String, val descriptor: String)
-    private data class Edit(val offset: Int, val change: Change)
 
-    private fun run(project: Path, write: Boolean): PassResult {
+    private fun inspect(project: Path): PassResult {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setTabSize(1))
         val sources = mutableListOf<Source>()
         val skipped = mutableListOf<String>()
-        val errors = mutableListOf<String>()
         try {
             Files.walk(project).use { stream ->
                 stream.filter { p ->
@@ -82,13 +78,11 @@ internal class ForgeEntityEventGetterPass : Pass {
             skipped = listOf("Project defines a competing native Forge event or subscriber annotation"))
         val getterConflicts = projectGetterConflicts(sources)
         val refused = mutableListOf<RuleRefusal>()
-        val changes = mutableListOf<Change>()
         for (source in sources) {
             val unit = source.unit
             val shadowed = packageNames.getValue(source.pkg) +
                 unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
                 unit.findAll(TypeParameter::class.java).map { it.nameAsString }
-            val edits = mutableListOf<Edit>()
             for (field in unit.findAll(FieldAccessExpr::class.java)) {
                 if (field.nameAsString !in movedFields) continue
                 val eventRef = field.scope as? NameExpr ?: continue
@@ -111,56 +105,35 @@ internal class ForgeEntityEventGetterPass : Pass {
                 if (type.typeArguments.isPresent) continue
                 val fq = resolve(type.nameWithScope, unit, shadowed, events.keys) ?: continue
                 val get = events.getValue(fq)[field.nameAsString] ?: continue
-                // A Clone subclass provided by another mod can override either new getter.
-                if (fq == cloneEvent && field.nameAsString in cloneNonVirtualReads) {
-                    val line = field.begin.map { it.line }.orElse(0)
-                    skipped += "Legacy Clone." + field.nameAsString + " at ${source.file}:$line requires a non-virtual field read; " +
-                        "select ${ForgeTypedLegacyPlayerCloneRuntime.profile} with its verified runtime"
-                    continue
-                }
-                // An externally defined subtype can return a different list from the target getter.
-                if (fq == livingDropsEvent && field.nameAsString == "drops" && !isWrite(field)) {
-                    val line = field.begin.map { it.line }.orElse(0)
-                    skipped += "Legacy LivingDropsEvent.drops at ${source.file}:$line requires the original non-virtual list read; " +
-                        "select ${ForgeTypedLegacyLivingDropsRuntime.profile} with its verified runtime"
-                    continue
-                }
-                if (get.name in getterConflicts) {
-                    skipped += "Project event subtype already defines ${get.name}(); kept original field access in ${source.file}"
-                    continue
-                }
                 if (isWrite(field)) {
                     skipped += "Not a read of legacy Forge event field in ${source.file}:${field.begin.map { it.line }.orElse(0)}"
                     continue
                 }
                 val range = field.name.range.orElse(null) ?: continue
                 val old = field.nameAsString
-                val offset = source.exactOffset(range, old) ?: continue
-                if (fq == joinEvent && old in joinFields) {
-                    refused += RuleRefusal("forge189-entity-event-getter", source.file, range.begin.line,
-                        "Legacy EntityJoinWorldEvent.$old is a non-virtual field read; " +
-                            "target ${get.name}() may dispatch to an external subtype")
-                    continue
+                if (source.exactOffset(range, old) == null) continue
+
+                // Static binding identifies the old slot but does not seal the object supplied by
+                // the event bus. Even a precompiled dependency can now override a target getter.
+                val label = if (fq == joinEvent) "EntityJoinWorldEvent" else fq
+                val conflict = if (get.name in getterConflicts)
+                    " Project event subtype already defines ${get.name}()." else ""
+                val detail = when {
+                    fq == cloneEvent && old in cloneNonVirtualReads ->
+                        " Clone.$old requires a non-virtual field read."
+                    fq == livingDropsEvent && old == "drops" ->
+                        " LivingDropsEvent.drops requires the original non-virtual list read."
+                    else -> ""
                 }
-                edits += Edit(offset, Change(source.file, range.begin.line,
-                    "Read exact Forge event parameter $fq through direct getter ()${get.descriptor}",
-                    old, "${get.name}()", Confidence.HIGH, "forge189-entity-event-getter"))
+                val advice = if (detail.isNotEmpty())
+                    " Check ${ForgeNativeEventSlots.profile} with its verified runtime for eligible reads." else ""
+                refused += RuleRefusal("forge189-entity-event-getter", source.file, range.begin.line,
+                    "Legacy $label.$old is a non-virtual field read; " +
+                        "target ${get.name}() may dispatch to an external subtype " +
+                        "(return descriptor ${get.descriptor}).$conflict$detail$advice")
             }
-            if (write && edits.isNotEmpty()) {
-                try {
-                    var next = source.text
-                    for ((offset, change) in edits.sortedByDescending { it.offset }) {
-                        next = next.replaceRange(offset, offset + change.before.length, change.after)
-                    }
-                    Files.writeString(source.file, next)
-                } catch (failure: Exception) {
-                    errors += "Could not update ${source.file}: ${failure.message}"
-                    continue
-                }
-            }
-            changes += edits.map { it.change }
         }
-        return PassResult(name, changes, errors, skipped, refusals = refused)
+        return PassResult(name, emptyList(), skipped = skipped, refusals = refused)
     }
 
     private fun writtenParameter(method: MethodDeclaration, parameter: String): Boolean =
@@ -231,7 +204,6 @@ internal class ForgeEntityEventGetterPass : Pass {
         val increments = setOf(UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.PREFIX_DECREMENT,
             UnaryExpr.Operator.POSTFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT)
         const val joinEvent = "net.minecraftforge.event.entity.EntityJoinWorldEvent"
-        val joinFields = setOf("world", "entity")
         val entity = mapOf("entity" to Getter("getEntity", "Lnet/minecraft/entity/Entity;"))
         val living = entity + ("entityLiving" to Getter("getEntityLiving", "Lnet/minecraft/entity/EntityLivingBase;"))
         val playerField = Getter("getEntityPlayer", "Lnet/minecraft/entity/player/EntityPlayer;")
