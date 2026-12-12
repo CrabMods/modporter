@@ -79,9 +79,10 @@ internal object NeoBackportDeveloper {
                     NeoBackport1211RecipePass(javaPlan.recipeResultIdentity).analyze(stage)
                 else it.analyze(stage)
             }
-            val collected = listOf(BackportNeoBuildPass(changeWrapper = false).analyze(stage), javaPlan.java, metadata) +
+            val dependencies = NeoBackportDependencies.propose(stage, BackportNeoBuildPass(changeWrapper = false).analyze(stage))
+            val collected = listOf(dependencies.build, javaPlan.java, metadata) +
                 recipes +
-                inspectUnsupportedNativeScopes(stage, context)
+                inspectUnsupportedNativeScopes(stage, context, dependencies.reportedLines)
             val wrapper = runCatching { NeoBackportWrapperPlan(context.source, context.target).plan(stage) }
             for (pass in collected) {
                 details += pass.passName + ": " + pass.changeCount + " proposed edits, " + pass.errors.size +
@@ -181,7 +182,9 @@ internal object NeoBackportDeveloper {
             "Target platform: " + target.platform + " (" + target.loaderVersion + ", Gradle " + target.gradleVersion + ")")
 
     /** Bounded coverage, not a general Gradle or dynamic data-pack interpreter. */
-    private fun inspectUnsupportedNativeScopes(root: Path, context: MigrationContext): com.modporter.core.pipeline.PassResult {
+    private fun inspectUnsupportedNativeScopes(
+        root: Path, context: MigrationContext, pending: Set<Int>,
+    ): com.modporter.core.pipeline.PassResult {
         val findings = mutableListOf<String>()
         val changes = mutableListOf<Change>()
         val builds = listOf("build.gradle", "build.gradle.kts").map(root::resolve).filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }
@@ -199,6 +202,8 @@ internal object NeoBackportDeveloper {
                 Regex("""\b(?:implementation|runtimeOnly|compileOnly|api|annotationProcessor|testImplementation|testRuntimeOnly|localRuntime)\b""")
                     .containsMatchIn(com.modporter.platforms.SourceMask.mask(l)) && l.contains(':')
             }.forEach { (i, l) ->
+                // The bootstrap pass already reports this exact line as unresolved, never as admitted.
+                if (file.fileName.toString() == "build.gradle" && i + 1 in pending) return@forEach
                 findings += file.fileName.toString() + ":" + (i + 1) + ": dependency coordinate needs target equivalence: " + l.trim()
             }
         }
