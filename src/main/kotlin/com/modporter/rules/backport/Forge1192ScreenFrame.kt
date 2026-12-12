@@ -29,7 +29,7 @@ internal object Forge1192ScreenFrame : Pass {
     private const val FRAME = "forge1192-screen-centered-component"
     private const val GRID = "forge1192-screen-button-grid"
     private const val TIP = "forge1192-screen-tooltip-contract"
-    override val registeredRuleIds = setOf(FRAME, TIP, GRID)
+    override val registeredRuleIds = setOf(FRAME, TIP, GRID, Forge1192SettingsPanel.ID)
     private const val GRAPHICS = "net.minecraft.client.gui.GuiGraphics"
     private const val SCREEN = "net.minecraft.client.gui.screens.Screen"
     private const val GUI = "net.minecraft.client.gui.GuiComponent"
@@ -44,6 +44,16 @@ internal object Forge1192ScreenFrame : Pass {
     private val renderCalls = setOf("render", "renderWithTooltip")
     private val arithmetic = setOf(BinaryExpr.Operator.PLUS, BinaryExpr.Operator.MINUS,
         BinaryExpr.Operator.MULTIPLY, BinaryExpr.Operator.DIVIDE)
+
+    // A top-level source type in the screen's package wins over the implicit
+    // java.lang import, including on a secondary source root. Check only the
+    // packages we are emitting into; a distant project's Math is harmless.
+    private fun bridgeOwners(screenOwners: Collection<String>): Set<String> {
+        val names = Forge1192SettingsPanel.owners
+        val implicit = names.filter { it.startsWith("java.lang.") }.map { it.substringAfterLast('.') }
+        val packages = screenOwners.map { it.substringBeforeLast('.') }.distinct()
+        return names + packages.flatMap { pkg -> implicit.map { simple -> "$pkg.$simple" } }
+    }
 
     private fun integer(value: Expression, names: Set<String>): Boolean = when (value) {
         is IntegerLiteralExpr -> true
@@ -106,7 +116,8 @@ internal object Forge1192ScreenFrame : Pass {
     }
 
     private data class Patch(val start: Int, val end: Int, val text: String)
-    private data class Plan(val source: String, val line: Int, val gridOwner: String? = null)
+    private data class Plan(val source: String, val line: Int, val gridOwner: String? = null,
+                            val settings: Forge1192SettingsPanel.Plan? = null)
 
     private fun plan(unit: CompilationUnit, type: ClassOrInterfaceDeclaration, body: String,
                      grid: Forge1192ButtonPanel.Grid?): Plan? {
@@ -229,6 +240,15 @@ internal object Forge1192ScreenFrame : Pass {
             val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return reject("Missing screen owner", line = at)
             if (file != java.resolve(pkg.replace('.', '/')).resolve(type.nameAsString + ".java"))
                 return reject("Unproved source owner for screen class", line = at)
+            if (grid == null && TOOLTIP !in imports && tooltip == null) {
+                val settings = Forge1192SettingsPanel.inspect(unit, type, body)
+                if (settings != null) {
+                    if (!parser.parse(settings.source).isSuccessful)
+                        return reject("Invalid settings panel postimage", Forge1192SettingsPanel.ID, at)
+                    output[file] = Plan(settings.source, at, settings = settings)
+                    continue
+                }
+            }
             val plan = plan(unit, type, body, grid) ?: return reject(
                 "Unproved screen frame: require one native Component label, a retained pose and exact callback order", line = at)
             if (grid != null && !parser.parse(plan.source).isSuccessful)
@@ -236,6 +256,37 @@ internal object Forge1192ScreenFrame : Pass {
             output[file] = plan
         }
         if (output.isEmpty()) return PassResult(name, emptyList())
+        val settings = output.values.mapNotNull { it.settings }
+        if (settings.isNotEmpty()) {
+            fun hold(reason: String): PassResult {
+                val (path, first) = output.entries.first()
+                return PassResult(name, emptyList(), refusals =
+                    listOf(RuleRefusal(Forge1192SettingsPanel.ID, path, first.line, reason)))
+            }
+            val snapshot = Forge1192JavaSources.snapshotWithPeers(root)
+                ?: return hold("Settings panels require a stable Java-only source graph")
+            if (settings.size != output.size || settings.map { it.owner.substringAfterLast('.') }.distinct().size != settings.size)
+                return hold("Keep the settings registration and all screen callers together")
+            if (snapshot.filterKeys { it.startsWith(java) } != input)
+                return hold("Settings sources changed while planning")
+            for ((file, source) in snapshot) {
+                if (file in output) continue
+                if ("\\u" in source || source.any(Character::isIdentifierIgnorable))
+                    return hold("Ambiguous settings peer at $file")
+                val result = parser.parse(source)
+                if (!result.isSuccessful || result.result.isEmpty ||
+                    !Forge1192SettingsPanel.acceptsPeer(result.result.get(), settings))
+                    return hold("Unverified settings registration, callback or mixin at $file")
+            }
+            val conflict = Forge1192NativeOwnerCensus.conflict(root, owners + bridgeOwners(settings.map { it.owner }))
+            if (conflict != null) return hold(conflict)
+            if (write && !Forge1192JavaSources.publishMainWithPeers(root, snapshot, output.mapValues { it.value.source }))
+                return hold("Settings source graph changed before publication")
+            return PassResult(name, output.map { (file, plan) ->
+                Change(file, plan.line, "Preserve native settings registration, callback order, wide button slices and focus",
+                    input.getValue(file), plan.source, Confidence.HIGH, Forge1192SettingsPanel.ID)
+            })
+        }
         // A call via Screen (or an inferred receiver) need not spell the name of
         // our subclass. Resolve the pending cohort before checking the other files:
         // independent callbacks may each contain super.render, and text in a
@@ -262,7 +313,7 @@ internal object Forge1192ScreenFrame : Pass {
                 return open()
         }
         val conflict = Forge1192NativeOwnerCensus.conflict(root,
-            if (grids.isEmpty()) owners else owners + Forge1192ButtonPanel.owners, closedJavaTree = true)
+            if (grids.isEmpty()) owners else owners + bridgeOwners(grids.values), closedJavaTree = true)
         if (conflict != null || (write && sources() != input)) {
             val (path, plan) = output.entries.first()
             return PassResult(name, emptyList(), refusals = listOf(RuleRefusal(FRAME, path, plan.line,

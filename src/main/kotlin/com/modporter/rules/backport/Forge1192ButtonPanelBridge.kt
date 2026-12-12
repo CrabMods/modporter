@@ -4,6 +4,108 @@ package com.modporter.rules.backport
  * the update clock, keyboard origin, eager replacement, or post-widget phase.
  * References are typed against the ordinary Forge 43.5 APIs. */
 internal object Forge1192ButtonPanelBridge {
+    private const val drawBegin = """            @Override public void renderButton(PoseStack pose, int mouseX, int mouseY, float partial) {
+                var face = Minecraft.getInstance().font;
+                com.mojang.blaze3d.systems.RenderSystem.setShader(net.minecraft.client.renderer.GameRenderer::getPositionTexShader);
+                com.mojang.blaze3d.systems.RenderSystem.setShaderTexture(0, WIDGETS_LOCATION);
+                com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1, 1, 1, alpha);
+                com.mojang.blaze3d.systems.RenderSystem.enableBlend();
+                com.mojang.blaze3d.systems.RenderSystem.enableDepthTest();
+                int v = 46 + getYImage(isHoveredOrFocused()) * 20;"""
+
+    private const val drawLabel = """                com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1, 1, 1, 1);
+                Component label = getMessage();
+                int color = getFGColor() | net.minecraft.util.Mth.ceil(alpha * 255.0F) << 24;
+                int top = (y + y + height - 9) / 2 + 1;
+                int overflow = face.width(label) - (width - 4);
+                if (overflow > 0) {
+                    var window = Minecraft.getInstance().getWindow();
+                    double scale = window.getGuiScale();
+                    int offset = ModPortLayout.scroll(overflow, net.minecraft.Util.getMillis());
+                    com.mojang.blaze3d.systems.RenderSystem.enableScissor((int)((x + 2) * scale),
+                        (int)(window.getHeight() - (y + height) * scale), Math.max(0, (int)((width - 4) * scale)),
+                        Math.max(0, (int)(height * scale)));
+                    try {
+                        net.minecraft.client.gui.GuiComponent.drawString(pose, face, label, x + 2 - offset, top, color);
+                    } finally {
+                        com.mojang.blaze3d.systems.RenderSystem.disableScissor();
+                    }
+                } else {
+                    net.minecraft.client.gui.GuiComponent.drawCenteredString(pose, face, label, (x + x + width) / 2, top, color);
+                }"""
+
+    private const val scroll = """            static int scroll(int distance, long millis) {
+                double seconds = millis / 1000.0;
+                double duration = Math.max(distance * 0.5, 3.0);
+                double fraction = Math.sin(Math.PI / 2 * Math.cos(2 * Math.PI * seconds / duration)) / 2 + 0.5;
+                return (int)(fraction * distance);
+            }"""
+
+    private const val navigation = """            // The same-axis pass orders near edges first. Diagonal candidates are
+            // considered only if no visible, enabled overlapping control can focus.
+            static Button next(java.util.List<Button> buttons, Button from, int key, int screenWidth, int screenHeight) {
+                boolean across = key == 262 || key == 263;
+                boolean positive = key == 262 || key == 264;
+                int origin = from == null ? (positive ? -1 : (across ? screenWidth : screenHeight)) : (across ? from.x : from.y);
+                int last = origin + (from == null ? 1 : across ? from.getWidth() : from.getHeight()) - 1;
+                int low = from == null ? 0 : across ? from.y : from.x;
+                int high = low + (from == null ? (across ? screenHeight : screenWidth) : across ? from.getHeight() : from.getWidth()) - 1;
+                int near = positive ? origin : last, far = positive ? last : origin;
+                Button direct = null, diagonal = null;
+                int best = 0, cross = 0;
+                double minimum = Double.POSITIVE_INFINITY;
+                for (Button b : buttons) {
+                    if (b == from || !b.active || !b.visible || b.isFocused()) continue;
+                    int start = across ? b.x : b.y;
+                    int end = start + (across ? b.getWidth() : b.getHeight()) - 1;
+                    int min = across ? b.y : b.x;
+                    int max = min + (across ? b.getHeight() : b.getWidth()) - 1;
+                    int edge = positive ? start : end;
+                    int comparison = positive ? Integer.compare(edge, near) : Integer.compare(near, edge);
+                    if (comparison == 0) comparison = positive ? Integer.compare(end, far) : Integer.compare(far, start);
+                    if (comparison > 0 && min <= high && max >= low) {
+                        if (direct == null || (positive ? edge < best : edge > best) || (edge == best && min < cross)) {
+                            direct = b; best = edge; cross = min;
+                        }
+                    } else if (positive ? edge > far : edge < far) {
+                        long dx = edge - far, dy = (max + min) / 2 - (high + low) / 2;
+                        double distance = (double)(dx * dx + dy * dy);
+                        if (distance < minimum) { minimum = distance; diagonal = b; }
+                    }
+                }
+                return direct != null ? direct : diagonal;
+            }
+        }
+
+        @Override public void setFocused(net.minecraft.client.gui.components.events.GuiEventListener widget) {
+            if (getFocused() instanceof ModPortButton old) old.modporterFocus(false);
+            if (widget instanceof ModPortButton button) button.modporterFocus(true);
+            super.setFocused(widget);
+        }"""
+
+    private const val keyboard = """            java.util.List<Button> controls = new java.util.ArrayList<>();
+            for (var child : children()) {
+                if (!(child instanceof ModPortButton button)) return super.keyPressed(key, scan, modifiers);
+                controls.add(button);
+            }
+            if (getFocused() != null && getFocused().keyPressed(key, scan, modifiers)) return true;
+            Button current = getFocused() instanceof Button b ? b : null;
+            if (key == 258) {
+                int step = hasShiftDown() ? -1 : 1;
+                int index = current == null ? (step < 0 ? 0 : -1) : controls.indexOf(current);
+                for (int i = 0; i < controls.size(); i++) {
+                    index = Math.floorMod(index + step, controls.size());
+                    Button candidate = controls.get(index);
+                    if (candidate.visible && candidate.active) { setFocused(candidate); return false; }
+                }
+                setFocused(null);
+            } else {
+                Button next = ModPortLayout.next(controls, current, key, width, height);
+                if (next != null) setFocused(next);
+            }
+            return false;
+        }"""
+
     val source = """
         // Closed native Button grid: eager hints, keyboard traversal and deferred drawing.
         // Text is split once per Tooltip, not per draw and never by the narrator.
@@ -48,38 +150,12 @@ internal object Forge1192ButtonPanelBridge {
                 if (hint.text != null) out.add(net.minecraft.client.gui.narration.NarratedElementType.HINT, hint.text);
             }
 
-            @Override public void renderButton(PoseStack pose, int mouseX, int mouseY, float partial) {
-                var face = Minecraft.getInstance().font;
-                com.mojang.blaze3d.systems.RenderSystem.setShader(net.minecraft.client.renderer.GameRenderer::getPositionTexShader);
-                com.mojang.blaze3d.systems.RenderSystem.setShaderTexture(0, WIDGETS_LOCATION);
-                com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1, 1, 1, alpha);
-                com.mojang.blaze3d.systems.RenderSystem.enableBlend();
-                com.mojang.blaze3d.systems.RenderSystem.enableDepthTest();
-                int v = 46 + getYImage(isHoveredOrFocused()) * 20;
+$drawBegin
                 // One horizontal source tile: verified height 20 and width 40..200.
                 blit(pose, x, y, 0, v, 20, height);
                 if (width > 40) blit(pose, x + 20, y, 20 + (200 - width) / 2, v, width - 40, height);
                 blit(pose, x + width - 20, y, 180, v, 20, height);
-                com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1, 1, 1, 1);
-                Component label = getMessage();
-                int color = getFGColor() | net.minecraft.util.Mth.ceil(alpha * 255.0F) << 24;
-                int top = (y + y + height - 9) / 2 + 1;
-                int overflow = face.width(label) - (width - 4);
-                if (overflow > 0) {
-                    var window = Minecraft.getInstance().getWindow();
-                    double scale = window.getGuiScale();
-                    int offset = ModPortLayout.scroll(overflow, net.minecraft.Util.getMillis());
-                    com.mojang.blaze3d.systems.RenderSystem.enableScissor((int)((x + 2) * scale),
-                        (int)(window.getHeight() - (y + height) * scale), Math.max(0, (int)((width - 4) * scale)),
-                        Math.max(0, (int)(height * scale)));
-                    try {
-                        net.minecraft.client.gui.GuiComponent.drawString(pose, face, label, x + 2 - offset, top, color);
-                    } finally {
-                        com.mojang.blaze3d.systems.RenderSystem.disableScissor();
-                    }
-                } else {
-                    net.minecraft.client.gui.GuiComponent.drawCenteredString(pose, face, label, (x + x + width) / 2, top, color);
-                }
+$drawLabel
                 boolean keyboard = !isHovered && isFocused() && modporterKeyboard;
                 boolean now = isHovered || keyboard;
                 if (now != tracking) {
@@ -96,12 +172,7 @@ internal object Forge1192ButtonPanelBridge {
         static final class ModPortLayout {
             private ModPortLayout() {}
 
-            static int scroll(int distance, long millis) {
-                double seconds = millis / 1000.0;
-                double duration = Math.max(distance * 0.5, 3.0);
-                double fraction = Math.sin(Math.PI / 2 * Math.cos(2 * Math.PI * seconds / duration)) / 2 + 0.5;
-                return (int)(fraction * distance);
-            }
+$scroll
 
             private static int offset(int cursor, int edge, int height) {
                 float fraction = (float)Math.min(Math.abs(cursor - edge), height) / height;
@@ -125,47 +196,7 @@ internal object Forge1192ButtonPanelBridge {
                 return new int[]{left, top};
             }
 
-            // The same-axis pass orders near edges first. Diagonal candidates are
-            // considered only if no visible, enabled overlapping control can focus.
-            static Button next(java.util.List<Button> buttons, Button from, int key, int screenWidth, int screenHeight) {
-                boolean across = key == 262 || key == 263;
-                boolean positive = key == 262 || key == 264;
-                int origin = from == null ? (positive ? -1 : (across ? screenWidth : screenHeight)) : (across ? from.x : from.y);
-                int last = origin + (from == null ? 1 : across ? from.getWidth() : from.getHeight()) - 1;
-                int low = from == null ? 0 : across ? from.y : from.x;
-                int high = low + (from == null ? (across ? screenHeight : screenWidth) : across ? from.getHeight() : from.getWidth()) - 1;
-                int near = positive ? origin : last, far = positive ? last : origin;
-                Button direct = null, diagonal = null;
-                int best = 0, cross = 0;
-                double minimum = Double.POSITIVE_INFINITY;
-                for (Button b : buttons) {
-                    if (b == from || !b.active || !b.visible || b.isFocused()) continue;
-                    int start = across ? b.x : b.y;
-                    int end = start + (across ? b.getWidth() : b.getHeight()) - 1;
-                    int min = across ? b.y : b.x;
-                    int max = min + (across ? b.getHeight() : b.getWidth()) - 1;
-                    int edge = positive ? start : end;
-                    int comparison = positive ? Integer.compare(edge, near) : Integer.compare(near, edge);
-                    if (comparison == 0) comparison = positive ? Integer.compare(end, far) : Integer.compare(far, start);
-                    if (comparison > 0 && min <= high && max >= low) {
-                        if (direct == null || (positive ? edge < best : edge > best) || (edge == best && min < cross)) {
-                            direct = b; best = edge; cross = min;
-                        }
-                    } else if (positive ? edge > far : edge < far) {
-                        long dx = edge - far, dy = (max + min) / 2 - (high + low) / 2;
-                        double distance = (double)(dx * dx + dy * dy);
-                        if (distance < minimum) { minimum = distance; diagonal = b; }
-                    }
-                }
-                return direct != null ? direct : diagonal;
-            }
-        }
-
-        @Override public void setFocused(net.minecraft.client.gui.components.events.GuiEventListener widget) {
-            if (getFocused() instanceof ModPortButton old) old.modporterFocus(false);
-            if (widget instanceof ModPortButton button) button.modporterFocus(true);
-            super.setFocused(widget);
-        }
+$navigation
 
         @Override public boolean mouseClicked(double x, double y, int button) {
             modporterKeyboard = false;
@@ -185,28 +216,7 @@ internal object Forge1192ButtonPanelBridge {
         private boolean modporterKey(int key, int scan, int modifiers) {
             if (key != 258 && (key < 262 || key > 265)) return super.keyPressed(key, scan, modifiers);
             modporterKeyboard = true;
-            java.util.List<Button> controls = new java.util.ArrayList<>();
-            for (var child : children()) {
-                if (!(child instanceof ModPortButton button)) return super.keyPressed(key, scan, modifiers);
-                controls.add(button);
-            }
-            if (getFocused() != null && getFocused().keyPressed(key, scan, modifiers)) return true;
-            Button current = getFocused() instanceof Button b ? b : null;
-            if (key == 258) {
-                int step = hasShiftDown() ? -1 : 1;
-                int index = current == null ? (step < 0 ? 0 : -1) : controls.indexOf(current);
-                for (int i = 0; i < controls.size(); i++) {
-                    index = Math.floorMod(index + step, controls.size());
-                    Button candidate = controls.get(index);
-                    if (candidate.visible && candidate.active) { setFocused(candidate); return false; }
-                }
-                setFocused(null);
-            } else {
-                Button next = ModPortLayout.next(controls, current, key, width, height);
-                if (next != null) setFocused(next);
-            }
-            return false;
-        }
+$keyboard
 
         private void modporterFlush(PoseStack pose, int mouseX, int mouseY) {
             ModPortPending pending = modporterPending;
@@ -276,5 +286,63 @@ internal object Forge1192ButtonPanelBridge {
                 itemRenderer.blitOffset = prior;
             }
         }
+    """.trimIndent()
+
+    // Label and callback before the bounds, matching Button.builder(...).bounds(...).
+    val plain = """
+        private ModPortButton modporterButton(Component label, Button.OnPress press,
+                int x, int y, int width, int height) {
+            return new ModPortButton(x, y, width, height, label, press);
+        }
+
+        private final class ModPortButton extends Button {
+            private ModPortButton(int x, int y, int width, int height, Component label, Button.OnPress press) {
+                super(x, y, width, height, label, press);
+            }
+
+            private void modporterFocus(boolean value) { setFocused(value); }
+
+$drawBegin
+                ModPortLayout.slices(x, y, width, v, (left, top, u, row, w, h) ->
+                    blit(pose, left, top, u, row, w, h));
+$drawLabel
+            }
+        }
+
+        static final class ModPortLayout {
+            private ModPortLayout() {}
+
+            @FunctionalInterface interface Tile {
+                void draw(int x, int y, int u, int v, int w, int h);
+            }
+
+            // Native 200 x 20 widget texture, fixed height 20 and two 20px caps.
+            // The centre is distributed exactly, not stretched or clipped.
+            static void slices(int x, int y, int width, int v, Tile draw) {
+                if (width == 200) {
+                    draw.draw(x, y, 0, v, width, 20);
+                    return;
+                }
+                draw.draw(x, y, 0, v, 20, 20);
+                int interior = width - 40;
+                int count = (interior + 159) / 160;
+                int cursor = x + 20, tail = 0;
+                for (int i = 0; i < count; i++) {
+                    int span = interior / count;
+                    tail += interior % count;
+                    if (tail >= count) { ++span; tail -= count; }
+                    draw.draw(cursor, y, 20 + (160 - span) / 2, v, span, 20);
+                    cursor += span;
+                }
+                draw.draw(x + width - 20, y, 180, v, 20, 20);
+            }
+
+$scroll
+
+$navigation
+
+        @Override public boolean keyPressed(int key, int scan, int modifiers) {
+            if (key != 258 && (key < 262 || key > 265)) return super.keyPressed(key, scan, modifiers);
+$keyboard
     """.trimIndent()
 }
