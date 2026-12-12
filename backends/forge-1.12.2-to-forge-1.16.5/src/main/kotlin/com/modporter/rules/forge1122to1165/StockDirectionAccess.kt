@@ -76,7 +76,13 @@ internal class StockDirectionAccess private constructor(val path: Path, private 
 }
 
 /** A new declaration is never merged into an unverified or already customized AT. */
-internal class StockDirectionDirective(root: Path) {
+internal class StockDirectionDirective(root: Path, val profile: Profile) {
+    constructor(root: Path) : this(root, Profile.DIRECTIONS)
+
+    enum class Profile(val declaration: String) {
+        DIRECTIONS(TEXT), STRINGS(STRING_TEXT), BOTH(TEXT + STRING_TEXT)
+    }
+
     private val resources = root.toRealPath().resolve("src/main/resources")
     private val folder = resources.resolve("META-INF")
     val file: Path = folder.resolve("accesstransformer.cfg")
@@ -104,7 +110,7 @@ internal class StockDirectionDirective(root: Path) {
                 name.equals("accesstransformer.cfg", true) && it != file || name.endsWith("_at.cfg", true)
             }) { "A conflicting transform declaration needs an explicit merge" }
         }
-        if (installed || present) StockResourceFiles.expect(file, TEXT.encodeToByteArray())
+        if (installed || present) StockResourceFiles.expect(file, profile.declaration.encodeToByteArray())
         else require(Files.notExists(file, NOFOLLOW_LINKS)) { "A new access transformer appeared during planning" }
     }
 
@@ -115,15 +121,15 @@ internal class StockDirectionDirective(root: Path) {
         var complete = false
         try {
             if (!existed) owned.createDirectory(folder)
-            owned.createText(file, TEXT)
+            owned.createText(file, profile.declaration)
             complete = true
             verify(true)
             finish()
         } catch (e: Exception) {
             val prior = e.suppressed.size
-            owned.rollback(e) { if (complete) StockResourceFiles.expect(it, TEXT.encodeToByteArray()) }
+            owned.rollback(e) { if (complete) StockResourceFiles.expect(it, profile.declaration.encodeToByteArray()) }
             if (prior != e.suppressed.size) {
-                throw IllegalStateException("Direction AT rollback incomplete; inspect the migrated tree", e)
+                throw IllegalStateException("Native access rollback incomplete; inspect the migrated tree", e)
             }
             throw e
         }
@@ -132,5 +138,7 @@ internal class StockDirectionDirective(root: Path) {
     companion object {
         const val TEXT = "public net.minecraft.util.Direction field_82609_l\n"
         const val RULE = "forge1122-1165.shared-direction-access"
+        private const val STRING_TEXT = "public net.minecraft.nbt.StringNBT <init>(Ljava/lang/String;)V\n"
+        const val STRING_RULE = "forge1122-1165.shared-string-access"
     }
 }

@@ -32,6 +32,11 @@ final class IntegralFrameAttribution {
 
     static Map<Path, Plan> inspect(Session session, List<Path> binaries, Map<Path, String> sources,
                                   Set<Path> selected, boolean legacy, boolean directions) throws IOException {
+        return inspect(session, binaries, sources, selected, legacy, directions, false);
+    }
+
+    static Map<Path, Plan> inspect(Session session, List<Path> binaries, Map<Path, String> sources,
+                                  Set<Path> selected, boolean legacy, boolean directions, boolean strings) throws IOException {
         var types = new LinkedHashMap<TypeElement, Path>();
         var declarations = new LinkedHashMap<TypeElement, Unit>();
         var sourceTypes = new LinkedHashSet<TypeElement>();
@@ -96,6 +101,7 @@ final class IntegralFrameAttribution {
             }
             var reader = new IntegralFrameAttribution(u, old, types, closure, decoded, contracts,
                 (ClassTree) u.declarations().getTypeDecls().get(0));
+            reader.stringProfile = strings;
             return inventory != null && DirectionSetFrame.applies(u, old) ?
                 reader.directionPlan(inventory) : reader.verify();
         });
@@ -105,6 +111,8 @@ final class IntegralFrameAttribution {
         require((!decoded.isEmpty() || independent) && contracts.equals(decoded.keySet()),
             "Every native callback must have one consistent, concrete role");
         var evidence = verified.values().stream().flatMap(p -> p.evidence().stream()).toList();
+        require(!strings || evidence.contains("codecs:String:String"),
+            "A string access transformer requires at least one fully attributed live string frame");
         var answer = new LinkedHashMap<Path, Plan>();
         for (var file : selected) answer.put(file, new Plan(verified.get(file).edits(), evidence));
         return Collections.unmodifiableMap(answer);
@@ -125,6 +133,7 @@ final class IntegralFrameAttribution {
     private String wire, stored;
     private EmbeddedUuidFrame identity;
     private boolean inheritedStorage;
+    private boolean stringProfile;
     private DirectionSetFrame directions;
 
     private IntegralFrameAttribution(Unit u, boolean legacy, Map<TypeElement, Path> types, Set<Path> closure,
@@ -233,6 +242,7 @@ final class IntegralFrameAttribution {
             }
             require(field != null && (!array() || concrete), "No tracked integral value");
         }
+        if (stringField()) require(concrete, "String storage requires its complete concrete transfer set");
         boolean hasKind = imported.stream().anyMatch(t -> t instanceof TypeElement type &&
             type.getQualifiedName().contentEquals(EmbeddedUuidFrame.CONSTANTS));
         if (field != null && same(field.asType(), unit.binary("java.util.UUID"))) {
@@ -291,7 +301,7 @@ final class IntegralFrameAttribution {
                 var type = (TypeElement) operation.getEnclosingElement();
                 require(local(type) && call.getMethodSelect() instanceof IdentifierTree ||
                     type.equals(unit.binary("java.lang.Object")) && operation.getKind() == ElementKind.CONSTRUCTOR ||
-                    arrayEquality(operation) || identity != null && operation.getSimpleName().contentEquals("equal") &&
+                    arrayEquality(operation) || (identity != null || stringField()) && operation.getSimpleName().contentEquals("equal") &&
                         operation.getModifiers().contains(Modifier.STATIC) &&
                         type.equals(unit.binary("com.google.common.base.Objects")) ||
                     operation.getSimpleName().toString().equals(HELPERS.get(type.toString())) &&
@@ -343,6 +353,10 @@ final class IntegralFrameAttribution {
             if (!transfer.read()) directions.verifyWrite(nativeCall.getArguments().get(key), packet);
             recordTransfer(op, packet, transfer.read(), false,
                 kind(nativeCall, packet, transfer.read(), false, TypeKind.BYTE));
+            return;
+        }
+        if (stringField()) {
+            stringTransfer(method, op, packet);
             return;
         }
         if (inheritedStorage) {
@@ -488,6 +502,97 @@ final class IntegralFrameAttribution {
         recordTransfer(op, packet, read, false, format);
     }
 
+    /**
+     * PacketBuffer keeps its signed VarInt UTF-8 length and its explicit character cap.
+     * For live NBT writes the factory is not equivalent: it pools empty values and
+     * dereferences null before the original constructor's diagnostic. A bare argument
+     * read is safe to move past the receiver check; no expressions or calls are.
+     */
+    private void stringTransfer(MethodTree method, ExecutableElement op, boolean packet) {
+        var statements = method.getBody().getStatements();
+        require(statements.size() == 1 && statements.get(0) instanceof ExpressionStatementTree,
+            "A string callback must transfer only its own field");
+        var value = ((ExpressionStatementTree) statements.get(0)).getExpression();
+        boolean read = value instanceof AssignmentTree;
+        if (read) {
+            var assignment = (AssignmentTree) value;
+            require(isField(assignment.getVariable()), "String read must update the declared field");
+            value = assignment.getExpression();
+        }
+        if (!packet && !read) {
+            stringTagWrite(op, value);
+        } else {
+            var access = call(value, op, packet);
+            var nativeMethod = (ExecutableElement) unit.element(access.getMethodSelect());
+            var params = nativeMethod.getParameters();
+            require(params.size() == 1 && access.getArguments().size() == 1,
+                "The string codec must use its exact overload");
+            var argument = access.getArguments().get(0);
+            if (!packet) {
+                require(nativeMethod.getSimpleName().contentEquals("getString") &&
+                    same(nativeMethod.getReturnType(), string) && argument(access, 0, op.getParameters().get(1)),
+                    "Expected a direct native string read with the original key");
+            } else {
+                require(nativeMethod.getEnclosingElement().equals(buf), "Unverified packet string owner");
+                if (read) {
+                    var width = unit.binary("java.lang.Short");
+                    require(nativeMethod.getSimpleName().contentEquals("readString") &&
+                        same(nativeMethod.getReturnType(), string) && params.get(0).asType().getKind() == TypeKind.INT &&
+                        argument instanceof MemberSelectTree bound && bound.getIdentifier().contentEquals("MAX_VALUE") &&
+                        bound.getExpression() instanceof IdentifierTree && unit.element(bound.getExpression()).equals(width) &&
+                        unit.element(bound) instanceof VariableElement constant && constant.getEnclosingElement().equals(width) &&
+                        Short.valueOf(Short.MAX_VALUE).equals(constant.getConstantValue()),
+                        "Expected the declared signed-short text limit");
+                } else {
+                    require(nativeMethod.getSimpleName().contentEquals("writeString") &&
+                        same(nativeMethod.getReturnType(), buf) && same(params.get(0).asType(), string) && isField(argument),
+                        "Packet write must retain the live native string reference");
+                }
+            }
+        }
+        recordTransfer(op, packet, read, false, "String");
+    }
+
+    private void stringTagWrite(ExecutableElement op, ExpressionTree value) {
+        var receiver = op.getParameters().get(0);
+        var key = op.getParameters().get(1);
+        String ownerName = receiver.getSimpleName().toString();
+        String original = ownerName + ".setString(" + key.getSimpleName() + ", " + field.getSimpleName() + ")";
+        String target = "java.util.Objects.requireNonNull(" + ownerName + ").put(" + key.getSimpleName() +
+            ", new net.minecraft.nbt.StringNBT(" + field.getSimpleName() + "))";
+        if (old) {
+            var access = call(value, op, false);
+            var method = (ExecutableElement) unit.element(access.getMethodSelect());
+            require(method.getSimpleName().contentEquals("setString") && method.getReturnType().getKind() == TypeKind.VOID &&
+                method.getParameters().size() == 2 && same(method.getParameters().get(1).asType(), string) &&
+                argument(access, 0, key) && argument(access, 1, field), "Expected the original string key and value");
+            edits.add(unit.span(value, original, target));
+            return;
+        }
+        unit.span(value, target, target);
+        var targetTag = unit.binary(NBT + "INBT");
+        var targetValue = unit.binary(NBT + "StringNBT");
+        var objects = unit.binary("java.util.Objects");
+        require(value instanceof MethodInvocationTree invocation &&
+            invocation.getMethodSelect() instanceof MemberSelectTree store &&
+            unit.element(store) instanceof ExecutableElement put && put.getEnclosingElement().equals(tag) &&
+            put.getSimpleName().contentEquals("put") && put.getModifiers().contains(Modifier.PUBLIC) &&
+            !put.getModifiers().contains(Modifier.STATIC) && same(put.getReturnType(), targetTag) &&
+            put.getParameters().size() == 2 && same(put.getParameters().get(0).asType(), string) &&
+            same(put.getParameters().get(1).asType(), targetTag) && argument(invocation, 0, key) &&
+            store.getExpression() instanceof MethodInvocationTree check && check.getArguments().size() == 1 &&
+            argument(check, 0, receiver) && check.getMethodSelect() instanceof MemberSelectTree guard &&
+            unit.element(guard.getExpression()).equals(objects) && unit.element(guard) instanceof ExecutableElement verified &&
+            verified.getEnclosingElement().equals(objects) && verified.getSimpleName().contentEquals("requireNonNull") &&
+            verified.getModifiers().contains(Modifier.STATIC) && invocation.getArguments().get(1) instanceof NewClassTree alloc &&
+            alloc.getClassBody() == null && alloc.getEnclosingExpression() == null && alloc.getArguments().size() == 1 &&
+            isField(alloc.getArguments().get(0)) && unit.element(alloc) instanceof ExecutableElement ctor &&
+            ctor.getKind() == ElementKind.CONSTRUCTOR && ctor.getEnclosingElement().equals(targetValue) &&
+            ctor.getModifiers().contains(Modifier.PUBLIC) && ctor.getParameters().size() == 1 &&
+            same(ctor.getParameters().get(0).asType(), string),
+            "Require a native string constructor, original receiver check and direct native tag write");
+    }
+
     private void recordTransfer(ExecutableElement op, boolean packet, boolean read, boolean guarded, String kind) {
         if (packet) {
             require(wire == null || wire.equals(kind), "Mixed packet representations");
@@ -509,8 +614,12 @@ final class IntegralFrameAttribution {
         return field != null && field.asType().getKind() == TypeKind.ARRAY;
     }
 
+    private boolean stringField() {
+        return stringProfile && field != null && same(field.asType(), string);
+    }
+
     private boolean ownedReference(TypeMirror type) {
-        return ownArray(type) || identity != null && unit.task().getTypes().isSameType(field.asType(), type);
+        return ownArray(type) || (identity != null || stringField()) && unit.task().getTypes().isSameType(field.asType(), type);
     }
 
     private boolean ownArray(TypeMirror type) {
@@ -521,7 +630,7 @@ final class IntegralFrameAttribution {
         var initializer = variable.getInitializer();
         if (SCALARS.contains(element.asType().getKind()))
             return initializer == null || initializer instanceof LiteralTree;
-        if (same(element.asType(), unit.binary("java.util.UUID")))
+        if (stringProfile && same(element.asType(), string) || same(element.asType(), unit.binary("java.util.UUID")))
             return initializer == null && element.getModifiers().equals(Set.of(Modifier.PRIVATE));
         if (!(element.asType() instanceof ArrayType array) ||
             !element.getModifiers().equals(Set.of(Modifier.PRIVATE)) ||

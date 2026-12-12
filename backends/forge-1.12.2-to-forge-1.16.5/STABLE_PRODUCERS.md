@@ -465,3 +465,82 @@ list, a different count or key, a changed dispatch, an external consumer, or an
 unproved subclass still blocks the transaction. Only literal boolean overrides
 on constant sentinel instances are admitted. No global mapping of arbitrary
 list operations, storage managers, save locations or schemas is implied.
+
+### Live string fields in paired tag and packet callbacks
+
+Append `,string-frames` as the last component of the integral-frame profile,
+after `,direction-bitsets` if present. Keep both stock MCP controls, the
+stable-39 source, Guava and both Netty versions pinned as above. Set
+`MODPORTER_FORGE1165_STRING_AT` to the **compiler overlay** described below.
+None of the existing profiles grants this access.
+
+The same private String field must be read and written directly by all four
+source-declared callbacks. The string reader keeps the explicit
+`Short.MAX_VALUE` limit and the packet writer keeps the original overload.
+There is no replacement of text by a component, no trimming and no conversion
+of null to an empty value. Native compound writes allocate a new string tag.
+The target's regular string factory pools empty text and loses the original
+reference; it also changes the null diagnostic. The generated receiver check
+precedes allocation so that a null receiver still wins when both inputs are
+null. Only direct, unevaluated identifiers are eligible for this rewrite.
+
+The access declaration in `src/main/resources/META-INF/accesstransformer.cfg`
+contains the following line, after the direction line when that profile is
+also selected:
+
+```text
+public net.minecraft.nbt.StringNBT <init>(Ljava/lang/String;)V
+```
+
+Configure this exact resource as the ForgeGradle access transformer as well.
+An existing different declaration is not merged. A missed source binding, an
+unproved target constructor, a missing or mismatched control, or drift of
+the installed declaration blocks the project transaction.
+
+#### Reproducing the compiler overlay
+
+This is a compiler input, **not** a game library or a distributable patch.
+Generate it locally; do not put it in the migrated resources or jar.
+
+1. Check that both stock MCP jars contain the same
+   `net/minecraft/nbt/StringNBT.class`, SHA-256
+   `310235f3303ffa5c8bfe14ba759925e18471c1230f1c6b8246322f17cb43221a`.
+   With Forge Access Transformers 3.0.1, run
+   `net.minecraftforge.accesstransformer.TransformerProcessor` against
+   the complete stock client using a file containing just the constructor
+   line above. The access transformer jar SHA-256 is
+   `dcbbf5490aa2eb434870e7ebbd1eaa251a1e1c58e95f73cf01acb030d2a0be63`.
+2. Verify that the only changed file is the class above and that it now
+   hashes to `6e7f96e4e5e63f6a73734a6cca09fb5ca005dd5273fd8a0570d08f794bc78c62`.
+   Copy those exact bytes into a single-entry stored ZIP with the same path,
+   no manifest or directory records, timestamp 1980-01-01 00:00:00 and Unix
+   regular-file mode 0644. For example, with Python's standard library:
+
+   ```python
+   from hashlib import sha256
+   from zipfile import ZipFile, ZipInfo
+
+   member = "net/minecraft/nbt/StringNBT.class"
+   with ZipFile("accessed-client.jar") as jar:
+       value = jar.read(member)
+   assert sha256(value).hexdigest() == "6e7f96e4e5e63f6a73734a6cca09fb5ca005dd5273fd8a0570d08f794bc78c62"
+   with ZipFile("string-at.jar", "x") as jar:
+       entry = ZipInfo(member, (1980, 1, 1, 0, 0, 0))
+       entry.create_system = 3
+       entry.external_attr = 0o100644 << 16
+       jar.writestr(entry, value)
+   ```
+
+3. The overlay SHA-256 must be
+   `f8023079655a7ac5dbaa3a2b9e98982d85b834064435170d236a2dd22de79133`.
+   Both complete target inputs are still required. Attribution checks the
+   pinned overlay before each original stock jar or its selected direction
+   projection. It is not used on the source side.
+
+The guarantee covers live write/read identity, wire bytes and the bound
+callbacks, not tag-copy identity or interning across a disk round trip.
+The target may return the same immutable tag from `copy()` and pool empty
+strings when reopening data. The Netty versions also differ in the text of
+some bounds failures on truncated payloads. Code relying on those details,
+external consumers, custom compound subclasses, runtime access installation
+and world deployment need separate verification.
