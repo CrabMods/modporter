@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class TypedPrivateStartTrackingTest {
     @TempDir Path root;
 
-    @Test void trackingOptInCannotFallThroughToLegacyButDoesNotTurnOffRelatedLoginScope() throws Exception {
+    @Test void trackingOptInCannotFallThroughAndOpenLegacyPlayerDispatchIsHeld() throws Exception {
         Path changed=root.resolve("src/main/java/Fallback.java");
         Files.createDirectories(changed.getParent());
         String source="""
@@ -23,13 +23,12 @@ class TypedPrivateStartTrackingTest {
             }
             """;
         Files.writeString(changed,source);
-        ForgeEventAccessors.Companion.withVerifiedCallbackProfiles(false,false,null,false,true).apply(root);
-        var selected=Files.readString(changed);
-        assertTrue(selected.contains("tracking(PlayerEvent.StartTracking p){System.out.println(p.getPlayer());}"));
-        assertTrue(selected.contains("login(PlayerEvent.PlayerLoggedInEvent p){System.out.println(p.getEntity());}"));
-        Files.writeString(changed,source);
-        new ForgeEventAccessors().apply(root);
-        assertTrue(Files.readString(changed).contains("tracking(PlayerEvent.StartTracking p){System.out.println(p.getEntity());}"));
+        var selected = ForgeEventAccessors.Companion.withVerifiedCallbackProfiles(false,false,null,false,true).apply(root);
+        assertEquals(source, Files.readString(changed));
+        assertTrue(selected.getSkipped().stream().anyMatch(reason -> reason.contains("unverified PlayerEvent receiver dispatch")));
+        var ordinary = new ForgeEventAccessors().apply(root);
+        assertEquals(source, Files.readString(changed));
+        assertTrue(ordinary.getSkipped().stream().anyMatch(reason -> reason.contains("unverified PlayerEvent receiver dispatch")));
     }
 
     @Test void exactNativeStartTrackingRequiresOriginalTypedActorAndDoesNotRebindOldEntityGetter() throws Exception {

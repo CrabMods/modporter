@@ -31,6 +31,9 @@ internal class ForgeEventAccessors private constructor(
     livingDeathOwnedByTypedProfile: Boolean,
     trackingOwnedByTypedProfile: Boolean,
     finalDamageOwnedByTypedProfile: Boolean,
+    loginOwnedByTypedProfile: Boolean = false,
+    interactionOwnedByTypedProfile: Boolean = false,
+    dataOwnedByTypedProfile: Boolean = false,
 ) : Pass {
     constructor(supported: Set<String>? = null) : this(supported, false, false, null, false, false, false)
     constructor() : this(null, false, false, null, false, false, false)
@@ -40,6 +43,11 @@ internal class ForgeEventAccessors private constructor(
             withPrivateCallbackProfiles(entityJoin, placement, null)
         fun withPrivateCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?) =
             withVerifiedCallbackProfiles(entityJoin, placement, receipt, false)
+        fun withDataLifecycle(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
+                              livingDeath: Boolean, tracking: Boolean, finalDamage: Boolean, login: Boolean,
+                              interaction: Boolean) =
+            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking, finalDamage,
+                login, interaction, dataOwnedByTypedProfile = true)
         fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
                                          livingDeath: Boolean) =
             withVerifiedCallbackProfiles(entityJoin, placement, receipt, livingDeath, false)
@@ -49,6 +57,13 @@ internal class ForgeEventAccessors private constructor(
         fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
                                          livingDeath: Boolean, tracking: Boolean, finalDamage: Boolean) =
             ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking, finalDamage)
+        fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
+                                         livingDeath: Boolean, tracking: Boolean, finalDamage: Boolean, login: Boolean) =
+            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking, finalDamage, login)
+        fun withVerifiedCallbackProfiles(entityJoin: Boolean, placement: Boolean, receipt: TypedBlockPlaceDryReceipt?,
+                                         livingDeath: Boolean, tracking: Boolean, finalDamage: Boolean, login: Boolean,
+                                         interaction: Boolean) =
+            ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking, finalDamage, login, interaction)
     }
     override val name = "Forge typed event accessors"
     override val order = 14
@@ -70,22 +85,29 @@ internal class ForgeEventAccessors private constructor(
             setOf("EntityJoinWorldEvent"), mapOf("getWorld" to "getLevel")),
         Api("net.minecraftforge.event.entity.player.PlayerInteractEvent", "net.minecraftforge.event.entity.player.PlayerInteractEvent",
             setOf("PlayerInteractEvent.RightClickBlock", "PlayerInteractEvent.EntityInteract"),
-            mapOf("getWorld" to "getLevel", "getPlayer" to "getEntity")),
+            // Even the exact stock getWorld delegates virtually; target getLevel is a field read.
+            mapOf("getWorld" to "getLevel", "getPlayer" to "getEntity"), withholdUnverifiedDispatch = true),
         Api("net.minecraftforge.event.entity.player.PlayerEvent", "net.minecraftforge.event.entity.player.PlayerEvent",
-            setOf("PlayerEvent.PlayerLoggedInEvent", "PlayerEvent.StartTracking"), mapOf("getPlayer" to "getEntity")),
+            setOf("PlayerEvent.PlayerLoggedInEvent", "PlayerEvent.StartTracking"), mapOf("getPlayer" to "getEntity"),
+            withholdUnverifiedDispatch = true),
         Api("net.minecraftforge.event.entity.living.LivingDeathEvent", "net.minecraftforge.event.entity.living.LivingDeathEvent",
             setOf("LivingDeathEvent"), mapOf("getEntityLiving" to "getEntity")),
         Api("net.minecraftforge.event.entity.living.LivingDamageEvent", "net.minecraftforge.event.entity.living.LivingDamageEvent",
             setOf("LivingDamageEvent"), mapOf("getEntityLiving" to "getEntity"), withholdUnverifiedDispatch = true),
     ).filter { (supported == null || it.source in supported) &&
+        (!dataOwnedByTypedProfile || it.source != "net.minecraftforge.forge.event.lifecycle.GatherDataEvent") &&
         (!entityJoinOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.EntityJoinWorldEvent") &&
         (!livingDeathOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.living.LivingDeathEvent") &&
+        (!interactionOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.player.PlayerInteractEvent") &&
         (!finalDamageOwnedByTypedProfile || it.source != "net.minecraftforge.event.entity.living.LivingDamageEvent") }
         .map { api ->
             if (placementOwnedByTypedProfile && api.source == "net.minecraftforge.event.world.BlockEvent")
                 api.copy(parameterTypes = api.parameterTypes - "BlockEvent.EntityPlaceEvent")
-            else if (trackingOwnedByTypedProfile && api.source == "net.minecraftforge.event.entity.player.PlayerEvent")
-                api.copy(parameterTypes = api.parameterTypes - "PlayerEvent.StartTracking")
+            else if (api.source == "net.minecraftforge.event.entity.player.PlayerEvent")
+                api.copy(parameterTypes = api.parameterTypes - buildSet {
+                    if (trackingOwnedByTypedProfile) add("PlayerEvent.StartTracking")
+                    if (loginOwnedByTypedProfile) add("PlayerEvent.PlayerLoggedInEvent")
+                })
             else api
         }
 
@@ -104,6 +126,8 @@ internal class ForgeEventAccessors private constructor(
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val providerNames = DataProviderNameRisk()
+        val ownerCensus by lazy { sourceDeclaredOwners(project, java, providerNames) }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -155,6 +179,8 @@ internal class ForgeEventAccessors private constructor(
                             for (param in method.parameters) {
                                 val type = param.type as? ClassOrInterfaceType ?: continue
                                 if (param.isVarArgs || type.nameWithScope !in api.parameterTypes || type.typeArguments.isPresent) continue
+                                // A nested member type inherited from a different unit wins over the import.
+                                ensure(!hasUnprovedInheritedQualifier(param))
                                 val receiver = param.nameAsString
                                 val replacements = body.findAll(MethodCallExpr::class.java).filter {
                                     (it.scope.orElse(null) as? NameExpr)?.nameAsString == receiver &&
@@ -202,6 +228,19 @@ internal class ForgeEventAccessors private constructor(
                             skipped += "${project.relativize(file)}: unverified ${api.old} receiver dispatch; legacy accessor left unchanged"
                             continue
                         }
+                        if (boundEdits.isNotEmpty()) {
+                            val owners = ownerCensus
+                            if (owners == null || sourceOwnsQualifiedType(owners, api.source) || sourceOwnsQualifiedType(owners, api.target)) {
+                                val why = if (owners == null) "event source-owner census unavailable"
+                                    else "authored source declares the historical or target Forge event owner"
+                                skipped += "${project.relativize(file)}: $why; no event edit"
+                                continue
+                            }
+                        }
+                        if (boundEdits.isNotEmpty() && api.old == "GatherDataEvent" && providerNames.holds(unit)) {
+                            skipped += "${project.relativize(file)}: provider getName evaluation order is not stable; event import unchanged"
+                            continue
+                        }
                         fileEdits.addAll(boundEdits)
                         changes.addAll(boundChanges)
                     } catch (_: Refusal) {
@@ -215,6 +254,46 @@ internal class ForgeEventAccessors private constructor(
         }
         return PassResult(name, changes, skipped = skipped)
     }
+}
+
+/**
+ * Discover exact top-level owners by declared package, not by source-file layout.
+ * Deliberately separate name decoding from the edit parser's coordinate system.
+ * This scans standard main/generated Java roots of the selected project only.
+ */
+internal fun sourceDeclaredOwners(project: Path, sourceRoot: Path): Set<String>? =
+    sourceDeclaredOwners(project, sourceRoot, null)
+
+internal fun sourceDeclaredOwners(
+    project: Path, sourceRoot: Path, providerNames: DataProviderNameRisk?
+): Set<String>? = try {
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+        .setPreprocessUnicodeEscapes(true))
+    val generated = project.resolve("src/generated/java")
+    require(!Files.isSymbolicLink(generated.parent) && !Files.isSymbolicLink(generated))
+    val found = mutableSetOf<String>()
+    for (root in listOf(sourceRoot, generated).filter { Files.isDirectory(it, NOFOLLOW_LINKS) }) {
+        Files.walk(root).use { siblings ->
+            for (source in siblings.toList()) {
+                if (Files.isSymbolicLink(source)) {
+                    require(!source.fileName.toString().endsWith(".java") && !Files.isDirectory(source))
+                    continue
+                }
+                if (!source.fileName.toString().endsWith(".java") || !Files.isRegularFile(source, NOFOLLOW_LINKS)) continue
+                val parsed = parser.parse(Files.readString(source))
+                val unit = parsed.result.orElse(null)
+                require(parsed.isSuccessful && unit != null)
+                providerNames?.collect(unit)
+                val namespace = unit.packageDeclaration.orElse(null)?.nameAsString
+                unit.types.forEach {
+                    found += if (namespace == null) it.nameAsString else "$namespace.${it.nameAsString}"
+                }
+            }
+        }
+    }
+    found.toSet()
+} catch (_: Exception) {
+    null
 }
 
 /** A route-local diagnostic receipt, not a write or classpath authorization. */

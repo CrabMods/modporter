@@ -23,14 +23,32 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import com.modporter.core.pipeline.PassResult
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** The exact Minecraft chat constructors removed between the source and target profiles. */
-internal class LegacyChatFactories(private val supported: Set<String>? = null) : Pass {
+internal class LegacyChatFactories(private val supported: Set<String>? = null) : PlannedChangesAwarePass {
+    private var noticeAuthority: ForgeNamedResourceContracts? = null
+
+    // Keep the original constructor for the older shared profile. Only the provider
+    // for a verified, explicitly selected notice graph installs a preview authority.
+    internal constructor(authority: ForgeNamedResourceContracts) : this() { noticeAuthority = authority }
+
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult {
+        val source = noticeAuthority ?: return analyze(projectDir)
+        return try {
+            val staged = source.chatPostimages(projectDir, precedingResults)
+            val inspected = migrate(projectDir, false, staged)
+            require(source.chatPostimages(projectDir, precedingResults) == staged) { "Notice graph changed during chat preview" }
+            inspected
+        } catch (e: Exception) {
+            PassResult(name, emptyList(), errors = listOf(e.message ?: "Invalid chat preview handoff"))
+        }
+    }
+
     override val name = "Forge chat constructor factories"
     override val order = 10
 
@@ -53,7 +71,11 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
     private data class Result(val source: String, val changes: List<Change>)
     private class Refusal(message: String) : IllegalArgumentException(message)
 
-    private fun migrate(project: Path, apply: Boolean): PassResult {
+    private fun migrate(
+        project: Path, apply: Boolean,
+        staged: Map<Path, Pair<String, String>> = emptyMap()
+    ): PassResult {
+        require(!apply || staged.isEmpty()) { "A dry-run image is not write authority" }
         val parts = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val sourceRoot = parts.last()
         if (parts.any(Files::isSymbolicLink))
@@ -67,7 +89,13 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         Files.walk(sourceRoot).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
-                val source = Files.readString(file)
+                val actual = Files.readString(file)
+                val view = staged[file.toAbsolutePath().normalize()]
+                if (view != null && actual != view.first)
+                    return PassResult(name, emptyList(), errors = listOf("Notice source changed during chat preview"))
+                // Inspect the same already-validated unit that Apply would now encounter.
+                // Unclaimed files and any other legacy constructors still take the ordinary path.
+                val source = view?.second ?: actual
                 if (apis.none { it.sourceType in source } && (supported != null ||
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {

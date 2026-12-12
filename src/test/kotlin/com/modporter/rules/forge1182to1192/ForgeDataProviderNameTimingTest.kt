@@ -1,0 +1,117 @@
+package com.modporter.rules.forge1182to1192
+
+import java.nio.file.Files
+import java.nio.file.Path
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+class ForgeDataProviderNameTimingTest {
+    @TempDir lateinit var project: Path
+
+    private fun write(file: String, source: String) = project.resolve(file).also {
+        Files.createDirectories(it.parent)
+        Files.writeString(it, source)
+    }
+    private val use = """
+        package demo;
+        import net.minecraft.data.DataGenerator;
+        import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
+        final class Registry {
+            static void schedule(GatherDataEvent event) {
+                DataGenerator g = event.getGenerator();
+                if (g.getClass() != DataGenerator.class) return;
+                if (event.includeClient()) {
+                    g.addProvider(/* do not lose */ new Words(g));
+                    g.addProvider(new Plain(g));
+                }
+            }
+        }
+        final class Plain extends net.minecraftforge.common.data.LanguageProvider {
+            Plain(net.minecraft.data.DataGenerator g) { super(g, "probe", "en_us"); }
+            protected void addTranslations() { add("plain", "ok"); }
+        }
+    """.trimIndent().replace("\n", "\r\n")
+    private val base = """
+        package demo;
+        import net.minecraftforge.common.data.LanguageProvider;
+        import net.minecraft.data.DataGenerator;
+        class Words extends LanguageProvider {
+            private int n;
+            Words(DataGenerator g) { super(g, "probe", "ja_jp"); }
+            @Override public String getName() { ++n; return "words"; }
+            @Override protected void addTranslations() { add("count", String.valueOf(n)); }
+        }
+    """.trimIndent()
+
+    private fun hold(source: String = use) {
+        val path = write("src/main/java/demo/Registry.java", source)
+        for (result in listOf(ForgeEventAccessors().analyze(project), ForgeEventAccessors().apply(project))) {
+            assertTrue(result.changes.isEmpty())
+            assertTrue(result.skipped.single().contains("getName"))
+        }
+        for (result in listOf(ForgeDataProviders().analyze(project), ForgeDataProviders().apply(project))) {
+            assertTrue(result.changes.isEmpty())
+            assertEquals(2, result.skipped.size)
+            assertTrue(result.skipped.all { it.contains("getName") })
+        }
+        assertEquals(source, Files.readString(path))
+    }
+
+    @Test fun mutableNameGetterFreezesAllCallsAndTheEventImport() {
+        write("src/main/java/demo/Words.java", base)
+        hold()
+    }
+
+    @Test fun generatedAncestorAndUnicodeCannotHideAnOverride() {
+        val parent = base.replace("Words", "Parent").replace("getName", "getNam\\u0065")
+        val file = write("src/generated/java/demo/Parent.java", parent)
+        write("src/main/java/demo/Words.java", """
+            package demo;
+            class Words extends Parent { Words(net.minecraft.data.DataGenerator g) { super(g); } }
+        """.trimIndent())
+        hold()
+        assertEquals(parent, Files.readString(file))
+    }
+
+    @Test fun anonymousGetterAndIndirectFactoryAreNotPure() {
+        val overriding = "new Plain(g) { int n; public String getName() { return \"id\" + (++n); } }"
+        hold(use.replace("final class Plain", "class Plain").replace("new Words(g)", overriding))
+        write("src/main/java/demo/Words.java", base + "\nclass Factory { static Words make(DataGenerator g) { return new Words(g); } }")
+        hold(use.replace("new Words(g)", "Factory.make(g)"))
+    }
+
+    @Test fun literalNameStillMaySynchronize() {
+        write("src/main/java/demo/Words.java", base.replace("public String getName()", "public synchronized String getName()")
+            .replace("++n; ", ""))
+        hold()
+    }
+
+    @Test fun plainLiteralAndStockGetterKeepTheExactSchedule() {
+        write("src/main/java/demo/Words.java", base.replace("++n; ", ""))
+        val path = write("src/main/java/demo/Registry.java", use)
+        val one = ForgeEventAccessors().apply(project)
+        val two = ForgeDataProviders().apply(project)
+        assertEquals(1, one.changes.size)
+        assertEquals(2, two.changes.size)
+        assertEquals(use.replace("net.minecraftforge.forge.event.lifecycle", "net.minecraftforge.data.event")
+            .replace("new Words(g)", "true, new Words(g)").replace("new Plain(g)", "true, new Plain(g)"),
+            Files.readString(path))
+        assertTrue(ForgeDataProviders().apply(project).changes.isEmpty())
+    }
+
+    @Test fun independentFreshTypesAreNotBlockedByAnUnrelatedProvider() {
+        write("src/main/java/demo/Words.java", base.replace("Words", "Unused"))
+        write("src/main/java/demo/Carrier.java", """
+            package demo;
+            class Carrier { int n; String getName() { return String.valueOf(n++); } }
+        """.trimIndent())
+        val input = use.replace("new Words(g)", "new Plain(g)")
+        val path = write("src/main/java/demo/Registry.java", input)
+        val result = ForgeDataProviders().apply(project)
+        assertTrue(result.skipped.isEmpty())
+        assertEquals(2, result.changes.size)
+        assertEquals(input.replace("new Plain(g)", "true, new Plain(g)"), Files.readString(path))
+    }
+}
+

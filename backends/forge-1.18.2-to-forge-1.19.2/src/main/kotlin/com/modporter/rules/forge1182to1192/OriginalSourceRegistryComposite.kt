@@ -45,8 +45,11 @@ internal class OriginalSourceRegistryComposite(
     private val damageActorProof: TypedCraftResultGetterOptIn? = null,
     private val anvilRepairProof: TypedCraftResultGetterOptIn? = null,
     private val finalDamageProof: TypedCraftResultGetterOptIn? = null,
+    private val playerTransitionsProof: TypedCraftResultGetterOptIn? = null,
+    private val playerInteractionsProof: TypedCraftResultGetterOptIn? = null,
     private val craftRemainderProof: TypedPrivateCraftRemainderOptIn? = null,
     private val blockPathProof: TypedBlockPathHookOptIn? = null,
+    private val oreEntropyProof: TypedPrivateOreEntropyOptIn? = null,
     private val itemMaximumProof: TypedItemStackLimitHookOptIn? = null,
     private val freshModelDataProof: TypedFreshModelDataOptIn? = null,
     private val sharedLegacyToolProof: TypedLegacyToolSharedOptIn? = null,
@@ -76,8 +79,11 @@ internal class OriginalSourceRegistryComposite(
     private val freshModelDataRule = "forge-typed-fresh-owned-model-data"
     private val itemMaximumRule = "forge-typed-final-item-stack-limit-bridge"
     private val blockPathRule = "forge-typed-final-block-path-bridge"
+    private val oreEntropyRule = "forge-typed-private-ore-entropy"
     private val craftRemainderRule = "forge-typed-private-craft-remainder-pair"
     private val finalDamageRule = "forge-typed-private-final-damage-actor"
+    private val playerTransitionsRule = "forge-typed-private-player-transition-actor"
+    private val playerInteractionsRule = "forge-typed-private-player-interaction-world"
     private val fluidVolumeRule = "forge-typed-native-fluid-bucket-volume"
     private val effectAddedRule = "forge-typed-private-native-effect-added-scalar"
     private val playerLogoutRule = "forge-typed-private-native-logout-player"
@@ -117,8 +123,11 @@ internal class OriginalSourceRegistryComposite(
         if (damageActorProof != null) add(damageActorRule)
         if (anvilRepairProof != null) add(anvilRepairRule)
         if (finalDamageProof != null) add(finalDamageRule)
+        if (playerTransitionsProof != null) add(playerTransitionsRule)
+        if (playerInteractionsProof != null) add(playerInteractionsRule)
         if (craftRemainderProof != null) add(craftRemainderRule)
         if (blockPathProof != null) add(blockPathRule)
+        if (oreEntropyProof != null) add(oreEntropyRule)
         if (itemMaximumProof != null) add(itemMaximumRule)
         if (freshModelDataProof != null) add(freshModelDataRule)
         if (sharedLegacyToolProof != null) add(sharedLegacyToolRule)
@@ -145,7 +154,7 @@ internal class OriginalSourceRegistryComposite(
         // before the other would invalidate javac binding against the original old SDK.
         val usePaired = runCatching { paired != null && HistoricJavaAttribution.supportsAnchoredSources(root) }
             .getOrElse { return fail("Cannot inspect original Java root for shared proof: ${it.message}") }
-        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || playerLogoutProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null || anvilRepairProof != null || finalDamageProof != null || craftRemainderProof != null || blockPathProof != null || itemMaximumProof != null || freshModelDataProof != null || sharedLegacyToolProof != null || sharedPredicateProof != null || sharedDurabilityProof != null
+        val anchored = usePaired || stockSound != null || menuField != null || professionField != null || entityRegistryField != null || missingMappingsProof != null || preparedSoundProof != null || clientKeyBindingProof != null || entityJoinCallbackProof != null || blockPlaceCallbackProof != null || livingDeathGetterProof != null || livingTargetGetterProof != null || strictNbtPredicateProof != null || registrateBlockContextProof != null || committedEnchantmentProof != null || levelTickProof != null || levelLifetimeProof != null || entityLeaveProof != null || trackingProof != null || chunkLifetimeProof != null || playerCloneProof != null || playerLogoutProof != null || effectAddedProof != null || fluidVolumeProof != null || entitySerializerProof != null || craftResultProof != null || damageActorProof != null || anvilRepairProof != null || finalDamageProof != null || playerTransitionsProof != null || playerInteractionsProof != null || craftRemainderProof != null || blockPathProof != null || oreEntropyProof != null || itemMaximumProof != null || freshModelDataProof != null || sharedLegacyToolProof != null || sharedPredicateProof != null || sharedDurabilityProof != null
         fun frozenGraph() = if (anchored) HistoricJavaAttribution.freezeAnchored(root)
             else OriginalRegistrySourceFingerprint.capture(root)
         val exactGraph = runCatching { frozenGraph() }
@@ -197,7 +206,8 @@ internal class OriginalSourceRegistryComposite(
         val clientKeys = runCatching { clientKeyBindingProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original client key binding phase not proved: ${it.message}")
         }
-        val eventActorProfiles = listOf(craftResultRule to craftResultProof, damageActorRule to damageActorProof, anvilRepairRule to anvilRepairProof, finalDamageRule to finalDamageProof)
+        val eventActorProfiles = listOf(craftResultRule to craftResultProof, damageActorRule to damageActorProof, anvilRepairRule to anvilRepairProof, finalDamageRule to finalDamageProof,
+            playerTransitionsRule to playerTransitionsProof, playerInteractionsRule to playerInteractionsProof)
         val actorRequests = eventActorProfiles.mapNotNull { (rule, profile) ->
             profile?.let { TypedCraftResultGetterOptIn.Request(rule, it) }
         }
@@ -229,6 +239,12 @@ internal class OriginalSourceRegistryComposite(
         }
         val blockPathRefusals = blockPath?.review?.refusals().orEmpty().map {
             RuleRefusal(blockPathRule, root.resolve(it.path()), Math.toIntExact(it.line()), it.reason())
+        }
+        val oreEntropy = runCatching { oreEntropyProof?.inspect(root, exactGraph) }.getOrElse {
+            return fail("Original private ore entropy graph not proved: ${it.message}")
+        }
+        val oreEntropyRefusals = oreEntropy?.review?.refusals().orEmpty().map {
+            RuleRefusal(oreEntropyRule, root.resolve(it.path()), Math.toIntExact(it.line()), it.reason())
         }
         val itemMaximum = runCatching { itemMaximumProof?.inspect(root, exactGraph) }.getOrElse {
             return fail("Original native item stack-limit hook not proved: ${it.message}")
@@ -408,8 +424,8 @@ internal class OriginalSourceRegistryComposite(
         val registrateBlockRefusals = registrateBlockContext?.findings.orEmpty().filterNot { it.stockBuilder() }.map {
             RuleRefusal(registrateBlockContextRule, root.resolve(it.file()), it.line(), it.reason())
         }
-        if (freshModelDataRefusals.isNotEmpty() || itemMaximumRefusals.isNotEmpty() || blockPathRefusals.isNotEmpty() || craftRemainderRefusals.isNotEmpty() || actorRefusals.isNotEmpty() || serializerRefusals.isNotEmpty() || fluidRefusals.isNotEmpty() || callbackRefusals.isNotEmpty() || getterRefusals.isNotEmpty() || strictNbtRefusals.isNotEmpty() || registrateBlockRefusals.isNotEmpty() || enchantmentRefusals.isNotEmpty())
-            return PassResult(name, emptyList(), refusals = freshModelDataRefusals + itemMaximumRefusals + blockPathRefusals + craftRemainderRefusals + actorRefusals + serializerRefusals + fluidRefusals + callbackRefusals + getterRefusals + strictNbtRefusals + registrateBlockRefusals + enchantmentRefusals)
+        if (freshModelDataRefusals.isNotEmpty() || itemMaximumRefusals.isNotEmpty() || blockPathRefusals.isNotEmpty() || oreEntropyRefusals.isNotEmpty() || craftRemainderRefusals.isNotEmpty() || actorRefusals.isNotEmpty() || serializerRefusals.isNotEmpty() || fluidRefusals.isNotEmpty() || callbackRefusals.isNotEmpty() || getterRefusals.isNotEmpty() || strictNbtRefusals.isNotEmpty() || registrateBlockRefusals.isNotEmpty() || enchantmentRefusals.isNotEmpty())
+            return PassResult(name, emptyList(), refusals = freshModelDataRefusals + itemMaximumRefusals + blockPathRefusals + oreEntropyRefusals + craftRemainderRefusals + actorRefusals + serializerRefusals + fluidRefusals + callbackRefusals + getterRefusals + strictNbtRefusals + registrateBlockRefusals + enchantmentRefusals)
         val changesByFile = sortedMapOf<Path, MutableList<Segment>>()
         val snapshot = sortedMapOf<Path, String>()
         fun bound(p: Path): String {
@@ -579,6 +595,17 @@ internal class OriginalSourceRegistryComposite(
                     text.substring(e.start(), e.end()) == e.before())
                 changesByFile.getOrPut(p) { mutableListOf() } += Segment(e.start(), e.end(), e.before(), e.after(), blockPathRule)
             }
+            for (e in oreEntropy?.review?.edits().orEmpty()) {
+                val rel = Path.of(e.path())
+                require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
+                    rel.none { it.toString() == ".." || it.toString() == "." })
+                val p = root.resolve(rel)
+                val text = bound(p)
+                require(TypedDictionaryProof.textSha(text) == e.sha() &&
+                    e.start() >= 0 && e.end() > e.start() && e.end() <= text.length &&
+                    text.substring(e.start(), e.end()) == e.before())
+                changesByFile.getOrPut(p) { mutableListOf() } += Segment(e.start(), e.end(), e.before(), e.after(), oreEntropyRule)
+            }
             for (e in craftRemainder?.review?.edits().orEmpty()) {
                 val rel = Path.of(e.file())
                 require(!rel.isAbsolute && rel.normalize() == rel && rel.nameCount > 0 &&
@@ -733,6 +760,8 @@ internal class OriginalSourceRegistryComposite(
                 requireNotNull(craftRemainderProof).verify(root, exactGraph, craftRemainder, targetPostimages())
             if (blockPath != null && blockPath.review.edits().isNotEmpty())
                 requireNotNull(blockPathProof).verify(root, exactGraph, blockPath, targetPostimages())
+            if (oreEntropy != null && oreEntropy.review.edits().isNotEmpty())
+                requireNotNull(oreEntropyProof).verify(root, exactGraph, oreEntropy, targetPostimages())
             if (itemMaximum != null && itemMaximum.review.edits().isNotEmpty())
                 requireNotNull(itemMaximumProof).verify(root, exactGraph, itemMaximum, targetPostimages())
             if (freshModelData != null && freshModelData.review.edits().isNotEmpty())
@@ -782,7 +811,12 @@ internal class OriginalSourceRegistryComposite(
                 "${actorRequests.size} independently admitted profiles used ${actorInspection.originalCompilations} original and " +
                     "$actorTargetCompilations target compiler attribution graphs in this transaction."
             )
-            val reportNotes = if (clientKeys?.files.isNullOrEmpty()) actorNotes else actorNotes + ReportNote(
+            val entropyNotes = if (oreEntropy?.review?.identities().isNullOrEmpty()) actorNotes else actorNotes + ReportNote(
+                "Borrowed native feature entropy",
+                "Private predicates retain the caller's stream, draw order and original super.place(context). " +
+                    "Seed parity is not implied across different RNG implementations, such as legacy and Xoroshiro."
+            )
+            val reportNotes = if (clientKeys?.files.isNullOrEmpty()) entropyNotes else entropyNotes + ReportNote(
                 "Shared Forge client key binding runtime",
                 "The original client setup scheduling remains intact. Package and preflight the explicitly reviewed modporter client runtime 0.1.0; this source pass does not install it or run a client."
             )
@@ -805,6 +839,7 @@ internal class OriginalSourceRegistryComposite(
             val freshModelDataAccepted = freshModelData?.review?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             val itemMaximumAccepted = itemMaximum?.review?.edits().orEmpty().groupingBy { Path.of(it.path()) }.eachCount()
             val blockPathAccepted = blockPath?.review?.edits().orEmpty().groupingBy { Path.of(it.path()) }.eachCount()
+            val oreEntropyAccepted = oreEntropy?.review?.edits().orEmpty().groupingBy { Path.of(it.path()) }.eachCount()
             val craftRemainderAccepted = craftRemainder?.review?.edits().orEmpty().groupingBy { Path.of(it.file()) }.eachCount()
             val serializerAccepted = entitySerializer?.review?.identities().orEmpty().groupBy { Path.of(it.path()) }
                 .mapValues { (_, holders) -> holders.sumOf { it.entries().size } }
@@ -837,10 +872,11 @@ internal class OriginalSourceRegistryComposite(
                 freshModelDataAccepted.filterKeys { it in retained }.values.flatMap { List(it) { freshModelDataRule } } +
                 itemMaximumAccepted.filterKeys { it in retained }.values.flatMap { List(it) { itemMaximumRule } } +
                 blockPathAccepted.filterKeys { it in retained }.values.flatMap { List(it) { blockPathRule } } +
+                oreEntropyAccepted.filterKeys { it in retained }.values.flatMap { List(it) { oreEntropyRule } } +
                 craftRemainderAccepted.filterKeys { it in retained }.values.flatMap { List(it) { craftRemainderRule } } +
                 serializerAccepted.filterKeys { it in retained }.values.flatMap { List(it) { entitySerializerRule } }
             if (!write || modifications.isEmpty()) {
-                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first } + strictNbtAccepted.keys + registrateBlockAccepted.keys + enchantmentAccepted.keys + fluidAccepted.keys + serializerAccepted.keys + craftRemainderAccepted.keys + blockPathAccepted.keys + itemMaximumAccepted.keys + freshModelDataAccepted.keys + sharedLegacyToolAccepted + sharedPredicateAccepted + sharedDurabilityAccepted + actorAccepted.map { it.first }))
+                PassResult(name, modifications, skipped = holds, notes = reportNotes, acceptedMatches = actualMatches(chatAccepted.keys + soundAccepted.keys + aliasAccepted.map { it.first } + missingAccepted.keys + preparedAccepted.keys + clientAccepted.keys + callbackAccepted.map { it.first } + getterAccepted.map { it.first } + strictNbtAccepted.keys + registrateBlockAccepted.keys + enchantmentAccepted.keys + fluidAccepted.keys + serializerAccepted.keys + craftRemainderAccepted.keys + blockPathAccepted.keys + oreEntropyAccepted.keys + itemMaximumAccepted.keys + freshModelDataAccepted.keys + sharedLegacyToolAccepted + sharedPredicateAccepted + sharedDurabilityAccepted + actorAccepted.map { it.first }))
             } else {
                 require(exactGraph == frozenGraph()) {
                     "The complete original Java graph changed before source commit"

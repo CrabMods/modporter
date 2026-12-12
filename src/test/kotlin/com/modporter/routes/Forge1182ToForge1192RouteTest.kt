@@ -294,12 +294,17 @@ class Forge1182ToForge1192RouteTest {
         """.trimIndent().replace("\n", "\r\n")
         val file = java(workspace, "typed-event", original)
         val root = workspace.resolve("typed-event")
-        assertEquals(6, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        val preview = MigrationEngine.run(root, context, options, dryRun = true)
+        assertEquals(4, preview.totalChanges)
+        assertEquals(1, preview.totalSkipped)
         assertEquals(original, Files.readString(file))
-        assertEquals(6, MigrationEngine.run(root, context, options).totalChanges)
+        val result = MigrationEngine.run(root, context, options)
+        assertEquals(4, result.totalChanges)
+        assertEquals(1, result.totalSkipped)
         assertEquals(original.replace("EntityJoinWorldEvent", "EntityJoinLevelEvent")
             .replace("net.minecraftforge.event.world.BlockEvent", "net.minecraftforge.event.level.BlockEvent")
-            .replace("event.getWorld()", "event.getLevel()").replace("event.getPlayer()", "event.getEntity()"),
+            .replaceFirst("event.getWorld()", "event.getLevel()")
+            .replaceFirst("event.getWorld()", "event.getLevel()"),
             Files.readString(file))
         assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
         val isolated = original.lines().filter { "join(" in it || "EntityJoinWorldEvent;" in it || "class Demo" in it || it == "}" }.joinToString("\n")
@@ -944,7 +949,7 @@ class Forge1182ToForge1192RouteTest {
     }
 
     @Test
-    fun nativeOreFeaturePlacementKeepsOneBoundEntropyAcrossTheExactGraph() {
+    fun exportedOreGraphMustKeepItsPublicAndProtectedJavaDescriptors() {
         val context = MigrationEngine.context(plan, allowExperimental = true)
         val options = PipelineOptions(offline = true)
         val original = """
@@ -978,11 +983,14 @@ class Forge1182ToForge1192RouteTest {
         """.trimIndent()
         val path = java(workspace, "native-ore-placement-entropy", original)
         val project = workspace.resolve("native-ore-placement-entropy")
-        assertEquals(4, MigrationEngine.run(project, context, options, dryRun = true).totalChanges)
+        val preview = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(0, preview.totalChanges)
+        assertEquals(1, preview.totalSkipped)
         assertEquals(original, Files.readString(path))
-        assertEquals(4, MigrationEngine.run(project, context, options).totalChanges)
-        assertEquals(original.replace("Random rng", "net.minecraft.util.RandomSource rng"), Files.readString(path))
-        assertEquals(0, MigrationEngine.run(project, context, options).totalChanges)
+        val held = MigrationEngine.run(project, context, options)
+        assertEquals(0, held.totalChanges)
+        assertEquals(1, held.totalSkipped)
+        assertEquals(original, Files.readString(path))
         for (input in listOf(
             original.replace("net.minecraft.world.level.levelgen.feature.OreFeature", "foreign.OreFeature"),
             original.replace("context.random()", "other.random()"),
@@ -1071,10 +1079,30 @@ class Forge1182ToForge1192RouteTest {
         """.trimIndent().replace("    ", "\t").replace("\n", "\r\n")
         val file = java(workspace, "data-providers", original)
         val root = workspace.resolve("data-providers")
-        assertEquals(4, MigrationEngine.run(root, context, options, dryRun = true).totalChanges)
+        val preview = MigrationEngine.run(root, context, options, dryRun = true)
+        assertEquals(1, preview.totalChanges)
+        assertEquals(3, preview.totalSkipped)
         assertEquals(original, Files.readString(file))
+        val open = MigrationEngine.run(root, context, options)
+        assertEquals(1, open.totalChanges)
+        assertEquals(3, open.totalSkipped)
+        assertEquals(original.replace("net.minecraftforge.forge.event.lifecycle.GatherDataEvent",
+            "net.minecraftforge.data.event.GatherDataEvent"), Files.readString(file))
+
+        // A stock GatherDataEvent can itself hold a subclassed generator. Keep the original
+        // three enabled-call expectations, but only on this independently guarded fixture.
+        val closed = original
+            .replace("if (event.includeServer()) event.getGenerator().",
+                "DataGenerator local = event.getGenerator();\r\n\t\tif (local.getClass() != DataGenerator.class) return;\r\n\t\tif (event.includeServer()) local.")
+            .replace("if (event.includeClient()) alias.", "if (alias.getClass() == DataGenerator.class) if (event.includeClient()) alias.")
+            .replace("generator.addProvider(another())","if (generator.getClass() == DataGenerator.class) generator.addProvider(another())")
+        Files.writeString(file, closed)
+        val guarded = MigrationEngine.run(root, context, options, dryRun = true)
+        assertEquals(4, guarded.totalChanges)
+        assertEquals(0, guarded.totalSkipped)
+        assertEquals(closed, Files.readString(file))
         assertEquals(4, MigrationEngine.run(root, context, options).totalChanges)
-        assertEquals(original.replace("net.minecraftforge.forge.event.lifecycle.GatherDataEvent", "net.minecraftforge.data.event.GatherDataEvent")
+        assertEquals(closed.replace("net.minecraftforge.forge.event.lifecycle.GatherDataEvent", "net.minecraftforge.data.event.GatherDataEvent")
             .replace("/* keep */ build()", "/* keep */ true, build()")
             .replace("alias.addProvider(clientOnly())", "alias.addProvider(true, clientOnly())")
             .replace("generator.addProvider(another())", "generator.addProvider(true, another())"), Files.readString(file))
@@ -1117,8 +1145,9 @@ class Forge1182ToForge1192RouteTest {
         assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
         assertEquals(original.replace("net.minecraftforge.client.IItemRenderProperties", "net.minecraftforge.client.extensions.common.IClientItemExtensions")
             .replace("IItemRenderProperties", "IClientItemExtensions").replace("getArmorModel(", "getHumanoidArmorModel(")
-            .replace("return originalFactory(stack);", "final HumanoidModel<?> modporterArmorResult = originalFactory(stack);\r\n"
-                + "\t".repeat(4) + "return modporterArmorResult == null ? fallback : modporterArmorResult;"),
+            .replace("return originalFactory(stack);", "final HumanoidModel<?> modporterArmorEntryFallback = fallback;\r\n"
+                + "\t".repeat(4) + "final HumanoidModel<?> modporterArmorResult = originalFactory(stack);\r\n"
+                + "\t".repeat(4) + "return modporterArmorResult == null ? modporterArmorEntryFallback : modporterArmorResult;"),
             Files.readString(file))
         assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
         for ((i, negative) in listOf(
@@ -1156,7 +1185,7 @@ class Forge1182ToForge1192RouteTest {
         assertEquals(1, MigrationEngine.run(root, context, options).totalChanges)
         assertEquals(original.replace("import net.minecraftforge.event.RegistryEvent;", "")
             .replace("RegistryEvent.Register<RecipeSerializer<?>>", "net.minecraftforge.registries.RegisterEvent")
-            .replace("        applySideEffect();", "        if (original.getRegistryKey() != net.minecraftforge.registries.ForgeRegistries.Keys.RECIPE_SERIALIZERS) return;\n"
+            .replace("        applySideEffect();", "        if (original != null && original.getRegistryKey() != net.minecraftforge.registries.ForgeRegistries.Keys.RECIPE_SERIALIZERS) return;\n"
                 + "        applySideEffect();"), Files.readString(file))
         assertEquals(0, MigrationEngine.run(root, context, options).totalChanges)
         for ((i, negative) in listOf(

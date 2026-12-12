@@ -147,6 +147,107 @@ final class HistoricRegistryAndTickClasspath {
         require(seen.containsAll(required),"Missing "+label+" compile role");
         return List.copyOf(out);
     }
+    /**
+     * A different, closed compiler scope: Forge 40.3.0/43.5.0 universal,
+     * official joined SRG, EventBus. No Minecraft member-name inference,
+     * suffix dependencies, alternate server patch or named SDK substitution.
+     */
+    static List<Path> admitPlayerTransitions(Path manifest,String expected,boolean historical)throws Exception {
+        return admitPinnedCompiler(manifest,expected,historical,PinnedCompiler.TRANSITION);
+    }
+    /** Exact deterministic owner projections for Entity, LivingEntity and Player plus their nested types.
+     * No full named SDK or unremapped SRG artifact can take the named-owner slot. */
+    static List<Path> admitPlayerInteractions(Path manifest,String expected,boolean historical)throws Exception {
+        return admitPinnedCompiler(manifest,expected,historical,PinnedCompiler.INTERACTION);
+    }
+    /** Small named ore graph first, original stock roles, exact side-specific DFU codec last. */
+    static List<Path> admitPrivateOreEntropy(Path manifest,String expected,boolean historical)throws Exception {
+        return admitPinnedCompiler(manifest,expected,historical,PinnedCompiler.ORE_ENTROPY);
+    }
+    /** Pinned ResourceLocation, stock roles, JEI 9.7/11.81 declaration, DFU and Brigadier. */
+    static List<Path> admitJeiRecipeIdentity(Path manifest,String expected,boolean historical)throws Exception {
+        return admitPinnedCompiler(manifest,expected,historical,PinnedCompiler.JEI_IDENTITY);
+    }
+    static List<Path> admitJeiIngredients(Path manifest,String expected,boolean historical)throws Exception {
+        return admitPinnedCompiler(manifest,expected,historical,PinnedCompiler.JEI_INGREDIENTS);
+    }
+    static List<Path> admitStaticResourceKeys(Path manifest,String expected,boolean historical)throws Exception {
+        return admitPinnedCompiler(manifest,expected,historical,PinnedCompiler.RESOURCE_KEYS);
+    }
+    /** Separate full, named ForgeGradle 5.1.77 builds plus codec, command, Guava and Gson. */
+    static List<Path> admitModelResources(Path manifest,String expected,boolean historical)throws Exception {
+        return admitPinnedCompiler(manifest,expected,historical,PinnedCompiler.MODEL_RESOURCES);
+    }
+    private enum PinnedCompiler { MODEL_RESOURCES, RESOURCE_KEYS, TRANSITION, INTERACTION, ORE_ENTROPY, JEI_IDENTITY, JEI_INGREDIENTS }
+    private static List<Path> admitPinnedCompiler(Path manifest,String expected,boolean historical,
+                                                 PinnedCompiler profile)throws Exception {
+        var file=physical(manifest);
+        require(expected.matches("[0-9a-f]{64}")&&Files.size(file)<=65536,"Invalid scoped compiler manifest");
+        byte[] raw;
+        try(var in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){raw=in.readNBytes(65537);}
+        var utf8=java.nio.charset.StandardCharsets.UTF_8;
+        var body=new String(raw,utf8);
+        require(raw.length<=65536&&Arrays.equals(raw,body.getBytes(utf8))&&
+            expected.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw))),
+            "Scoped compiler manifest digest or encoding mismatch");
+        var pins=historical?List.of(
+            "593a438cd5bb93c6165a969d9a508a77d37ef22855ee8fa7c17c8a1a2ee84697",
+            "6b7e7177c539669b891fdc5f8ae83cc5500cf235d71d0d2dc3b2ca412376d5b5",
+            "81f34dea30f014aa45ec172370ae712476a6aa7b887428d9a85f9e2bd8eda2f9"):List.of(
+            "a414bf748159d4793cfc7f4bc7f7f1458024f65ca84236dc9e7d43a289251f75",
+            "81e0cd298805651b982b3db3e024b22692b1d4ec426eeafb3e8bdb03f0be08e9",
+            "4bc0d5eaa086a4aecc613771fd02ad04373a06e83359185ee87f5caae4f29897");
+        if(profile==PinnedCompiler.MODEL_RESOURCES){
+            var sdk=historical?"eb9a1d21baa1c1e97813be474d66f27e1da908c177e8aeb831290a357fe35bba":
+                "03abb3b7f7ebbf59ecd1dbf2c2c0321e8918168a2bc90842c930864fc30ed7f2";
+            var codec=historical?"fef342ed9e0bc30de8bd900559e719eac3585ee10c2961a4ebf19fc49a83054f":
+                "d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d";
+            pins=List.of(sdk,codec,"edc4926aa4b49010f6e7ac46efd623fb38f9517344d26f6251d79a26a9738c0b",
+                "d5be94d65e87bd219fb3193ad1517baa55a3b88fc91d21cf735826ab5af087b9",
+                "d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e");
+        }else if(profile==PinnedCompiler.INTERACTION){
+            var named=historical?"3df507e882ab466faa812878fd48d5ee425bd3770ee7e9435ec123b4dd6c6df1":
+                "bbb7e98481b0f8bce39f2abc553e030b6b3a9531fd92fe35879333526d1b4faa";
+            pins=List.of(named,pins.get(0),pins.get(1),pins.get(2));
+        }else if(profile==PinnedCompiler.RESOURCE_KEYS||profile==PinnedCompiler.JEI_IDENTITY||profile==PinnedCompiler.JEI_INGREDIENTS){
+            var named=historical?"14ece6bafc0fc855f927b475572cf9ec62ba9ca2be026b89d708f0411c7abe73":
+                "9d389e5f7b2127835e3e0517882a08baf9d00e6d550a51b5cf1e004dd5d72794";
+            var jei=historical?"2a385da4c950cba00c25ff55b250cff5fa4f36fbc71d8d6cf737d26fdd1788bd":
+                "9fcd511403b409cdfc8e842e3f62d66e4d4c3c6c9fe2f4284919b4ca9848ab61";
+            var codec=historical?"fef342ed9e0bc30de8bd900559e719eac3585ee10c2961a4ebf19fc49a83054f":
+                "d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d";
+            var brigadier="edc4926aa4b49010f6e7ac46efd623fb38f9517344d26f6251d79a26a9738c0b";
+            // The historic release contains both roles. The target API is split into two publisher jars.
+            var forgeApi="2fe9dcd7bbbf513f3122eb8b5f5fd3e901de7776a711ec7eb13b0645a2394597";
+            pins=profile==PinnedCompiler.RESOURCE_KEYS?
+                List.of(named,pins.get(0),pins.get(1),pins.get(2),codec,brigadier):
+                profile==PinnedCompiler.JEI_INGREDIENTS&&!historical?
+                List.of(named,pins.get(0),pins.get(1),pins.get(2),jei,codec,brigadier,forgeApi):
+                List.of(named,pins.get(0),pins.get(1),pins.get(2),jei,codec,brigadier);
+        }else if(profile==PinnedCompiler.ORE_ENTROPY){
+            var named=historical?"beb8f14d6aa50534d5c7601c1d4501430688f35a30f928654e3997705d9e4c9c":
+                "e5e2fad9e17c4cb9256fb522749955552ae261dc9500f03d7b229d7655276649";
+            var codec=historical?"fef342ed9e0bc30de8bd900559e719eac3585ee10c2961a4ebf19fc49a83054f":
+                "d1990b4801ee970f211dd507d0f7f299e86af36f6330da83cfba87a8ddf4076d";
+            pins=List.of(named,pins.get(0),pins.get(1),pins.get(2),codec);
+        }
+        var rows=body.lines().toList();
+        require(rows.size()==pins.size(),"Unexpected scoped compiler operand count");
+        var result=new ArrayList<Path>();
+        for(int i=0;i<rows.size();i++){
+            var parts=rows.get(i).split("\t",-1);
+            require(parts.length==2&&pins.get(i).equals(parts[0]),"Unexpected scoped compiler role or ordering");
+            var jar=physical(Path.of(parts[1]));
+            require(Files.size(jar)<32_000_000&&pins.get(i).equals(sha(jar)),"Unverified scoped compiler operand");
+            try(var archive=new JarFile(jar.toFile(),false)){
+                var mf=archive.getManifest();
+                require(mf==null||mf.getMainAttributes().getValue("Class-Path")==null,"Implicit scoped compiler classpath");
+            }
+            result.add(jar);
+        }
+        return List.copyOf(result);
+    }
+
     private enum ActorManifest { CRAFT, DAMAGE, ANVIL, FINAL_DAMAGE, REMAINDER, BLOCK_PATH, ITEM_MAXIMUM, FRESH_MODEL_DATA, SHARED_LEGACY_TOOL }
 
     /** Admit exact original/target stock owner roles for the Craft actor ABI proof. */

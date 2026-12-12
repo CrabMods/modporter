@@ -29,6 +29,12 @@ class ScopedNativeActorAttributionBatchTest {
         TypedCraftResultGetterOptIn.Request(scope.label,
             TypedCraftResultGetterOptIn(listOf(sha(old), old.toString(), targetSha, target.toString()).joinToString("\t"), scope))
 
+    // The stock server manifest is shared by these four scopes only. Joined transition
+    // operands are independently pinned and must never be accepted as that server SDK.
+    private val serverScopes = listOf(TypedCraftResultGetterOptIn.Scope.CRAFT,
+        TypedCraftResultGetterOptIn.Scope.DAMAGE, TypedCraftResultGetterOptIn.Scope.FINAL_DAMAGE,
+        TypedCraftResultGetterOptIn.Scope.ANVIL)
+
     private fun source(): Path {
         val src = root.resolve("src/main/java/fixture/Callbacks.java")
         Files.createDirectories(src.parent)
@@ -38,12 +44,14 @@ class ScopedNativeActorAttributionBatchTest {
             import net.minecraftforge.eventbus.api.EventPriority;
             import net.minecraftforge.event.entity.player.PlayerEvent.ItemCraftedEvent;
             import net.minecraftforge.event.entity.living.LivingAttackEvent;
+            import net.minecraftforge.event.entity.living.LivingDamageEvent;
             import net.minecraftforge.event.entity.player.AnvilRepairEvent;
             final class Callbacks {
               private static void install() {
                 MinecraftForge.EVENT_BUS.addListener(EventPriority.HIGH,true,ItemCraftedEvent.class,Callbacks::craft);
                 MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL,false,LivingAttackEvent.class,Callbacks::damage);
                 MinecraftForge.EVENT_BUS.addListener(EventPriority.LOW,true,AnvilRepairEvent.class,Callbacks::anvil);
+                MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL,true,LivingDamageEvent.class,Callbacks::finalDamage);
               }
               private static void craft(ItemCraftedEvent e) {
                 if (e.getClass() != ItemCraftedEvent.class) return;
@@ -51,6 +59,10 @@ class ScopedNativeActorAttributionBatchTest {
               }
               private static void damage(LivingAttackEvent e) {
                 if (e.getClass() != LivingAttackEvent.class) return;
+                var actor=e.getEntityLiving();
+              }
+              private static void finalDamage(LivingDamageEvent e) {
+                if (e.getClass() != LivingDamageEvent.class) return;
                 var actor=e.getEntityLiving();
               }
               private static void anvil(AnvilRepairEvent e) {
@@ -65,7 +77,7 @@ class ScopedNativeActorAttributionBatchTest {
     private fun post(src: Path, inspection: TypedCraftResultGetterOptIn.Inspection):
         Map<String, HistoricJavaAttribution.Postimage> {
         val edits = inspection.plans.values.flatMap { p -> p.observations.flatMap { it.edits() } }
-        assertEquals(3, edits.size)
+        assertEquals(4, edits.size)
         val document = StringBuilder(Files.readString(src))
         for (edit in edits.sortedByDescending { it.start() }) {
             assertEquals(edit.before(), document.substring(edit.start(), edit.end()))
@@ -80,7 +92,7 @@ class ScopedNativeActorAttributionBatchTest {
         val src = source()
         val original = Files.readString(src)
         val graph = HistoricJavaAttribution.freezeAnchored(root)
-        val scopes = TypedCraftResultGetterOptIn.Scope.entries
+        val scopes = serverScopes
         val matching = scopes.map { req(it, old, target) }
         val shared = TypedCraftResultGetterOptIn.inspectPeers(root, graph, matching)
         assertEquals(1, shared.originalCompilations)
@@ -89,7 +101,8 @@ class ScopedNativeActorAttributionBatchTest {
 
         val copyOld = Files.copy(old, root.resolve("copy-old.tsv"))
         val copyTarget = Files.copy(target, root.resolve("copy-target.tsv"))
-        val split = listOf(req(scopes[0], old, target), req(scopes[1], copyOld, target), req(scopes[2], old, copyTarget))
+        val split = listOf(req(scopes[0], old, target), req(scopes[1], copyOld, target), req(scopes[2], old, copyTarget),
+            req(scopes[3], old, target))
         val alone = TypedCraftResultGetterOptIn.inspectPeers(root, graph, split)
         assertEquals(3, alone.originalCompilations)
         assertEquals(shared.plans.mapValues { it.value.observations }, alone.plans.mapValues { it.value.observations })
@@ -104,7 +117,7 @@ class ScopedNativeActorAttributionBatchTest {
         val src = source()
         val original = Files.readString(src)
         val graph = HistoricJavaAttribution.freezeAnchored(root)
-        val scopes = TypedCraftResultGetterOptIn.Scope.entries
+        val scopes = serverScopes
         val wrong = scopes.map { req(it, old, target, if (it == scopes.last()) "0".repeat(64) else sha(target)) }
         val refusal = assertThrows(IllegalArgumentException::class.java) {
             TypedCraftResultGetterOptIn.inspectPeers(root, graph, wrong)

@@ -85,6 +85,45 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
     }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
+        if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2") {
+            val cohort = System.getProperty("modporter.forge1182.namedJeiCategoryEvidence")
+            val resources = System.getProperty("modporter.forge1182.namedResourceEvidence")
+            val lifecycle = System.getProperty("modporter.forge1182.stockDataLifecycleEvidence")
+            val hooks = System.getProperty("modporter.forge1182.stockInteractionHookEvidence")
+            val named = cohort ?: resources ?: lifecycle ?: hooks
+            val original = System.getProperty("modporter.forge1182.originalNamedEvidence")
+            val drawables = System.getProperty("modporter.forge1182.stockJeiDrawableEvidence")
+            val catalysts = System.getProperty("modporter.forge1182.stockJeiCatalystEvidence")
+            if (catalysts != null && (original == null || cohort != catalysts || drawables != catalysts))
+                return listOf(ForgeNamedResourceContracts("", conflict = true, catalysts = true))
+            val notices = System.getProperty("modporter.forge1182.stockServerBlockNoticeEvidence")
+            val entityNames = System.getProperty("modporter.forge1182.registeredEntityNameEvidence")
+            if (entityNames != null && (original == null || (cohort ?: resources) != entityNames ||
+                    System.getProperty("modporter.forge1182.entityRegistryEvidence") != null ||
+                    System.getProperty("modporter.forge1182.stockRegistryBatchEvidence") != null))
+                return listOf(ForgeNamedResourceContracts("", conflict = true, registeredEntityNames = true))
+            val scripts = System.getProperty("modporter.forge1182.stockScriptDataEvidence")
+            if (scripts != null && (original == null || (cohort ?: resources) != scripts))
+                return listOf(ForgeNamedResourceContracts("", conflict = true, scriptData = true))
+            if (notices != null && (original == null || (cohort ?: resources) != notices ||
+                    System.getProperty("modporter.forge1182.chatListInsertEvidence") != null))
+                return listOf(ForgeNamedResourceContracts("", conflict = true))
+            if (drawables != null && (original == null || cohort == null || drawables != cohort))
+                return listOf(ForgeNamedResourceContracts("", conflict = true, categories = true, drawables = true))
+            if (original != null && cohort == null && resources == null)
+                return listOf(ForgeNamedResourceContracts("", conflict = true))
+            if (named != null && (cohort != null && resources != null ||
+                    hooks != null && (hooks != named ||
+                        System.getProperty("modporter.forge1182.playerInteractionWorldEvidence") != null) ||
+                    lifecycle != null && (lifecycle != named ||
+                        System.getProperty("modporter.forge1182.dataProviderSchedulingEvidence") != null) ||
+                    listOf("stockSoundStringEvidence", "jeiTransferClassKeyEvidence",
+                    "jeiRecipeSetupEvidence", "jeiRecipeIdentityEvidence", "jeiIngredientEvidence",
+                    "jeiRecipeRegistrationEvidence", "modelResourceArgumentsEvidence", "staticResourceKeyEvidence")
+                    .any { System.getProperty("modporter.forge1182." + it) != null }))
+                return listOf(ForgeNamedResourceContracts(named, conflict = true, categories = cohort != null))
+        }
         val accessTransformer = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.accessTransformerEvidence")?.let(::ForgeAccessTransformerSurface) else null
@@ -107,7 +146,15 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             System.getProperty("modporter.forge1182.entityRegistryEvidence") else null
         // The legacy pass owns only these two names; never let it bypass the explicitly
         // selected attributed profile's nonmatches, refusals or invalid evidence.
-        val legacyRegistryAliases = if (entityRegistry == null && registryBatch == null) ForgeRegistryFieldRenames() else null
+        val typed = selectedKeyOrJeiContracts(context)
+        // The active-identity graph owns all ENTITIES references or refuses the cohort.
+        // Analyze and Apply must never offer the same token to the lexical fallback.
+        val namedContract = typed.filterIsInstance<ForgeNamedResourceContracts>().singleOrNull()
+        val legacyRegistryAliases = when {
+            entityRegistry != null || registryBatch != null -> null
+            namedContract?.registeredEntityNames == true -> ForgeRegistryFieldRenames(namedContract)
+            else -> ForgeRegistryFieldRenames()
+        }
         val missingMappings = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.missingMappingsEvidence")?.let(::TypedMissingMappingsOptIn) else null
@@ -214,9 +261,22 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             System.getProperty("modporter.forge1182.finalDamageActorEvidence")?.let {
                 TypedCraftResultGetterOptIn(it, TypedCraftResultGetterOptIn.Scope.FINAL_DAMAGE)
             } else null
+        val playerTransitions = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.playerTransitionActorEvidence")?.let {
+                TypedCraftResultGetterOptIn(it, TypedCraftResultGetterOptIn.Scope.PLAYER_TRANSITIONS)
+            } else null
+        val playerInteractions = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.playerInteractionWorldEvidence")?.let {
+                TypedCraftResultGetterOptIn(it, TypedCraftResultGetterOptIn.Scope.PLAYER_INTERACTIONS)
+            } else null
         val craftRemainder = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.privateCraftRemainderEvidence")?.let(::TypedPrivateCraftRemainderOptIn) else null
+        val oreEntropy = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.privateOreEntropyEvidence")?.let(::TypedPrivateOreEntropyOptIn) else null
         val blockPath = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.blockPathBridgeEvidence")?.let(::TypedBlockPathHookOptIn) else null
@@ -235,12 +295,25 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val sharedDurability = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.sharedDurabilityEvidence")?.let(::TypedSharedDurabilityOptIn) else null
-        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
+        // Lifecycle proof owns both the import and all provider sites, including dry runs
+        // and proof refusals. Never let the historical lexical writer split that cohort.
+        val nativeProfile = typed.filterIsInstance<ForgeNativeDataLifecycle>().singleOrNull()
+            ?: namedContract?.publisher
+        val nativeSchedule = nativeProfile?.scheduling == true
+        val chatFactories = if (nativeProfile?.notices == true)
+            LegacyChatFactories(typed.filterIsInstance<ForgeNamedResourceContracts>().single())
+        else LegacyChatFactories()
+        val interactionOwner = playerInteractions != null || nativeProfile?.interactions == true
+        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + typed + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, playerTransitions, playerInteractions, craftRemainder, blockPath, oreEntropy, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
-        ), LegacyChatFactories(), BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases, if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null) ForgeEventAccessors()
-            else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null), ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
+        ), chatFactories, BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases,
+            if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
+                livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
+            else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner) ForgeEventAccessors()
+            else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner),
+            if (nativeSchedule) null else ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
     }
 
     private fun selectedStockDeferredSoundRegister(context: MigrationContext): List<Pass> {
@@ -297,6 +370,61 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             ?.let { listOf(ForgeHudPostCallback(it)) }.orEmpty()
     }
 
+    private fun selectedKeyOrJeiContracts(context: MigrationContext): List<Pass> {
+        if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
+            context.source.platform != "forge@1.18.2" || context.target.platform != "forge@1.19.2") return emptyList()
+        val identity = System.getProperty("modporter.forge1182.jeiRecipeIdentityEvidence")
+        val combined = System.getProperty("modporter.forge1182.jeiIngredientEvidence")
+        val recipes = System.getProperty("modporter.forge1182.jeiRecipeRegistrationEvidence")
+        val keys = System.getProperty("modporter.forge1182.staticResourceKeyEvidence")
+        val modelArgs = System.getProperty("modporter.forge1182.modelResourceArgumentsEvidence")
+        val named = System.getProperty("modporter.forge1182.namedResourceEvidence")
+        val schedule = System.getProperty("modporter.forge1182.stockDataLifecycleEvidence")
+        val hook = System.getProperty("modporter.forge1182.stockInteractionHookEvidence")
+        val notices = System.getProperty("modporter.forge1182.stockServerBlockNoticeEvidence")
+        val lifecycle = (schedule ?: hook ?: notices)?.let {
+            listOf(ForgeNativeDataLifecycle(it, scheduling = schedule != null, interactions = hook != null,
+                notices = notices != null))
+        }.orEmpty()
+        val category = System.getProperty("modporter.forge1182.namedJeiCategoryEvidence")
+        val members = category ?: named
+        if (members != null) {
+            val original = System.getProperty("modporter.forge1182.originalNamedEvidence")
+            if (original != null) return listOf(ForgeNamedResourceContracts(members,
+                categories = category != null, original = original, publisher = lifecycle.singleOrNull(),
+                drawables = System.getProperty("modporter.forge1182.stockJeiDrawableEvidence") != null,
+                scriptData = System.getProperty("modporter.forge1182.stockScriptDataEvidence") != null,
+                registeredEntityNames = System.getProperty("modporter.forge1182.registeredEntityNameEvidence") != null,
+                catalysts = System.getProperty("modporter.forge1182.stockJeiCatalystEvidence") != null))
+            return listOf(ForgeNamedResourceContracts(members, categories = category != null)) + lifecycle
+        }
+        if (lifecycle.isNotEmpty()) return lifecycle
+        if (modelArgs != null) {
+            val conflict = keys != null || combined != null || identity != null || recipes != null ||
+                listOf("jeiTransferClassKeyEvidence", "jeiRecipeSetupEvidence")
+                    .any { System.getProperty("modporter.forge1182." + it) != null }
+            return listOf(ForgeStaticResourceKeys(modelArgs, conflict, models = true))
+        }
+        if (keys != null) {
+            val conflict = combined != null || identity != null || recipes != null ||
+                listOf("jeiTransferClassKeyEvidence", "jeiRecipeSetupEvidence")
+                    .any { System.getProperty("modporter.forge1182." + it) != null }
+            return listOf(ForgeStaticResourceKeys(keys, conflict))
+        }
+        if (recipes != null) {
+            val conflict = combined != null || identity != null ||
+                listOf("jeiTransferClassKeyEvidence", "jeiRecipeSetupEvidence")
+                    .any { System.getProperty("modporter.forge1182." + it) != null }
+            return listOf(ForgeJeiRecipeIdentity(recipes, includeTokens = true, conflict = conflict, includeRecipes = true))
+        }
+        if (combined != null) {
+            val conflict = identity != null || listOf("jeiTransferClassKeyEvidence", "jeiRecipeSetupEvidence")
+                .any { System.getProperty("modporter.forge1182." + it) != null }
+            return listOf(ForgeJeiRecipeIdentity(combined, includeTokens = true, conflict = conflict))
+        }
+        return identity?.let { listOf(ForgeJeiRecipeIdentity(it)) }.orEmpty()
+    }
+
     private fun selectedJeiRecipeSetup(context: MigrationContext): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
             context.source.platform != "forge@1.18.2" || context.target.platform != "forge@1.19.2") return emptyList()
@@ -349,7 +477,9 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                                              entitySerializer: TypedEntitySerializerOptIn?, craftResult: TypedCraftResultGetterOptIn?,
                                              damageActor: TypedCraftResultGetterOptIn?, anvilRepair: TypedCraftResultGetterOptIn?,
                                              finalDamage: TypedCraftResultGetterOptIn?,
-                                             craftRemainder: TypedPrivateCraftRemainderOptIn?, blockPath: TypedBlockPathHookOptIn?, itemMaximum: TypedItemStackLimitHookOptIn?, freshModelData: TypedFreshModelDataOptIn?, sharedLegacyTool: TypedLegacyToolSharedOptIn?, sharedPredicate: TypedSharedPredicateOptIn?, sharedDurability: TypedSharedDurabilityOptIn?): List<Pass> {
+                                             playerTransitions: TypedCraftResultGetterOptIn?,
+                                             playerInteractions: TypedCraftResultGetterOptIn?,
+                                             craftRemainder: TypedPrivateCraftRemainderOptIn?, blockPath: TypedBlockPathHookOptIn?, oreEntropy: TypedPrivateOreEntropyOptIn?, itemMaximum: TypedItemStackLimitHookOptIn?, freshModelData: TypedFreshModelDataOptIn?, sharedLegacyTool: TypedLegacyToolSharedOptIn?, sharedPredicate: TypedSharedPredicateOptIn?, sharedDurability: TypedSharedDurabilityOptIn?): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
         val dictionaryEnabled = !System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() &&
             SharedLegacyBiomeOwner.check()
@@ -361,7 +491,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val stockSound = System.getProperty("modporter.forge1182.stockSoundStringEvidence")
         val menuRegistry = if (registryBatch) null else System.getProperty("modporter.forge1182.menuRegistryEvidence")
         val professionRegistry = System.getProperty("modporter.forge1182.villagerProfessionRegistryEvidence")
-        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null && playerClone == null && playerLogout == null && effectAdded == null && fluidVolume == null && entitySerializer == null && craftResult == null && damageActor == null && anvilRepair == null && finalDamage == null && craftRemainder == null && blockPath == null && itemMaximum == null && freshModelData == null && sharedLegacyTool == null && sharedPredicate == null && sharedDurability == null)
+        if (registrate == null && chat == null && stockSound == null && menuRegistry == null && professionRegistry == null && entityRegistry == null && missingMappings == null && preparedSound == null && clientKeys == null && entityJoin == null && blockPlace == null && livingDeath == null && livingTarget == null && strictNbt == null && registrateBlockContext == null && committedEnchantment == null && levelTick == null && levelLifetime == null && entityLeave == null && tracking == null && chunkLifetime == null && playerClone == null && playerLogout == null && effectAdded == null && fluidVolume == null && entitySerializer == null && craftResult == null && damageActor == null && anvilRepair == null && finalDamage == null && playerTransitions == null && playerInteractions == null && craftRemainder == null && oreEntropy == null && blockPath == null && itemMaximum == null && freshModelData == null && sharedLegacyTool == null && sharedPredicate == null && sharedDurability == null)
             return if (dictionaryEnabled) listOf(ForgeDirectBiomeDictionary()) else emptyList()
         // Explicit operator uses old-manifest SHA, physical old-manifest path and exact target named SDK.
         // Only this opt-in consumes chat proof; no inferred project setting or arbitrary directory scan.
@@ -429,7 +559,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             }
         }
         return listOf(OriginalSourceRegistryComposite(dictionary, chatProof, pairedProof, soundProof, menuProof,
-            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, craftRemainder, blockPath, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) { oldRoot, graph ->
+            professionProof, entityRegistryProof, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, playerTransitions, playerInteractions, craftRemainder, blockPath, oreEntropy, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) { oldRoot, graph ->
             if (registrate == null) TypedRegistrateClassKeyProof.Plan(emptyList(), emptyList())
             else {
                 // Old-manifest SHA/path, target named SDK, target Registrate.

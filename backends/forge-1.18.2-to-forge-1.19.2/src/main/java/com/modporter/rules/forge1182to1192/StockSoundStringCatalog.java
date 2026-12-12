@@ -19,9 +19,50 @@ final class StockSoundStringCatalog {
     private static final String REG="net/minecraft/core/Registry";
     private StockSoundStringCatalog() {}
 
+    static Map<String,String> intersectNamed(Path old, Path target) throws Exception {
+        verifyResourceFactory(old, NamedResourceClasspath.OLD);
+        verifyResourceFactory(target, NamedResourceClasspath.TARGET);
+        return intersectPinned(old, NamedResourceClasspath.OLD, target, NamedResourceClasspath.TARGET);
+    }
+    static Map<String,String> intersectOriginal(Path original, Path bridge, Path target) throws Exception {
+        var common = intersectNamed(bridge, target);
+        // The early API has no two-string static factory. Check the original registration and
+        // string projection, but never ask it to resolve code that did not yet exist.
+        var first = intersectPinned(original, NamedResourceClasspath.ORIGINAL, bridge, NamedResourceClasspath.OLD);
+        var values = new TreeMap<String,String>();
+        first.forEach((k,v) -> { if (v.equals(common.get(k))) values.put(k,v); });
+        require(!values.isEmpty(), "No common stock sound across all three named SDKs");
+        return Collections.unmodifiableMap(values);
+    }
+    // This profile also edits canonical two-string keys. Check actual allocation instructions,
+    // not just the presence of a same-named factory on the target.
+    private static void verifyResourceFactory(Path path, String pin) throws Exception {
+        new ClassReader(classBytes(path, pin, RESOURCE)).accept(new ClassVisitor(Opcodes.ASM9) {
+            int count;
+            @Override public MethodVisitor visitMethod(int access, String n, String d, String sig, String[] exceptions) {
+                if (!n.equals("fromNamespaceAndPath") ||
+                    !d.equals("(Ljava/lang/String;Ljava/lang/String;)L"+RESOURCE+";")) return null;
+                require(flags(access, Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC), "Wrong named resource factory");
+                count++;
+                return new TokenVisitor() {
+                    final List<String> ops = new ArrayList<>();
+                    @Override void op(String token) { ops.add(token); }
+                    @Override public void visitEnd() {
+                        require(ops.equals(List.of("T187:"+RESOURCE, "I89", "V25:0", "V25:1",
+                            "M183:"+RESOURCE+":<init>:(Ljava/lang/String;Ljava/lang/String;)V:false", "I176")),
+                            "Resource factory does not allocate the original checked value");
+                    }
+                };
+            }
+            @Override public void visitEnd() { require(count == 1, "Missing verified named resource factory"); }
+        }, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    }
     static Map<String,String> intersect(Path old,Path target)throws Exception {
-        verifyStringProjection(old,OLD);verifyStringProjection(target,TARGET);
-        var first=read(old,OLD);var second=read(target,TARGET);var same=new TreeMap<String,String>();
+        return intersectPinned(old,OLD,target,TARGET);
+    }
+    private static Map<String,String> intersectPinned(Path old,String oldPin,Path target,String targetPin)throws Exception {
+        verifyStringProjection(old,oldPin);verifyStringProjection(target,targetPin);
+        var first=read(old,oldPin);var second=read(target,targetPin);var same=new TreeMap<String,String>();
         first.forEach((k,v)->{if(v.equals(second.get(k)))same.put(k,v);});
         require(!same.isEmpty(),"No verifiable common stock SoundEvents field");
         return Collections.unmodifiableMap(same);

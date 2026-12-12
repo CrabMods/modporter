@@ -1,6 +1,9 @@
 package com.modporter.rules.forge1182to1192
 
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
@@ -23,12 +26,24 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Renamed typed handles for the same Forge registry keys. */
-internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = null) : Pass {
+internal class ForgeRegistryFieldRenames private constructor(
+    private val supported: Set<String>?, entityOwned: Boolean
+) : Pass {
+    @JvmOverloads constructor(supported: Set<String>? = null) : this(supported, false)
+
+    // Subtract one independently attributed role, not the 1.18.1 common subset.
+    // In particular keep fully-qualified owners and the ordinary rule reports.
+    internal constructor(owner: ForgeNamedResourceContracts) : this(null, true) {
+        require(owner.registeredEntityNames)
+    }
+
     override val name = "Forge registry handle renames"
     override val order = 13
+    private val rule = "forge-typed-registry-handle-rename"
+    override val registeredRuleIds = if (supported == null) setOf(rule) else emptySet()
     private val registry = "net.minecraftforge.registries.ForgeRegistries"
     private val renames = mapOf("ENTITIES" to "ENTITY_TYPES", "BLOCK_ENTITIES" to "BLOCK_ENTITY_TYPES")
-        .filterKeys { supported == null || it in supported }
+        .filterKeys { (supported == null || it in supported) && (!entityOwned || it != "ENTITIES") }
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
@@ -42,6 +57,7 @@ internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = n
         val edits = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val owners by lazy { sourceDeclaredOwners(project, java) }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -53,26 +69,29 @@ internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = n
                     continue
                 }
                 val unit = parsed.result.orElseThrow()
-                val imports = unit.imports.filter { !it.isAsterisk && it.name.identifier == "ForgeRegistries" }
-                if (imports.singleOrNull()?.let { !it.isStatic && it.nameAsString == registry } != true) continue
-                if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == "ForgeRegistries" } ||
-                    unit.findAll(TypeParameter::class.java).any { it.nameAsString == "ForgeRegistries" } ||
-                    unit.findAll(VariableDeclarator::class.java).any { it.nameAsString == "ForgeRegistries" } ||
-                    unit.findAll(Parameter::class.java).any { it.nameAsString == "ForgeRegistries" }) {
-                    skipped += "${project.relativize(file)}: ForgeRegistries is locally shadowed"
-                    continue
-                }
+                val imported = unit.imports.filter { !it.isAsterisk && it.name.identifier == "ForgeRegistries" }
+                    .singleOrNull()?.let { !it.isStatic && it.nameAsString == registry } == true
+                val checkedRoots = mutableMapOf<String, Boolean>()
                 val changes = mutableListOf<Triple<Int, Int, String>>()
                 for (field in unit.findAll(FieldAccessExpr::class.java)) {
-                    val receiver = field.scope as? NameExpr ?: continue
-                    if (receiver.nameAsString != "ForgeRegistries") continue
                     val previous = field.nameAsString
                     val next = renames[previous] ?: continue
-                    // A member type/value inherited from a superclass/interface wins over a
-                    // single-type import. The no-SDK fallback cannot prove that lookup.
-                    if (hasUnprovedInheritedQualifier(field)) {
-                        skipped += "${project.relativize(file)}:${field.begin.orElseThrow().line}: " +
+                    val simple = imported && (field.scope as? NameExpr)?.nameAsString == "ForgeRegistries"
+                    val qualified = supported == null && qualifiedName(field.scope) == registry
+                    if (!simple && !qualified) continue
+                    val census = owners
+                    val root = if (qualified) "net" else "ForgeRegistries"
+                    val reason = when {
+                        census == null || sourceOwnsQualifiedType(census, registry) ->
+                            "historical or target Forge registry owner is not proved stock"
+                        hasUnprovedInheritedQualifier(field) ->
                             "ForgeRegistries may resolve to an inherited member; attributed registry evidence is required"
+                        !checkedRoots.getOrPut(root) { unambiguousRoot(unit, text, census, root, qualified) } ->
+                            "ForgeRegistries is locally shadowed or the package root is ambiguous"
+                        else -> null
+                    }
+                    if (reason != null) {
+                        skipped += "${project.relativize(file)}:${field.begin.orElseThrow().line}: $reason"
                         continue
                     }
                     val start = field.name.begin.orElseThrow()
@@ -82,16 +101,56 @@ internal class ForgeRegistryFieldRenames(private val supported: Set<String>? = n
                     if (!text.startsWith(previous, absolute)) continue
                     changes += Triple(absolute, absolute + previous.length, next)
                     edits += Change(file, start.line, "Rename the handle for the same typed Forge registry",
-                        previous, next, Confidence.HIGH, "forge-typed-registry-handle-rename")
+                        previous, next, Confidence.HIGH, rule)
                 }
                 if (apply && changes.isNotEmpty()) Files.writeString(file, changes.sortedByDescending { it.first }.fold(text) {
                     source, (from, until, next) -> source.replaceRange(from, until, next)
                 })
             }
         }
-        return PassResult(name, edits, skipped = skipped)
+        return PassResult(name, edits, skipped = skipped,
+            acceptedMatches = if (supported == null) edits.map { rule } else emptyList())
     }
 
+    /** Only name segments, never evaluated receivers, participate in a fully qualified type use. */
+    private fun qualifiedName(expression: Expression): String? {
+        var part = expression
+        val segments = mutableListOf<String>()
+        while (part is FieldAccessExpr) {
+            if (part.typeArguments.isPresent || segments.size >= 4) return null
+            segments.add(part.nameAsString)
+            part = part.scope
+        }
+        if (part !is NameExpr) return null
+        segments.add(part.nameAsString)
+        return segments.asReversed().joinToString(".")
+    }
+}
+
+/** A source may declare a nested owner from an enclosing type with a package-like name. */
+internal fun sourceOwnsQualifiedType(owners: Set<String>, name: String): Boolean {
+    var prefix = name
+    while (prefix.isNotEmpty()) {
+        if (prefix in owners) return true
+        prefix = prefix.substringBeforeLast('.', "")
+    }
+    return false
+}
+
+/** A spelled package prefix is not binding evidence if it can be a type or expression name. */
+internal fun unambiguousRoot(unit: CompilationUnit, text: String, owners: Set<String>,
+                             root: String, qualified: Boolean): Boolean {
+    if (Regex("""\\u+[a-fA-F0-9]{4}""").containsMatchIn(text)) return false
+    if (unit.imports.any { (it.isAsterisk && (qualified || it.isStatic)) ||
+            (!it.isAsterisk && it.name.identifier == root && (qualified || it.isStatic)) }) return false
+    val namespace = unit.packageDeclaration.orElse(null)?.nameAsString
+    if (qualified && (if (namespace == null) root else "$namespace.$root") in owners) return false
+    return unit.findAll(TypeDeclaration::class.java).none { it.nameAsString == root } &&
+        unit.findAll(TypeParameter::class.java).none { it.nameAsString == root } &&
+        unit.findAll(VariableDeclarator::class.java).none { it.nameAsString == root } &&
+        unit.findAll(Parameter::class.java).none { it.nameAsString == root } &&
+        unit.findAll(EnumConstantDeclaration::class.java).none { it.nameAsString == root } &&
+        unit.findAll(TypePatternExpr::class.java).none { it.nameAsString == root }
 }
 
 /** An inherited value/type may shadow a qualified name used in expression position. */

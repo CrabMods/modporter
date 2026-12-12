@@ -19,6 +19,7 @@ import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -32,6 +33,8 @@ import java.nio.file.Path
 internal class ForgeDataProviders : Pass {
     override val name = "Forge data provider scheduling"
     override val order = 15
+    private val enabledRule = "forge-data-provider-enabled"
+    override val registeredRuleIds = setOf(enabledRule)
     private val generator = "net.minecraft.data.DataGenerator"
     private val oldEvent = "net.minecraftforge.forge.event.lifecycle.GatherDataEvent"
     private val targetEvent = "net.minecraftforge.data.event.GatherDataEvent"
@@ -48,21 +51,8 @@ internal class ForgeDataProviders : Pass {
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
-        val authoredGenerator by lazy {
-            val ownerParser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
-                .setPreprocessUnicodeEscapes(true))
-            Files.walk(java).use { files ->
-                files.anyMatch { candidate ->
-                    if (!candidate.fileName.toString().endsWith(".java") ||
-                        !Files.isRegularFile(candidate, NOFOLLOW_LINKS)) return@anyMatch false
-                    val source = Files.readString(candidate)
-                    if ("DataGenerator" !in source && "\\u" !in source) return@anyMatch false
-                    val unit = ownerParser.parse(source).result.orElse(null) ?: return@anyMatch false
-                    unit.packageDeclaration.orElse(null)?.nameAsString == "net.minecraft.data" &&
-                        unit.types.any { it.nameAsString == "DataGenerator" }
-                }
-            }
-        }
+        val providerNames = DataProviderNameRisk()
+        val authoredOwners by lazy { sourceDeclaredOwners(project, java, providerNames) }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -80,13 +70,18 @@ internal class ForgeDataProviders : Pass {
                 fun importsNative(simple: String, names: Set<String>) = simple !in types &&
                     imports[simple]?.singleOrNull()?.nameAsString in names
 
+                fun generatorType(spelling: String) = spelling == generator ||
+                    spelling == "DataGenerator" && importsNative("DataGenerator", setOf(generator))
+                val qualifiedGenerator = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                    .any { it.nameWithScope == generator }
                 val edits = mutableListOf<Int>()
+                val unstableProviderName by lazy { providerNames.holds(unit) }
                 for (method in unit.findAll(MethodDeclaration::class.java)) {
                     val body = method.body.orElse(null) ?: continue
                     val shadowed = body.findAll(Parameter::class.java).map { it.nameAsString }.toSet() +
                         body.findAll(VariableDeclarator::class.java).map { it.nameAsString }
                     val generators = method.parameters.filter {
-                        !it.isVarArgs && it.typeAsString == "DataGenerator" && importsNative("DataGenerator", setOf(generator))
+                        !it.isVarArgs && generatorType(it.typeAsString)
                     }.map { it.nameAsString }.toSet() - shadowed
                     val events = method.parameters.filter {
                         !it.isVarArgs && it.typeAsString == "GatherDataEvent" &&
@@ -124,7 +119,7 @@ internal class ForgeDataProviders : Pass {
                         val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return@mapNotNull null
                         val initializer = local.initializer.orElse(null) as? MethodCallExpr ?: return@mapNotNull null
                         val owner = eventOwner(initializer) ?: return@mapNotNull null
-                        if (local.typeAsString != "DataGenerator" || !importsNative("DataGenerator", setOf(generator)) ||
+                        if ((!generatorType(local.typeAsString) && !local.type.isVarType) ||
                             statement.parentNode.orElse(null) !== body ||
                             allLocals.count { it.nameAsString == local.nameAsString } != 1 ||
                             body.findAll(Parameter::class.java).any { it.nameAsString == local.nameAsString })
@@ -132,51 +127,78 @@ internal class ForgeDataProviders : Pass {
                         local.nameAsString to (local.end.orElseThrow() to owner)
                     }.toMap()
                     if (generators.isEmpty() && events.isEmpty() && localAliases.isEmpty()) continue
-                    fun explicitlyExactGenerator(call: MethodCallExpr, alias: String): Boolean {
-                        val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
-                        val parent = statement.parentNode.orElse(null)
-                        val entry = when (parent) {
-                            is BlockStmt -> if (parent.statements.firstOrNull() === statement) parent else return false
-                            else -> statement
-                        }
-                        val guard = entry.parentNode.orElse(null) as? IfStmt ?: return false
-                        if (guard.thenStmt !== entry) return false
+                    fun exactCondition(guard: IfStmt, alias: String, op: BinaryExpr.Operator): Boolean {
+                        val declaredAt = localAliases[alias]?.first
+                        if (declaredAt != null && guard.begin.orElseThrow() <= declaredAt) return false
                         val condition = guard.condition as? BinaryExpr ?: return false
-                        if (condition.operator != BinaryExpr.Operator.EQUALS) return false
+                        if (condition.operator != op) return false
                         val type = condition.right as? ClassExpr ?: return false
                         val instance = condition.left as? MethodCallExpr ?: return false
-                        return type.type.asString() == "DataGenerator" &&
-                            importsNative("DataGenerator", setOf(generator)) &&
+                        return generatorType(type.type.asString()) &&
                             instance.nameAsString == "getClass" && instance.typeArguments.isEmpty &&
                             instance.arguments.isEmpty() && (instance.scope.orElse(null) as? NameExpr)?.nameAsString == alias
+                    }
+                    fun explicitlyExactGenerator(call: MethodCallExpr, alias: String): Boolean {
+                        // The original author, not ModPorter, must already exclude subclasses.
+                        // Only an enclosing true arm or an earlier direct method-body return
+                        // dominates this invocation. Never infer a guard from a sibling branch.
+                        var leaf: Node = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+                        while (leaf !== body) {
+                            val parent = leaf.parentNode.orElse(null) ?: return false
+                            if (parent is IfStmt && parent.thenStmt === leaf &&
+                                exactCondition(parent, alias, BinaryExpr.Operator.EQUALS)) return true
+                            if (parent === body) {
+                                return body.statements.takeWhile { it !== leaf }.any { prior ->
+                                    if (prior !is IfStmt || prior.elseStmt.isPresent ||
+                                        !exactCondition(prior, alias, BinaryExpr.Operator.NOT_EQUALS)) return@any false
+                                    val then = prior.thenStmt
+                                    val exit = if (then is BlockStmt) then.statements.singleOrNull() else then
+                                    exit is ReturnStmt && !exit.expression.isPresent
+                                }
+                            }
+                            leaf = parent
+                        }
+                        return false
                     }
                     for (call in body.findAll(MethodCallExpr::class.java)) {
                         if (call.nameAsString != "addProvider" || call.arguments.size != 1 || call.typeArguments.isPresent ||
                             call.parentNode.orElse(null) !is ExpressionStmt ||
                             !isOwnExecutable(call)) continue
                         val scope = call.scope.orElse(null)
-                        if (scope is NameExpr && scope.nameAsString in generators) {
-                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: open DataGenerator parameter may override historical addProvider"
-                            continue
-                        }
                         val localName = (scope as? NameExpr)?.nameAsString
-                        val alias = localName?.let { localAliases[it] }?.takeIf { scope!!.begin.orElseThrow() > it.first }
+                        val parameter = localName != null && localName in generators
+                        val alias = localName?.let { localAliases[it] }?.takeIf { scope.begin.orElseThrow() > it.first }
                         val visibleEvent = (scope as? MethodCallExpr)?.let(::eventOwner)
-                        if (alias == null && visibleEvent == null) continue
-                        val unstable = if (alias != null) {
-                            writes.any { (name, at) ->
+                        if (!parameter && alias == null && visibleEvent == null) continue
+                        val unstable = when {
+                            parameter -> writes.any { (name, _) -> name == localName }
+                            alias != null -> writes.any { (name, at) ->
                                 (name == localName && at > alias.first) || (name == alias.second && at < alias.first)
                             }
-                        } else {
-                            writes.any { (name, _) -> name == visibleEvent }
+                            else -> writes.any { (name, _) -> name == visibleEvent }
                         }
                         if (unstable) {
                             skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: data-generator receiver reassigned before a stock binding can be established"
                             continue
                         }
-                        // Even a real GatherDataEvent may contain a caller-supplied DataGenerator subclass.
-                        if (alias == null || localName == null || !explicitlyExactGenerator(call, localName) || authoredGenerator) {
-                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: open GatherDataEvent generator may override historical addProvider"
+                        // Repeating event.getGenerator() would not prove object identity.
+                        if ((!parameter && alias == null) || localName == null || !explicitlyExactGenerator(call, localName)) {
+                            val kind = if (parameter) "DataGenerator parameter" else "GatherDataEvent generator"
+                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: open $kind may override historical addProvider"
+                            continue
+                        }
+                        val owners = authoredOwners
+                        if (owners == null || sourceOwnsQualifiedType(owners, generator) ||
+                            (alias != null && (sourceOwnsQualifiedType(owners, oldEvent) ||
+                                sourceOwnsQualifiedType(owners, targetEvent))) ||
+                            hasUnprovedInheritedQualifier(call) ||
+                            (qualifiedGenerator && !unambiguousRoot(unit, text, owners, "net", true))) {
+                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: data-generator source owner is not proved stock"
+                            continue
+                        }
+                        if (unstableProviderName) {
+                            skipped += "${project.relativize(file)}:${call.begin.orElseThrow().line}: " +
+                                "43.x can read an authored provider getName earlier; scheduling group unchanged"
                             continue
                         }
                         val position = call.arguments.single().begin.orElseThrow()
@@ -184,7 +206,7 @@ internal class ForgeDataProviders : Pass {
                         repeat(position.line - 1) { lineStart = text.indexOf('\n', lineStart) + 1 }
                         edits += lineStart + position.column - 1
                         changes += Change(file, position.line, "Preserve unconditional scheduling at the original call site",
-                            "addProvider(provider)", "addProvider(true, provider)", Confidence.MEDIUM, "forge-data-provider-enabled")
+                            "addProvider(provider)", "addProvider(true, provider)", Confidence.MEDIUM, enabledRule)
                     }
                 }
                 if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedDescending().fold(text) { source, at ->
@@ -192,7 +214,7 @@ internal class ForgeDataProviders : Pass {
                 })
             }
         }
-        return PassResult(name, changes, skipped = skipped)
+        return PassResult(name, changes, skipped = skipped, acceptedMatches = changes.map { it.ruleId })
     }
 }
 

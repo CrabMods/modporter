@@ -50,14 +50,21 @@ class ForgeReassignedDataGeneratorReceiverTest {
                 }
             }
         """.trimIndent() + "\n"
-        val expected = listOf("three", "four", "five").fold(original) { value, name ->
+        Files.writeString(file, original)
+        val unguarded = ForgeDataProviders().apply(project)
+        assertEquals(0, unguarded.changes.size)
+        assertEquals(6, unguarded.skipped.size)
+        assertEquals(3, unguarded.skipped.count { "data-generator receiver reassigned" in it })
+        assertEquals(original, Files.readString(file))
+        val closed = original.replace("generator.addProvider(", "if (generator.getClass() == DataGenerator.class) generator.addProvider(")
+        val expected = listOf("three", "four", "five").fold(closed) { value, name ->
             value.replace("generator.addProvider($name)", "generator.addProvider(true, $name)")
         }
-        Files.writeString(file, original)
+        Files.writeString(file, closed)
         val dry = ForgeDataProviders().analyze(project)
         assertEquals(3, dry.changes.size)
         assertEquals(3, dry.skipped.size)
-        assertEquals(original, Files.readString(file))
+        assertEquals(closed, Files.readString(file))
         val applied = ForgeDataProviders().apply(project)
         assertEquals(3, applied.changes.size)
         assertEquals(3, applied.skipped.size)
@@ -87,10 +94,17 @@ class ForgeReassignedDataGeneratorReceiverTest {
             }
         """.trimIndent() + "\n"
         Files.writeString(file,original)
+        val unguarded = ForgeDataProviders().apply(project)
+        assertEquals(0,unguarded.changes.size)
+        assertEquals(1,unguarded.skipped.size)
+        assertEquals(original,Files.readString(file))
+        val closed = original.replace("generator.addProvider(outside)",
+            "if (generator.getClass() == DataGenerator.class) generator.addProvider(outside)")
+        Files.writeString(file,closed)
         val result=ForgeDataProviders().apply(project)
         assertEquals(1,result.changes.size)
         assertTrue(result.skipped.isEmpty())
-        assertEquals(original.replace("generator.addProvider(outside)", "generator.addProvider(true, outside)"),
+        assertEquals(closed.replace("generator.addProvider(outside)", "generator.addProvider(true, outside)"),
             Files.readString(file))
     }
 }
