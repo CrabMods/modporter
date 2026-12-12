@@ -38,13 +38,16 @@ internal class Forge1165SlotRecordsPass(
     private val breakSpeed: Boolean = false,
     private val soundRegistry: Boolean = false,
     private val waterAttachment: Boolean = false,
+    private val registeredBlocks: Boolean = false,
 ) : OutcomeGatePass {
     init {
         require((!loadout || configIndex) && (!playerModel || loadout) && (!providerView || playerModel) &&
             (!equippedState || providerView) && (!packaged || equippedState) && (!breakSpeed || packaged) &&
-            (!soundRegistry || !configIndex) && (!waterAttachment || !configIndex && !soundRegistry))
+            (!soundRegistry || !configIndex) && (!waterAttachment || !configIndex && !soundRegistry) &&
+            (!registeredBlocks || waterAttachment))
     }
     private val selectedProfile = when {
+        registeredBlocks -> Forge1165MineableBlocks.profile
         waterAttachment -> Forge1165WaterAttachment.profile
         soundRegistry -> Forge1165DeferredSound.profile
         breakSpeed -> Forge1165BreakSpeed.profile
@@ -56,7 +59,8 @@ internal class Forge1165SlotRecordsPass(
         configIndex -> Forge1165ConfigSlotIndex.profile
         else -> profile
     }
-    override val name = if (waterAttachment) "Forge native waterlogged attachments"
+    override val name = if (registeredBlocks) "Forge native mixed block registrations and mining tools"
+        else if (waterAttachment) "Forge native waterlogged attachments"
         else if (soundRegistry) "Forge native deferred sound events"
         else if (breakSpeed) "Forge equipment and block speed subscriber"
         else if (packaged) "Forge bound equipment state and JavaFML resources"
@@ -72,6 +76,7 @@ internal class Forge1165SlotRecordsPass(
     private data class Proof(
         val root: Path,
         val resources: Forge1165ConfigPackage?,
+        val mining: Forge1165MineableBlocks?,
         val before: Map<Path, String>,
         val after: Map<Path, String>,
         val verify: (Set<Path>, Boolean) -> Unit,
@@ -81,7 +86,8 @@ internal class Forge1165SlotRecordsPass(
     /** Only a complete two-sided binding may exclude unrelated named passes. */
     fun route(minecraft: List<Pass>, resources: Pass, noOtherSdk: Boolean): List<Pass> {
         val inventory = object : ProjectScopedPass {
-            override val name = if (waterAttachment) "Bound attachment and liquid inventory"
+            override val name = if (registeredBlocks) "Bound registration, attachment and mining-tool inventory"
+                else if (waterAttachment) "Bound attachment and liquid inventory"
                 else if (soundRegistry) "Bound deferred sound registrar inventory"
                 else if (packaged) "Bound JavaFML and equipment state inventory"
                 else if (equippedState) "Native equipped state inventory"
@@ -99,7 +105,8 @@ internal class Forge1165SlotRecordsPass(
                     require(noOtherSdk) { "Do not mix an independent named producer with the stock record proof" }
                     current = prepare(project)
                     PassResult(name, emptyList(), notes = listOf(ReportNote("Owner inventory",
-                        if (waterAttachment) "Only a complete attachment class. Rebuild registry owners and every external caller."
+                        if (registeredBlocks) "Two-class registration scope plus one tool tag. Verify all callers, loot and external packs separately."
+                        else if (waterAttachment) "Only a complete attachment class. Rebuild registry owners and every external caller."
                         else if (soundRegistry) "Bound sound registration methods only; callers, assets and playback are external."
                         else if (packaged) "One checked JavaFML owner, configuration, index reload, state graph and translations."
                         else if (equippedState) "Stock equipped level, original guarded integer reads and virtual methods; no attachment or persistence changes."
@@ -165,12 +172,18 @@ internal class Forge1165SlotRecordsPass(
             val selected = edits.associate {
                 it.path to execution.match(id(it.path), it.path, if (language != null && it.path == language.file) language.line else 1)
             }
-            val result = if (write) writer.publishChecked(edits, proof.verify)
-                         else Forge1165NamespaceWriteback.Outcome(selected.keys, emptyList())
+            val tag = proof.mining?.takeIf { it.fresh }
+            val match = tag?.let { execution.match(selectedProfile, it.path, 1) }
+            val result = when {
+                !write -> Forge1165NamespaceWriteback.Outcome(selected.keys + setOfNotNull(tag?.path), emptyList())
+                tag != null -> tag.publish(writer, edits, proof.verify)
+                else -> writer.publishChecked(edits, proof.verify)
+            }
             val changes = edits.filter { it.path in result.written }.map {
                 selected.getValue(it.path).accept()
                 if (language != null && it.path == language.file) language
-                else Change(it.path, 1, if (waterAttachment) "Keep placement draws, water ticks and removal side effects"
+                else Change(it.path, 1, if (registeredBlocks) "Preserve mixed block suppliers, keys and water behavior"
+                    else if (waterAttachment) "Keep placement draws, water ticks and removal side effects"
                     else if (soundRegistry) "Preserve lazy sound registration, keys and mod-bus attachment"
                     else if (packaged) "Preserve the subscribed owner, native index refresh and typed state graph"
                     else if (playerModel) "Preserve direct player payloads, integer state transitions and optional equipment consumers"
@@ -179,7 +192,12 @@ internal class Forge1165SlotRecordsPass(
                     else "Preserve the slot sequence, resource identifier and Java 8 decimal language",
                     it.before, it.after, Confidence.HIGH, selectedProfile)
             }
-            execution.recordIn(PassResult(name, changes, errors = result.errors))
+            val reported = if (tag != null && tag.path in result.written) {
+                requireNotNull(match).accept()
+                changes + Change(tag.path, 1, "Keep pickaxe mining without requiring a stone tier",
+                    "", tag.text, Confidence.HIGH, selectedProfile)
+            } else changes
+            execution.recordIn(PassResult(name, reported, errors = result.errors))
         } catch (e: Exception) {
             PassResult(name, emptyList(), errors = listOf(e.message ?: "Slot record preimage changed"))
         }
@@ -199,6 +217,7 @@ internal class Forge1165SlotRecordsPass(
                 if (file in owned || packageData != null && (file == packageData.pack || file in packageData.evidence))
                     return FileVisitResult.CONTINUE
                 require(attrs.isRegularFile && !attrs.isSymbolicLink && file.toRealPath() == file)
+                if (registeredBlocks && file == Forge1165MineableBlocks.target(root)) return FileVisitResult.CONTINUE
                 val name = file.fileName.toString()
                 if (file.parent == root && name in setOf("LICENSE", "LICENSE.md", "README.md", ".gitignore"))
                     return FileVisitResult.CONTINUE
@@ -228,16 +247,16 @@ internal class Forge1165SlotRecordsPass(
             configIndex -> Forge1165ConfigSlotIndex.archives
             else -> archives
         }
-        val extra = if (soundRegistry) 5 else if (breakSpeed) 4 else 1
+        val extra = if (soundRegistry || registeredBlocks) 5 else if (breakSpeed) 4 else 1
         require(lines.size == envelope.size + extra && lines.first() == selectedProfile) {
             "Expected a complete, profile-specific set of compiler inputs"
         }
         val paths = lines.drop(1).take(envelope.size).map { Path.of(it) }
         // Compiler-only class of the original owner supplying the annotation constant.
         // Keep it off both SDK class paths; expose only this one class on legacy.
-        val producer = if (breakSpeed || soundRegistry)
+        val producer = if (breakSpeed || soundRegistry || registeredBlocks)
             Forge1165AnnotationOwner.read(root, lines.drop(1 + envelope.size).take(3)) else null
-        val soundId = if (soundRegistry) lines.last().also {
+        val registryId = if (soundRegistry || registeredBlocks) lines.last().also {
             require(Regex("[a-z][a-z0-9_]{1,63}").matches(it)) { "Expected the registering mod ID" }
         } else null
         fun verifyInputs() {
@@ -249,8 +268,9 @@ internal class Forge1165SlotRecordsPass(
         val java = root.resolve("src/main/java")
         val packageData = if (packaged) Forge1165ConfigPackage.read(root) else null
         val input = sources(root, emptySet(), packageData)
+        val tools = if (registeredBlocks) mutableSetOf<String>() else null
         val output = if (configIndex || soundRegistry || waterAttachment) Forge1165ConfigSlotIndex.plan(
-            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, soundId, waterAttachment
+            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, registryId, waterAttachment, tools
         )
         else {
             fun bind(values: Map<Path, String>, index: Int) =
@@ -269,12 +289,14 @@ internal class Forge1165SlotRecordsPass(
         val resource = packageData?.preview(name)?.changes?.singleOrNull()
         val before = if (resource == null) input else input + (resource.file to resource.before)
         val after = if (resource == null) output else output + (resource.file to resource.after)
-        val proof = Proof(root, packageData, before, after) { staging, installed ->
+        val mining = tools?.let { Forge1165MineableBlocks(root, it, input != output) }
+        val proof = Proof(root, packageData, mining, before, after) { staging, installed ->
             packageData?.verify(installed)
             verifyInputs()
             require(root.toRealPath() == root && sources(root, staging, packageData) == (if (installed) output else input)) {
                 "Slot record ownership or source bytes changed"
             }
+            mining?.verify()
         }
         proof.verify(emptySet(), false)
         return proof

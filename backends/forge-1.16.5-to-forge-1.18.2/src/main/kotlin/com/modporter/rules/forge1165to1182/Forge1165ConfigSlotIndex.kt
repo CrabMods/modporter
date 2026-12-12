@@ -50,16 +50,20 @@ internal object Forge1165ConfigSlotIndex {
     private const val oldEntity = "net.minecraft.entity.Entity"
     private const val newEntity = "net.minecraft.world.entity.Entity"
 
-    private data class Binding(val output: Map<Path, String>, val roles: Map<Path, List<String>>)
+    private data class Binding(val output: Map<Path, String>, val roles: Map<Path, List<String>>,
+                               val pickaxes: Set<String> = emptySet())
     fun plan(java: Path, sources: Map<Path, String>, paths: List<Path>, loadout: Boolean = false,
              playerModel: Boolean = false, providerView: Boolean = false,
              equippedState: Boolean = false, descriptor: Forge1165ConfigPackage? = null,
              marker: Path? = null, producer: Forge1165AnnotationOwner? = null,
-             soundId: String? = null, waterAttachment: Boolean = false): Map<Path, String> {
-        require(!waterAttachment || descriptor == null && producer == null && soundId == null && !loadout && !playerModel)
-        require(producer == null || descriptor != null || soundId != null)
-        require(soundId == null || producer != null && descriptor == null && !loadout && !playerModel)
-        val complete = descriptor != null || soundId != null || waterAttachment
+             registryId: String? = null, waterAttachment: Boolean = false,
+             toolKeys: MutableSet<String>? = null): Map<Path, String> {
+        require((toolKeys != null) == (waterAttachment && registryId != null))
+        require(toolKeys == null || toolKeys.isEmpty())
+        require(!waterAttachment || descriptor == null && !loadout && !playerModel)
+        require(producer == null || descriptor != null || registryId != null)
+        require(registryId == null || producer != null && descriptor == null && !loadout && !playerModel)
+        val complete = descriptor != null || registryId != null || waterAttachment
         require(descriptor == null || equippedState && marker != null)
         require((!providerView || playerModel) && (!equippedState || providerView))
         val bus = if (complete) 3 else if (playerModel) Forge1165PlayerStateBindings.archiveSuffix.size else 0
@@ -67,9 +71,9 @@ internal object Forge1165ConfigSlotIndex {
         val old = listOf(paths[3]) + paths.subList(4, 9) + (if (playerModel || complete) listOf(paths[15]) else emptyList())
         val next = listOf(paths[2], paths[3]) + paths.subList(9, 15) + (if (complete) paths.subList(16, 18)
             else if (playerModel) listOf(paths[16]) else emptyList())
-        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, soundId, waterAttachment)
+        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment)
         if (client != null) {
-            require(client == bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, soundId, waterAttachment)) {
+            require(client == bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment)) {
                 "Client/server config index bindings disagree"
             }
         }
@@ -77,17 +81,19 @@ internal object Forge1165ConfigSlotIndex {
             "Java roles and pack metadata must start in the same generation"
         }
         val generated = client?.output ?: sources
-        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, soundId, waterAttachment))
-        require(target.output == generated && (client == null || client.roles == target.roles)) {
+        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment))
+        require(target.output == generated && (client == null ||
+            client.roles == target.roles && client.pickaxes == target.pickaxes)) {
             "Target does not preserve the complete typed configuration index contract"
         }
+        toolKeys?.addAll(target.pickaxes)
         return generated
     }
 
     private fun bind(java: Path, sources: Map<Path, String>, cp: List<Path>, old: Boolean, loadout: Boolean,
                      playerModel: Boolean, providerView: Boolean, equippedState: Boolean,
                      descriptor: Forge1165ConfigPackage?, marker: Path?, producer: Forge1165AnnotationOwner?,
-                     soundId: String?, waterAttachment: Boolean): Binding? {
+                     registryId: String?, waterAttachment: Boolean): Binding? {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
         val diagnostics = DiagnosticCollector<JavaFileObject>()
         compiler.getStandardFileManager(diagnostics, null, Charsets.UTF_8).use { fm ->
@@ -113,14 +119,14 @@ internal object Forge1165ConfigSlotIndex {
             }
             if (old && imports.values.any { names ->
                     waterAttachment && Forge1165WaterAttachment.targetInterface in names ||
-                        soundId != null && Forge1165DeferredSound.sound in names ||
+                        registryId != null && Forge1165DeferredSound.sound in names ||
                         newStack in names || providerView && Forge1165CapabilityViews.newDirection in names ||
                         playerModel && names.any { it in Forge1165PlayerStateBindings.aliases.values }
                 }) return null
             task.analyze()
             require(diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR }) {
                 if (waterAttachment) "The complete attachment set must bind against one physical block API"
-                else if (soundId != null) "The complete registrar set must bind against one physical sound API"
+                else if (registryId != null) "The complete registrar set must bind against one physical sound API"
                 else "The entire configuration producer and index must bind against one physical API"
             }
             val trees = Trees.instance(task)
@@ -133,7 +139,21 @@ internal object Forge1165ConfigSlotIndex {
                 trees.getElement(TreePath(TreePath(u), c)) as TypeElement
             }
             require(types.values.toSet().size == units.size)
-            if (soundId != null || waterAttachment) {
+            if (waterAttachment && registryId != null) {
+                require(units.size == 2) { "One block registrar and one complete attachment type are required" }
+                val registryUnit = units.single { "net.minecraftforge.registries.DeferredRegister" in imports.getValue(it) }
+                val attachmentUnit = units.single { it !== registryUnit }
+                val local = types.getValue(attachmentUnit)
+                val attachment = Forge1165WaterAttachment(task, trees, old, attachmentUnit, local)
+                val registrar = Forge1165DeferredRegistrar(task, trees, old, registryUnit, types.getValue(registryUnit),
+                    requireNotNull(producer), registryId, mutableSetOf(), local)
+                val a = file(attachmentUnit)
+                val b = file(registryUnit)
+                val plans = mapOf(a to attachment.bind(sources.getValue(a)), b to registrar.bind(sources.getValue(b)))
+                require(plans.keys == sources.keys && diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR })
+                return Binding(plans.mapValues { it.value.first }, plans.mapValues { it.value.second }, registrar.pickaxes)
+            }
+            if (registryId != null || waterAttachment) {
                 val keys = mutableSetOf<String>()
                 val result = units.associate { u ->
                     val key = file(u)
@@ -141,8 +161,8 @@ internal object Forge1165ConfigSlotIndex {
                     key to if (waterAttachment) {
                         Forge1165WaterAttachment(task, trees, old, u, types.getValue(u)).bind(source)
                     } else {
-                        Forge1165DeferredSound(task, trees, old, u, types.getValue(u),
-                            requireNotNull(producer), requireNotNull(soundId), keys).bind(source)
+                        Forge1165DeferredRegistrar(task, trees, old, u, types.getValue(u),
+                            requireNotNull(producer), requireNotNull(registryId), keys).bind(source)
                     }
                 }
                 require(result.keys == sources.keys && diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR })
