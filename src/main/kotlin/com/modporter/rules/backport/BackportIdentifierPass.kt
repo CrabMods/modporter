@@ -166,6 +166,7 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveKeys = "InputConstants" in before && ("isKeyDown" in before || "getKey" in before)
                     val mayMoveScreen = "keyPressed" in before && "net.minecraft.client.input.KeyEvent" in before &&
                         "net.minecraft.client.gui.screens.Screen" in before
+                    val mayMoveLight = "GuiLight" in before && "UnbakedModel" in before
                     val mayMoveSpecial = NeoBackportSpecialRecipe.candidate(before)
                     val mayMoveCustomRecipe = "CustomRecipe" in before && "net.minecraft.world.item.crafting." in before
                     val mayMoveToolDurability = "ToolMaterial" in before && "durability" in before
@@ -176,7 +177,7 @@ internal class BackportIdentifierPass : Pass {
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
                     if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
+                        !mayMoveLight && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -253,10 +254,13 @@ internal class BackportIdentifierPass : Pass {
                         screenUnits.values
                     } else emptyList()
                     val customRecipe = if (mayMoveCustomRecipe) NeoBackportCustomRecipeCategory.edits(before, unit) else emptyList()
+                    val modelLight = if (mayMoveLight && NeoBackportModelLight.candidate(unit)) {
+                        NeoBackportModelLight.edits(project, file, before, unit, lineStarts, screenUnits)
+                    } else emptyList()
                     val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + special + customRecipe + toolDurability + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + special + customRecipe + modelLight + toolDurability + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -286,6 +290,7 @@ internal class BackportIdentifierPass : Pass {
                             "Preserve the native 1.21.1 CompoundTag child read and existing CustomData ownership".takeIf { compoundChild.isNotEmpty() },
                             "Keep the captured special recipe and explicit category lazy until native save".takeIf { special.isNotEmpty() },
                             "Pass the same stored category to the native 1.21.1 CustomRecipe constructor".takeIf { customRecipe.isNotEmpty() },
+                            "Keep the bound fluent model API and native GuiLight serialization".takeIf { modelLight.isNotEmpty() },
                             "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() },
                             "Pack native 26.1.2 float ARGB channels with equivalent Java 21 scalar arithmetic".takeIf { argb.isNotEmpty() }
                         ).joinToString("; ")
