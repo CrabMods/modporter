@@ -189,6 +189,18 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
         require(harness.get("dimensionVisits") == result, "Harness and native dimension log disagree")
     coverage = content.verify(logs, harness, manifest, namespace, reviewed)
     policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    for item in coverage["inventory"]["BLOCK"]:
+        effect = policy.get("consumedPlacements", {}).get(item)
+        observed = coverage["observations"][f"BLOCK/{item}"]
+        if effect is not None:
+            spawned = observed.get("spawnedUuids")
+            require(effect["entity"] in coverage["inventory"]["MOB"] and observed.get("spawnedType") == effect["entity"]
+                    and observed.get("ticksResumed") is True and isinstance(spawned, list)
+                    and len(spawned) == effect["count"] == len({uuid.UUID(value) for value in spawned}),
+                    f"Missing native placement effect for {item}")
+        else:
+            require("spawnedUuids" not in observed and "spawnedType" not in observed,
+                    f"Unapproved placement substitution for {item}")
     summons = policy["summonItems"]
     companions = policy["companionMobs"]
     for creature in coverage["inventory"]["MOB"]:

@@ -77,10 +77,34 @@ internal object Neo2612Resolution {
                 val method = lambdaChainCandidates(expression, receiver, types).singleOrNull() ?: return null
                 val result = receiver.asReferenceType().useThisTypeParametersOnTheGivenType(method.returnType)
                 val bound = inferMethodTypeVariables(method, receiver, expression, result, types) ?: result
-                bound.takeIf { it.isReferenceType }
+                bound.takeIf { it.isReferenceType } ?: uniqueMemberBound(expression, bound)
             }
             else -> null
         }
+    }
+
+    /**
+     * For a callback chain on an intersection return type, do not erase a type variable
+     * to its first bound. Only follow an immediately invoked zero-argument method when
+     * all contributing upper bounds agree on one declaration and one projected result.
+     */
+    private fun uniqueMemberBound(expression: MethodCallExpr, result: ResolvedType): ResolvedType? {
+        if (!result.isTypeVariable) return null
+        val next = expression.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (next.scope.orElse(null) !== expression || next.arguments.isNotEmpty()) return null
+        val matches = linkedMapOf<Pair<String, String>, ResolvedType>()
+        for (bound in result.asTypeParameter().bounds) {
+            if (!bound.isExtends || !bound.type.isReferenceType) return null
+            val parent = bound.type.asReferenceType()
+            val declaration = parent.typeDeclaration.orElse(null) ?: return null
+            if (declaration.allMethods.any { it.name == next.nameAsString && it.declaration.hasVariadicParameter() }) return null
+            for (member in candidates(next, parent, emptyList())) {
+                if (member.isStatic) return null
+                val projected = parent.useThisTypeParametersOnTheGivenType(member.returnType)
+                matches[member.qualifiedSignature to projected.describe()] = parent
+            }
+        }
+        return matches.values.singleOrNull()
     }
 
     /**

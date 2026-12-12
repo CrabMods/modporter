@@ -109,6 +109,28 @@ class WorldGatesTest(unittest.TestCase):
         mob["spawnItem"] = "aether:cloud_staff"
         self.assertTrue(self.check(self.transcript())["passed"])
 
+    def test_consuming_blocks_require_placement_and_all_resulting_creatures(self):
+        from unittest.mock import patch
+        policy = json.loads(gate.POLICY.read_text(encoding="utf-8"))
+        policy["consumedPlacements"]["aether:soil"] = {"entity": self.mob, "count": 2}
+        configured = self.root / "policy.json"
+        configured.write_text(json.dumps(policy), encoding="utf-8")
+        block = self.samples["BLOCK/aether:soil"]
+        with patch.object(gate, "POLICY", configured):
+            with self.assertRaisesRegex(ValueError, "native placement effect"):
+                self.check(self.transcript())
+            block.update(spawnedType=self.mob, ticksResumed=True,
+                         spawnedUuids=["11111111-1111-4444-8888-999999999999"] * 2)
+            with self.assertRaisesRegex(ValueError, "native placement effect"):
+                self.check(self.transcript())
+            block["spawnedUuids"][1] = "11111111-1111-4444-8888-999999999998"
+            self.assertTrue(self.check(self.transcript())["passed"])
+            block["ticksResumed"] = False
+            with self.assertRaisesRegex(ValueError, "native placement effect"):
+                self.check(self.transcript())
+        with self.assertRaisesRegex(ValueError, "Unapproved placement"):
+            self.check(self.transcript())
+
     def test_companion_is_additional_to_the_independent_registry_checks(self):
         self.inventory["MOB"] = ["aether:owner", "aether:sheepuff"]
         self.samples["MOB/aether:owner"] = dict(clientLoaded=True, serverTicks=5,
