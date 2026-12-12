@@ -33,6 +33,7 @@ final class IntegralFrameAttribution {
     static Map<Path, Plan> inspect(Session session, List<Path> binaries, Map<Path, String> sources,
                                   Set<Path> selected, boolean legacy, boolean directions) throws IOException {
         var types = new LinkedHashMap<TypeElement, Path>();
+        var declarations = new LinkedHashMap<TypeElement, Unit>();
         session.compile(binaries, sources, Set.of(), legacy,
             (u, ignored) -> { throw new IllegalArgumentException("Unexpected selected carrier"); }, (u, old) -> {
                 var tag = u.binary(old ? NBT + "NBTTagCompound" : TARGET);
@@ -48,13 +49,17 @@ final class IntegralFrameAttribution {
                         var type = (TypeElement) symbol;
                         require(!model.isSubtype(type.asType(), tag.asType()) && !model.isSubtype(type.asType(), buf.asType()),
                             "Cannot establish a closed native codec with source-defined tag or packet subclasses");
-                        if (type.getNestingKind() == NestingKind.TOP_LEVEL)
+                        if (type.getNestingKind() == NestingKind.TOP_LEVEL) {
                             types.put(type, Path.of(u.declarations().getSourceFile().toUri()));
+                            declarations.put(type, u);
+                        }
                         return super.visitClass(tree, unused);
                     }
                 }.scan(u.declarations(), null);
             });
         var closure = new LinkedHashSet<>(selected);
+        var relays = CallbackCohort.inspect(declarations, types, selected, legacy);
+        for (var owner : relays.plans().keySet()) closure.add(types.get(owner));
         boolean added;
         do {
             added = false;
@@ -72,12 +77,15 @@ final class IntegralFrameAttribution {
         var contracts = new LinkedHashSet<ExecutableElement>();
         var inventory = directions ? new DirectionSetFrame.Inventory() : null;
         var verified = session.compile(binaries, sources, closure, legacy, (u, old) -> {
+            var participant = relays.plans().get(u.element(u.declarations().getTypeDecls().get(0)));
+            if (participant != null) return participant;
             var reader = new IntegralFrameAttribution(u, old, types, closure, decoded, contracts,
                 (ClassTree) u.declarations().getTypeDecls().get(0));
             return inventory != null && DirectionSetFrame.applies(u, old) ?
                 reader.directionPlan(inventory) : reader.verify();
         });
         if (inventory != null) inventory.finish();
+        relays.verifyBindings(decoded);
         require(!decoded.isEmpty() && contracts.equals(decoded.keySet()),
             "Every native callback must have one consistent, concrete role");
         var evidence = verified.values().stream().flatMap(p -> p.evidence().stream()).toList();

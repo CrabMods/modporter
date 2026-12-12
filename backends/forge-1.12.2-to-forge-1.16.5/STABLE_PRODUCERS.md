@@ -386,3 +386,21 @@ orphan contracts, mismatched widths or resource conflicts hold the transaction.
 The compile controls are not a named Forge distribution, nor do they establish
 runtime installation of that directive, protocol registration or world-load
 acceptance.
+
+### Observed codec groups
+
+The existing `integral-tag-frames` profile can also rebind the declared tag
+parameters on an abstract dispatcher. Its direct listener must consume the exact
+`Set<C>` where `C` owns all four proven native callbacks. A declaration without
+verified concrete codecs cannot authorize a migration. Any direct supplier is a
+single no-argument contract returning this dispatcher.
+
+The only supported delivery is one enhanced loop over the original collection
+of listeners. Each occurrence receives the same live set once, in order. A copy,
+read-only wrapper, duplicate invocation, filter, interception of failures or
+parallel traversal blocks the transaction. The compiler checks the source and
+both target bindings. Checked packet failures and optional nested failure
+constructors keep their original labels and causes. No listener body, concrete
+dispatch implementation, transport registration or network scheduling is
+generated. This is not a proof of an external implementation or a complete
+protocol.
