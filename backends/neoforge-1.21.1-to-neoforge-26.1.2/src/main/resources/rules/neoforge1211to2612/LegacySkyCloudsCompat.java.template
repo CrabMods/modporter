@@ -215,7 +215,4 @@ public final class LegacySkyCloudsCompat {
         return color == null ? 0x78A7FF : color;
     }
 
-    public static Vec3 fromRGB24(int packed) {
-        return new Vec3(net.minecraft.util.ARGB.vector3fFromRGB24(packed));
-    }
 }

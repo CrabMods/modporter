@@ -107,6 +107,7 @@ internal class Neo2612RenderContracts(
     private val lightTextureHelper by lazy { "$pkg.LegacyLightTexture" }
     private val customDimEffectsHelper by lazy { "$pkg.LegacyCustomDimensionEffects" }
     private val skyCloudsHelper by lazy { "$pkg.LegacySkyCloudsCompat" }
+    private val rgbHelper by lazy { "com.modporter.generated.$owner.v2612.PackedRgb" }
     private val shaderHelper by lazy { "$pkg.LegacyShaderInstance" }
     private val uniformHelper by lazy { "$pkg.LegacyUniform" }
     private val registerShadersHelper by lazy { "$pkg.LegacyRegisterShadersEvent" }
@@ -119,6 +120,7 @@ internal class Neo2612RenderContracts(
     private var lightTextureUsed = false
     private var customDimEffectsUsed = false
     private var skyCloudsUsed = false
+    private var rgbUsed = false
     private var shaderUsed = false
     private var uniformUsed = false
     private var registerShadersUsed = false
@@ -2198,12 +2200,11 @@ internal class Neo2612RenderContracts(
                         if (call.parentNode.isPresent) call.setName("blockPosition")
                     }
                 }
-                "fromRGB24" -> if (call.arguments.size == 1 &&
-                    (methodOwner(call) == "net.minecraft.world.phys.Vec3" || call.scope.orElse(null)?.toString() == "Vec3")
-                ) {
-                    skyCloudsUsed = true; touchedUnits += unit
+                "fromRGB24" -> if (call.arguments.size == 1 && methodOwner(call) == "net.minecraft.world.phys.Vec3") {
+                    // Registry codecs also decode colours on the dedicated server.
+                    rgbUsed = true; touchedUnits += unit
                     actions += {
-                        if (call.parentNode.isPresent) call.setScope(StaticJavaParser.parseExpression(skyCloudsHelper))
+                        if (call.parentNode.isPresent) call.setScope(StaticJavaParser.parseExpression(rgbHelper))
                     }
                 }
                 "getStarBrightness" -> if (call.arguments.size == 1 && methodOwner(call) == clientLevelFqn) {
@@ -2358,16 +2359,17 @@ internal class Neo2612RenderContracts(
     fun generated(): Map<Path, String> {
         if (!worldUsed && !lineUsed && !colorUsed && !cameraUsed && !vboUsed &&
             !lightTextureUsed && !customDimEffectsUsed && !skyCloudsUsed && !shaderUsed && !uniformUsed &&
-            !registerShadersUsed && !renderStateShardUsed
+            !registerShadersUsed && !renderStateShardUsed && !rgbUsed
         ) return emptyMap()
         val result = linkedMapOf<Path, String>()
-        fun template(name: String): String {
+        fun template(name: String, packageName: String = pkg): String {
             var txt = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
-                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+                .bufferedReader().use { it.readText() }.replace("@PACKAGE@", packageName)
             if (modId != null) txt = txt.replace("@MODID@", modId)
             return txt
         }
         val root = project.resolve("src/main/java/${pkg.replace('.', '/')}")
+        if (rgbUsed) result[root.parent.resolve("PackedRgb.java")] = template("PackedRgb", rgbHelper.substringBeforeLast('.'))
         if (worldUsed || shaderUsed) {
             val id = requireNotNull(modId) { "Immediate world render pipelines need a literal owning mod_id" }
             result[root.resolve("LegacyWorldGeometry.java")] = template("LegacyWorldGeometry").replace("@MODID@", id)

@@ -53,6 +53,41 @@ class Neo2612BatchA27ContractsTest {
     }
 
     @Test
+    fun `common RGB decoding never loads sky render classes or rewrites unrelated vectors`() {
+        val (root, api) = setupProject("packedRgb")
+        put(api, "net/minecraft/world/phys/Vec3.java", """
+            package net.minecraft.world.phys;
+            public class Vec3 { public static Vec3 fromRGB24(int packed) { return null; } }
+        """)
+        val data = put(root, "src/main/java/example/Data.java", """
+            package example;
+            import net.minecraft.world.phys.Vec3;
+            class Data {
+                int next() { return 0; }
+                Vec3 colour() { return Vec3.fromRGB24(next()); }
+            }
+        """)
+        val other = put(root, "src/main/java/other/Vec3.java", """
+            package other;
+            public class Vec3 {
+                static int fromRGB24(int packed) { return packed; }
+                int unchanged() { return Vec3.fromRGB24(5); }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("v2612.PackedRgb.fromRGB24(next())" in data.readText(), data.readText())
+        assertTrue("Vec3.fromRGB24(5)" in other.readText(), other.readText())
+        val generated = root.resolve("src/main/java/com/modporter/generated/examplemod/v2612")
+        val rgb = generated.resolve("PackedRgb.java").readText()
+        assertFalse("client" in rgb.substringBefore("/**"))
+        assertFalse("net.minecraft.client" in rgb)
+        assertTrue(rgb.split("/ 255.0").size == 4)
+        assertFalse(generated.resolve("client/LegacySkyCloudsCompat.java").exists())
+        assertFalse(generated.resolve("client/LegacyVertexBuffer.java").exists())
+    }
+
+    @Test
     fun `entity inputs retain source identities fuel context and typed particle arguments`() {
         val (root, api) = setupProject("entityInputs")
         put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level {}")
