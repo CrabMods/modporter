@@ -51,6 +51,11 @@ public final class LegacyTieredItems {
         return table;
     }
 
+    static boolean vanillaKind(Item item, Kind kind) {
+        Entry entry = vanilla().get(item);
+        return entry != null && entry.kind() == kind;
+    }
+
     private static boolean is(Item item, Kind kind) {
         return switch (kind) {
             case TIERED -> true;

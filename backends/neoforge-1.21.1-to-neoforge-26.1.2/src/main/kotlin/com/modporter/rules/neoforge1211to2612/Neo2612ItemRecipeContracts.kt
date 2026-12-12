@@ -140,6 +140,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         recipeKeys(unit, actions)
         lookups.plan(unit, actions, ::replaces)
         axeDig(unit, actions)
+        diggingQueries(unit, actions)
         actions += dynamicFoods.plan(unit)
         actions += staticFoods.plan(unit)
         configFoods.plan(unit).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
@@ -1048,6 +1049,11 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 it.nameAsString == "canPerformAction" && it.arguments.size == 1 && it.getArgument(0) === reference && it.scope.isPresent
             }
             val owner = call?.let { runCatching { it.resolve().declaringType().qualifiedName }.getOrNull() }
+            if (call == null && typedAbilityArgument(reference)) {
+                helpers += "LegacyItemAbilities"
+                actions += { reference.replace(StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyItemAbilities.AXE_DIG")) }
+                continue
+            }
             require(call != null && owner in setOf(ITEM_STACK, STACK_EXTENSION)) {
                 "ItemAbilities.AXE_DIG has no 26.1.2 ability outside an ItemStack#canPerformAction query: ${reference.parentNode.orElse(reference)}"
             }
@@ -1060,6 +1066,43 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 val query = MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyItemAbilities"), "axeDig")
                 call.replace(query)
                 query.addArgument(stack)
+            }
+        }
+    }
+
+    private fun typedAbilityArgument(reference: Expression): Boolean {
+        val call = reference.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        val index = call.arguments.indexOfFirst { it === reference }
+        if (index < 0 || call.nameAsString == "canPerformAction") return false
+        return runCatching {
+            val method = call.resolve()
+            method.isStatic && method.declaringType().qualifiedName in sourceTypes &&
+                method.getParam(index).type.describe() == "net.neoforged.neoforge.common.ItemAbility"
+        }.getOrDefault(false)
+    }
+
+    /** A recipe can store the ability by its interned name and query it later.
+     * Replacing only the constant leaves vanilla 26.1.2 stacks answering false. */
+    private fun diggingQueries(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "canPerformAction" || call.arguments.size != 1 || call.scope.isEmpty) continue
+            val action = call.getArgument(0)
+            if (action !is NameExpr && action !is FieldAccessExpr) continue
+            val declared = runCatching {
+                if (action is NameExpr) action.resolve() else action.asFieldAccessExpr().resolve()
+            }.getOrNull() ?: continue
+            if (runCatching { declared.type.describe() }.getOrNull() != "net.neoforged.neoforge.common.ItemAbility") continue
+            if (declared.isField && declared.asField().declaringType().qualifiedName == ITEM_ABILITIES &&
+                declared.name !in setOf("HOE_DIG", "PICKAXE_DIG", "SWORD_DIG", "SHOVEL_DIG")) continue
+            if (runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() !in setOf(ITEM_STACK, STACK_EXTENSION) ||
+                runCatching { call.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() != ITEM_STACK) continue
+            helpers += listOf("LegacyDigActions", "LegacyItemAbilities", "LegacyTieredItem", "LegacySwordItem", "LegacyDiggerItem", "LegacyPickaxeItem")
+            late.getOrPut(unit) { mutableListOf() } += {
+                val query = MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyDigActions"), "canPerform")
+                val receiver = call.scope.orElseThrow()
+                val argument = call.getArgument(0)
+                check(call.replace(query)) { "Another migration replaced the item ability query: $call" }
+                query.addArgument(receiver).addArgument(argument)
             }
         }
     }
@@ -2073,7 +2116,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             })
         project.resolve("src/main/java/${helperPackage.replace('.', '/')}/$name.java") to template
     } + materials.generated() + lookups.generated() + dynamicFoods.generated() + staticFoods.generated() + configFoods.generated() + itemUse.generated() +
-        useEffects.also { it.dynamicFoods = dynamicFoods.used }.generated() + tiers.generated() + itemParticles.generated(project) + fireResistance.generated(project) +
+        useEffects.also { it.dynamicFoods = dynamicFoods.used }.generated() + tiers.generated("LegacyDigActions" in helpers) + itemParticles.generated(project) + fireResistance.generated(project) +
         entitySounds.generated(project) + itemUseResults.generated() + dynamicDescriptions.generated()
 
     /**

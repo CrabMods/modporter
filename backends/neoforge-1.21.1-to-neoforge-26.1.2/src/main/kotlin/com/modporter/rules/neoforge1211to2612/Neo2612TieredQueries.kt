@@ -169,8 +169,8 @@ internal class Neo2612TieredQueries(private val project: Path, units: List<Compi
     fun capture(item: Expression, material: Expression): MethodCallExpr =
         MethodCallExpr(StaticJavaParser.parseExpression(helper), "capture").addArgument(item).addArgument(material)
 
-    fun generated(): Map<Path, String> {
-        if (!used) return emptyMap()
+    fun generated(requireTable: Boolean = false): Map<Path, String> {
+        if (!used && !requireTable) return emptyMap()
         fun table(name: String) = Json.parseToJsonElement(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name"))
             .bufferedReader().use { it.readText() }).jsonObject
         val legacy = table("vanilla-1211-items.json").getValue("tiered").jsonObject.entries.map { (id, value) ->

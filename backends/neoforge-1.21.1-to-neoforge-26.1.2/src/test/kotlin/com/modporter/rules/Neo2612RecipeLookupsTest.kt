@@ -718,6 +718,35 @@ class Neo2612RecipeLookupsTest {
         assertTrue(helper.contains("stack.getItem() instanceof AxeItem || stack.canPerformAction(AXE_DIG)") && helper.contains("ItemAbility.get(\"axe_dig\")"), helper)
     }
 
+    @Test fun `recipe helper arguments keep their digging identity for later dynamic item queries`() {
+        val (source, api) = fixture("stored-ability")
+        val probe = put(source, "src/main/java/example/Probe.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.neoforged.neoforge.common.ItemAbilities;
+            import net.neoforged.neoforge.common.ItemAbility;
+            class Probe {
+                static final ItemAbility SAVED = remember(ItemAbilities.AXE_DIG, 1);
+                static ItemAbility remember(ItemAbility action, int count) { return action; }
+                boolean check(ItemStack stack, ItemAbility requested) { return stack.canPerformAction(requested); }
+                boolean viaField(ItemStack stack) { return stack.canPerformAction(SAVED); }
+                boolean unrelated(Foreign stack, ItemAbility requested) { return stack.canPerformAction(requested); }
+            }
+            class Foreign { boolean canPerformAction(ItemAbility action) { return false; } }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = probe.readText()
+        assertTrue("LegacyItemAbilities.AXE_DIG, 1)" in output, output)
+        assertTrue("LegacyDigActions.canPerform(stack, requested)" in output, output)
+        assertTrue("LegacyDigActions.canPerform(stack, SAVED)" in output, output)
+        assertTrue("return stack.canPerformAction(requested);" in output, output)
+        val helpers = source.resolve("src/main/java/com/modporter/generated/example/v2612/items")
+        val dispatch = helpers.resolve("LegacyDigActions.java").readText()
+        assertTrue("stack.canPerformAction(ability)" in dispatch && "vanillaKind(stack.getItem(), kind)" in dispatch, dispatch)
+        assertTrue("Items.IRON_AXE" in helpers.resolve("LegacyTieredItems.java").readText())
+    }
+
     @Test fun `axe dig outside a stack query or with axe ability overrides refuses atomically`() {
         val cases = listOf(
             listOf("package example; class Probe { Object m() { return net.neoforged.neoforge.common.ItemAbilities.AXE_DIG; } }") to "outside an ItemStack#canPerformAction query",

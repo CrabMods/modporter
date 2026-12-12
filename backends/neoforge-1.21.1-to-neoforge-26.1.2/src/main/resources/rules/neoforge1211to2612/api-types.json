@@ -444,7 +444,7 @@
       "from": "net.minecraft.world.item.PickaxeItem",
       "to": "com.modporter.generated.@MODID@.v2612.items.LegacyPickaxeItem",
       "targetSource": "/rules/neoforge1211to2612/LegacyPickaxeItem.java.template",
-      "targetSourceSha256": "c711b92efba718e6be45a2e2607dc00179d2cbd673e0e46b7310cd46da3f3b92"
+      "targetSourceSha256": "e43d09fd1961981cf754270654ddf2e9da0c99b701497f3588c6aaa728827985"
     },
     {
       "from": "net.minecraft.world.item.SwordItem",

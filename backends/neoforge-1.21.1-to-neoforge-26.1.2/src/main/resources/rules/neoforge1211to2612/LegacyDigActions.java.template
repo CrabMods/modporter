@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.common.ItemAbility;
+
+/** Only restore removed vanilla identities. A mod's own callback retains its answer. */
+public final class LegacyDigActions {
+    private LegacyDigActions() {}
+
+    public static boolean canPerform(ItemStack stack, ItemAbility ability) {
+        if (stack.canPerformAction(ability)) return true;
+        LegacyTieredItems.Kind kind;
+        if (ability == LegacyItemAbilities.AXE_DIG) kind = LegacyTieredItems.Kind.AXE;
+        else if (ability == LegacyItemAbilities.SHOVEL_DIG) kind = LegacyTieredItems.Kind.SHOVEL;
+        else if (ability == LegacyItemAbilities.HOE_DIG) kind = LegacyTieredItems.Kind.HOE;
+        else if (ability == LegacyItemAbilities.PICKAXE_DIG) kind = LegacyTieredItems.Kind.PICKAXE;
+        else if (ability == LegacyItemAbilities.SWORD_DIG) kind = LegacyTieredItems.Kind.SWORD;
+        else return false;
+        return LegacyTieredItems.vanillaKind(stack.getItem(), kind);
+    }
+}
