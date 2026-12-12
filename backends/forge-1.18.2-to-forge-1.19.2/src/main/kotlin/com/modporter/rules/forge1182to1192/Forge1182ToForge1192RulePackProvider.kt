@@ -101,6 +101,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty(ForgeBlockHolderLookup.property)?.let { ForgeBlockHolderLookup(it) }
                 ?: System.getProperty(ForgeBlockHolderLookup.flowProperty)?.let { ForgeBlockHolderLookup(it, true) }
+                ?: System.getProperty(ForgeBlockHolderLookup.stateProperty)?.let { ForgeBlockHolderLookup(it, true, true) }
         else null
         if (holders?.conflictingProfile == true) return listOf(holders)
         if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&

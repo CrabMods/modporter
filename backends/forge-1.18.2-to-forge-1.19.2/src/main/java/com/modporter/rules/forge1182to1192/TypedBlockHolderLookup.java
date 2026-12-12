@@ -23,9 +23,10 @@ final class TypedBlockHolderLookup {
     private static final String OPTIONAL = "java.util.Optional";
 
     record Read(String file, int start, int end, int line, String receiver, String method, int first, int last,
-                TypedPrivateBlockFlow.Proof flow) {
+                TypedPrivateBlockFlow.Proof flow, boolean stateRead) {
         String replacement() {
-            return REGISTRIES + ".BLOCKS.getHolder(" + receiver + ").filter(" + HOLDER + "::isBound)" +
+            String value = stateRead ? "java.util.Objects.requireNonNull(" + receiver + ")" : receiver;
+            return REGISTRIES + ".BLOCKS.getHolder(" + value + ").filter(" + HOLDER + "::isBound)" +
                 ".flatMap(" + HOLDER + "::unwrapKey).map(" + KEY + "::location).orElse(null)";
         }
         boolean protects(String path, long position) {
@@ -82,6 +83,10 @@ final class TypedBlockHolderLookup {
     }
 
     static Plan inspect(List<HistoricJavaAttribution.Unit> units, boolean privateArguments) {
+        return inspect(units,privateArguments,false);
+    }
+
+    static Plan inspect(List<HistoricJavaAttribution.Unit> units, boolean privateArguments, boolean states) {
         var sources = new TreeMap<String,String>();
         var reads = new ArrayList<Read>();
         var holds = new ArrayList<Hold>();
@@ -106,6 +111,16 @@ final class TypedBlockHolderLookup {
                             flow = TypedPrivateBlockFlow.inspect(u,getCurrentPath(),receiver);
                             if (flow != null) reason = null;
                         }
+                        boolean stateRead = false;
+                        if (states && reason != null) {
+                            flow = TypedFrozenBlockState.inspect(u,getCurrentPath(),receiver);
+                            if (flow != null) {
+                                reason = null;
+                                stateRead = true;
+                            } else {
+                                reason = "No guarded native block path: unregistered blocks may have explicit names";
+                            }
+                        }
                         var method = scope(getCurrentPath());
                         if (!u.source().substring(until,end).equals(".getRegistryName()"))
                             reason = "Getter contains type arguments, comments or noncanonical tokens";
@@ -114,7 +129,7 @@ final class TypedBlockHolderLookup {
                         else {
                             var host = (MethodTree)method.getLeaf();
                             reads.add(new Read(u.relativePath(),start,end,line,u.source().substring(start,until),
-                                context(u, getCurrentPath(), method), position(u,host,false),position(u,host,true),flow));
+                                context(u, getCurrentPath(), method), position(u,host,false),position(u,host,true),flow,stateRead));
                         }
                     }
                     return super.visitMethodInvocation(c,unused);
@@ -165,7 +180,13 @@ final class TypedBlockHolderLookup {
         check(member(u,lookup,REGISTRY,"getHolder",1) && lookup.getMethodSelect() instanceof MemberSelectTree select &&
             nativeRegistry(u,select.getExpression()), "Not the native block holder registry");
         var block = lookup.getArguments().get(0);
-        if (r.flow == null) {
+        if (r.stateRead) {
+            check(block instanceof MethodInvocationTree verified && TypedFrozenBlockState.stockNullGuard(u,verified) &&
+                exact(u,type(u,verified),BLOCK), "Lost native state receiver check");
+            block = ((MethodInvocationTree)block).getArguments().get(0);
+            var after = TypedFrozenBlockState.inspect(u,path,block);
+            check(after != null && r.flow.edges().equals(after.edges()), "Changed state flow or binding");
+        } else if (r.flow == null) {
             check(holderReason(u,path,block)==null, "Unproven target block local");
         } else {
             var after = TypedPrivateBlockFlow.inspect(u,path,block);
