@@ -19,6 +19,28 @@ java -jar "$MODPORTER" port --experimental --offline \
 
 Use the same lock for `analyze` and `port --dry-run`. The CLI checks the selected route, relative paths, duplicate entries and SHA-256 before copying the project. The lock binds files already available to the caller. It does not grant distribution rights or prove the original provenance of those files. Publish the preparation recipe and hashes with each benchmark.
 
+## Rebuilding the SDK pair without an existing Gradle home
+
+The following standalone check fetches the raw inputs pinned in
+[the input manifest](../scripts/legacy_forge_inputs.json), verifies each SHA-256,
+and creates separate ForgeGradle workspaces. It requires Python 3.11 or newer,
+curl, Java 8 and Java 17. The work directory and receipt must be new. The
+cache can be shared by subsequent invocations. Use the platform's Java
+executables, including the `.exe` suffix on Windows.
+
+~~~sh
+python scripts/legacy_forge_standalone.py --jar "$MODPORTER" \
+  --java8 "$JAVA8_HOME/bin/java" --java17 "$JAVA17_HOME/bin/java" \
+  --cache "$ARCHIVE_CACHE" --work "$WORK" --receipt "$RECEIPT"
+~~~
+
+The working directory includes `sdk.json`, a migrated project and a real
+built mod. The lock resolves paths relative to its parent. Keep that directory
+intact or regenerate the lock after moving dependencies. Other projects may
+require different libraries. An HTTP server bound to loopback supplies
+verified game files to the historical Gradle download tasks and stops at the
+end of the run.
+
 ## Choosing a migration rule
 
 Check the source contract first. Preserve the player-visible result, save data, network format, item identity and integration callbacks. Where the target exposes the same behavior through its native API, prefer that API. For example, a registry that no longer exposes named custom stacks may still publish their names and factories on its variant enum. Use those factories to retain the original metadata.

@@ -20,6 +20,11 @@ mod-specific behavior and testing.
 | **`1.20.1 -> 1.21.1`** | Forge `1.20.1` | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11 / 11** passed (`274` GameTests) |
 | **`1.21.1 -> 26.1.2`** | NeoForge `1.21.1` | NeoForge `26.1.2.126`, Java `25`, unobfuscated Minecraft, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11 / 11** passed (`33 / 33` exact-JAR lanes) |
 
+The experimental [Forge 1.7.10 to Forge 1.8.9 backend](docs/legacy-world-validation.md)
+uses a separate pair of verified Forge development SDKs. Run ModPorter on JDK 17
+or newer and the migrated Gradle project on JDK 8. The historical counts above
+apply to the two routes in the table.
+
 *For `Forge 1.20.1 -> NeoForge 26.1.2`, run the two routes sequentially
 (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`), validated end-to-end on
 ConstructionWand.*
