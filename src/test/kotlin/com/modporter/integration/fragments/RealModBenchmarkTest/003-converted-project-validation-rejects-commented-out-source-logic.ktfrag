@@ -600,6 +600,7 @@
                 treeHash(output, scratch)
             )
             keyParts += immutableRoots.values
+            keyParts += hash(LegacyDimensionVisits.verifier(repo))
             keyParts += requestedRuns.sorted()
             for ((task, value) in doc.getValue("runs").jsonObject.toSortedMap()) {
                 keyParts += task

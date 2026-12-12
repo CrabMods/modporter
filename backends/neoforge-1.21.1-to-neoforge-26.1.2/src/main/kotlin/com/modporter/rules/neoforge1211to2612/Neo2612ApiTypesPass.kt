@@ -159,7 +159,8 @@ class Neo2612ApiTypesPass(
     private val targetXaeroWorldMapPinned: Boolean = false,
     private val targetFlywheelModelsPinned: Boolean = false,
     private val hasCutoutAtlasConsumer: Boolean = false,
-    private val targetGeckoLibPinned: Boolean = false
+    private val targetGeckoLibPinned: Boolean = false,
+    private val targetBotaniaPinned: Boolean = false
 ) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 API types"
     override val order = 1
@@ -214,20 +215,19 @@ class Neo2612ApiTypesPass(
         return evidence.types
     }
 
-    private fun geckoLibTypeMoves(): List<TypeDelta> {
-        val resource = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/geckolib-type-relocations.json"))
+    private fun libraryTypeMoves(manifest: String, module: String, target: String): List<TypeDelta> {
+        val resource = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$manifest"))
         val evidence = Json.decodeFromString<ExternalLibraryTypeDelta>(resource.bufferedReader().use { it.readText() })
-        val module = Neo2612GeckoLibControllers.MODULE
         require(evidence.schemaVersion == 1 && evidence.sourceModule == module &&
-            "$module:${evidence.targetVersion}" == Neo2612GeckoLibControllers.TARGET &&
-            evidence.targetModules.keys == setOf(module)) {
-            "GeckoLib type relocation manifest does not match the selected dependency route"
+            evidence.targetModules.keys == setOf(target.substringBeforeLast(':')) &&
+            evidence.targetVersion == target.substringAfterLast(':')) {
+            "Type relocation manifest $manifest does not match the selected dependency route"
         }
         val source = sourceModules().filter { it.key == module }
         val artifact = source.map { it.file }.distinct().singleOrNull()
         require(artifact != null && source.all { it.version == evidence.sourceVersion } &&
             HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(artifact))) == evidence.sourceSha256) {
-            "GeckoLib migration requires the audited 1.21.1 source artifact"
+            "Migration of $module requires the audited 1.21.1 source artifact"
         }
         return evidence.types
     }
@@ -273,11 +273,18 @@ class Neo2612ApiTypesPass(
         if (!needsSymbols(project)) return PassResult(name, emptyList())
         val base = legacyPlatformAliases(this.delta)
         val geckoLib = targetGeckoLibPinned && Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612GeckoLibControllers.MODULE)
-        val baseDelta = if (geckoLib) try {
-            base.copy(types = base.types + geckoLibTypeMoves())
+        val botania = targetBotaniaPinned && Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612LibraryApiSurfaces.BOTANIA_MODULE)
+        val baseDelta = try {
+            val moves = buildList {
+                if (geckoLib) addAll(libraryTypeMoves("geckolib-type-relocations.json",
+                    Neo2612GeckoLibControllers.MODULE, Neo2612GeckoLibControllers.TARGET))
+                if (botania) addAll(libraryTypeMoves("botania-type-relocations.json",
+                    Neo2612LibraryApiSurfaces.BOTANIA_MODULE, Neo2612LibraryApiSurfaces.TARGET_BOTANIA))
+            }
+            if (moves.isEmpty()) base else base.copy(types = base.types + moves)
         } catch (failure: IllegalArgumentException) {
-            return PassResult(name, emptyList(), errors = listOf("Cannot bind GeckoLib API migration: ${failure.message}"))
-        } else base
+            return PassResult(name, emptyList(), errors = listOf("Cannot bind library API migration: ${failure.message}"))
+        }
         val hasPonderSource = Neo2612LibraryApiSurfaces.hasModule(sourceModules(), Neo2612LibraryApiSurfaces.PONDER_MODULE)
         val delta = if (targetPonderPinned && hasPonderSource) try {
             baseDelta.copy(types = baseDelta.types + ponderCatnipLibraryTypeMoves() + TypeDelta(
@@ -2092,6 +2099,7 @@ class Neo2612ApiTypesPass(
                 listOf(Neo2612ScrollbarTargetCollisions.LEGACY, Neo2612ScrollbarTargetCollisions.TARGET,
                     "net.neoforged.neoforge.registries.DeferredRegister", "net.minecraft.client.renderer.item.ItemProperties",
                     Neo2612GeckoLibControllers.SOURCE_CONTROLLER,
+                    "vazkii.botania.api.BotaniaForgeCapabilities", "vazkii.botania.api.item.BlockProvider",
                     "net.neoforged.neoforge.items.IItemHandler",
                     "net.neoforged.neoforge.items.ItemStackHandler",
                     Neo2612ItemHandlerProviders.COMBINED,

@@ -211,6 +211,11 @@ internal class Neo2612EntityAiContracts(
     }
 
     fun notes(): List<ReportNote> = buildList {
+        if (FAMILY_ANIMAL_ATTRIBUTES in used) add(ReportNote(
+            "Animal attributes",
+            "The native Animal attribute factory retains the Mob defaults and supplies the 10-block temptation range " +
+                "read by 26.1.2 TemptGoal. Authored attribute overrides follow it in their original order."
+        ))
         if (FAMILY_PREDICATE in used) add(ReportNote(
             "Entity AI predicate selectors",
             "1.21.1 Predicate<LivingEntity> arguments are retained and adapted once to 26.1.2 TargetingConditions.Selector; " +
@@ -521,6 +526,31 @@ internal class Neo2612EntityAiContracts(
         }
     }
 
+    /** 1.21.1 TemptGoal used a fixed range of 10. The new Animal factory adds that attribute to the Mob defaults. */
+    private fun planAnimalAttributes(unit: CompilationUnit, call: MethodCallExpr) {
+        if (call.arguments.isNotEmpty() || call.scope.map { it.toString() }.orElse("") !in setOf("Mob", MOB)) return
+        val factory = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return
+        val owner = factory.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return
+        if (!factory.isStatic || owner.extendedTypes.isEmpty()) return
+        val resolved = Neo2612Resolution.method(call, types)
+        if (resolved.declaringType().qualifiedName != MOB || !resolved.isStatic ||
+            erased(resolved.returnType) != ATTRIBUTE_BUILDER || !inherits(owner.resolve(), ANIMAL)) return
+        if (erased(factory.resolve().returnType) != ATTRIBUTE_BUILDER) return
+        var expression: Expression = call
+        while (true) {
+            val step = expression.parentNode.orElse(null) as? MethodCallExpr ?: break
+            if (step.scope.orElse(null) !== expression || step.nameAsString != "add") return
+            expression = step
+        }
+        val returned = expression.parentNode.orElse(null) as? ReturnStmt ?: return
+        if (returned.expression.orElse(null) !== expression) return
+        used += FAMILY_ANIMAL_ATTRIBUTES
+        add(unit) {
+            call.setScope(StaticJavaParser.parseExpression(ANIMAL))
+            call.setName("createAnimalAttributes")
+        }
+    }
+
     private fun scanCalls(
         predicates: MutableList<PredicateArgument>,
         navigation: MutableList<ReceiverCall>,
@@ -528,6 +558,10 @@ internal class Neo2612EntityAiContracts(
     ) {
         for (unit in units) for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
+            if (name == "createMobAttributes") {
+                planAnimalAttributes(unit, call)
+                continue
+            }
             if (name !in setOf("selector", "setCanPassDoors", "isControlledByLocalInstance")) continue
             val resolution = runCatching { call.resolve() }
             if (resolution.isFailure) {
@@ -658,6 +692,10 @@ internal class Neo2612EntityAiContracts(
         private const val FLYING_NAVIGATION = "net.minecraft.world.entity.ai.navigation.FlyingPathNavigation"
         private const val PATH_NAVIGATION = "net.minecraft.world.entity.ai.navigation.PathNavigation"
         private const val ENTITY = "net.minecraft.world.entity.Entity"
+        private const val MOB = "net.minecraft.world.entity.Mob"
+        private const val ANIMAL = "net.minecraft.world.entity.animal.Animal"
+        private const val ATTRIBUTE_BUILDER = "net.minecraft.world.entity.ai.attributes.AttributeSupplier.Builder"
+        private const val FAMILY_ANIMAL_ATTRIBUTES = "entity-ai-animal-attributes"
         private const val PLAYER = "net.minecraft.world.entity.player.Player"
         private const val PREDICATE = "java.util.function.Predicate"
         private const val FAMILY_PREDICATE = "entity-ai-predicate-selector"
@@ -667,6 +705,7 @@ internal class Neo2612EntityAiContracts(
         private const val TARGET_ENTITY_SHA256 = "f03d8ba41fc253b97855aea7f39e058e003c76eabd22df41229d95f0c3b7e1cd"
         private const val TARGET_PLAYER_SHA256 = "b8a46f24e18ecd1e83ec553881732ed8a44f5768f38d749e46733676b3d128ef"
         val names = listOf(
+            "createMobAttributes",
             TARGETING_CONDITIONS,
             TARGET_SELECTOR,
             NEAREST_TARGET_GOAL,

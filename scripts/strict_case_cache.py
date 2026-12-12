@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import verify_dimension_gate as dimensions
 from verify_neo2612_acceptance import verify_lane, verify_records
 
 
@@ -89,6 +90,8 @@ def fingerprint(scope):
     result = {
         key: scope[key] for key in ("case", "target", "mode", "sourceModule", "profile")
     }
+    if scope["profile"].get("gate", "strict") in {"client", "strict", "library"}:
+        result["dimensionContract"] = dimensions.live_contract()
     result["files"] = {
         role: file_sha(file) for role, file in files.items() if role != "producer" or mode == "full"
     }
@@ -222,6 +225,10 @@ def check_native_lane(scope, name, lane, candidate_hash):
     if (staging["targetJarSha256"] != candidate_hash or staging["lane"] != name
             or staging["targetModId"] != scope["case"]):
         raise ValueError(f"The {name} lane staged a different candidate")
+    if name == "client":
+        proof = dimensions.verify_sealed_client(run, candidate_hash)
+        if proof != lane.get("dimensionVisits"):
+            raise ValueError("Cached strict receipt lacks matching dimension evidence")
     check_runtime_pins(scope, lane)
 
 

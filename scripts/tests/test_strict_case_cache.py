@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from strict_case_cache import ACCEPTANCE, CHECKPOINT, LIBRARY, NATIVE_LANE, LANES, NATIVE_EVIDENCE, artifact, digest, fingerprint, lookup, remember, run_case
 from strict_route_cache import effective_scope, lookup_receipt
+from dimension_fixtures import attach, create_jar
 
 
 class StrictCaseCacheTests(unittest.TestCase):
@@ -21,6 +22,7 @@ class StrictCaseCacheTests(unittest.TestCase):
             path = self.root / name
             path.write_text(name, encoding="utf-8")
             files[name] = str(path)
+        create_jar(files['candidate'])
         trees = {}
         for name in ("input", "originalSource", "validation", "pristineWorld", "runtimePlatform"):
             root = self.root / name
@@ -46,12 +48,15 @@ class StrictCaseCacheTests(unittest.TestCase):
                             "targetModId": self.scope["case"]}
                 evidence.write_text(json.dumps(data), encoding="utf-8")
                 artifacts[role] = artifact(evidence)
+            if name == "client":
+                dimension_proof = attach(self.root, files["candidate"], artifacts, {})
             receipt.write_text(json.dumps({"lane": name, "passed": True, "artifacts": artifacts}), encoding="utf-8")
             lanes[name] = {
                 "passed": True, "unknownLogFindingCount": 0, "processStartCount": 1, "worldLoadCount": 1,
                 "receipt": artifact(receipt),
                 "pinnedRuntimeDependencies": [{"sha256": artifact(dependency)["sha256"]}],
             }
+        lanes["client"]["dimensionVisits"] = dimension_proof
         candidate = artifact(files["candidate"])
         native = self.root / "native-data-readback.json"
         native.write_text(json.dumps({"candidateJarSha256": candidate["sha256"], "failures": []}), encoding="utf-8")
@@ -110,6 +115,13 @@ class StrictCaseCacheTests(unittest.TestCase):
         self.scope["mode"] = "native"
         Path(self.scope["files"]["candidate"]).write_bytes(b"new candidate")
         self.assertIsNone(lookup(fingerprint(self.scope), native))
+
+    def test_client_without_dimension_evidence_cannot_reuse_even_for_a_mod_without_dimensions(self):
+        self.record()
+        self.accepted["lanes"]["client"].pop("dimensionVisits")
+        self.receipt.write_text(json.dumps(self.accepted), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "dimension evidence"):
+            self.record()
 
     def test_missing_or_changed_receipt_cannot_reuse(self):
         self.record()

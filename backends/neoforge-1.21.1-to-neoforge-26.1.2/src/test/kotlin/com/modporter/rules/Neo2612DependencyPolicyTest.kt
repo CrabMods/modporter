@@ -337,15 +337,39 @@ class Neo2612DependencyPolicyTest {
         assertTrue(dropped.contains("development runtime only") && dropped.contains("no project source or resource names a type"), dropped)
     }
 
+    @Test fun `a pinned Botania provider keeps its optional handler registration and compile-only scope`() {
+        val root = project("botania", """    compileOnly "vazkii.botania:botania-neoforge-1.21.1:452-SNAPSHOT" """)
+        val handler = put(root, "src/main/java/example/Provider.java", """
+            package example;
+            import vazkii.botania.api.item.BlockProvider;
+            class Provider { BlockProvider provider; }
+        """.trimIndent())
+        val registrar = put(root, "src/main/java/example/Registrar.java", """
+            package example;
+            import net.neoforged.fml.ModList;
+            class Registrar { void setup() { if (ModList.get().isLoaded("botania")) new Provider(); } }
+        """.trimIndent())
+        val original = listOf(handler, registrar).associateWith { it.readText() }
+        val botania = jar("botania", "botania", "vazkii.botania.api.item.BlockProvider")
+        val result = run(root, module("vazkii.botania:botania-neoforge-1.21.1:452-SNAPSHOT", botania))
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(notes(result, "Excluded integrations").isEmpty())
+        original.forEach { (file, source) -> assertEquals(source, file.readText()) }
+        val build = root.resolve("build.gradle").readText()
+        assertContains(build, """compileOnly "curse.maven:botania-revived-1725641:10205416" """.trimEnd())
+        assertFalse(build.contains("runtimeOnly"), build)
+        assertEquals(build, repeatDependencies(root))
+    }
+
     @Test fun `a guarded optional integration is excluded with its proof`() {
-        val root = project("guarded", "    compileOnly \"vazkii.botania:botania-neoforge-1.21.1:452-SNAPSHOT\"")
-        put(root, "src/main/java/example/HandlerBotania.java", """
+        val root = project("guarded", "    compileOnly \"maven.modrinth:quark:4.1-488\"")
+        put(root, "src/main/java/example/HandlerQuark.java", """
             package example;
 
-            import vazkii.botania.api.item.BlockProvider;
+            import org.violetmoon.quark.base.Quark;
 
-            public class HandlerBotania implements Handler {
-                public int count(BlockProvider provider) { return Helper.size(provider); }
+            public class HandlerQuark implements Handler {
+                public int count(Quark provider) { return Helper.size(provider); }
             }
         """.trimIndent())
         put(root, "src/main/java/example/Helper.java", "package example;\n\nclass Helper {\n    static int size(Object o) { return 1; }\n}\n")
@@ -355,32 +379,32 @@ class Neo2612DependencyPolicyTest {
 
             import java.util.List;
             import net.neoforged.fml.ModList;
-            import example.HandlerBotania;
+            import example.HandlerQuark;
 
             public class Registrar {
                 public static void register(List<Handler> handlers) {
                     handlers.add(new Handler() {});
-                    if (ModList.get().isLoaded("botania")) {
-                        handlers.add(new HandlerBotania());
-                        System.out.println("Botania integration added");
+                    if (ModList.get().isLoaded("quark")) {
+                        handlers.add(new HandlerQuark());
+                        System.out.println("Quark integration added");
                     }
                 }
             }
         """.trimIndent())
-        val botania = jar("botania", "botania", "vazkii.botania.api.item.BlockProvider")
-        val result = run(root, module("vazkii.botania:botania-neoforge-1.21.1:452-SNAPSHOT", botania))
+        val quark = jar("quark", "quark", "org.violetmoon.quark.base.Quark")
+        val result = run(root, module("maven.modrinth:quark:4.1-488", quark))
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
-        assertFalse(root.resolve("src/main/java/example/HandlerBotania.java").exists())
+        assertFalse(root.resolve("src/main/java/example/HandlerQuark.java").exists())
         assertFalse(root.resolve("src/main/java/example/Helper.java").exists(), "a class used only by the integration goes with it")
         assertTrue(root.resolve("src/main/java/example/Handler.java").exists(), "an interface the kept code uses stays")
         val kept = registrar.readText()
-        assertFalse(kept.contains("HandlerBotania"), kept)
+        assertFalse(kept.contains("HandlerQuark"), kept)
         assertFalse(kept.contains("isLoaded"), kept)
         assertTrue(kept.contains("handlers.add(new Handler() {});"), kept)
-        assertFalse(root.resolve("build.gradle").readText().contains("botania"))
+        assertFalse(root.resolve("build.gradle").readText().contains("quark"))
         val excluded = notes(result, "Excluded integrations")
-        assertTrue(excluded.contains("removed integration class src/main/java/example/HandlerBotania.java (references vazkii.botania.api.item.BlockProvider"), excluded)
-        assertTrue(excluded.contains("src/main/java/example/Registrar.java:10: removed the statement guarded by `ModList.get().isLoaded(\"botania\")`"), excluded)
+        assertTrue(excluded.contains("removed integration class src/main/java/example/HandlerQuark.java (references org.violetmoon.quark.base.Quark"), excluded)
+        assertTrue(excluded.contains("src/main/java/example/Registrar.java:10: removed the statement guarded by `ModList.get().isLoaded(\"quark\")`"), excluded)
         assertTrue(excluded.contains("no NeoForge 26.1.2 build (survey 2026-11-17"), excluded)
     }
 

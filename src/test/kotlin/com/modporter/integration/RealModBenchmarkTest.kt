@@ -3065,6 +3065,7 @@ class RealModBenchmarkTest {
                 treeHash(output, scratch)
             )
             keyParts += immutableRoots.values
+            keyParts += hash(LegacyDimensionVisits.verifier(repo))
             keyParts += requestedRuns.sorted()
             for ((task, value) in doc.getValue("runs").jsonObject.toSortedMap()) {
                 keyParts += task
@@ -3743,6 +3744,16 @@ class RealModBenchmarkTest {
             runtimeLogPolicy,
             inputSourceDir
         )
+        if (task == "runClientWorld" && result.status == CheckStatus.PASS) {
+            val repository = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+            val verifier = LegacyDimensionVisits.verifier(repository)
+            val python = System.getenv("PYTHON")?.takeIf { it.isNotBlank() } ?: if (isWindows()) "python" else "python3"
+            val arguments = mutableListOf(python, "-B", verifier.toString(), "--log", logFile.toString(),
+                "--input", GradleModLayout.modModule(projectDir).toString())
+            if (inputSourceDir != null) arguments += listOf("--input", GradleModLayout.modModule(inputSourceDir).toString())
+            val proof = runProcess(arguments, repository, reportsDir.resolve("$caseId-dimension-visits.log"), 60)
+            if (proof.status != CheckStatus.PASS) return proof.copy(note = "Dimension gate failed: ${proof.note}")
+        }
         return if (gameTestWorld == null) result else result.copy(note = "${result.note}; ${gameTestWorld.note}")
     }
 
@@ -4969,7 +4980,7 @@ class RealModBenchmarkTest {
         val sourceDir = projectDir.resolve("src/main/java/${harnessPackage.replace('.', '/')}")
         sourceDir.createDirectories()
         sourceDir.resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
-            .writeText(clientWorldHarnessSource(harnessPackage))
+            .writeText(LegacyDimensionVisits.clientSource(clientWorldHarnessSource(harnessPackage)))
         if (strictReviewRequest != null) {
             sourceDir.resolve(StrictSpawnValidationContract.GENERATED_HARNESS_FILE)
                 .writeText(LegacyClientSpawnRuntimeHarnessSource.source(harnessPackage, modId))
@@ -5023,6 +5034,7 @@ class RealModBenchmarkTest {
         }
         val properties = buildList {
             add(systemProperty("modporter.benchmark.clientWorld", CLIENT_SMOKE_WORLD))
+            add(systemProperty("modporter.dimensionPolicy", LegacyDimensionVisits.policy()))
             add(systemProperty("modporter.benchmark.modId", modId))
             add(systemProperty("modporter.benchmark.clientBrowse.completed", "false"))
             if (strictReviewRequest != null) {
@@ -7888,6 +7900,7 @@ class RealModBenchmarkTest {
                 RuntimeLogPolicy(
                     readyChecks = clientStartChecks + listOf(
                         RuntimeMarkerCheck("integrated server started", listOf(Regex("""Starting integrated minecraft server version"""))),
+                        RuntimeMarkerCheck("dimension visits", listOf(Regex("""\[ModPorterDimensions] PASS """))),
                         RuntimeMarkerCheck("spawn prepared", listOf(Regex("""Time elapsed: \d+ ms"""))),
                         RuntimeMarkerCheck("player joined loaded world", listOf(Regex("""logged in with entity id"""))),
                         RuntimeMarkerCheck("creative tab browse complete", listOf(Regex("""\[ModPorterBenchmark] Creative tab browse complete:""")))
@@ -8040,6 +8053,7 @@ class RealModBenchmarkTest {
                 private static int browsePass;
                 private static String currentTabName = "";
                 private static boolean strictSpawnWaitLogged;
+                private static LegacyDimensionGate dimensions;
 
                 private enum BrowseState {
                     WAITING_FOR_WORLD,
@@ -8126,6 +8140,9 @@ class RealModBenchmarkTest {
                         if (ticks < 40) {
                             return;
                         }
+                        if (minecraft.screen != null) return;
+                        if (dimensions == null) dimensions = new LegacyDimensionGate();
+                        if (!dimensions.tick(minecraft)) return;
                         browseState = BrowseState.OPEN_SCREEN;
                     }
 

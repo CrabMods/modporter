@@ -1,0 +1,9 @@
+{
+  "schema": "modporter.dimension-visits.v1",
+  "minimumServerTicks": 120,
+  "minimumMobTicks": 40,
+  "timeoutServerTicks": 1400,
+  "naturalMobs": {
+    "aether:the_aether": ["aether:sheepuff"]
+  }
+}

@@ -90,6 +90,7 @@ public final class ClientValidationHarness {
     private static Map<String, Object> expectedContentManifestArtifact;
     private static Map<String, Object> jeiFeatureEvidence;
     private static Phase phase = Phase.VERIFY_JAR;
+    private static ModPorterDimensionGate dimensionGate;
     private static long clientTick;
     private static int titleTicks;
     private static int readyTicks;
@@ -214,6 +215,7 @@ public final class ClientValidationHarness {
                 case VERIFY_JAR -> verifyJar();
                 case WAIT_FOR_TITLE -> waitForTitle(minecraft);
                 case WAIT_FOR_WORLD -> waitForWorld(minecraft);
+                case VISIT_DIMENSIONS -> visitDimensions(minecraft);
                 case WAIT_FOR_SERVER_BASELINE ->
                     finishServerBaseline(minecraft);
                 case OPEN_CREATIVE_SCREEN -> openCreativeScreen(minecraft);
@@ -294,6 +296,9 @@ public final class ClientValidationHarness {
         synchronized (ClientValidationHarness.class) {
             if (!clientLane() || sealed) {
                 return;
+            }
+            if (phase == Phase.VISIT_DIMENSIONS && dimensionGate.expects((ClientLevel) event.getLevel())) {
+                return; // A respawn packet changes the client level inside the same integrated server.
             }
             worldLoadCount++;
             if (worldLoadCount > 1) {
@@ -427,6 +432,7 @@ public final class ClientValidationHarness {
 
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("naturalExitRequested", true);
+            extra.put("dimensionVisits", dimensionGate.evidence());
             extra.put("nativeOverworldSaveObserved", true);
             extra.put("integratedServerStoppedEventObserved", true);
             extra.put("renderFrameCount", renderFrameCount);
@@ -593,6 +599,33 @@ public final class ClientValidationHarness {
                 "Expected exactly one client world load before readiness, observed "
                     + worldLoadCount);
         }
+        dimensionGate = new ModPorterDimensionGate() {
+            @Override String id(net.minecraft.world.level.Level level) {
+                return level.dimension().identifier().toString();
+            }
+
+            @Override int minY(ServerLevel level) {
+                return level.getMinY();
+            }
+
+            @Override boolean spawning(ServerLevel level) {
+                return level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS);
+            }
+
+            @Override void spawning(ServerLevel level, boolean enabled) {
+                level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS, enabled, level.getServer());
+            }
+
+            @Override boolean move(ServerPlayer player, ServerLevel level, double x, double y, double z, float yaw, float pitch) {
+                return player.teleportTo(level, x, y, z, java.util.Set.of(), yaw, pitch, true);
+            }
+        };
+        phase = Phase.VISIT_DIMENSIONS;
+    }
+
+    private static void visitDimensions(Minecraft minecraft) {
+        if (!dimensionGate.tick(minecraft)) return;
+        requireLoadedWorld(minecraft);
         HolderLookup.Provider registries = minecraft.level.registryAccess();
         baselinePlayerInventory = playerInventorySnapshots(
             minecraft.player, registries);
@@ -2652,6 +2685,7 @@ public final class ClientValidationHarness {
         VERIFY_JAR,
         WAIT_FOR_TITLE,
         WAIT_FOR_WORLD,
+        VISIT_DIMENSIONS,
         WAIT_FOR_SERVER_BASELINE,
         OPEN_CREATIVE_SCREEN,
         WAIT_FOR_FIRST_RENDER,

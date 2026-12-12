@@ -2,6 +2,14 @@
   "target": "neoforge@26.1.2",
   "pins": [
     {
+      "module": "vazkii.botania:botania-neoforge-1.21.1",
+      "coordinate": "curse.maven:botania-revived-1725641:10205416",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/botania-revived/files/10205416",
+      "runtimeDependencies": ["vazkii.patchouli:Patchouli"],
+      "note": "Botania Revived 3.0.3 is an unofficial port with mod ID botania. The NeoForge 26.1.2 artifact exposes BlockProvider through BotaniaCapabilities. SHA-256 d2561303310aec8899020e39d77fc234ef1954e649b923a8989fec8416ae1dc8."
+    },
+    {
       "module": "dev.emi:emi-neoforge",
       "coordinate": "maven.modrinth:TfSvU3a3:N2tHzL14",
       "repository": "https://api.modrinth.com/maven",
@@ -479,15 +487,6 @@
         "https://www.curseforge.com/minecraft/mc-mods/legendary-survival-overhaul/files/all?version=26.1.2"
       ],
       "note": "Newest build is 1.21.1-2.4.7.2."
-    },
-    {
-      "module": "vazkii.botania:botania-neoforge-1.21.1",
-      "checked": "2026-11-17",
-      "evidence": [
-        "https://maven.blamejared.com/vazkii/botania/",
-        "https://api.modrinth.com/v2/project/botania/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
-      ],
-      "note": "The Maven group only has botania-neoforge-1.21.1; Modrinth and CurseForge end before 26.x."
     },
     {
       "module": "maven.modrinth:quark",

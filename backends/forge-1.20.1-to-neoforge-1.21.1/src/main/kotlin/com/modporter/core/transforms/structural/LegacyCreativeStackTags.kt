@@ -26,20 +26,25 @@ internal object LegacyCreativeStackTags {
     enum class VariantKind { UNBREAKABLE, ENTITY_VARIANT }
     data class JeiVariant(val item: String, val kind: VariantKind)
 
-    fun migrate(source: String, variants: MutableSet<JeiVariant>? = null): String {
+    fun migrate(
+        source: String,
+        variants: MutableSet<JeiVariant>? = null,
+        siblingSource: (String) -> String? = { null }
+    ): String {
         if (!source.contains(".getOrCreateTagElement(") && !source.contains(".setTag(")) return source
         val surface = RecipeSurfaceSource.parse(StructuralRefactorPass(), source) ?: return source
         for (block in surface.unit.findAll(BlockStmt::class.java)) {
             for (index in block.statements.indices) {
-                aliasWrite(surface, block, index, variants)
-                displayVariant(surface, block, index, variants)
+                aliasWrite(surface, block, index, variants, siblingSource)
+                displayVariant(surface, block, index, variants, siblingSource)
             }
         }
         return surface.apply() ?: source
     }
 
     /** An immediately used, unescaped compound alias is equivalent to the existing write-through chain rule. */
-    private fun aliasWrite(surface: RecipeSurfaceSource, block: BlockStmt, index: Int, variants: MutableSet<JeiVariant>?) {
+    private fun aliasWrite(surface: RecipeSurfaceSource, block: BlockStmt, index: Int,
+        variants: MutableSet<JeiVariant>?, siblingSource: (String) -> String?) {
         val declaration = block.statements[index]
         val alias = variable(declaration) ?: return
         if (!surface.typing.isTypeName(alias.typeAsString, TAG)) return
@@ -60,7 +65,7 @@ internal object LegacyCreativeStackTags {
             creativeOutput(surface, block.statements.getOrNull(index + 2), receiver.nameAsString)
         ) {
             val stack = block.statements.getOrNull(index - 1)
-            qualifiedItem(surface, stack, receiver.nameAsString)?.let { variants += JeiVariant(it, VariantKind.ENTITY_VARIANT) }
+            qualifiedItem(surface, stack, receiver.nameAsString, siblingSource)?.let { variants += JeiVariant(it, VariantKind.ENTITY_VARIANT) }
         }
     }
 
@@ -68,7 +73,8 @@ internal object LegacyCreativeStackTags {
      * The old tag is built on a fresh stack from Unbreakable and a list of plain text or translated lore lines.
      * Move that graph to the exact native 1.21.1 components, leaving both the default and decorated variants available.
      */
-    private fun displayVariant(surface: RecipeSurfaceSource, block: BlockStmt, index: Int, variants: MutableSet<JeiVariant>?) {
+    private fun displayVariant(surface: RecipeSurfaceSource, block: BlockStmt, index: Int,
+        variants: MutableSet<JeiVariant>?, siblingSource: (String) -> String?) {
         if (index < 8) return
         val statements = block.statements
         val finalWrite = call(statements[index]) ?: return
@@ -115,7 +121,7 @@ internal object LegacyCreativeStackTags {
             val original = call(statements.getOrNull(previous - 4))
             val item = (variable(stack)?.initializer?.orElse(null) as? ObjectCreationExpr)?.arguments?.singleOrNull()
             if (original?.nameAsString == "accept" && item != null && original.arguments.singleOrNull() == item) {
-                qualifiedItem(surface, stack, stackName)?.let { variants += JeiVariant(it, VariantKind.UNBREAKABLE) }
+                qualifiedItem(surface, stack, stackName, siblingSource)?.let { variants += JeiVariant(it, VariantKind.UNBREAKABLE) }
             }
         }
     }
@@ -127,7 +133,8 @@ internal object LegacyCreativeStackTags {
             surface.typing.typeOf(receiver, surface.start(publish)) == "net.minecraft.world.item.CreativeModeTab.Output"
     }
 
-    private fun qualifiedItem(surface: RecipeSurfaceSource, statement: Statement?, stack: String): String? {
+    private fun qualifiedItem(surface: RecipeSurfaceSource, statement: Statement?, stack: String,
+        siblingSource: (String) -> String?): String? {
         val declaration = statement?.let(::variable) ?: return null
         val ctor = declaration.initializer.orElse(null) as? ObjectCreationExpr ?: return null
         if (declaration.nameAsString != stack || !surface.typing.isTypeName(ctor.type.nameWithScope, STACK)) return null
@@ -135,10 +142,23 @@ internal object LegacyCreativeStackTags {
         val field = getter.scope.orElse(null) as? com.github.javaparser.ast.expr.FieldAccessExpr ?: return null
         val owner = name(field.scope) ?: return null
         if (getter.nameAsString != "get" || getter.arguments.isNotEmpty()) return null
-        val imported = surface.unit.imports.singleOrNull {
-            !it.isStatic && !it.isAsterisk && it.name.identifier == owner
-        } ?: return null
-        return "${imported.nameAsString}.${field.nameAsString}.get()"
+        val imports = surface.unit.imports.filter { !it.isAsterisk && it.name.identifier == owner }
+        if (surface.unit.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).any { it.nameAsString == owner } ||
+            surface.unit.findAll(com.github.javaparser.ast.body.Parameter::class.java).any { it.nameAsString == owner } ||
+            surface.unit.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).any { it.nameAsString == owner }) return null
+        val qualifiedOwner = if (imports.isNotEmpty()) {
+            imports.singleOrNull()?.takeUnless { it.isStatic }?.nameAsString ?: return null
+        } else {
+            val pkg = surface.unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+            val sibling = siblingSource(owner) ?: return null
+            val registry = RecipeSurfaceSource.parse(StructuralRefactorPass(), sibling)?.unit ?: return null
+            if (registry.packageDeclaration.orElse(null)?.nameAsString != pkg) return null
+            val type = registry.types.singleOrNull { it.isPublic && it.nameAsString == owner } ?: return null
+            if (type.fields.none { it.isPublic && it.isStatic && it.isFinal &&
+                    it.variables.any { variable -> variable.nameAsString == field.nameAsString } }) return null
+            "$pkg.$owner"
+        }
+        return "$qualifiedOwner.${field.nameAsString}.get()"
     }
 
     /** Only one authored JEI plugin may own the registrations. Keep an existing subtype method intact. */

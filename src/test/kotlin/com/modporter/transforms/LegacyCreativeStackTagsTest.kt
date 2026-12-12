@@ -81,6 +81,23 @@ class LegacyCreativeStackTagsTest {
             LegacyCreativeStackTags.JeiVariant("example.Items.SPECIAL.get()", LegacyCreativeStackTags.VariantKind.UNBREAKABLE),
             LegacyCreativeStackTags.JeiVariant("example.Items.PAINTING.get()", LegacyCreativeStackTags.VariantKind.ENTITY_VARIANT)
         ), variants)
+        val samePackage = source.replace("import example.Items;", "package example;")
+        val registry = """
+            package example;
+            public class Items {
+                public static final RegistryObject<Item> SPECIAL = register("special");
+                public static final RegistryObject<Item> PAINTING = register("painting");
+            }
+        """.trimIndent()
+        fun collected(input: String, sibling: String): Set<LegacyCreativeStackTags.JeiVariant> {
+            val result = linkedSetOf<LegacyCreativeStackTags.JeiVariant>()
+            LegacyCreativeStackTags.migrate(input, result) { owner -> sibling.takeIf { owner == "Items" } }
+            return result
+        }
+        assertEquals(variants, collected(samePackage, registry))
+        assertEquals(emptySet(), collected(samePackage, registry.replace("package example;", "package other;")))
+        assertEquals(emptySet(), collected(samePackage, registry.replace("public static", "private static")))
+        assertEquals(emptySet(), collected(samePackage.replace("class Variants {", "class Variants { Object Items;"), registry))
         val plugin = """
             import mezz.jei.api.JeiPlugin;
             import mezz.jei.api.IModPlugin;

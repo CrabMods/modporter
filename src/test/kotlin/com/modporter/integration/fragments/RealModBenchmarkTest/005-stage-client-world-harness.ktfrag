@@ -10,7 +10,7 @@
         val sourceDir = projectDir.resolve("src/main/java/${harnessPackage.replace('.', '/')}")
         sourceDir.createDirectories()
         sourceDir.resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
-            .writeText(clientWorldHarnessSource(harnessPackage))
+            .writeText(LegacyDimensionVisits.clientSource(clientWorldHarnessSource(harnessPackage)))
         if (strictReviewRequest != null) {
             sourceDir.resolve(StrictSpawnValidationContract.GENERATED_HARNESS_FILE)
                 .writeText(LegacyClientSpawnRuntimeHarnessSource.source(harnessPackage, modId))
@@ -64,6 +64,7 @@
         }
         val properties = buildList {
             add(systemProperty("modporter.benchmark.clientWorld", CLIENT_SMOKE_WORLD))
+            add(systemProperty("modporter.dimensionPolicy", LegacyDimensionVisits.policy()))
             add(systemProperty("modporter.benchmark.modId", modId))
             add(systemProperty("modporter.benchmark.clientBrowse.completed", "false"))
             if (strictReviewRequest != null) {

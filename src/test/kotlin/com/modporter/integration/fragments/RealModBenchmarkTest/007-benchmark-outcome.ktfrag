@@ -548,6 +548,7 @@
                 RuntimeLogPolicy(
                     readyChecks = clientStartChecks + listOf(
                         RuntimeMarkerCheck("integrated server started", listOf(Regex("""Starting integrated minecraft server version"""))),
+                        RuntimeMarkerCheck("dimension visits", listOf(Regex("""\[ModPorterDimensions] PASS """))),
                         RuntimeMarkerCheck("spawn prepared", listOf(Regex("""Time elapsed: \d+ ms"""))),
                         RuntimeMarkerCheck("player joined loaded world", listOf(Regex("""logged in with entity id"""))),
                         RuntimeMarkerCheck("creative tab browse complete", listOf(Regex("""\[ModPorterBenchmark] Creative tab browse complete:""")))
@@ -700,6 +701,7 @@
                 private static int browsePass;
                 private static String currentTabName = "";
                 private static boolean strictSpawnWaitLogged;
+                private static LegacyDimensionGate dimensions;
 
                 private enum BrowseState {
                     WAITING_FOR_WORLD,
@@ -786,6 +788,9 @@
                         if (ticks < 40) {
                             return;
                         }
+                        if (minecraft.screen != null) return;
+                        if (dimensions == null) dimensions = new LegacyDimensionGate();
+                        if (!dimensions.tick(minecraft)) return;
                         browseState = BrowseState.OPEN_SCREEN;
                     }
 

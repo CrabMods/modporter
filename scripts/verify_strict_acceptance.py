@@ -11,6 +11,8 @@ import stat
 import sys
 import zipfile
 
+import verify_dimension_gate as dimensions
+
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -708,6 +710,7 @@ def main():
     native_capability_receipts = []
     data_generation_receipts = []
     gametest_evidence = []
+    dimension_evidence = []
     for row in telemetry["outcomes"]:
         require(row["status"] == "PASS", f"Target failed: {row['id']}")
         require(row["required"] is True, f"Target is not required: {row['id']}")
@@ -722,6 +725,10 @@ def main():
         for check in ("compileJava", "runServer", "runGameTestServer", "runClient", "runClientWorld"):
             require(row["checks"][check]["status"] == "PASS", f"Missing actual gate: {row['id']} {check}")
         gametest_evidence.append(verify_gametest(native_row, native_reports, native_run, workspace))
+        client_log = native_reports / f"{row['id']}-runClientWorld.log"
+        output = native_run / "tmp" / "work" / row["id"]
+        visit = dimensions.verify([client_log], [output])
+        dimension_evidence.append(dict(caseId=row["id"], log=file_record(client_log), **visit))
         data_generation = verify_data_generation(
             row, args.run_id, reports_root, run_root
         )
@@ -795,6 +802,7 @@ def main():
                   nativeCapabilityReceipts=native_capability_receipts,
                   dataGenerationReceipts=data_generation_receipts,
                   gameTestEvidence=gametest_evidence,
+                  dimensionVisits=dimension_evidence,
                   originalInput=original_input,
                   runBindings=file_record(args.run_bindings) if args.mode == "create" else None,
                   createFreeze=freeze_evidence)

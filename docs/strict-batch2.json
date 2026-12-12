@@ -127,40 +127,23 @@
       ]
     },
     {
-      "id": "museumcurator",
-      "name": "Museum Curator",
-      "route": [
-        "neoforge@1.21.1 -> neoforge@26.1.2"
-      ],
-      "baselineArtifact": {
-        "coordinate": "maven.modrinth:museum-curator:9kudo0jl",
-        "release": "https://modrinth.com/mod/museum-curator/version/9kudo0jl",
-        "sha256": "081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b"
-      },
-      "source": {
-        "repository": "https://github.com/immortius/museumcurator",
-        "commit": "5af9526eed7393156cf052c902d7e6511a5dd17b",
-        "tree": "9afd17d66b58e1e037c8761256c89d55770f1839",
-        "module": "neoforge",
-        "version": "1.21.1"
-      },
-      "requiredEvidence": [
-        "Twilight Forest exhibit contents, inserted groups, and filtered items load and render"
-      ]
-    },
-    {
       "id": "cold_sweat",
       "name": "Cold Sweat",
       "route": [
         "neoforge@1.21.1 -> neoforge@26.1.2"
       ],
-      "sourceRepository": "https://github.com/Momo-Softworks/Cold-Sweat",
       "baselineArtifact": {
         "coordinate": "curse.maven:cold-sweat-506194:7492465",
         "release": "https://www.curseforge.com/minecraft/mc-mods/cold-sweat/files/7492465",
         "sha256": "a0996a9801089aa1dfce746dbf65519bf6d9718345b5658bffb43d57f82db65e"
       },
-      "source": null,
+      "source": {
+        "repository": "https://github.com/Momo-Softworks/Cold-Sweat",
+        "commit": "ec957335f4da7c4df9ad738ef533c7ad7065653b",
+        "tree": "a2152bc1ccf2a42759911d1ab4f02c1f43e8933b",
+        "module": "",
+        "version": "1.21.1"
+      },
       "requiredEvidence": [
         "HotBath immersion and bath-water bottle temperature modifiers affect the player through Cold Sweat"
       ]
@@ -488,7 +471,11 @@
         {
           "id": "botania",
           "installedMods": [
-            "botania"
+            "botania",
+            "patchouli"
+          ],
+          "requiredEvidence": [
+            "A Botania rod supplies dirt through the wand's registered inventory handler and consumes mana"
           ]
         }
       ]
@@ -541,11 +528,16 @@
         {
           "id": "museumcurator",
           "route": "forge@1.20.1 -> neoforge@1.21.1",
-          "dependencyPorts": [
-            "museumcurator"
-          ],
           "installedMods": [
             "museumcurator"
+          ],
+          "runtimeArtifact": {
+            "coordinate": "maven.modrinth:museum-curator:9kudo0jl",
+            "release": "https://modrinth.com/mod/museum-curator/version/9kudo0jl",
+            "sha256": "081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b"
+          },
+          "requiredEvidence": [
+            "Twilight Forest exhibit contents, inserted groups, and filtered items load and render"
           ]
         }
       ]

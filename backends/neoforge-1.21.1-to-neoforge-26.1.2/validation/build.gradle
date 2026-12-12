@@ -8,6 +8,12 @@ version = "1.0.0"
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
+def dimensionGate = file("../../../src/test/resources/benchmark-process/ModPorterDimensionGate.java")
+def dimensionPolicy = file("../../../src/main/resources/routes/strict-dimensions.json")
+tasks.named("compileJava", JavaCompile) {
+    source(dimensionGate)
+}
+
 def targetConfigArgument = providers.gradleProperty("validationTargetConfig")
     .orElse("targets/constructionwand.properties")
     .get()
@@ -129,6 +135,7 @@ neoForge {
             gameDirectory = gameTestRuntimeDirectory
             taskBefore(prepareValidationGameTest)
             systemProperty "exactJarValidation.lane", "gametest"
+            systemProperty "exactJarValidation.runtimeIntegrations", targetProperties.getProperty("runtimeIntegrations", "")
             systemProperty "exactJarValidation.expectedModId", targetModId
             systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256
             systemProperty "exactJarValidation.expectedJarPath",
@@ -158,6 +165,7 @@ neoForge {
             gameDirectory = clientRuntimeDirectory
             taskBefore(prepareValidationClient)
             systemProperty "exactJarValidation.lane", "client"
+            systemProperty "modporter.dimensionPolicy", dimensionPolicy.bytes.encodeBase64().toString()
             systemProperty "exactJarValidation.runtimeIntegrations", targetProperties.getProperty("runtimeIntegrations", "")
             systemProperty "exactJarValidation.expectedModId", targetModId
             systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256

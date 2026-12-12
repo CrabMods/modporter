@@ -355,6 +355,8 @@ if ($Lane -eq 'client' -and $noItemRegistrations) {
     )
     $expectedScenarioCount = $expectedScenarioIds.Count
 }
+$dimensionVerifier = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../../scripts/verify_dimension_gate.py'))
+$dimensionReceipt = Join-Path $evidenceDirectory 'dimension-visits.json'
 $sourceSnapshotBefore = Get-ValidationSourceSnapshot $projectRoot
 Write-JsonImmutable $sourceManifestReceipt ([ordered]@{
     schemaVersion = 1
@@ -570,6 +572,21 @@ try {
         }
     }
     & (Join-Path $PSScriptRoot 'Test-ValidationLogs.ps1') @auditArguments
+    if ($Lane -eq 'client') {
+        $staged = Get-Content -LiteralPath $stagingReceipt -Raw | ConvertFrom-Json
+        $dimensionArgs = @('-B', $dimensionVerifier, '--log', $runtimeLog, '--log', $gameLog,
+            '--harness', $harnessReceipt, '--input', $staged.sourceJarPath, '--input', $originalModuleRoot,
+            '--output', $dimensionReceipt)
+        if ($InputRoot) {
+            $inputModule = if ($SourceModule) { Join-Path $InputRoot $SourceModule } else { $InputRoot }
+            $dimensionArgs += @('--input', $inputModule)
+        }
+        $dimensionPython = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+        $verifiedVisits = & $dimensionPython @dimensionArgs 2>&1
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dimensionReceipt -PathType Leaf)) {
+            throw "Dimension visit audit failed: $verifiedVisits"
+        }
+    }
 } catch {
     $auditExitCode = 1
     $auditFailure = $_.Exception.Message
@@ -644,6 +661,7 @@ Write-JsonImmutable $runReceipt ([ordered]@{
         stagingReceipt = Get-ArtifactOrNull $stagingReceipt
         originalSourceBaselineReceipt = $baselineArtifactAfter
         harnessReceipt = Get-ArtifactOrNull $harnessReceipt
+        dimensionVisits = if ($Lane -eq 'client') { Get-ArtifactOrNull $dimensionReceipt } else { $null }
         runtimeSessionReceipt = Get-ArtifactOrNull $sessionReceipt
         logAuditReceipt = Get-ArtifactOrNull $logAuditReceipt
         nativeGameTestReport = if ($Lane -eq 'gametest') {

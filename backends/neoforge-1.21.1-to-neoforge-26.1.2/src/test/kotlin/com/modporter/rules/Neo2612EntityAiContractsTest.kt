@@ -101,6 +101,53 @@ class Neo2612EntityAiContractsTest {
         }
     }
 
+    @Test fun `only animal factories inherit native temptation range and retain explicit overrides`() {
+        val api = oldApi() + mapOf(
+            "net/minecraft/world/entity/ai/attributes/AttributeSupplier.java" to """
+                package net.minecraft.world.entity.ai.attributes;
+                public class AttributeSupplier {
+                    public static class Builder {
+                        public Builder add(String name, double value) { return this; }
+                    }
+                }
+            """,
+            "net/minecraft/world/entity/Mob.java" to """
+                package net.minecraft.world.entity;
+                import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+                public class Mob extends LivingEntity {
+                    public static AttributeSupplier.Builder createMobAttributes() { return new AttributeSupplier.Builder(); }
+                }
+            """,
+            "net/minecraft/world/entity/animal/Animal.java" to """
+                package net.minecraft.world.entity.animal;
+                public class Animal extends net.minecraft.world.entity.Mob {}
+            """
+        )
+        val project = project("animal-defaults", api, mapOf("sample/Pet.java" to """
+            package sample;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.world.entity.animal.Animal;
+            import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+            abstract class Companion extends Animal {}
+            class Pet extends Companion {
+                static AttributeSupplier.Builder attributes() {
+                    return Mob.createMobAttributes().add("health", 8).add("speed", 0.23);
+                }
+            }
+            class OtherMob extends Mob {
+                static AttributeSupplier.Builder attributes() { return Mob.createMobAttributes(); }
+            }
+        """))
+        val planner = Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+        project.units.flatMap(planner::plan).forEach { it() }
+        val printed = print(project).getValue("sample/Pet.java")
+        assertContains(printed, """return net.minecraft.world.entity.animal.Animal.createAnimalAttributes().add("health", 8).add("speed", 0.23);""")
+        assertContains(printed, "return Mob.createMobAttributes();")
+        assertTrue(planner.notes().any { it.section == "Animal attributes" })
+        assertTrue(Neo2612EntityAiContracts(project.root, project.units, project.solver, Neo2612GeneratedMixins())
+            .plan(project.units.single()).isEmpty())
+    }
+
     @Test fun `all families retain source nodes and printed source reparses`() {
         val project = project("bound", oldApi(), scenario())
         val unit = project.units.single()

@@ -60,7 +60,10 @@ class TextReplacementPass(
         for (file in javaFiles) {
             val source = file.readText()
             if (source.contains(".setTag(") || source.contains(".getOrCreateTagElement(")) {
-                com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(source, creativeVariants)
+                com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(source, creativeVariants) { owner ->
+                    val sibling = file.resolveSibling("$owner.java")
+                    if (sibling in javaFiles) sibling.readText() else null
+                }
             }
             if (source.contains("@JeiPlugin") && source.contains("mezz.jei.api.IModPlugin")) jeiPlugins.add(file)
         }

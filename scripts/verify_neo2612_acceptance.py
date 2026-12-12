@@ -15,6 +15,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 
+import verify_dimension_gate as dimensions
 from verify_strict_acceptance import bind_candidate_payload, sha_bytes, tree_manifest
 from verify_neo2612_direct_data import (
     data_payload, inspect as inspect_direct_data, legacy_air_entries, loot_entries, source_coverage, source_data_files,
@@ -823,6 +824,20 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
             require(len(texts) == 1, f"Inherited resource line is not verbatim in the 1.21.1 baseline: {lane}")
 
 
+def verify_botania_block_provider(harness, dependencies):
+    loaded = {mid for dependency in dependencies if dependency["observedInModList"] for mid in dependency["modIds"]}
+    require({"botania", "patchouli"} <= loaded, "Botania provider proof requires both pinned mods")
+    botania = harness.get("botaniaBlockProvider")
+    require(isinstance(botania, dict) and botania.get("passed") is True
+            and botania.get("provider") == "botania:dirt_rod",
+            "Missing Construction Wand block provider evidence")
+    expected_counts = {"manaBefore": 150, "availableBefore": 2, "stoneRemaining": 1, "manaAfterStone": 150,
+                       "dirtRemaining": 0, "manaAfterDirt": 75, "availableAfter": 1}
+    require(all(type(botania.get(k)) is int and botania[k] == v for k, v in expected_counts.items()),
+            "Incorrect Botania block count, unsupported block result, or mana consumption")
+    return botania
+
+
 def verify_lane(directory, lane, jar_sha, mod_id):
     directory = Path(directory).resolve(strict=True)
     run = read(directory / "validation-run.json")
@@ -874,6 +889,9 @@ def verify_lane(directory, lane, jar_sha, mod_id):
     jei = None
     config = Path(run["targetConfig"]["path"]).read_text(encoding="utf-8-sig").splitlines()
     integrations = next((row.split("=", 1)[1].split(";") for row in config if row.startswith("runtimeIntegrations=")), [])
+    botania = None
+    if lane == "gametest" and mod_id == "constructionwand" and "botania" in integrations:
+        botania = verify_botania_block_provider(harness, dependencies)
     if lane == "client" and "jei" in integrations:
         require(any("jei" in dependency["modIds"] and dependency["observedInModList"] for dependency in dependencies),
                 "JEI feature evidence requires a verified, loaded JEI JAR")
@@ -995,6 +1013,10 @@ def verify_lane(directory, lane, jar_sha, mod_id):
     result = dict(passed=True, receipt=artifact(directory / "validation-run.json"), pinnedRuntimeDependencies=dependencies,
                   sourceSha256=snapshot["rootSha256"], processStartCount=1, worldLoadCount=1,
                   scenarioCount=len(scenarios), unknownLogFindingCount=0, logConditionNotes=list(notes.values()))
+    if lane == "client":
+        result["dimensionVisits"] = dimensions.verify_sealed_client(run, jar_sha)
+    if botania is not None:
+        result["botaniaBlockProvider"] = botania
     if jei is not None:
         result["jeiIngredientVisibility"] = jei
     return result
@@ -2146,7 +2168,8 @@ def main():
     direct_data["native"] = verify_native_direct_data(args.server, direct_jar, direct_data)
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
     dependencies = [artifact(Path(__file__).with_name(name)) for name in
-                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py")]
+                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py")]
+    dependencies.extend(artifact(path) for path in (dimensions.HARNESS, dimensions.POLICY))
     if accounting is not None and accounting["relocatedClassCheck"] is not None:
         dependencies.append(artifact(RELOCATED_CLASS_CHECK))
     if not_applicable is not None:

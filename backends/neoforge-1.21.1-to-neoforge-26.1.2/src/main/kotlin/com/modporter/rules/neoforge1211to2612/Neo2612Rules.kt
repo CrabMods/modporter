@@ -55,6 +55,8 @@ object Neo2612Rules {
                 targetXaeroWorldMapPinned = dependencyEvidence.selectsUpstream(Neo2612XaeroWorldMap.MODULE, Neo2612XaeroWorldMap.TARGET),
                 targetFlywheelModelsPinned = dependencyEvidence.selectsUpstream(Neo2612FlywheelModels.SOURCE_API,
                     Neo2612FlywheelModels.TARGET_API),
+                targetBotaniaPinned = dependencyEvidence.selectsUpstream(Neo2612LibraryApiSurfaces.BOTANIA_MODULE,
+                    Neo2612LibraryApiSurfaces.TARGET_BOTANIA),
                 targetGeckoLibPinned = targetGeckoLibPinned),
             // Same order as the API pass and after it: annotation uses of removed 1.21.1 annotation types.
             Neo2612RemovedAnnotationsPass(),
