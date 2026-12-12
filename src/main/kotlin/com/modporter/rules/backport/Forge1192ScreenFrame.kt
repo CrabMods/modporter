@@ -232,7 +232,7 @@ internal object Forge1192ScreenFrame : Pass {
                 .singleOrNull { it.extendedTypes.singleOrNull()?.asString() == "Screen" } ?: continue
             val draw = type.findAll(MethodCallExpr::class.java).firstOrNull { it.nameAsString == "drawCenteredString" }
                 ?: continue
-            if (Forge1192MenuRows.claims(unit, type)) continue
+            if (Forge1192MenuRows.claims(unit, type) || Forge1192PagedControls.claims(unit, type)) continue
             val at = draw.begin.orElseThrow().line
             val tooltip = type.findAll(MethodCallExpr::class.java).firstOrNull { it.nameAsString in setOf("tooltip", "setTooltip") }
             val grid = if (TOOLTIP in imports && tooltip != null) Forge1192ButtonPanel.inspect(unit, type) ?: return reject(

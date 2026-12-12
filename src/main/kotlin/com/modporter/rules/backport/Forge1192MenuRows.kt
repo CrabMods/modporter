@@ -69,7 +69,7 @@ internal object Forge1192MenuRows : Pass {
 
     // Java expands escapes before tokenization. Accept visible non-ASCII glyphs
     // only inside ordinary strings; never allow encoded punctuation or names.
-    private fun stringsOnly(unit: CompilationUnit, body: String): Boolean {
+    internal fun stringsOnly(unit: CompilationUnit, body: String): Boolean {
         if (body.any(Character::isIdentifierIgnorable)) return false
         if ("\\u" !in body) return true
         val codes = escape.findAll(body).toList()
@@ -373,6 +373,20 @@ internal object Forge1192MenuRows : Pass {
         }
     }
 
+    // Analyze sees the authored list before this pass has replaced setX and
+    // setY. Reuse the same fresh-control proof rather than assuming every
+    // setWidth in a foreach loop is independent of a neighbouring screen.
+    internal fun ownsFreshGeometry(unit: CompilationUnit, code: String): Boolean {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (!claims(unit, type) || !stringsOnly(unit, code)) return false
+        return try {
+            Menu(unit, type).inspect(code)
+            true
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     // A tooltip setter on a different screen's newly registered local is not
     // an alias for one of our controls. Require an uninterrupted declaration,
     // optional enabled write, then the call itself; inferred receivers stay open.
@@ -416,19 +430,7 @@ internal object Forge1192MenuRows : Pass {
      * of a concrete widget class is part of this graph. */
     private fun peer(unit: CompilationUnit, plans: List<Plan>): Boolean {
         val names = plans.associateBy { it.owner.substringAfterLast('.') }
-        val roots = virtual + names.keys
-        if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in roots }) return false
-        for (annotation in unit.findAll(AnnotationExpr::class.java).filter { it.name.identifier == "Mixin" }) {
-            val target = when (annotation) {
-                is SingleMemberAnnotationExpr -> annotation.memberValue
-                is NormalAnnotationExpr -> {
-                    if (annotation.pairs.any { it.nameAsString !in setOf("value", "remap", "priority") }) return false
-                    annotation.pairs.singleOrNull { it.nameAsString == "value" }?.value
-                }
-                else -> null
-            } as? ClassExpr ?: return false
-            if (target.typeAsString.substringAfterLast('.') in roots) return false
-        }
+        if (!independent(unit, names.keys) { unrelatedHint(unit, it) }) return false
         if (unit.imports.any { it.name.identifier in names &&
                 (it.nameAsString != names.getValue(it.name.identifier).owner || it.isStatic || it.isAsterisk) }) return false
         for (token in unit.findAll(SimpleName::class.java)) {
@@ -453,12 +455,31 @@ internal object Forge1192MenuRows : Pass {
                 else -> return false
             }
         }
+        return true
+    }
+
+    // Shared closure over native widget dispatch. Each profile separately
+    // proves why an observed write cannot touch one of its own controls.
+    internal fun independent(unit: CompilationUnit, screens: Set<String>, local: (MethodCallExpr) -> Boolean): Boolean {
+        val roots = virtual + screens
+        if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in roots }) return false
+        for (annotation in unit.findAll(AnnotationExpr::class.java).filter { it.name.identifier == "Mixin" }) {
+            val target = when (annotation) {
+                is SingleMemberAnnotationExpr -> annotation.memberValue
+                is NormalAnnotationExpr -> {
+                    if (annotation.pairs.any { it.nameAsString !in setOf("value", "remap", "priority") }) return false
+                    annotation.pairs.singleOrNull { it.nameAsString == "value" }?.value
+                }
+                else -> null
+            } as? ClassExpr ?: return false
+            if (target.typeAsString.substringAfterLast('.') in roots) return false
+        }
         if (unit.findAll(MethodReferenceExpr::class.java).any { it.identifier in renderCalls + externalWrites || it.identifier == "getClass" })
             return false
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString in renderCalls && call.arguments.size == 4 && call.scope.orElse(null) !is SuperExpr)
                 return false
-            if (call.nameAsString in externalWrites && !unrelatedHint(unit, call)) return false
+            if (call.nameAsString in externalWrites && !local(call)) return false
             if (call.nameAsString != "getClass") continue
             val name = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return false
             if (call.findAncestor(CatchClause::class.java).orElse(null)?.parameter?.nameAsString == name) continue

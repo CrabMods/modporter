@@ -13,7 +13,12 @@ internal object Forge1192ButtonPanelBridge {
                 com.mojang.blaze3d.systems.RenderSystem.enableDepthTest();
                 int v = 46 + getYImage(isHoveredOrFocused()) * 20;"""
 
-    private const val drawLabel = """                com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1, 1, 1, 1);
+    private val drawLabel = label(
+        "net.minecraft.client.gui.GuiComponent.drawString",
+        "net.minecraft.client.gui.GuiComponent.drawCenteredString", ""
+    )
+
+    private fun label(left: String, center: String, buffer: String) = """                com.mojang.blaze3d.systems.RenderSystem.setShaderColor(1, 1, 1, 1);
                 Component label = getMessage();
                 int color = getFGColor() | net.minecraft.util.Mth.ceil(alpha * 255.0F) << 24;
                 int top = (y + y + height - 9) / 2 + 1;
@@ -26,12 +31,12 @@ internal object Forge1192ButtonPanelBridge {
                         (int)(window.getHeight() - (y + height) * scale), Math.max(0, (int)((width - 4) * scale)),
                         Math.max(0, (int)(height * scale)));
                     try {
-                        net.minecraft.client.gui.GuiComponent.drawString(pose, face, label, x + 2 - offset, top, color);
+                        $left(pose, face, label, x + 2 - offset, top, color$buffer);
                     } finally {
                         com.mojang.blaze3d.systems.RenderSystem.disableScissor();
                     }
                 } else {
-                    net.minecraft.client.gui.GuiComponent.drawCenteredString(pose, face, label, (x + x + width) / 2, top, color);
+                    $center(pose, face, label, (x + x + width) / 2, top, color$buffer);
                 }"""
 
     private const val scroll = """            static int scroll(int distance, long millis) {
@@ -106,7 +111,94 @@ internal object Forge1192ButtonPanelBridge {
             return false;
         }"""
 
-    val source = """
+    private val rowSlices = """
+            // A 16 x 16 close control has 8-pixel side caps and no middle
+            // column. The two vertical slices sample the centre of the source
+            // strip. Keep the native order: top corners, bottom, then sides.
+            static void slices(int x, int y, int width, int height, int v, Tile draw) {
+                if (height == 16) {
+                    draw.draw(x, y, 0, v, 8, 4);
+                    draw.draw(x + 8, y, 192, v, 8, 4);
+                    draw.draw(x, y + 12, 0, v + 16, 8, 4);
+                    draw.draw(x + 8, y + 12, 192, v + 16, 8, 4);
+                    draw.draw(x, y + 4, 0, v + 6, 8, 8);
+                    draw.draw(x + 8, y + 4, 192, v + 6, 8, 8);
+                    return;
+                }
+                if (width == 200) {
+                    draw.draw(x, y, 0, v, width, 20);
+                    return;
+                }
+                int cap = Math.min(20, width / 2);
+                int interior = width - 2 * cap, available = 200 - 2 * cap;
+                draw.draw(x, y, 0, v, cap, 20);
+                int count = -Math.floorDiv(-interior, available);
+                int cursor = x + cap, tail = 0;
+                for (int i = 0; i < count; i++) {
+                    int span = interior / count;
+                    tail += interior % count;
+                    if (tail >= count) { ++span; tail -= count; }
+                    draw.draw(cursor, y, cap + (available - span) / 2, v, span, 20);
+                    cursor += span;
+                }
+                draw.draw(x + width - cap, y, 200 - cap, v, cap, 20);
+            }""".removePrefix("\n")
+
+    private const val originalBackground = """                // One horizontal source tile: verified height 20 and width 40..200.
+                blit(pose, x, y, 0, v, 20, height);
+                if (width > 40) blit(pose, x + 20, y, 20 + (200 - width) / 2, v, width - 40, height);
+                blit(pose, x + width - 20, y, 180, v, 20, height);"""
+    private const val pagedBackground = """                ModPortLayout.slices(x, y, width, height, v, (left, top, u, row, w, h) ->
+                    blit(pose, left, top, u, row, w, h));"""
+
+    // GuiGraphics.drawCenteredString(Component) gets one visual-order run,
+    // measures that exact run and submits it with shadow and full-bright light.
+    // The unmanaged buffer is ended with depth disabled, then depth is restored.
+    private val pagedLayout = """
+            @FunctionalInterface interface Tile {
+                void draw(int x, int y, int u, int v, int w, int h);
+            }
+
+$rowSlices
+
+            static void center(PoseStack pose, net.minecraft.client.gui.Font face,
+                    Component label, int center, int y, int color,
+                    net.minecraft.client.renderer.MultiBufferSource.BufferSource batch) {
+                var visual = label.getVisualOrderText();
+                int left = center - face.width(visual) / 2;
+                draw(pose, face, visual, left, y, color, batch);
+            }
+
+            static void left(PoseStack pose, net.minecraft.client.gui.Font face,
+                    Component label, int x, int y, int color,
+                    net.minecraft.client.renderer.MultiBufferSource.BufferSource batch) {
+                draw(pose, face, label.getVisualOrderText(), x, y, color, batch);
+            }
+
+            private static void draw(PoseStack pose, net.minecraft.client.gui.Font face,
+                    net.minecraft.util.FormattedCharSequence visual, int left, int y, int color,
+                    net.minecraft.client.renderer.MultiBufferSource.BufferSource batch) {
+                face.drawInBatch(visual, (float) left, (float) y, color, true,
+                    pose.last().pose(), batch, false, 0, 15728880);
+                com.mojang.blaze3d.systems.RenderSystem.disableDepthTest();
+                batch.endBatch();
+                com.mojang.blaze3d.systems.RenderSystem.enableDepthTest();
+            }
+""".removePrefix("\n")
+
+    val source = tips(paged = false)
+    val pages = tips(paged = true)
+
+    private fun tips(paged: Boolean): String {
+        val background = if (paged) pagedBackground else originalBackground
+        val narration = if (paged) "net.minecraft.client.gui.narration.NarrationElementOutput" else "NarrationElementOutput"
+        val key = if (paged) "@Override public boolean keyPressed" else "private boolean modporterKey"
+        val hintGuard = if (paged) "hint != null && " else ""
+        val skip = if (paged) "                if (hint == null) return;\n" else ""
+        val text = if (paged) label("ModPortLayout.left", "ModPortLayout.center",
+            ", Minecraft.getInstance().renderBuffers().bufferSource()") else drawLabel
+        val layout = if (paged) pagedLayout + "\n" else ""
+        return """
         // Closed native Button grid: eager hints, keyboard traversal and deferred drawing.
         // Text is split once per Tooltip, not per draw and never by the narrator.
         private static final class ModPortHint {
@@ -145,18 +237,15 @@ internal object Forge1192ButtonPanelBridge {
             private void modporterHint(ModPortHint value) { this.hint = value; }
             private void modporterFocus(boolean value) { setFocused(value); }
 
-            @Override public void updateNarration(NarrationElementOutput out) {
+            @Override public void updateNarration($narration out) {
                 super.updateNarration(out);
-                if (hint.text != null) out.add(net.minecraft.client.gui.narration.NarratedElementType.HINT, hint.text);
+                if (${hintGuard}hint.text != null) out.add(net.minecraft.client.gui.narration.NarratedElementType.HINT, hint.text);
             }
 
 $drawBegin
-                // One horizontal source tile: verified height 20 and width 40..200.
-                blit(pose, x, y, 0, v, 20, height);
-                if (width > 40) blit(pose, x + 20, y, 20 + (200 - width) / 2, v, width - 40, height);
-                blit(pose, x + width - 20, y, 180, v, 20, height);
-$drawLabel
-                boolean keyboard = !isHovered && isFocused() && modporterKeyboard;
+$background
+$text
+${skip}                boolean keyboard = !isHovered && isFocused() && modporterKeyboard;
                 boolean now = isHovered || keyboard;
                 if (now != tracking) {
                     if (now) start = net.minecraft.Util.getMillis();
@@ -172,7 +261,7 @@ $drawLabel
         static final class ModPortLayout {
             private ModPortLayout() {}
 
-$scroll
+${layout}$scroll
 
             private static int offset(int cursor, int edge, int height) {
                 float fraction = (float)Math.min(Math.abs(cursor - edge), height) / height;
@@ -213,7 +302,7 @@ $navigation
             return super.keyReleased(key, scan, modifiers);
         }
 
-        private boolean modporterKey(int key, int scan, int modifiers) {
+        $key(int key, int scan, int modifiers) {
             if (key != 258 && (key < 262 || key > 265)) return super.keyPressed(key, scan, modifiers);
             modporterKeyboard = true;
 $keyboard
@@ -286,7 +375,8 @@ $keyboard
                 itemRenderer.blitOffset = prior;
             }
         }
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     // Label and callback before the bounds, matching Button.builder(...).bounds(...).
     val plain = buttons("ModPortButton", "width, v", """
@@ -311,38 +401,7 @@ $keyboard
                 draw.draw(x + width - 20, y, 180, v, 20, 20);
             }""".removePrefix("\n"))
 
-    val rows = buttons("Button", "width, height, v", """
-            // A 16 x 16 close control has 8-pixel side caps and no middle
-            // column. The two vertical slices sample the centre of the source
-            // strip. Keep the native order: top corners, bottom, then sides.
-            static void slices(int x, int y, int width, int height, int v, Tile draw) {
-                if (height == 16) {
-                    draw.draw(x, y, 0, v, 8, 4);
-                    draw.draw(x + 8, y, 192, v, 8, 4);
-                    draw.draw(x, y + 12, 0, v + 16, 8, 4);
-                    draw.draw(x + 8, y + 12, 192, v + 16, 8, 4);
-                    draw.draw(x, y + 4, 0, v + 6, 8, 8);
-                    draw.draw(x + 8, y + 4, 192, v + 6, 8, 8);
-                    return;
-                }
-                if (width == 200) {
-                    draw.draw(x, y, 0, v, width, 20);
-                    return;
-                }
-                int cap = Math.min(20, width / 2);
-                int interior = width - 2 * cap, available = 200 - 2 * cap;
-                draw.draw(x, y, 0, v, cap, 20);
-                int count = -Math.floorDiv(-interior, available);
-                int cursor = x + cap, tail = 0;
-                for (int i = 0; i < count; i++) {
-                    int span = interior / count;
-                    tail += interior % count;
-                    if (tail >= count) { ++span; tail -= count; }
-                    draw.draw(cursor, y, cap + (available - span) / 2, v, span, 20);
-                    cursor += span;
-                }
-                draw.draw(x + width - cap, y, 200 - cap, v, cap, 20);
-            }""".removePrefix("\n"))
+    val rows = buttons("Button", "width, height, v", rowSlices)
 
     private fun buttons(button: String, dimensions: String, slices: String) = """
         private $button modporterButton(Component label, Button.OnPress press,
