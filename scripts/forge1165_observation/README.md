@@ -53,3 +53,56 @@ py -3.11 -B read_item.py @Common
 ```
 
 The readers check installed-file identities, observer classes/resources, event ordering and consistency in the two raw logs, then invoke the unchanged shared `validate_sample` for the actual observed entry. They do not issue a full PASS, make unsigned logs tamper-proof or permit mixing sessions. Keep the originals in an owner-controlled location. A full result still needs complete independent registries, every item and living entity, the dedicated lane, game/world contracts, player restoration and any additional required gates. Keep the input world pristine and discard the working copy according to the owner's policy. Failure, absence of a display and lack of a real run are not positive observations.
+
+## Aggregate review of real captures
+
+Run the following from the repository root with Python 3.11+ in the trusted runner.
+Use an exact checkout with original LF line endings and the native files.
+Do not reconstruct log lines, use a
+dedicated-server trace as a client log or mint an inventory from the target output.
+
+```text
+python -I -B scripts/forge1165_observation/verify_integrated.py --inventory INVENTORY --inventory-sha256 SOURCE_INVENTORY_SHA256 --capture CAPTURE --capture-sha256 CAPTURE_SHA256 --candidate-sha256 OUTPUT_JAR_SHA256
+```
+
+All three SHA-256 values come from independent runner-controlled records, not the
+candidate project. Keep the readers and observation JAR outside that project. Use
+hexadecimal lowercase digests. Do not point a runner at an untrusted manifest.
+Each file reference contains only `file` (an ordinary relative path under the
+capture manifest's directory, with forward slashes) and `sha256`. A log pair
+contains only `console` and `game`, each a file reference. Evidence should be
+immutable while auditing. Duplicate JSON keys, reused files, links and duplicate
+captures fail closed.
+
+The two JSON documents have exact schemas:
+
+* Inventory, derived from independent source evidence: `targetModId`,
+  `sourceSha256` (original JAR), `blocks` (item ID to placed block ID map),
+  `items` (every non-placeable item ID), `mobs` (every living-entity ID), and
+  `expectedRegisteredItemIds` (union of blocks' item IDs and other item IDs).
+  Each list is sorted and unique. Use fully namespaced registry IDs.
+* Capture: `schema` is `modporter.forge1165.observation.v1`; `inventorySha256`
+  is the source inventory digest. `candidate`, `original` and `observer` are file
+  references to the output JAR, original JAR and separate production observer.
+  `integrated` is the complete integrated-client log pair, not a summary.
+  `samples` is a list of additional native runs with exactly one row per
+  registered item. Each row has `kind` (`BLOCK` or `ITEM`), `item` (the item
+  ID), and `logs` (a separate log pair for this observer run).
+
+The integrated run must already emit the repository's complete native dimension
+and content events. The additional runs go through the unchanged, single-item
+observation readers above. They do not generate or substitute for the central
+events. Only single-mod JavaFML candidates are admitted. The gate checks the candidate's
+namespace in its own metadata and compares the integrated live inventory against the external
+inventory, verifies the exact placed block ID and requires the original output
+binding in every scoped run. Use the same player UUID throughout. No omitted roles, substitute drops or caller-supplied
+exceptions are admitted by this entry point. Empty item inventories are outside
+this contract. A verified itemless mod should use the original Strict route, not this
+supplementary item audit. Its dimension, registry and creature gates still apply.
+
+This is an additional read-only check, **not** a launcher, full Strict command,
+build, migration score, or evidence that a graphical run happened. Successful
+output explicitly has `strict: false`. The capture must be issued and sealed by an independent runner that observed the
+actual installed candidate in each session. Digests prevent accidental substitution;
+they do not authenticate a self-reported or forged log. Missing captures or a failed reader mean
+the observation gate has not passed.
