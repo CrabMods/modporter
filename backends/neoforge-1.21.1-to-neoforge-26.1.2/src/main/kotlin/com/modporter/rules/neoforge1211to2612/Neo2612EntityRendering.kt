@@ -332,6 +332,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
     private var culling = false
     private var humanoidRenderers = false
     private var wearer = false
+    private val nativePoseUnits = java.util.Collections.newSetFromMap(IdentityHashMap<CompilationUnit, Boolean>())
+    fun ownsNativePoseModel(unit: CompilationUnit) = unit in nativePoseUnits
     /** A 1.21.1 dispatcher render inside a legacy render body: the generated LegacyEntityDispatcher. */
     private var dispatches = false
     private val vanillaModels = linkedSetOf<String>()
@@ -960,6 +962,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         }
         if (items) output[client("LegacyEntityItemRenderer")] = template("LegacyEntityItemRenderer")
         if (wearer) output[client("LegacyArmorWearer")] = template("LegacyArmorWearer")
+        if (nativePoseUnits.isNotEmpty()) output[client("LegacyArmPoseTransformer")] = template("LegacyArmPoseTransformer")
         if (dispatches) output[client("LegacyEntityDispatcher")] = template("LegacyEntityDispatcher")
         // A mirrored mixin interface: the legacy class implements it with its own 1.21.1 members.
         for ((name, value) in implementedAccessors) {
@@ -1229,8 +1232,53 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         }
     }
 
+    /** Only a direct, source-owned transformer can keep the native model.
+     * Its parameter must never escape to a migrated legacy model consumer. */
+    private fun bindNativeArmPoses(unit: CompilationUnit, edits: MutableList<() -> Unit>) {
+        val references = unit.findAll(ClassOrInterfaceType::class.java).filter { type ->
+            if (type.nameAsString != "IArmPoseTransformer") return@filter false
+            val resolved = runCatching { type.resolve().asReferenceType().qualifiedName }.getOrNull()
+            require(resolved != null) { "Unresolved IArmPoseTransformer type: $type" }
+            resolved == ARM_POSE_TRANSFORMER
+        }
+        if (references.isEmpty()) return
+        val models = java.util.Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceType, Boolean>())
+        for (reference in references) {
+            val owner = reference.parentNode.orElse(null) as? ClassOrInterfaceDeclaration
+            require(owner != null && !owner.isInterface && owner.implementedTypes.any { it === reference }) {
+                "IArmPoseTransformer must be implemented by a named source class: $reference"
+            }
+            val method = owner.getMethodsByName("applyTransform").singleOrNull()
+            require(method != null && method.isPublic && !method.isStatic && method.type.isVoidType &&
+                method.body.isPresent && method.parameters.size == 3 &&
+                method.parameters.map { it.type.resolve().erasure().describe() } == listOf(
+                    HUMANOID_MODEL, "net.minecraft.world.entity.LivingEntity", "net.minecraft.world.entity.HumanoidArm")) {
+                "IArmPoseTransformer requires the original applyTransform signature: ${owner.nameAsString}"
+            }
+            val model = method.getParameter(0)
+            val type = model.type.asClassOrInterfaceType()
+            val wildcard = type.typeArguments.orElse(null)?.singleOrNull()?.takeIf { it.isWildcardType }?.asWildcardType()
+            require(wildcard != null && wildcard.extendedType.isEmpty && wildcard.superType.isEmpty &&
+                method.findAll(NameExpr::class.java).filter { it.nameAsString == model.nameAsString }.all { use ->
+                    val field = use.parentNode.orElse(null) as? FieldAccessExpr
+                    field != null && field.scope === use && field.nameAsString in setOf("leftArm", "rightArm")
+                }) { "IArmPoseTransformer model escapes native arm access: ${owner.nameAsString}" }
+            models += type
+        }
+        require(unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == "HumanoidModel" }.all {
+            it in models || (it.parentNode.orElse(null) as? ClassOrInterfaceType)?.nameAsString == "ArmPose"
+        }) { "IArmPoseTransformer shares a unit with a legacy humanoid model" }
+        wearer = true
+        nativePoseUnits += unit
+        claimedNodes.addAll(models)
+        for (reference in references) edits += {
+            reference.replace(StaticJavaParser.parseClassOrInterfaceType("$pkg.LegacyArmPoseTransformer"))
+        }
+    }
+
     private fun bind(unit: CompilationUnit) {
         val unitActions = actions.getOrPut(unit) { mutableListOf() }
+        bindNativeArmPoses(unit, unitActions)
         val simpleNames = (MODELS.keys + RENDERERS.keys + VANILLA_RENDERERS.keys + MODEL_SUPPORT.keys + ANIMATION_STATE).map { it.substringAfterLast('.') }.toSet()
         bindAvatarRenderers(unit, unitActions)
         bindVanillaLayers(unit, unitActions)
@@ -1238,15 +1286,12 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         // A static factory call (PigModel.createBodyLayer) names its model through the import or qualified name only.
         val masked = com.modporter.platforms.SourceMask.mask(unit.toString())
         for ((vanilla, generated) in VANILLA_MODELS + MODEL_SUPPORT) {
+            if (vanilla == HUMANOID_MODEL && ownsNativePoseModel(unit)) continue
             if (vanilla == Neo2612AvatarModelFlow.PLAYER_MODEL && nativeAvatarModelUnit(unit)) continue
             if (unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == vanilla } || masked.contains(vanilla)) {
                 models = true
                 vanillaModels += generated
             }
-        }
-        // A 1.21.1 arm pose transformer is called with a 26.1.2 humanoid model and render state.
-        require(!masked.contains(ARM_POSE_TRANSFORMER) && unit.imports.none { it.nameAsString == ARM_POSE_TRANSFORMER }) {
-            "A 1.21.1 IArmPoseTransformer receives the 26.1.2 humanoid model and render state, which legacy humanoid models are not"
         }
         bindMixinInterfaces(unit)
         bindVanillaLayerTypes(unit, masked, bindHumanoidLayers(unit, unitActions) + bindLegacyMiscVanillaLayers(unit, unitActions))

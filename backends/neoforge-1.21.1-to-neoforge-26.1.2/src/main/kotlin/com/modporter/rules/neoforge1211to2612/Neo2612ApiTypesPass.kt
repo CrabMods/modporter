@@ -829,6 +829,7 @@ class Neo2612ApiTypesPass(
                     val datagenOwner = linkedDatagen.owner(unit)
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
+                        if (specification.from == Neo2612EntityRendering.HUMANOID_MODEL && entityRendering.ownsNativePoseModel(unit)) continue
                         if (specification.from == Neo2612AvatarModelFlow.PLAYER_MODEL &&
                             avatarModelFlow.ownsPlayerModel(unit)) continue
                         if (!Neo2612LibraryApiSurfaces.isExternalLibraryType(specification.from, projectDeclaredTypes)) continue

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Objects;
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.world.entity.HumanoidArm;
+import net.minecraft.world.entity.LivingEntity;
+import net.neoforged.neoforge.client.IArmPoseTransformer;
+
+/** The native model is the one being animated. The render state carries the
+ * original entity from extraction, including its active item and level. */
+public interface LegacyArmPoseTransformer extends IArmPoseTransformer {
+    void applyTransform(HumanoidModel<?> model, LivingEntity entity, HumanoidArm arm);
+
+    @Override
+    default void applyTransform(HumanoidModel<?> model, HumanoidRenderState state, HumanoidArm arm) {
+        LivingEntity entity = Objects.requireNonNull(state.getRenderData(LegacyArmorWearer.WEARER),
+            "Missing living entity for the arm pose render state");
+        applyTransform(model, entity, arm);
+    }
+}

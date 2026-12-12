@@ -263,6 +263,46 @@ class Neo2612EntityRenderingContractsTest {
         return Neo2612ApiTypesPass(context, { config }, { solver }).apply(root)
     }
 
+    @Test fun `native arm pose uses the entity captured during extraction and rejects model escapes`() {
+        val pose = """
+            package example;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.HumanoidArm;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.neoforged.neoforge.client.IArmPoseTransformer;
+            class Gesture implements IArmPoseTransformer {
+                @Override public void applyTransform(HumanoidModel<?> model, LivingEntity who, HumanoidArm arm) {
+                    if (who != null) model.leftArm.xRot = 1.0F;
+                }
+            }
+        """.trimIndent()
+        val (root, sdk) = fixture("arm-transformer", mapOf("Gesture.java" to pose,
+            "Unused.java" to "package example; import net.neoforged.neoforge.client.IArmPoseTransformer; class Unused {}"))
+        put(sdk, "net/minecraft/world/entity/HumanoidArm.java", "package net.minecraft.world.entity; public enum HumanoidArm { LEFT, RIGHT }")
+        put(sdk, "net/neoforged/neoforge/client/IArmPoseTransformer.java", """
+            package net.neoforged.neoforge.client;
+            public interface IArmPoseTransformer {
+                void applyTransform(net.minecraft.client.model.HumanoidModel<?> model, net.minecraft.world.entity.LivingEntity entity, net.minecraft.world.entity.HumanoidArm arm);
+            }
+        """)
+        val file = root.resolve("src/main/java/example/Gesture.java")
+        val escape = pose.replace("model.leftArm.xRot = 1.0F", "System.out.println(model)")
+        file.writeText(escape)
+        val refused = run(root, sdk)
+        assertTrue(refused.errors.any { "model escapes native arm access" in it }, refused.errors.joinToString())
+        assertEquals(escape, file.readText())
+        file.writeText(pose)
+        val result = run(root, sdk)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertContains(output, "implements com.modporter.generated.example.v2612.client.entity.LegacyArmPoseTransformer")
+        assertContains(output, "HumanoidModel<?> model, LivingEntity who, HumanoidArm arm")
+        assertFalse("LegacyHumanoidModel" in output, output)
+        val generated = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity")
+        assertContains(generated.resolve("LegacyArmPoseTransformer.java").readText(), "state.getRenderData(LegacyArmorWearer.WEARER)")
+        assertContains(generated.resolve("LegacyArmorWearer.java").readText(), "state.setRenderData(WEARER, entity)")
+    }
+
     @Test fun `source models renderers and layers move onto the generated 1_21_1 contracts`() {
         val (root, apiRoot) = fixture("accepted", mapOf("OrbModel.java" to model, "OrbRenderer.java" to renderer, "GolemRenderer.java" to mob,
             "RendererAccessor.java" to """
