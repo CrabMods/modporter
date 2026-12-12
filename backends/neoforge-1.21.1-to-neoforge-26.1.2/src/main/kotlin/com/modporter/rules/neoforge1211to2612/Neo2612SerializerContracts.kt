@@ -54,6 +54,7 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
     private val members = linkedMapOf<String, Member>()
     private val referenced = linkedSetOf<LegacyBase>()
     private val retyped = IdentityHashMap<VariableDeclarator, ClassOrInterfaceType>()
+    private val singletonFields = Collections.newSetFromMap(IdentityHashMap<VariableDeclarator, Boolean>())
 
     /**
      * The result type argument of a registered holder [variable] that this contract replaces as a whole with the native
@@ -157,6 +158,10 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
         for ((unit, site, siteType) in sites) {
             val member = requireNotNull(memberOf(siteType))
             val creation = site as? ObjectCreationExpr
+            if (creation != null && bindSingleton(units, member, creation, ::add)) {
+                allowed += siteType
+                continue
+            }
             // The supplier value: `() -> new Member(...)`, or a zero-argument `Member::new`.
             val supplier: Expression? = if (creation != null) {
                 require(creation.anonymousClassBody.isEmpty) { "Custom serializer anonymous subclass needs codec dispatch transport: $creation" }
@@ -321,6 +326,78 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
      * register call as a constructor parameter, [constructorAssigned] when a constructor assigns the field.
      */
     private class Stored(val variable: VariableDeclarator, val throughParameter: Boolean, val constructorAssigned: Boolean)
+
+    /** The source object can precede its static codecs. Bind the native record
+     * on the first registry or recipe read, after the owner has initialized.
+     * Both consumers must get the same record and the same original object. */
+    private fun bindSingleton(units: List<CompilationUnit>, member: Member, creation: ObjectCreationExpr,
+                              add: (CompilationUnit, () -> Unit) -> Unit): Boolean {
+        val value = creation.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        val field = value.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return false
+        val type = member.type
+        if (!field.isStatic || !field.isFinal || field.variables.size != 1 || field.parentNode.orElse(null) !== type ||
+            !type.isTopLevelType || type.typeParameters.isNotEmpty() || member.root.source !== type ||
+            creation.arguments.isNotEmpty() || creation.anonymousClassBody.isPresent || creation.scope.isPresent ||
+            value.type.resolve().describe() != member.qualified) return false
+        val contract = type.implementedTypes.singleOrNull { it.nameAsString == "RecipeSerializer" } ?: return false
+        val recipe = contract.typeArguments.orElse(null)?.singleOrNull()?.resolve()?.describe() ?: return false
+        val owner = type.nameAsString
+        val name = value.nameAsString
+        val holder = "ModPorterRegisteredSerializer"
+        if (type.members.any { it is ClassOrInterfaceDeclaration && it.nameAsString == holder } ||
+            type.fields.any { f -> f.variables.any { it.nameAsString == holder } }) return false
+        val reads = mutableListOf<Pair<CompilationUnit, FieldAccessExpr>>()
+        var registrations = 0
+        for (unit in units) {
+            if (unit.imports.any { it.isStatic && (it.nameAsString == "${member.qualified}.$name" ||
+                    it.isAsterisk && it.nameAsString == member.qualified) }) return false
+            if (type.findCompilationUnit().orElse(null) === unit && type.findAll(NameExpr::class.java).any { it.nameAsString == name }) return false
+            for (read in unit.findAll(FieldAccessExpr::class.java)) {
+                if (read.nameAsString != name) continue
+                val direct = read.scope.toString() in setOf(owner, member.qualified)
+                val binding = runCatching { read.resolve().asField().declaringType().qualifiedName }.getOrNull()
+                if (!direct && binding != member.qualified) continue
+                if (!direct || binding != member.qualified) return false
+                when (val use = read.parentNode.orElse(null)) {
+                    is ReturnStmt -> {
+                        val method = use.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+                        if (method.nameAsString != "getSerializer" || method.parameters.isNotEmpty() || method.isStatic ||
+                            method.type.resolve().erasure().describe() != sdk ||
+                            method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.fullyQualifiedName?.orElse(null) != recipe ||
+                            method.body.orElse(null)?.statements?.singleOrNull() !== use) return false
+                    }
+                    is MethodCallExpr -> {
+                        val callback = use.findAncestor(LambdaExpr::class.java).orElse(null) ?: return false
+                        val event = callback.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                        val key = event.arguments.firstOrNull() as? FieldAccessExpr ?: return false
+                        if (use.nameAsString != "register" || use.arguments.size != 2 || use.getArgument(1) !== read ||
+                            callback.parameters.size != 1 || (use.scope.orElse(null) as? NameExpr)?.nameAsString != callback.getParameter(0).nameAsString ||
+                            event.nameAsString != "register" || event.arguments.size != 2 || event.getArgument(1) !== callback ||
+                            key.nameAsString != "RECIPE_SERIALIZER" ||
+                            runCatching { key.resolve().asField().declaringType().qualifiedName }.getOrNull() != "net.minecraft.core.registries.Registries" ||
+                            runCatching { event.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() != "net.neoforged.neoforge.registries.RegisterEvent") return false
+                        registrations++
+                    }
+                    else -> return false
+                }
+                reads += unit to read
+            }
+        }
+        if (registrations != 1 || reads.size < 2) return false
+        singletonFields += value
+        add(type.findCompilationUnit().orElseThrow()) {
+            type.addMember(StaticJavaParser.parseBodyDeclaration("""
+                public static final class $holder {
+                    private $holder() {}
+                    public static final $sdk<$recipe> VALUE = $owner.$name.${member.root.factory}();
+                }
+            """.trimIndent()))
+        }
+        for ((unit, read) in reads) add(unit) {
+            check(read.replace(StaticJavaParser.parseExpression<Expression>("${read.scope}.$holder.VALUE")))
+        }
+        return true
+    }
 
     /**
      * Where the supplier [value] (a zero-parameter lambda or a zero-argument constructor reference) is registered: as the
@@ -535,7 +612,10 @@ class Neo2612SerializerContracts(private val project: Path, units: List<Compilat
                     viewed += reference
                     add(unit) { wrap(parent.expression, "view") }
                 }
-                is VariableDeclarator -> if (parent.type === reference) { viewed += reference; variables += parent }
+                is VariableDeclarator -> if (parent.type === reference) {
+                    viewed += reference
+                    if (parent !in singletonFields) variables += parent
+                }
                 is com.github.javaparser.ast.body.Parameter -> if (parent.type === reference && !parent.isVarArgs) { viewed += reference; variables += parent }
                 is MethodDeclaration -> if (parent.type === reference) { viewed += reference; methods += parent }
                 else -> {}

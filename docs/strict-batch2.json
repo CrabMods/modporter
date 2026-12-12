@@ -121,8 +121,16 @@
         "module": "neoforge",
         "version": "1.21.1"
       },
+      "consumerBaselines": {
+        "farmersdelight": {
+          "coordinate": "com.blamejared.crafttweaker:CraftTweaker-neoforge-1.21:20.0.21",
+          "sha256": "9ee01aa4bd9c86f11f7d88c665af7c91dff2c5010b4993ac02262d9c785bcd7d"
+        }
+      },
       "requiredEvidence": [
-        "Aether-specific recipes can be added and removed through CraftTweaker scripts"
+        "Aether-specific recipes can be added and removed through CraftTweaker scripts",
+        "Verify the Farmer's Delight plugin against its 20.0.21 API before sharing a migrated CraftTweaker build with Aether",
+        "Load the Farmer's Delight recipe components, add cooking pot and cutting board recipes, then remove a cutting board recipe through CraftTweaker"
       ]
     },
     {
@@ -390,16 +398,25 @@
       "testProfiles": [
         {
           "id": "base",
+          "dependencyPorts": [
+            "crafttweaker"
+          ],
           "installedMods": []
         },
         {
           "id": "jei",
+          "dependencyPorts": [
+            "crafttweaker"
+          ],
           "installedMods": [
             "jei"
           ]
         },
         {
           "id": "emi",
+          "dependencyPorts": [
+            "crafttweaker"
+          ],
           "installedMods": [
             "emi"
           ]
