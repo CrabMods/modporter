@@ -1320,6 +1320,14 @@ class Neo2612Datagen {
         for ((call, method) in seeds) {
             val signature = runCatching { method.resolve().qualifiedSignature }.getOrNull()
             if (signature in kept || runCatching { provider(method) || providedLookup(method) != null }.getOrDefault(false)) continue
+            if (call is MethodCallExpr && staticIngredientSeed(call, method, references[signature].orEmpty())) {
+                deferredTagSites += siteKey(call)
+                runtimeCandidates.remove(siteKey(call))
+                inWorldNotes += "`$call` at ${siteKey(call)} stores its tag key in a static recipe ingredient. " +
+                    "The tag is serialized by name. The first item query caches the source membership including the empty-tag barrier. " +
+                    "The target holder list does not carry the legacy empty-tag stack's custom display name."
+                continue
+            }
             // A site inside a helper the data run also calls is covered by that helper's report.
             if (references[signature].orEmpty().any { dataRun(it) }) { skippedSites += siteKey(call); continue }
             skippedSites += siteKey(call)
@@ -1388,6 +1396,28 @@ class Neo2612Datagen {
 
     /** Call sites, by position, that receive the runtime item registry instead of a data-run lookup. */
     private val runtimeSites = linkedMapOf<String, String>()
+    private val deferredTagSites = mutableSetOf<String>()
+
+    /** A private factory used exclusively to initialize static Ingredient fields
+     * cannot receive a RecipeProvider lookup. It must preserve the lazy tag. */
+    private fun staticIngredientSeed(call: MethodCallExpr, method: MethodDeclaration, callers: List<Expression>): Boolean {
+        val ingredient = "net.minecraft.world.item.crafting.Ingredient"
+        if (!method.isPrivate || !method.isStatic || callers.isEmpty() || call.nameAsString != "of" || call.arguments.size != 1 ||
+            method.body.orElse(null)?.statements?.singleOrNull() !is com.github.javaparser.ast.stmt.ReturnStmt)
+            return false
+        return runCatching {
+            val target = methodOf(call) ?: return false
+            target.isStatic && target.declaringType().qualifiedName == ingredient && target.numberOfParams == 1 &&
+                method.findAll(MethodCallExpr::class.java).count { it.nameAsString == "of" && methodOf(it)?.declaringType()?.qualifiedName == ingredient } == 1 &&
+                target.getParam(0).type.describe() == "net.minecraft.tags.TagKey<net.minecraft.world.item.Item>" &&
+                method.type.resolve().describe() == ingredient && callers.all { caller ->
+                    val variable = caller.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator ?: return@all false
+                    val field = variable.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return@all false
+                    caller is MethodCallExpr && variable.initializer.orElse(null) === caller && field.isStatic &&
+                        variable.type.resolve().describe() == ingredient && field.parentNode.orElse(null) === method.parentNode.orElse(null)
+                }
+        }.getOrDefault(false)
+    }
     private val runtimeCandidates = linkedMapOf<String, MethodCallExpr>()
     /** Why a method that a method reference names is not a proven runtime context, for the fail-closed report. */
     private val runtimeReasons = linkedMapOf<String, String>()
@@ -2015,6 +2045,15 @@ class Neo2612Datagen {
             }
             if (owner == "net.minecraft.world.item.crafting.Ingredient" && call.nameAsString == "of" && call.arguments.size == 1 &&
                 Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe().startsWith("net.minecraft.tags.TagKey<")) {
+                if (siteKey(call) in deferredTagSites) {
+                    val helper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyIngredientTag"
+                    actions += {
+                        val instance = ObjectCreationExpr().setType(StaticJavaParser.parseClassOrInterfaceType(helper))
+                        instance.addArgument(call.getArgument(0).clone())
+                        call.setArgument(0, instance)
+                    }
+                    continue
+                }
                 val registry = dualContextBuilders?.tagLookup(call) ?: lookupFor() ?: continue
                 actions += {
                     val holderSet = MethodCallExpr(StaticJavaParser.parseExpression(registry), "getOrThrow").addArgument(call.getArgument(0).clone())
@@ -2123,6 +2162,7 @@ class Neo2612Datagen {
             (if (blockStates) listOf("BlockModelBuilder", "BlockModelProvider", "LegacyCutoutMaterials", "ConfiguredModel", "VariantBlockStateBuilder",
                 "MultiPartBlockStateBuilder", "LegacyBlockStateProvider") else emptyList()) +
             (if (cookingHelpers) listOf("LegacyCookingRecipes") else emptyList()) +
+            (if (deferredTagSites.isNotEmpty()) listOf("LegacyIngredientTag") else emptyList()) +
             (if (smithingTrimHelpers) listOf("LegacySmithingTrimRecipes") else emptyList()) +
             (if (cookingHelpers || datagenStacks?.used == true || bootstrapStacksUsed || defaultsRequired || dualContextBuilders?.used == true || advancementRecorder) listOf("LegacyDatagenDefaults") else emptyList()) +
             (if (conditionBuilders) listOf("LegacyConditionBuilder") else emptyList()) +

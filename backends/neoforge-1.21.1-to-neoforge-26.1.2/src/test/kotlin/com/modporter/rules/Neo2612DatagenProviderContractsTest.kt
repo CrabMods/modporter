@@ -317,6 +317,42 @@ class Neo2612DatagenProviderContractsTest {
         assertTrue(text.contains("LegacyDatagenDefaults.fluid(this.registries, fluid, 400, patch)"),text)
     }
 
+    @Test fun `private ingredient factories used only by static fields retain lazy tag membership`() {
+        val api = temp.resolve("tag-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            public class Ingredient { public static Ingredient of(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) { return null; } }
+        """)
+        val source = temp.resolve("lazy-tag").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val file = put(source, "src/main/java/example/Tags.java", """
+            package example;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.crafting.Ingredient;
+            class Tags {
+                static final TagKey<Item> BLOCKS = new TagKey<>();
+                static Ingredient FIRST = make(BLOCKS);
+                static final Ingredient SECOND = make(BLOCKS);
+                private static Ingredient make(TagKey<Item> key) { return Ingredient.of(key); }
+            }
+        """)
+        val original = file.readText()
+        file.writeText(original.replace("static Ingredient FIRST", "Ingredient FIRST"))
+        val refused = run(source, api)
+        assertTrue(refused.errors.any { "outside the data run" in it }, refused.errors.joinToString())
+        file.writeText(original)
+        val result = run(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue("Ingredient.of(new com.modporter.generated.example.v2612.datagen.LegacyIngredientTag(key))" in output, output)
+        assertTrue("getOrThrow" !in output && "make(BLOCKS)" in output, output)
+        val holder = source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyIngredientTag.java").readText()
+        assertTrue("Either.left(key)" in holder && "snapshot = List.copyOf(values)" in holder, holder)
+        assertTrue(result.notes.any { "empty-tag barrier" in it.text }, result.notes.joinToString())
+    }
+
     @Test fun `cooking defaults thread full registry context through static helpers while ingredient tags use its item lookup`() {
         val source = temp.resolve("cooking-context").createDirectories()
         put(source, "gradle.properties", "mod_id=example\n")
