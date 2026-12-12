@@ -1020,6 +1020,12 @@ class StructuralRefactorPass : Pass {
             errors.add("FluidStack getter null-semantics migration error: ${e.message}")
         }
 
+        try {
+            changes.addAll(bindRegisteredBlockEntityTypes(projectDir, dryRun))
+        } catch (e: Exception) {
+            errors.add("Block entity constructor registration migration error: ${e.message}")
+        }
+
         // RegistryObject.isPresent() became DeferredHolder.isBound() after
         // registry holder type migration.
         try {

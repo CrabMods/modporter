@@ -180,6 +180,53 @@ class FinalizedVanillaHooksTest {
     }
 
     @Test
+    fun `two argument vanilla entity constructors return their uniquely registered type at validation time`() {
+        val src = directory.resolve("src/main/java/example")
+        src.createDirectories()
+        val base = """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class Oven extends FurnaceBlockEntity {
+                public Oven(BlockPos pos, BlockState state) { super(pos, state); }
+            }
+        """.trimIndent()
+        val oven = src.resolve("Oven.java")
+        oven.writeText(base)
+        val ambiguous = src.resolve("Ambiguous.java")
+        ambiguous.writeText(base.replace("Oven", "Ambiguous"))
+        val explicit = src.resolve("Explicit.java")
+        explicit.writeText(base.replace("Oven", "Explicit").replace("public Explicit(",
+            "public net.minecraft.world.level.block.entity.BlockEntityType<?> getType() { return own(); } public Explicit("))
+        val unrelated = src.resolve("Other.java")
+        unrelated.writeText(base.replace("Oven", "Other").replace("net.minecraft.world.level.block.entity.FurnaceBlockEntity", "demo.FurnaceBlockEntity"))
+        val fields = listOf("Oven", "Ambiguous", "Ambiguous", "Explicit", "Other").mapIndexed { index, name ->
+            "public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<$name>> TYPE$index = " +
+                "TYPES.register(\"item$index\", () -> BlockEntityType.Builder.of($name::new, Blocks.TEST).build(null));"
+        }.joinToString("\n")
+        src.resolve("Types.java").writeText("""
+            package example;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+            public class Types {
+                public static final DeferredRegister<BlockEntityType<?>> TYPES = DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE, "example");
+                $fields
+            }
+        """.trimIndent())
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val unit = com.github.javaparser.StaticJavaParser.parse(oven.readText())
+        val getter = unit.getClassByName("Oven").get().getMethodsByName("getType").single()
+        assertTrue(getter.toString().contains("return example.Types.TYPE0.get();"), getter.toString())
+        assertTrue(!ambiguous.readText().contains("getType()"), ambiguous.readText())
+        assertTrue(!unrelated.readText().contains("getType()"), unrelated.readText())
+        assertTrue(explicit.readText().contains("return own();") && "TYPE3.get()" !in explicit.readText())
+        assertTrue(result.changes.count { it.ruleId == "struct-registered-block-entity-type" } == 1)
+    }
+
+    @Test
     fun `entity eating and widget rendering retain their bodies in overridable target hooks`() {
         val file = directory.resolve("src/main/java/example/Hooks.java")
         file.parent.createDirectories()
