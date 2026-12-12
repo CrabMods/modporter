@@ -9,7 +9,7 @@ import javax.lang.model.element.*;
 import javax.lang.model.type.*;
 import static com.modporter.rules.forge1122to1165.StableProjectAttribution.*;
 
-/** The same primitive field is the subject of two independent codecs. Never choose a wire
+/** The same integral or optional identity field is the subject of two independent codecs. Never choose a wire
  * representation from a tag's storage size (in particular, an int need not be a VarInt). */
 final class IntegralFrameAttribution {
     private static final String NBT = "net.minecraft.nbt.";
@@ -78,6 +78,7 @@ final class IntegralFrameAttribution {
     private final Set<String> channels = new HashSet<>();
     private VariableElement field;
     private String wire, stored;
+    private EmbeddedUuidFrame identity;
 
     private IntegralFrameAttribution(Unit u, boolean legacy, Map<TypeElement, Path> types, Set<Path> closure,
         Map<ExecutableElement, String> decoded, Set<ExecutableElement> contracts) {
@@ -110,15 +111,25 @@ final class IntegralFrameAttribution {
             tree.getModifiers().getAnnotations().isEmpty() && owner.getTypeParameters().size() <= (api ? 1 : 0) &&
             tree.getTypeParameters().stream().allMatch(t -> t.getBounds().isEmpty() && t.getAnnotations().isEmpty()) &&
             unit.task().getTypes().isSubtype(buf.asType(), netty.asType()),
-            "Expected an unadorned source interface or a non-generic owner of a scalar value");
+            "Expected an unadorned source interface or a non-generic owner of an integral value or optional identity");
         evidence.add("owner:" + owner.getQualifiedName());
         var imported = new LinkedHashSet<Element>();
         for (var line : unit.declarations().getImports()) {
             var id = line.getQualifiedIdentifier();
             var importedType = (TypeElement) unit.element(id);
+            if (old && importedType.getQualifiedName().contentEquals(EmbeddedUuidFrame.CONSTANTS)) {
+                require(!line.isStatic() && imported.add(importedType) &&
+                    importedType.equals(unit.binary(EmbeddedUuidFrame.CONSTANTS)),
+                    "The type discriminator must come from the publisher");
+                edits.add(unit.span(line, "import " + EmbeddedUuidFrame.CONSTANTS + ";", ""));
+                continue;
+            }
             require(!line.isStatic() && imported.add(importedType) &&
                 (importedType.equals(tag) || importedType.equals(buf) || types.containsKey(importedType) ||
-                 importedType.equals(unit.binary("java.io.IOException")) ||
+                 importedType.equals(unit.binary("java.io.IOException")) || importedType.equals(unit.binary("java.util.Arrays")) ||
+                 importedType.equals(unit.binary("java.util.UUID")) ||
+                 importedType.getQualifiedName().contentEquals("com.google.common.base.Objects") &&
+                     importedType.equals(unit.binary("com.google.common.base.Objects")) ||
                  HELPERS.containsKey(importedType.toString()) && importedType.equals(unit.binary(importedType.toString()))),
                 "Only direct native, source, IO and pinned primitive helper imports are allowed");
             if (old && importedType.equals(tag)) edits.add(unit.span(id, tag.toString(), TARGET));
@@ -137,17 +148,24 @@ final class IntegralFrameAttribution {
                 "Unverified superclass");
             for (var member : tree.getMembers()) if (member instanceof VariableTree v) {
                 var e = (VariableElement) unit.element(v);
-                require(field == null && SCALARS.contains(e.asType().getKind()) &&
+                require(field == null && permittedField(e, v) &&
                     (e.getModifiers().equals(Set.of(Modifier.PRIVATE)) ||
                         e.getModifiers().equals(Set.of(Modifier.PROTECTED))) &&
-                    v.getModifiers().getAnnotations().isEmpty() &&
-                    (v.getInitializer() == null || v.getInitializer() instanceof LiteralTree),
-                    "Each contributor owns just one primitive field");
+                    v.getModifiers().getAnnotations().isEmpty(),
+                    "Each contributor owns one primitive field or a byte or int array");
                 field = e;
                 evidence.add("field:" + e.getSimpleName() + ":" + e.asType());
             }
-            require(field != null, "No tracked scalar value");
+            require(field != null && (!array() || concrete), "No tracked integral value");
         }
+        boolean hasKind = imported.stream().anyMatch(t -> t instanceof TypeElement type &&
+            type.getQualifiedName().contentEquals(EmbeddedUuidFrame.CONSTANTS));
+        if (field != null && same(field.asType(), unit.binary("java.util.UUID"))) {
+            require(concrete && imported.contains(unit.binary("java.util.UUID")) && hasKind == old,
+                "A paired UUID requires the source kind proof and the target compound test");
+            identity = new EmbeddedUuidFrame(unit, field, old, edits, evidence);
+        } else require(!hasKind, "Unused type discriminator outside an identity frame");
+
         int count = 0;
         var signatures = new HashSet<String>();
         for (var member : tree.getMembers()) {
@@ -181,9 +199,11 @@ final class IntegralFrameAttribution {
     private void support(MethodTree method, ExecutableElement op) {
         boolean ctor = op.getKind() == ElementKind.CONSTRUCTOR;
         require(op.getTypeParameters().isEmpty() && !op.isVarArgs() && method.getReceiverParameter() == null &&
-            op.getThrownTypes().isEmpty() && op.getParameters().stream().allMatch(p -> SCALARS.contains(p.asType().getKind())) &&
+            op.getThrownTypes().isEmpty() && op.getParameters().stream().allMatch(p ->
+                SCALARS.contains(p.asType().getKind()) || ownedReference(p.asType())) &&
             (ctor || op.getReturnType().getKind() == TypeKind.VOID || SCALARS.contains(op.getReturnType().getKind()) ||
-                field != null && same(op.getReturnType(), unit.task().getTypes().boxedClass((PrimitiveType) field.asType()))) &&
+                ownedReference(op.getReturnType()) || field != null && field.asType().getKind().isPrimitive() &&
+                    same(op.getReturnType(), unit.task().getTypes().boxedClass((PrimitiveType) field.asType()))) &&
             method.getModifiers().getAnnotations().stream().allMatch(a ->
                 unit.element(a.getAnnotationType()).equals(unit.binary("java.lang.Override"))) &&
             (ctor || op.getModifiers().equals(method.getBody() == null ? Set.of(Modifier.PUBLIC, Modifier.ABSTRACT) :
@@ -196,6 +216,9 @@ final class IntegralFrameAttribution {
                 var type = (TypeElement) operation.getEnclosingElement();
                 require(local(type) && call.getMethodSelect() instanceof IdentifierTree ||
                     type.equals(unit.binary("java.lang.Object")) && operation.getKind() == ElementKind.CONSTRUCTOR ||
+                    arrayEquality(operation) || identity != null && operation.getSimpleName().contentEquals("equal") &&
+                        operation.getModifiers().contains(Modifier.STATIC) &&
+                        type.equals(unit.binary("com.google.common.base.Objects")) ||
                     operation.getSimpleName().toString().equals(HELPERS.get(type.toString())) &&
                         operation.getModifiers().contains(Modifier.STATIC) && type.equals(unit.binary(type.toString())),
                     "Unverified helper or dispatch outside the primitive owner");
@@ -234,6 +257,14 @@ final class IntegralFrameAttribution {
         evidence.add("callback:" + op.getSimpleName() + (packet ? ":packet" : ":tag,key"));
         if (api) {
             contracts.add(op);
+            return;
+        }
+        if (identity != null) {
+            recordTransfer(op, packet, identity.inspect(method, op, packet), false, "UUID");
+            return;
+        }
+        if (array()) {
+            new ArrayTransfer(op, method).verify(packet);
             return;
         }
         var statements = method.getBody().getStatements();
@@ -283,7 +314,10 @@ final class IntegralFrameAttribution {
             }
             require(isField(value), "Write must use the same primitive field without conversion");
         }
-        String kind = kind(call, packet, read, unsigned);
+        recordTransfer(op, packet, read, guarded, kind(call, packet, read, unsigned));
+    }
+
+    private void recordTransfer(ExecutableElement op, boolean packet, boolean read, boolean guarded, String kind) {
         if (packet) {
             require(wire == null || wire.equals(kind), "Mixed packet representations");
             wire = kind;
@@ -300,6 +334,211 @@ final class IntegralFrameAttribution {
             (guarded ? ":present" : ":direct"));
     }
 
+    private boolean array() {
+        return field != null && field.asType().getKind() == TypeKind.ARRAY;
+    }
+
+    private boolean ownedReference(TypeMirror type) {
+        return ownArray(type) || identity != null && unit.task().getTypes().isSameType(field.asType(), type);
+    }
+
+    private boolean ownArray(TypeMirror type) {
+        return array() && unit.task().getTypes().isSameType(field.asType(), type);
+    }
+
+    private boolean permittedField(VariableElement element, VariableTree variable) {
+        var initializer = variable.getInitializer();
+        if (SCALARS.contains(element.asType().getKind()))
+            return initializer == null || initializer instanceof LiteralTree;
+        if (same(element.asType(), unit.binary("java.util.UUID")))
+            return initializer == null && element.getModifiers().equals(Set.of(Modifier.PRIVATE));
+        if (!(element.asType() instanceof ArrayType array) ||
+            !element.getModifiers().equals(Set.of(Modifier.PRIVATE)) ||
+            !Set.of(TypeKind.BYTE, TypeKind.INT).contains(array.getComponentType().getKind())) return false;
+        return initializer == null || initializer instanceof NewArrayTree allocation &&
+            allocation.getInitializers() == null && allocation.getDimensions().size() == 1 &&
+            zero(allocation.getDimensions().get(0));
+    }
+
+    private boolean arrayEquality(ExecutableElement helper) {
+        return array() && helper.getEnclosingElement().equals(unit.binary("java.util.Arrays")) &&
+            helper.getModifiers().contains(Modifier.STATIC) && helper.getSimpleName().contentEquals("equals") &&
+            helper.getParameters().size() == 2 && helper.getParameters().stream().allMatch(p -> ownArray(p.asType())) &&
+            helper.getReturnType().getKind() == TypeKind.BOOLEAN;
+    }
+
+    private static boolean zero(Tree node) {
+        return node instanceof LiteralTree value && Integer.valueOf(0).equals(value.getValue());
+    }
+
+    // Array lengths and elements are independent protocol decisions. In particular a VarInt
+    // length is not evidence for a VarInt element, or for changing null into an empty payload.
+    private final class ArrayTransfer {
+        private final ExecutableElement operation;
+        private final List<? extends StatementTree> steps;
+        private final boolean bytes;
+        private final String family;
+
+        ArrayTransfer(ExecutableElement operation, MethodTree method) {
+            this.operation = operation;
+            steps = method.getBody().getStatements();
+            bytes = ((ArrayType) field.asType()).getComponentType().getKind() == TypeKind.BYTE;
+            family = bytes ? "ByteArray" : "IntArray";
+        }
+
+        private ExpressionTree expression(StatementTree statement) {
+            if (statement instanceof BlockTree block) {
+                require(block.getStatements().size() == 1, "A transfer branch may only have one operation");
+                statement = block.getStatements().get(0);
+            }
+            require(statement instanceof ExpressionStatementTree, "Expected one array transfer");
+            return ((ExpressionStatementTree) statement).getExpression();
+        }
+
+        private void verify(boolean packet) {
+            if (!packet) {
+                tagTransfer();
+            } else if (bytes) {
+                byteTransfer();
+            } else {
+                intTransfer();
+            }
+        }
+
+        private void tagTransfer() {
+            require(steps.size() == 1, "Array tag transfers cannot have other effects");
+            var value = expression(steps.get(0));
+            boolean assigned = value instanceof AssignmentTree;
+            if (assigned) {
+                var assignment = (AssignmentTree) value;
+                require(isField(assignment.getVariable()), "An array read may only replace the owned reference");
+                value = assignment.getExpression();
+            }
+            var transfer = call(value, operation, false);
+            var nativeMethod = (ExecutableElement) unit.element(transfer.getMethodSelect());
+            boolean read = transfer.getArguments().size() == 1;
+            require(argument(transfer, 0, operation.getParameters().get(1)), "Unexpected array tag key");
+            if (read) {
+                selector(transfer, "get" + family, "get" + family);
+                require(ownArray(nativeMethod.getReturnType()), "Array tag read descriptor");
+                // A standalone get is observably different from assigning its result. Do not
+                // invent an assignment even if the original discards the returned reference.
+                evidence.add("array-read:" + (assigned ? "replace" : "discard"));
+            } else {
+                require(!assigned && transfer.getArguments().size() == 2 &&
+                    isField(transfer.getArguments().get(1)) && ownArray(nativeMethod.getParameters().get(1).asType()) &&
+                    result(transfer) == TypeKind.VOID, "Array writes must retain the original reference");
+                selector(transfer, "set" + family, "put" + family);
+            }
+            recordTransfer(operation, false, read, false, family);
+        }
+
+        private MethodInvocationTree packet(ExpressionTree expression, String selector, int arity) {
+            var transfer = call(expression, operation, true);
+            var target = (ExecutableElement) unit.element(transfer.getMethodSelect());
+            require(target.getSimpleName().contentEquals(selector) && transfer.getArguments().size() == arity,
+                "Array frame method or arity changed");
+            if (arity == 0) {
+                require(selector.equals("readByteArray") ? ownArray(target.getReturnType()) :
+                    target.getReturnType().getKind() == TypeKind.INT, "Array frame read descriptor");
+            } else {
+                var parameter = target.getParameters().get(0).asType();
+                require((selector.equals("writeByteArray") ? ownArray(parameter) : parameter.getKind() == TypeKind.INT) &&
+                    (same(target.getReturnType(), netty) || same(target.getReturnType(), buf)),
+                    "Array frame write descriptor");
+            }
+            return transfer;
+        }
+
+        private void byteTransfer() {
+            require(steps.size() == 1, "Byte packet must be a single transfer");
+            if (steps.get(0) instanceof IfTree guard) {
+                require(strip(guard.getCondition()) instanceof BinaryTree condition &&
+                    condition.getKind() == Tree.Kind.EQUAL_TO && isField(condition.getLeftOperand()) &&
+                    condition.getRightOperand().getKind() == Tree.Kind.NULL_LITERAL && guard.getElseStatement() != null,
+                    "Expected an explicit null branch on the original byte payload");
+                var absent = packet(expression(guard.getThenStatement()), "writeInt", 1);
+                var present = packet(expression(guard.getElseStatement()), "writeByteArray", 1);
+                require(zero(absent.getArguments().get(0)) && isField(present.getArguments().get(0)),
+                    "Keep the fixed-width null marker and original byte reference");
+                recordTransfer(operation, true, false, false, family);
+            } else {
+                var node = expression(steps.get(0));
+                require(node instanceof AssignmentTree assignment && isField(assignment.getVariable()),
+                    "Expected an assignment of the original byte frame");
+                packet(((AssignmentTree) node).getExpression(), "readByteArray", 0);
+                recordTransfer(operation, true, true, false, family);
+            }
+        }
+
+        private boolean ref(ExpressionTree value, Element expected) {
+            return value instanceof IdentifierTree && expected.equals(unit.element(value));
+        }
+
+        // Resolve, rather than guess the spelling of, the repeatable null-safe length helper.
+        private ExecutableElement size(ExpressionTree expression) {
+            require(expression instanceof MethodInvocationTree call && call.getMethodSelect() instanceof IdentifierTree &&
+                call.getArguments().isEmpty() && call.getTypeArguments().isEmpty(), "Expected a local size accessor");
+            var member = (ExecutableElement) unit.element(((MethodInvocationTree) expression).getMethodSelect());
+            require(member.getEnclosingElement().equals(owner) && member.getReturnType().getKind() == TypeKind.INT &&
+                member.getModifiers().equals(Set.of(Modifier.PUBLIC)), "Unverified size accessor");
+            var declaration = unit.trees().getTree(member);
+            require(declaration != null && declaration.getBody() != null, "Expected a source-defined size accessor");
+            var body = declaration.getBody().getStatements();
+            require(body.size() == 2 && body.get(0) instanceof IfTree guard &&
+                strip(guard.getCondition()) instanceof BinaryTree condition && condition.getKind() == Tree.Kind.EQUAL_TO &&
+                isField(condition.getLeftOperand()) && condition.getRightOperand().getKind() == Tree.Kind.NULL_LITERAL &&
+                guard.getElseStatement() == null && guard.getThenStatement() instanceof BlockTree branch &&
+                branch.getStatements().size() == 1 && branch.getStatements().get(0) instanceof ReturnTree empty &&
+                zero(empty.getExpression()) && body.get(1) instanceof ReturnTree normal &&
+                normal.getExpression() instanceof MemberSelectTree length && length.getIdentifier().contentEquals("length") &&
+                isField(length.getExpression()), "Length must be zero only on the null branch, otherwise field.length");
+            return member;
+        }
+
+        private void intTransfer() {
+            boolean read = steps.size() == 3;
+            require((read || steps.size() == 2) && steps.get(steps.size() - 1) instanceof ForLoopTree,
+                "Expected a counted sequence of fixed-width integers");
+            var loop = (ForLoopTree) steps.get(steps.size() - 1);
+            require(loop.getInitializer().size() == 1 && loop.getInitializer().get(0) instanceof VariableTree index &&
+                zero(index.getInitializer()) && unit.element(index).asType().getKind() == TypeKind.INT &&
+                loop.getCondition() instanceof BinaryTree check && check.getKind() == Tree.Kind.LESS_THAN &&
+                loop.getUpdate().size() == 1 && loop.getUpdate().get(0).getExpression().getKind() == Tree.Kind.POSTFIX_INCREMENT,
+                "Expected an increasing, zero-based int counter");
+            var counter = unit.element(loop.getInitializer().get(0));
+            var check = (BinaryTree) loop.getCondition();
+            require(ref(check.getLeftOperand(), counter) &&
+                ref(((UnaryTree) loop.getUpdate().get(0).getExpression()).getExpression(), counter),
+                "Counter mismatch");
+            ExpressionTree access;
+            var body = expression(loop.getStatement());
+            if (read) {
+                require(steps.get(0) instanceof VariableTree, "Expected a local frame length");
+                var count = (VariableTree) steps.get(0);
+                packet(count.getInitializer(), "readVarInt", 0);
+                var bound = unit.element(count);
+                require(bound.asType().getKind() == TypeKind.INT && bound.getModifiers().equals(Set.of(Modifier.FINAL)) &&
+                    ref(check.getRightOperand(), bound) && expression(steps.get(1)) instanceof AssignmentTree allocation &&
+                    isField(allocation.getVariable()) && allocation.getExpression() instanceof NewArrayTree array &&
+                    array.getType() instanceof PrimitiveTypeTree element && element.getPrimitiveTypeKind() == TypeKind.INT &&
+                    array.getDimensions().size() == 1 && ref(array.getDimensions().get(0), bound) &&
+                    array.getInitializers() == null && body instanceof AssignmentTree,
+                    "Read must allocate exactly the decoded length before mutating in order");
+                var assignment = (AssignmentTree) body;
+                packet(assignment.getExpression(), "readInt", 0);
+                access = assignment.getVariable();
+            } else {
+                var count = packet(expression(steps.get(0)), "writeVarInt", 1);
+                require(size(count.getArguments().get(0)).equals(size(check.getRightOperand())),
+                    "Length prefix and loop bound must use the same helper");
+                access = packet(body, "writeInt", 1).getArguments().get(0);
+            }
+            require(access instanceof ArrayAccessTree selected && isField(selected.getExpression()) &&
+                ref(selected.getIndex(), counter), "Frame element must use the same field and counter");
+            recordTransfer(operation, true, read, false, family);
+        }
+    }
     private ExecutableElement inherited(ExecutableElement op) {
         var matches = new ArrayList<ExecutableElement>();
         for (var type : types.keySet()) {

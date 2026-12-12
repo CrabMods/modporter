@@ -298,3 +298,33 @@ channels, differently keyed guards, narrowing, extra side effects in a transfer,
 and unresolved dependencies hold the transaction before changes to source or resources. A codec
 proof does not authorize external binary consumers, packet registration, scheduling, live network
 transport or a world upgrade.
+
+### Byte and integer array frames
+
+The same `integral-tag-frames` ownership check also accepts single-field primitive array codecs.
+A byte array packet uses the native length-prefixed byte methods; its explicit null branch writes
+a fixed-width zero. An int array packet carries a VarInt **count** followed by fixed-width ints.
+The count getter must return zero on null and otherwise the same field's length. The reader must
+allocate that count before filling the field, in order, through a zero-based unit-step loop.
+
+The tag operations retain the original array reference. A discarded getter result must remain
+discarded; an assigned reference must still be assigned. Do not copy a payload, replace the
+null marker with an empty packet, fold field access into a different accessor, or substitute
+a VarInt-array helper. Only declarations and tag selectors change. The existing packet format,
+error handling, null state, and partial assignment on a failed read are not normalized. This
+is not permission to accept untrusted packet sizes; transport policy stays with the application.
+
+### Optional UUID frames
+
+An integral frame may also carry a nullable UUID as an ordered pair of longs in a fresh child
+compound. This is **not** a native UUID tag. Attribute both keys on both callbacks; they must be
+different, and their most/least-significant ordering must agree with reconstruction. The source
+publisher's imported `Constants.NBT.TAG_COMPOUND` is resolved as a public static final compile-time
+int equal to 10. Rebind only that typed guard and drop the now-unused import. The target compiler
+must resolve the original key and the two-argument `contains` test against the native compound.
+
+Absent and wrong-kind reads clear the field. An absent write leaves any existing child untouched.
+On the wire a boolean always comes first; only the true branch sends the immutable UUID. Replacing
+this custom payload with either generation's convenience UUID method changes the schema. Preserve
+the existing getter calls, null behavior and dirty notifications. Other optional object, container
+or self-referential tag graphs are outside this proof.

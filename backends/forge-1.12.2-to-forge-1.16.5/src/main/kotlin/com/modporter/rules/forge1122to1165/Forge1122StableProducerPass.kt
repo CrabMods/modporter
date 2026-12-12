@@ -95,7 +95,7 @@ internal class Forge1122StableProducerPass(
             "The log API control requires a tag collector profile"
         }
         val (note, summary) = when (rule) {
-            INTEGRAL -> INTEGRAL_NOTE to "Rebind an integral tag codec while retaining its native packet representation"
+            INTEGRAL -> INTEGRAL_NOTE to "Rebind integral, array or paired UUID fields without changing ownership or packet layout"
             CALLBACKS -> CALLBACKS_NOTE to "Rebind opaque native tag parameters and preserve delegate descriptors"
             EQUIPMENT -> EQUIPMENT_NOTE to "Keep the ordered entity, stack and slot callback descriptor"
             COLLECTOR -> COLLECTOR_NOTE to "Keep rejected tags non-throwing and preserve collector identities"
@@ -257,7 +257,7 @@ internal class Forge1122StableProducerPass(
         const val INTEGRAL = "forge1122-1165.stable-integral-tag-frames"
         private val INTEGRAL_NOTE = ReportNote("Integral tag and packet codecs",
             "Bind both directions for one primitive field. Keep unsigned byte masks, missing-key behavior, " +
-                "dirty notifications and the original packet width or VarInt. No floating, array or string codec, " +
+                "dirty notifications, array references, paired UUID tags and packet layout. No floating or string codec, " +
                 "packet registration, external caller or world-save conversion is inferred.")
         private val RULES = linkedMapOf(
             MODE to SERIALIZER, ROCK_MODE to ROCK, POSITION_MODE to POSITION, FINITE_MODE to FINITE,
