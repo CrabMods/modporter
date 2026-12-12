@@ -12,6 +12,101 @@
   },
   "dependencyPorts": [
     {
+      "id": "citadel",
+      "name": "Citadel",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:citadel-331936:7476597",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/citadel/files/7476597",
+        "sha256": "a80af1dbc6d00ea908366bcc175951a11fbf83a12aeadd36b5035a772ff7c3a6"
+      },
+      "source": {
+        "repository": "https://github.com/crabsatellite/Citadel",
+        "commit": "8c0ff49450cac707d60ee56d8739cdbabbe773a1",
+        "tree": "314934be2698f6ddd0868a1a4d43bbab04892fdb",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Verify the 2.7.0 source against the baseline API and load both dependent mods with the same ported library"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "alexsmobs",
+      "name": "Alex's Mobs",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "citadel"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:alexs-mobs-1-21-1-port-1415721:7391745",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/alexs-mobs-1-21-1-port/files/7391745",
+        "sha256": "045647db907098d8a14d85f9ecea3d3f335acbad77dbad4ccf9240fd8e5fc338"
+      },
+      "source": {
+        "repository": "https://github.com/crabsatellite/AlexsMobs",
+        "commit": "26fb2461e66f30dadf19035a4a304945953e45d2",
+        "tree": "3d53def8aa9b1d6f22fa9f3ca11f9055c0ed8c22",
+        "module": "",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Compare the 1.22.9 source API with the installed port before migration",
+        "Observe the Hot Bath capuchin monkey interaction in a hot spring"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "alexscaves",
+      "name": "Alex's Caves",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "prerequisites": [
+        "citadel"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:alexs-caves-unofficial-port-1420348:7485074",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/alexs-caves-unofficial-port/files/7485074",
+        "sha256": "bf0450c8fb5cd1e5adcf0d60a2d0fcf1ba4f0c2a21c1d7078d8ad51fce1a123b"
+      },
+      "source": null,
+      "requiredEvidence": [
+        "Establish the matching 2.0.8 source or verify an equivalent implementation against the pinned port",
+        "Exercise the original bath interactions for Gummy Bear, Raycat, Gammaroach and radiation cure"
+      ],
+      "distribution": "local-only"
+    },
+    {
+      "id": "legendarysurvivaloverhaul",
+      "name": "Legendary Survival Overhaul",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:legendary-survival-overhaul-840254:7254309",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/legendary-survival-overhaul/files/7254309",
+        "sha256": "85aa7acca6022dc01254ad63da65a2284e4833f529a75351a762202ab7a8e5ef"
+      },
+      "source": null,
+      "targetCandidate": {
+        "coordinate": "curse.maven:legendary-survival-overhaul-unofficial-port-1521957:9012947",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/legendary-survival-overhaul-unofficial-port/files/9012947",
+        "sha256": "81021f68865417923f80e1894bebd80d14ad86d6b88c8cbfbcd6a139dbbbb01c",
+        "verified": false
+      },
+      "requiredEvidence": [
+        "Verify the temperature, thirst and listener APIs against the 1.21.1 baseline",
+        "Test bath temperature changes and thirst restoration for built-in and custom bottles"
+      ],
+      "distribution": "local-only"
+    },
+    {
       "id": "museumcurator",
       "name": "Museum Curator",
       "route": [
@@ -645,18 +740,27 @@
         },
         {
           "id": "legendarysurvivaloverhaul",
+          "dependencyPorts": [
+            "legendarysurvivaloverhaul"
+          ],
           "installedMods": [
             "legendarysurvivaloverhaul"
           ]
         },
         {
           "id": "alexsmobs",
+          "dependencyPorts": [
+            "alexsmobs"
+          ],
           "installedMods": [
             "alexsmobs"
           ]
         },
         {
           "id": "alexscaves",
+          "dependencyPorts": [
+            "alexscaves"
+          ],
           "installedMods": [
             "alexscaves"
           ]
