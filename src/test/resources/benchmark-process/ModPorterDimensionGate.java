@@ -47,6 +47,8 @@ abstract class ModPorterDimensionGate {
     private int stableSince = -1;
     private int entryTick;
     private int searchStep;
+    private int column;
+    private CompletableFuture<Boolean> surfaceReady;
     private int visibleTicks;
     private volatile String expectedLevel;
     private CompletableFuture<Boolean> pending;
@@ -138,12 +140,32 @@ abstract class ModPorterDimensionGate {
         }
 
         int tick = server.getTickCount();
-        if (player.level() != destination || !spawning(destination)) {
-            throw new IllegalStateException("Lost destination or natural spawning in " + id(destination));
-        }
         if (tick - entryTick > policy.get("timeoutServerTicks").getAsInt()) {
             throw new IllegalStateException("Dimension did not stabilize or required natural mobs did not tick in "
                 + id(destination) + ", observed " + tickedMobs.keySet());
+        }
+        if (surfaceReady != null) {
+            if (!surfaceReady.isDone()) return false;
+            if (!surfaceReady.join()) throw new IllegalStateException("Destination chunk unavailable in " + id(destination));
+            surfaceReady = null;
+            int x = searchStep * 192 + 8;
+            int z = column * 32 + 8;
+            int y = destination.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+            if (y <= minY(destination) && column < 5) {
+                requestSurface(++column);
+                return false;
+            }
+            if (y <= minY(destination)) y = minY(destination) + 64;
+            if (!player.getAbilities().mayfly) throw new IllegalStateException("Expected the owned creative player");
+            player.getAbilities().flying = true;
+            if (!move(player, destination, x + 0.5, y + 1.0, z + 0.5, homeYaw, homePitch)) {
+                throw new IllegalStateException("Failed to enter " + expectedLevel);
+            }
+            player.onUpdateAbilities();
+            return false;
+        }
+        if (player.level() != destination || !spawning(destination)) {
+            throw new IllegalStateException("Lost destination or natural spawning in " + id(destination));
         }
         if (clientReadyTicks == 0 || !destination.isPositionEntityTicking(player.blockPosition())) {
             stableSince = -1;
@@ -158,7 +180,8 @@ abstract class ModPorterDimensionGate {
             for (var mob : required) {
                 if (!tickedMobs.containsKey(mob.getAsString())) {
                     if (elapsed >= 220 && searchStep < 4) {
-                        moveToSurface(player, ++searchStep);
+                        searchStep++;
+                        requestSurface(0);
                         stableSince = -1;
                     }
                     return false;
@@ -195,28 +218,22 @@ abstract class ModPorterDimensionGate {
         spawning(destination, true);
         entryTick = server.getTickCount();
         searchStep = 0;
-        moveToSurface(player, searchStep);
+        requestSurface(0);
         return false;
     }
 
-    private void moveToSurface(ServerPlayer player, int step) {
-        if (!player.getAbilities().mayfly) throw new IllegalStateException("Expected the owned creative player");
-        // Probe nearby island columns before falling back to flight in a void dimension.
-        int x = step * 192 + 8;
-        int z = 8;
-        int y = minY(destination);
-        for (int attempt = 0; attempt < 6; attempt++) {
-            z = 8 + attempt * 32;
-            destination.getChunk(x >> 4, z >> 4);
-            y = destination.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
-            if (y > minY(destination)) break;
-        }
-        if (y <= minY(destination)) y = minY(destination) + 64;
-        player.getAbilities().flying = true;
-        if (!move(player, destination, x + 0.5, y + 1.0, z + 0.5, homeYaw, homePitch)) {
-            throw new IllegalStateException("Failed to enter " + expectedLevel);
-        }
-        player.onUpdateAbilities();
+    private void requestSurface(int index) {
+        // ServerChunkCache#getChunkFuture waits synchronously when invoked by the server thread.
+        // Its off-thread path schedules the work on the native chunk executor. Poll the future
+        // from the same visit without blocking a server tick or excluding generation from the audit.
+        column = index;
+        int cx = searchStep * 12;
+        int cz = index * 2;
+        var chunks = destination.getChunkSource();
+        surfaceReady = CompletableFuture.supplyAsync(() -> chunks.getChunkFuture(cx, cz,
+                net.minecraft.world.level.chunk.status.ChunkStatus.FULL, true))
+            .thenCompose(request -> request)
+            .thenApply(result -> result.isSuccess());
     }
 
     private void observeNaturalMobs() {

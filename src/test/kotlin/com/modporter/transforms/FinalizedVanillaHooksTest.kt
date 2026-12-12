@@ -34,7 +34,7 @@ class FinalizedVanillaHooksTest {
         assertTrue(code.isSuccessful, code.problems.toString())
         val owner = code.result.get().getClassByName("Landmarks").get()
         val helper = owner.getMethodsByName("modporterGenerationBiome").single().toString()
-        for (part in listOf("getBiomeManager().withDifferentSource", "getUncachedNoiseBiome(x, y, z)",
+        for (part in listOf("var region = (net.minecraft.server.level.WorldGenRegion) world;", "getBiomeManager().withDifferentSource", "getUncachedNoiseBiome(x, y, z)",
                 "region.hasChunk(sx, sz)", "ChunkStatus.EMPTY, false", "getPersistedStatus().isOrAfter",
                 "chunk.getNoiseBiome(x, y, z)", "return world.getBiome(pos)")) {
             assertTrue(helper.contains(part), helper)

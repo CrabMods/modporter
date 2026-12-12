@@ -29,6 +29,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.PlaceOnWaterBlockItem;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -327,6 +328,14 @@ abstract class ModPorterContentGate {
         BlockPos pos = center.offset(0, 0, 2);
         LOG.info("[ModPorterContent] CHECK {} {}", subject.kind(), subject.id());
         if (subject.kind() == Kind.MOB) {
+            MobCategory category = subject.type().getCategory();
+            if (category == MobCategory.WATER_CREATURE || category == MobCategory.UNDERGROUND_WATER_CREATURE ||
+                    category == MobCategory.WATER_AMBIENT || category == MobCategory.AXOLOTLS) {
+                // Keep the pool inside the owned area and the player outside the water.
+                for (var cell : BlockPos.betweenClosed(pos.offset(-2, 0, -1), pos.offset(2, 2, 2))) {
+                    level.setBlock(cell, Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+            }
             Entity mob = spawn(subject.type(), level, pos);
             if (!(mob instanceof LivingEntity) || mob.getType() != subject.type() || level.getEntity(mob.getId()) != mob) {
                 throw new IllegalStateException("Registered creature did not spawn: " + subject.id());
@@ -361,6 +370,20 @@ abstract class ModPorterContentGate {
     private String place(ServerPlayer player, ServerLevel level, BlockPos pos, BlockItem item) {
         // Try real support and substrate combinations. Only the item use may install the target block.
         BlockPos below = pos.below();
+        if (item instanceof PlaceOnWaterBlockItem) {
+            // These items deliberately return PASS from useOn. Their use method traces a water source
+            // from the player's eyes. Allow space for multi-block lily pads as well as single tiles.
+            for (var cell : BlockPos.betweenClosed(below.offset(-1, 0, -1), below.offset(2, 0, 2))) {
+                level.setBlock(cell, Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+            player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atBottomCenterOf(pos));
+            player.gameMode.useItem(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND);
+            Block placed = level.getBlockState(pos).getBlock();
+            if (!level.getBlockState(pos).isAir() && (placed == item.getBlock() || placed.asItem() == item)) {
+                return blockId(placed);
+            }
+            throw new IllegalStateException("Water placement failed for " + BuiltInRegistries.ITEM.getKey(item));
+        }
         for (Block support : List.of(Blocks.STONE, Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.FARMLAND,
                 Blocks.SAND, Blocks.SOUL_SAND, Blocks.END_STONE, Blocks.WATER)) {
             level.setBlock(below, support.defaultBlockState(), Block.UPDATE_CLIENTS);

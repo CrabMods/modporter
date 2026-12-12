@@ -48,9 +48,10 @@ internal fun StructuralRefactorPass.migrateGenerationBiomeReads(source: String):
         val hook = """
             private static net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> $helper(
                     net.minecraft.world.level.WorldGenLevel world, net.minecraft.core.BlockPos pos) {
-                if (!(world instanceof net.minecraft.server.level.WorldGenRegion region)) {
+                if (!(world instanceof net.minecraft.server.level.WorldGenRegion)) {
                     return world.getBiome(pos);
                 }
+                var region = (net.minecraft.server.level.WorldGenRegion) world;
                 return region.getBiomeManager().withDifferentSource((x, y, z) -> {
                     int sx = net.minecraft.core.QuartPos.toSection(x);
                     int sz = net.minecraft.core.QuartPos.toSection(z);
