@@ -218,7 +218,7 @@ final class NeoBackportLoadedDist {
         return false;
     }
 
-    private static String ownerId(AnnotationExpr annotation, ClassOrInterfaceDeclaration type) {
+    static String ownerId(AnnotationExpr annotation, ClassOrInterfaceDeclaration type) {
         Expression value = null;
         if (annotation.isSingleMemberAnnotationExpr()) value = annotation.asSingleMemberAnnotationExpr().getMemberValue();
         if (annotation.isNormalAnnotationExpr() && annotation.asNormalAnnotationExpr().getPairs().size() == 1) {

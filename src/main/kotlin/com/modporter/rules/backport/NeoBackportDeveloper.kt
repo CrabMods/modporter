@@ -80,7 +80,8 @@ internal object NeoBackportDeveloper {
                 else it.analyze(stage)
             }
             val dependencies = NeoBackportDependencies.propose(stage, BackportNeoBuildPass(changeWrapper = false).analyze(stage))
-            val collected = listOf(dependencies.build, javaPlan.java, metadata) +
+            val data = NeoBackportGatherData.propose(stage, metadata, javaPlan.java, dependencies.build)
+            val collected = listOf(dependencies.build, javaPlan.java, metadata, data) +
                 recipes +
                 inspectUnsupportedNativeScopes(stage, context, dependencies.reportedLines)
             val wrapper = runCatching { NeoBackportWrapperPlan(context.source, context.target).plan(stage) }
