@@ -39,7 +39,20 @@ internal class Forge1165ConfigSlotDefinitions(
 
     fun bind(text: String) = bind(text, false)
 
-    fun bind(text: String, bindSubscriber: Boolean): Forge1165ConfigDeclarationBindings.Binding {
+    fun bind(text: String, bindSubscriber: Boolean) = bindRoot(text, bindSubscriber, true)
+
+    // An armor profile identifies its material sections via resolved fields,
+    // not by an unrelated registry name list. All other profiles still need it.
+    fun materialRoot(text: String) = bindRoot(text, false, false)
+
+    fun materialSection(root: Element, section: Element) {
+        require(root in left && section.modifiers == fixed && section.enclosingElement == type(root) &&
+            type(section).enclosingElement == type(root) && local(type(section))) {
+            "Expected a material section belonging to the configured root"
+        }
+    }
+
+    private fun bindRoot(text: String, bindSubscriber: Boolean, list: Boolean): Forge1165ConfigDeclarationBindings.Binding {
         require(u.imports.all { it.qualifiedIdentifier.toString() in setOf("java.util.Arrays", "java.util.List", lists, pair, spec) })
         val stock = requireNotNull(Forge1165ConfigDeclarationBindings(task, trees, old).inspect(
             u, text, allowDirectInteger, if (bindSubscriber) subscriber else null
@@ -47,7 +60,7 @@ internal class Forge1165ConfigSlotDefinitions(
         require(stock.role != null && stock.edits.isNotEmpty() == old)
         scan(u, Unit)
         require(roots.isNotEmpty() && left.values.toSet() == roots.keys && right.values.toSet() == roots.keys &&
-            left.size == roots.size && right.size == roots.size && fields.isNotEmpty())
+            left.size == roots.size && right.size == roots.size && (!list || fields.isNotEmpty()))
         for ((f, v) in left) {
             val args = (v.asType() as DeclaredType).typeArguments
             require(args.size == 2 && task.types.isSameType(f.asType(), args[0]) &&

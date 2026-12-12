@@ -51,13 +51,15 @@ internal object Forge1165ConfigSlotIndex {
     private const val newEntity = "net.minecraft.world.entity.Entity"
 
     private data class Binding(val output: Map<Path, String>, val roles: Map<Path, List<String>>,
-                               val pickaxes: Set<String> = emptySet())
+                               val pickaxes: Set<String> = emptySet(),
+                               val clientOverride: Pair<Path, IntRange>? = null)
     fun plan(java: Path, sources: Map<Path, String>, paths: List<Path>, loadout: Boolean = false,
              playerModel: Boolean = false, providerView: Boolean = false,
              equippedState: Boolean = false, descriptor: Forge1165ConfigPackage? = null,
              marker: Path? = null, producer: Forge1165AnnotationOwner? = null,
              registryId: String? = null, waterAttachment: Boolean = false,
-             toolKeys: MutableSet<String>? = null): Map<Path, String> {
+             toolKeys: MutableSet<String>? = null, armor: Boolean = false): Map<Path, String> {
+        require(!armor || registryId != null && !waterAttachment && sources.size == 3)
         require((toolKeys != null) == (waterAttachment && registryId != null))
         require(toolKeys == null || toolKeys.isEmpty())
         require(!waterAttachment || descriptor == null && !loadout && !playerModel)
@@ -71,9 +73,12 @@ internal object Forge1165ConfigSlotIndex {
         val old = listOf(paths[3]) + paths.subList(4, 9) + (if (playerModel || complete) listOf(paths[15]) else emptyList())
         val next = listOf(paths[2], paths[3]) + paths.subList(9, 15) + (if (complete) paths.subList(16, 18)
             else if (playerModel) listOf(paths[16]) else emptyList())
-        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment)
+        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor)
         if (client != null) {
-            require(client == bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment)) {
+            require((client.clientOverride != null) == armor)
+            val server = bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView,
+                equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, client.clientOverride)
+            require(client.copy(clientOverride = null) == server) {
                 "Client/server config index bindings disagree"
             }
         }
@@ -81,7 +86,7 @@ internal object Forge1165ConfigSlotIndex {
             "Java roles and pack metadata must start in the same generation"
         }
         val generated = client?.output ?: sources
-        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment))
+        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor))
         require(target.output == generated && (client == null ||
             client.roles == target.roles && client.pickaxes == target.pickaxes)) {
             "Target does not preserve the complete typed configuration index contract"
@@ -93,7 +98,8 @@ internal object Forge1165ConfigSlotIndex {
     private fun bind(java: Path, sources: Map<Path, String>, cp: List<Path>, old: Boolean, loadout: Boolean,
                      playerModel: Boolean, providerView: Boolean, equippedState: Boolean,
                      descriptor: Forge1165ConfigPackage?, marker: Path?, producer: Forge1165AnnotationOwner?,
-                     registryId: String?, waterAttachment: Boolean): Binding? {
+                     registryId: String?, waterAttachment: Boolean, armor: Boolean,
+                     clientOverride: Pair<Path, IntRange>? = null): Binding? {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
         val diagnostics = DiagnosticCollector<JavaFileObject>()
         compiler.getStandardFileManager(diagnostics, null, Charsets.UTF_8).use { fm ->
@@ -103,8 +109,16 @@ internal object Forge1165ConfigSlotIndex {
             fun file(unit: CompilationUnitTree) = lookup.getValue(unit.sourceFile.toUri())
             val input = sources.map { (p, body) ->
                 require("\\u" !in body)
+                // On the legacy server only, the native interface has no name getter.
+                // Recheck the complete source, masking just the SOURCE-retained
+                // annotation previously proved on that getter by client javac.
+                val text = if (clientOverride?.first == p) {
+                    val span = clientOverride.second
+                    require(armor && old && body.substring(span) == "@Override")
+                    body.replaceRange(span, " ".repeat(span.count()))
+                } else body
                 object : SimpleJavaFileObject(p.toUri(), JavaFileObject.Kind.SOURCE) {
-                    override fun getCharContent(ignoreEncodingErrors: Boolean) = body
+                    override fun getCharContent(ignoreEncodingErrors: Boolean) = text
                 }
             }
             val args = listOf("-proc:none", "-implicit:none", "--release", if (old) "8" else "17")
@@ -118,14 +132,16 @@ internal object Forge1165ConfigSlotIndex {
                 }
             }
             if (old && imports.values.any { names ->
-                    waterAttachment && Forge1165WaterAttachment.targetInterface in names ||
+                    armor && Forge1165ArmorMaterials.api in names ||
+                        waterAttachment && Forge1165WaterAttachment.targetInterface in names ||
                         registryId != null && Forge1165DeferredSound.sound in names ||
                         newStack in names || providerView && Forge1165CapabilityViews.newDirection in names ||
                         playerModel && names.any { it in Forge1165PlayerStateBindings.aliases.values }
                 }) return null
             task.analyze()
             require(diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR }) {
-                if (waterAttachment) "The complete attachment set must bind against one physical block API"
+                if (armor) "The complete armor material set must bind against one physical API"
+                else if (waterAttachment) "The complete attachment set must bind against one physical block API"
                 else if (registryId != null) "The complete registrar set must bind against one physical sound API"
                 else "The entire configuration producer and index must bind against one physical API"
             }
@@ -139,6 +155,12 @@ internal object Forge1165ConfigSlotIndex {
                 trees.getElement(TreePath(TreePath(u), c)) as TypeElement
             }
             require(types.values.toSet().size == units.size)
+            if (armor) {
+                val plans = Forge1165ArmorMaterials(task, trees, old, requireNotNull(producer),
+                    requireNotNull(registryId), clientOverride != null).bind(types, sources, ::file)
+                require(diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR })
+                return Binding(plans.outputs, plans.roles, clientOverride = plans.clientOverride)
+            }
             if (waterAttachment && registryId != null) {
                 require(units.size == 2) { "One block registrar and one complete attachment type are required" }
                 val registryUnit = units.single { "net.minecraftforge.registries.DeferredRegister" in imports.getValue(it) }
