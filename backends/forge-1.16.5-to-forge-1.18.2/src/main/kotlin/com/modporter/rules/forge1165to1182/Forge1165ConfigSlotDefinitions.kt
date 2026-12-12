@@ -35,9 +35,15 @@ internal class Forge1165ConfigSlotDefinitions(
     private fun local(e: Element) = trees.getPath(e) != null
     private fun label(e: Element) = e.enclosingElement.toString() + "#" + e.simpleName
 
-    fun bind(text: String): Forge1165ConfigDeclarationBindings.Binding {
+    private val subscriber = Forge1165ConfigDeclarationBindings.SubscriberFields()
+
+    fun bind(text: String) = bind(text, false)
+
+    fun bind(text: String, bindSubscriber: Boolean): Forge1165ConfigDeclarationBindings.Binding {
         require(u.imports.all { it.qualifiedIdentifier.toString() in setOf("java.util.Arrays", "java.util.List", lists, pair, spec) })
-        val stock = requireNotNull(Forge1165ConfigDeclarationBindings(task, trees, old).inspect(u, text, allowDirectInteger))
+        val stock = requireNotNull(Forge1165ConfigDeclarationBindings(task, trees, old).inspect(
+            u, text, allowDirectInteger, if (bindSubscriber) subscriber else null
+        ))
         require(stock.role != null && stock.edits.isNotEmpty() == old)
         scan(u, Unit)
         require(roots.isNotEmpty() && left.values.toSet() == roots.keys && right.values.toSet() == roots.keys &&
@@ -65,10 +71,31 @@ internal class Forge1165ConfigSlotDefinitions(
     fun equippedInteger(root: Element, section: Element, field: Element) =
         checkInteger(root, section, field, true)
 
-    private fun checkInteger(root: Element, section: Element, field: Element, equipped: Boolean) {
+    fun eventDouble(root: Element, section: Element, field: Element) {
+        checkNumber(root, section, field, true, spec + ".DoubleValue")
+        subscriber.directRates.remove(field)
+    }
+
+    fun finishSubscriber() {
+        require(subscriber.directFlags.isEmpty()) { "A direct flag is not consumed by the bound subscriber" }
+        require(subscriber.directRates.isEmpty()) { "A direct rate is not consumed by the bound subscriber" }
+    }
+
+    fun eventFlag(root: Element, field: Element) {
+        require(root in left && field.modifiers == fixed && field.enclosingElement == type(root) &&
+            field.asType().toString() == spec + ".BooleanValue" && field in subscriber.declaredFlags) {
+            "The subscriber flag must be defined by its own bound configuration builder"
+        }
+        subscriber.directFlags.remove(field)
+    }
+
+    private fun checkInteger(root: Element, section: Element, field: Element, equipped: Boolean) =
+        checkNumber(root, section, field, equipped, spec + ".IntValue")
+
+    private fun checkNumber(root: Element, section: Element, field: Element, equipped: Boolean, value: String) {
         require(root in left && section.modifiers == fixed && field.modifiers == fixed &&
             section.enclosingElement == type(root) && field.enclosingElement == type(section) &&
-            type(section).enclosingElement == type(root) && field.asType().toString() == spec + ".IntValue")
+            type(section).enclosingElement == type(root) && field.asType().toString() == value)
         fun element(n: Tree) = sym(requireNotNull(TreePath.getPath(u, n)))
         fun assignment(f: Element): Pair<Element, ExpressionTree> {
             val here = requireNotNull(trees.getTree(f.enclosingElement) as? ClassTree)
@@ -91,7 +118,7 @@ internal class Forge1165ConfigSlotDefinitions(
         val definition = source as MethodInvocationTree
         val define = element(definition) as ExecutableElement
         require(define.enclosingElement == task.elements.getTypeElement(builder) &&
-            define.simpleName.contentEquals("defineInRange") && define.returnType.toString() == spec + ".IntValue" &&
+            define.simpleName.contentEquals("defineInRange") && define.returnType.toString() == value &&
             definition.arguments.size == 4 && definition.arguments.all { it is LiteralTree })
         val chain = (definition.methodSelect as MemberSelectTree).expression
         val base = if (chain is MethodInvocationTree) {

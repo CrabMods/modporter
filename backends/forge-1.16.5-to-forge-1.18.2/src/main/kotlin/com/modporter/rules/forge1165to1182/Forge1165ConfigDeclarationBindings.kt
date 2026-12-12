@@ -21,6 +21,14 @@ internal class Forge1165ConfigDeclarationBindings(
     data class Edit(val start: Int, val end: Int, val replacement: String)
     data class Binding(val site: Tree, val role: String?, val edits: List<Edit>)
 
+    // These are exact field symbols from this task, not names. A new
+    // direct definition is admissible only if the subscriber reads it.
+    class SubscriberFields {
+        val directRates = mutableSetOf<Element>()
+        val directFlags = mutableSetOf<Element>()
+        val declaredFlags = mutableSetOf<Element>()
+    }
+
     private val builder = native("net.minecraftforge.common.ForgeConfigSpec.Builder")
     private val string = native("java.lang.String")
     private val base = native("java.lang.Object")
@@ -47,7 +55,11 @@ internal class Forge1165ConfigDeclarationBindings(
 
     fun inspect(unit: CompilationUnitTree, text: String): Binding? = inspect(unit, text, false)
 
-    fun inspect(unit: CompilationUnitTree, text: String, allowDirectInteger: Boolean): Binding? {
+    fun inspect(unit: CompilationUnitTree, text: String, allowDirectInteger: Boolean): Binding? =
+        inspect(unit, text, allowDirectInteger, null)
+
+    fun inspect(unit: CompilationUnitTree, text: String, allowDirectInteger: Boolean,
+                subscriber: SubscriberFields?): Binding? {
         val constructors = linkedMapOf<TypeElement, MutableList<TreePath>>()
         val uses = linkedMapOf<Element, MutableList<TreePath>>()
         val references = mutableListOf<TreePath>()
@@ -86,10 +98,11 @@ internal class Forge1165ConfigDeclarationBindings(
             }
         }.scan(unit, Unit)
         val site = blank.firstOrNull()?.leaf ?: return null
-        val plan = Planner(unit, text, constructors, uses, blank, roots, references, allocations, allowDirectInteger)
+        val plan = Planner(unit, text, constructors, uses, blank, roots, references, allocations, allowDirectInteger, subscriber)
         return try {
             plan.prove(site)
-        } catch (_: IllegalArgumentException) {
+        } catch (failure: IllegalArgumentException) {
+            if (subscriber != null) throw failure
             Binding(site, null, emptyList())
         }
     }
@@ -99,6 +112,7 @@ internal class Forge1165ConfigDeclarationBindings(
         val ctors: Map<TypeElement, List<TreePath>>, val uses: Map<Element, List<TreePath>>,
         val blanks: List<TreePath>, val roots: List<TreePath>, val references: List<TreePath>,
         val allocations: List<TreePath>, val allowDirectInteger: Boolean,
+        val subscriber: SubscriberFields?,
     ) {
         private val edits = mutableListOf<Edit>()
         private val linked = linkedMapOf<TypeElement, ExecutableElement>()
@@ -262,6 +276,31 @@ internal class Forge1165ConfigDeclarationBindings(
                         proof.add("pop")
                         return
                     }
+                    // A direct double is admitted only for a field whose live read
+                    // will be bound by the subscriber in this same compiler task.
+                    if (subscriber != null && stock(sym(invoke), "defineInRange") &&
+                        method(invoke).returnType.toString() == "net.minecraftforge.common.ForgeConfigSpec.DoubleValue") {
+                        val definition = method(invoke)
+                        require(!definition.isVarArgs && definition.parameters.size == 4 &&
+                            same(definition.parameters.first().asType(), string) &&
+                            definition.parameters.drop(1).all { it.asType().kind == TypeKind.DOUBLE } &&
+                            same(definition.returnType, native("net.minecraftforge.common.ForgeConfigSpec.DoubleValue")) &&
+                            call.arguments.size == 4 && (call.arguments.first() as? LiteralTree)?.value is String &&
+                            call.arguments.drop(1).all { (it as? LiteralTree)?.value is Double }) {
+                            "A direct rate needs a literal key, default, lower and upper bound"
+                        }
+                        val field = assigned(parent(invoke), call, body, owner)
+                        require(subscriber.directRates.add(field))
+                        proof.add(name(owner) + ":defineInRange:direct-double:" + field.simpleName)
+                        return
+                    }
+                    if (subscriber != null && stock(sym(invoke), "define")) {
+                        require(literalFlag(invoke)) { "A direct flag needs a literal key and boolean default" }
+                        val field = assigned(parent(invoke), call, body, owner)
+                        require(subscriber.declaredFlags.add(field) && subscriber.directFlags.add(field))
+                        proof.add(name(owner) + ":define:direct-boolean:" + field.simpleName)
+                        return
+                    }
                     // Some leaf sections define an integer with no preceding comment.
                     // Preserve that absence; never synthesize a comment call for it.
                     if (allowDirectInteger && stock(sym(invoke), "defineInRange")) {
@@ -295,7 +334,10 @@ internal class Forge1165ConfigDeclarationBindings(
                     require(member.expression === call && method.methodSelect === member && stock(sym(terminal), op))
                     if (op == "push") statement(parent(terminal), method, body) else {
                         require(op in setOf("define", "defineList", "defineInRange"))
-                        assigned(parent(terminal), method, body, owner)
+                        val field = assigned(parent(terminal), method, body, owner)
+                        if (subscriber != null && op == "define" && literalFlag(terminal)) {
+                            require(subscriber.declaredFlags.add(field))
+                        }
                     }
                     proof.add(name(owner) + ":" + op + ":" + if (blank) "empty" else "literal")
                 }
@@ -303,11 +345,22 @@ internal class Forge1165ConfigDeclarationBindings(
             }
         }
 
+        private fun literalFlag(path: TreePath): Boolean {
+            val definition = method(path)
+            val args = (path.leaf as MethodInvocationTree).arguments
+            return stock(definition, "define") && !definition.isVarArgs &&
+                definition.parameters.size == 2 && same(definition.parameters.first().asType(), string) &&
+                definition.parameters.last().asType().kind == TypeKind.BOOLEAN &&
+                same(definition.returnType, native("net.minecraftforge.common.ForgeConfigSpec.BooleanValue")) &&
+                args.size == 2 && (args.first() as? LiteralTree)?.value is String &&
+                (args.last() as? LiteralTree)?.value is Boolean
+        }
+
         private fun statement(path: TreePath, value: Tree, body: BlockTree) {
             require((path.leaf as? ExpressionStatementTree)?.expression === value && parent(path).leaf === body)
         }
 
-        private fun assigned(path: TreePath, value: Tree, body: BlockTree, owner: TypeElement) {
+        private fun assigned(path: TreePath, value: Tree, body: BlockTree, owner: TypeElement): Element {
             val assignment = requireNotNull(path.leaf as? AssignmentTree)
             val field = requireNotNull(assignment.variable as? MemberSelectTree)
             val receiver = requireNotNull(field.expression as? IdentifierTree)
@@ -315,6 +368,7 @@ internal class Forge1165ConfigDeclarationBindings(
             require(assignment.expression === value && receiver.name.contentEquals("this") &&
                 symbol.kind == ElementKind.FIELD && symbol.enclosingElement == owner && Modifier.FINAL in symbol.modifiers)
             statement(parent(path), assignment, body)
+            return symbol
         }
     }
 

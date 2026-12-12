@@ -35,9 +35,11 @@ internal class Forge1165SlotRecordsPass(
     private val providerView: Boolean = false,
     private val equippedState: Boolean = false,
     private val packaged: Boolean = false,
+    private val breakSpeed: Boolean = false,
 ) : OutcomeGatePass {
-    init { require((!loadout || configIndex) && (!playerModel || loadout) && (!providerView || playerModel) && (!equippedState || providerView) && (!packaged || equippedState)) }
+    init { require((!loadout || configIndex) && (!playerModel || loadout) && (!providerView || playerModel) && (!equippedState || providerView) && (!packaged || equippedState) && (!breakSpeed || packaged)) }
     private val selectedProfile = when {
+        breakSpeed -> Forge1165BreakSpeed.profile
         packaged -> Forge1165StatePackage.profile
         equippedState -> Forge1165EquippedState.profile
         providerView -> Forge1165CapabilityViews.profile
@@ -46,7 +48,8 @@ internal class Forge1165SlotRecordsPass(
         configIndex -> Forge1165ConfigSlotIndex.profile
         else -> profile
     }
-    override val name = if (packaged) "Forge bound equipment state and JavaFML resources"
+    override val name = if (breakSpeed) "Forge equipment and block speed subscriber"
+        else if (packaged) "Forge bound equipment state and JavaFML resources"
         else if (equippedState) "Forge native equipped state"
         else if (providerView) "Forge native capability views"
         else if (playerModel) "Forge native player state contracts"
@@ -209,19 +212,23 @@ internal class Forge1165SlotRecordsPass(
             configIndex -> Forge1165ConfigSlotIndex.archives
             else -> archives
         }
-        require(lines.size == envelope.size + 1 && lines.first() == selectedProfile) {
+        require(lines.size == envelope.size + (if (breakSpeed) 4 else 1) && lines.first() == selectedProfile) {
             "Expected a complete, profile-specific set of compiler inputs"
         }
-        val paths = lines.drop(1).map { Path.of(it) }
+        val paths = lines.drop(1).take(envelope.size).map { Path.of(it) }
+        // Compiler-only class of the original owner supplying the annotation constant.
+        // Keep it off both SDK class paths; expose only this one class on legacy.
+        val producer = if (breakSpeed) Forge1165AnnotationOwner.read(root, lines.takeLast(3)) else null
         fun verifyInputs() {
             require(descriptor() == original) { "Slot record evidence changed" }
+            producer?.verify()
             paths.zip(envelope).forEach { (p, allowed) -> pin(p, allowed) }
         }
         verifyInputs()
         val java = root.resolve("src/main/java")
         val packageData = if (packaged) Forge1165ConfigPackage.read(root) else null
         val input = sources(root, emptySet(), packageData)
-        val output = if (configIndex) Forge1165ConfigSlotIndex.plan(java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker)
+        val output = if (configIndex) Forge1165ConfigSlotIndex.plan(java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer)
         else {
             fun bind(values: Map<Path, String>, index: Int) =
                 Forge1165SlotRecordsBindings.bind(java, values, listOf(paths[index], paths.last()), index != 3)

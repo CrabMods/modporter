@@ -54,7 +54,8 @@ internal object Forge1165ConfigSlotIndex {
     fun plan(java: Path, sources: Map<Path, String>, paths: List<Path>, loadout: Boolean = false,
              playerModel: Boolean = false, providerView: Boolean = false,
              equippedState: Boolean = false, descriptor: Forge1165ConfigPackage? = null,
-             marker: Path? = null): Map<Path, String> {
+             marker: Path? = null, producer: Forge1165AnnotationOwner? = null): Map<Path, String> {
+        require(producer == null || descriptor != null)
         require(descriptor == null || equippedState && marker != null)
         require((!providerView || playerModel) && (!equippedState || providerView))
         val bus = if (descriptor != null) 3 else if (playerModel) Forge1165PlayerStateBindings.archiveSuffix.size else 0
@@ -62,9 +63,9 @@ internal object Forge1165ConfigSlotIndex {
         val old = listOf(paths[3]) + paths.subList(4, 9) + (if (playerModel) listOf(paths[15]) else emptyList())
         val next = listOf(paths[2], paths[3]) + paths.subList(9, 15) + (if (descriptor != null) paths.subList(16, 18)
             else if (playerModel) listOf(paths[16]) else emptyList())
-        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker)
+        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer)
         if (client != null) {
-            require(client == bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker)) {
+            require(client == bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer)) {
                 "Client/server config index bindings disagree"
             }
         }
@@ -72,7 +73,7 @@ internal object Forge1165ConfigSlotIndex {
             "Java roles and pack metadata must start in the same generation"
         }
         val generated = client?.output ?: sources
-        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker))
+        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer))
         require(target.output == generated && (client == null || client.roles == target.roles)) {
             "Target does not preserve the complete typed configuration index contract"
         }
@@ -81,7 +82,7 @@ internal object Forge1165ConfigSlotIndex {
 
     private fun bind(java: Path, sources: Map<Path, String>, cp: List<Path>, old: Boolean, loadout: Boolean,
                      playerModel: Boolean, providerView: Boolean, equippedState: Boolean,
-                     descriptor: Forge1165ConfigPackage?, marker: Path?): Binding? {
+                     descriptor: Forge1165ConfigPackage?, marker: Path?, producer: Forge1165AnnotationOwner?): Binding? {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
         val diagnostics = DiagnosticCollector<JavaFileObject>()
         compiler.getStandardFileManager(diagnostics, null, Charsets.UTF_8).use { fm ->
@@ -96,7 +97,8 @@ internal object Forge1165ConfigSlotIndex {
                 }
             }
             val args = listOf("-proc:none", "-implicit:none", "--release", if (old) "8" else "17")
-            val task = compiler.getTask(null, fm, diagnostics, args, null, input) as JavacTask
+            val files = if (old && producer != null) producer.compiler(fm) else fm
+            val task = compiler.getTask(null, files, diagnostics, args, null, input) as JavacTask
             val units = task.parse().toList()
             require(units.size == sources.size && units.map { file(it) }.toSet() == sources.keys)
             val imports = units.associateWith { u ->
@@ -129,9 +131,12 @@ internal object Forge1165ConfigSlotIndex {
                 val c = entry.typeDecls.single() as ClassTree
                 require(c.kind == Tree.Kind.CLASS && c.modifiers.annotations.isEmpty())
             }
+            val subscriber = if (producer != null) units.single {
+                Forge1165BreakSpeed.subscribe in imports.getValue(it)
+            } else null
             val levels = if (equippedState) units.filter { unit ->
                 val helper = if (old) Forge1165EquippedState.oldHelper else Forge1165EquippedState.newHelper
-                helper in imports.getValue(unit) && stack in imports.getValue(unit)
+                unit !== subscriber && helper in imports.getValue(unit) && stack in imports.getValue(unit)
             } else emptyList()
             require(!equippedState || levels.isNotEmpty()) { "A typed equipped level reader must be present" }
 
@@ -187,14 +192,14 @@ internal object Forge1165ConfigSlotIndex {
                 return Binding(all, seen)
             }
             val hook = if (descriptor != null) units.single {
-                Forge1165StatePackage.annotation in imports.getValue(it)
+                it !== subscriber && Forge1165StatePackage.annotation in imports.getValue(it)
             } else null
             val consumer = if (loadout) {
                 val player = if (old) Forge1165ConfigSlotLoadout.oldPlayer else Forge1165ConfigSlotLoadout.newPlayer
-                val readers = units.filter { it !in levels && player in imports.getValue(it) && stack in imports.getValue(it) }
+                val readers = units.filter { it !== subscriber && it !in levels && player in imports.getValue(it) && stack in imports.getValue(it) }
                 if (equippedState && readers.isEmpty()) null else readers.single()
             } else null
-            val manager = units.single { it !== consumer && it !in levels && stack in imports.getValue(it) }
+            val manager = units.single { it !== subscriber && it !== consumer && it !in levels && stack in imports.getValue(it) }
             val definitions = units.single { config in imports.getValue(it) }
             require(manager != definitions && id !in imports.getValue(definitions))
             val configOwner = types.getValue(definitions)
@@ -205,9 +210,9 @@ internal object Forge1165ConfigSlotIndex {
             require(imports.getValue(manager) == expected)
             val cohort = units.filter { it != manager && id in imports.getValue(it) }
             require(cohort.isNotEmpty() && cohort.all { types.getValue(it).enclosingElement == index.enclosingElement })
-            val extra = units.filter { it !== hook && it !== consumer && it !== definitions && it !== manager && it !in cohort }
+            val extra = units.filter { it !== subscriber && it !== hook && it !== consumer && it !== definitions && it !== manager && it !in cohort }
             if (playerModel) {
-                units.filter { it !in extra && it !== hook }.forEach { simple(it) }
+                units.filter { it !in extra && it !== hook && it !== subscriber }.forEach { simple(it) }
             } else require(extra.size <= 1)
             val records = Forge1165SlotRecordsBindings.bindAnalyzed(java, sources, cohort, task, trees, old)
             val out = sources.toMutableMap()
@@ -216,7 +221,7 @@ internal object Forge1165ConfigSlotIndex {
             val declarationPath = file(definitions)
             val text = sources.getValue(declarationPath)
             val declarations = Forge1165ConfigSlotDefinitions(task, trees, old, definitions, configOwner, loadout)
-            val stock = declarations.bind(text)
+            val stock = declarations.bind(text, producer != null)
             roles[declarationPath] = listOf(requireNotNull(stock.role)) + declarations.roles
             val edits = stock.edits.sortedByDescending { it.start }
             require(edits.zipWithNext().all { (a, b) -> b.end <= a.start })
@@ -253,6 +258,16 @@ internal object Forge1165ConfigSlotIndex {
                 val (generated, reads) = load.bind(sources.getValue(source))
                 roles[source] = reads
                 out[source] = generated
+            }
+            if (subscriber != null) {
+                val speed = Forge1165BreakSpeed(task, trees, subscriber, types.getValue(subscriber),
+                    declarations, types.getValue(requireNotNull(consumer)), requireNotNull(producer),
+                    requireNotNull(descriptor).owner, old)
+                val key = file(subscriber)
+                val (generated, contracts) = speed.bind(sources.getValue(key))
+                declarations.finishSubscriber()
+                out[key] = generated
+                require(roles.put(key, contracts) == null)
             }
             if (hook != null) {
                 val plain = extra.singleOrNull {
