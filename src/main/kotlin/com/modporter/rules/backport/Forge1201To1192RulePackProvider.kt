@@ -15,6 +15,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192Metadata,
         Forge1192CreativeTabMembership,
         Forge1192GradlePins,
+        Forge1192DeferredGeneratorKey,
         Forge1192RegistryOwners,
         Forge1192ProviderClosurePass,
         Forge1192CategorizedDatagen,
