@@ -66,7 +66,7 @@ final class GeneratedBlockGraph {
     }
 
     /** Only a single javafml mod with implicit aggregate resource-pack visibility. */
-    private static Map<String,String> declaration(byte[] bytes) throws Exception {
+    static Map<String,String> declaration(byte[] bytes) throws Exception {
         String[] rows = text(bytes).replace("\r\n", "\n").split("\n");
         var key = Pattern.compile("([a-zA-Z]+)\\s*=\\s*(?:\"([^\"\\\\\\p{Cntrl}]*)\"|(true|false))");
         var info = new HashMap<String,String>();
@@ -241,6 +241,15 @@ final class GeneratedBlockGraph {
     }
 
     static GeneratedPackArtifacts.Edit metadata(byte[] pristine, byte[] actual, int blocks) throws Exception {
+        return splice(pristine, actual, blocks, false);
+    }
+
+    static GeneratedPackArtifacts.Edit bootstrap(byte[] pristine, byte[] actual) throws Exception {
+        return splice(pristine, actual, 0, true);
+    }
+
+    private static GeneratedPackArtifacts.Edit splice(byte[] pristine, byte[] actual, int blocks,
+                                                       boolean bootstrap) throws Exception {
         var document = parse(pristine);
         keys(document, "pack");
         var pack = object(document.get("pack"));
@@ -248,9 +257,12 @@ final class GeneratedBlockGraph {
         string(pack.get("description"));
         if (pack.containsKey("_comment")) require(pack.get("_comment") instanceof String);
         require(Set.of(new NumberToken("3"), new NumberToken("8")).contains(pack.get("pack_format")));
+        if (bootstrap) require(new NumberToken("8").equals(pack.get("pack_format")));
         String source = text(pristine);
         // Validate the whole object both before and after the single token splice.
-        var field = Pattern.compile("(?m)^[ \\t]*\"pack_format\"[ \\t]*:[ \\t]*([38])(?=[ \\t]*[,}])").matcher(source);
+        String delimiter = bootstrap ? "[ \\t\\r\\n]*[,}]" : "[ \\t]*[,}]";
+        var field = Pattern.compile("(?m)^[ \\t]*\"pack_format\"[ \\t]*:[ \\t]*([38])(?=" + delimiter + ")")
+                .matcher(source);
         require(field.find());
         int start = field.start(1), end = field.end(1);
         String indent = source.substring(field.start(), source.indexOf('"', field.start()));

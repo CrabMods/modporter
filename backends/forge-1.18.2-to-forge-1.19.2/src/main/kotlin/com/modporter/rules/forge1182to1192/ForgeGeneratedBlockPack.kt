@@ -10,12 +10,20 @@ import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Path
 
 /** The operator selects a two-sided resource closure, never a broad pack-format bump. */
-internal class ForgeGeneratedBlockPack(
+internal class ForgeGeneratedBlockPack @JvmOverloads constructor(
     private val evidence: String,
-    private val formats: ForgePackSurfaceReview.Formats
+    private val formats: ForgePackSurfaceReview.Formats,
+    private val bootstrap: Boolean = false
 ) : OutcomeGatePass {
-    private val rule = "forge-generated-block-typed-pack"
-    override val name = "Forge generated block pack metadata"
+    companion object {
+        const val bootstrapProperty = "modporter.forge1182.bootstrapMixinPackEvidence"
+        fun mixedOptions() = System.getProperties().stringPropertyNames().any {
+            it.startsWith("modporter.forge1182.") && it != bootstrapProperty
+        }
+    }
+
+    private val rule = if (bootstrap) "forge-mixin-bootstrap-typed-pack" else "forge-generated-block-typed-pack"
+    override val name = if (bootstrap) "Forge mixin bootstrap pack metadata" else "Forge generated block pack metadata"
     override val order = Int.MAX_VALUE - 1
     override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(rule)
@@ -23,7 +31,7 @@ internal class ForgeGeneratedBlockPack(
     // Check the pristine artifacts before even independent source writers can change the copy.
     // The final gate rechecks the same pins; no mutable project state crosses pipeline runs.
     val preflight = object : ProjectScopedPass {
-        override val name = "Verify generated block pack inputs"
+        override val name = if (bootstrap) "Verify mixin bootstrap inputs" else "Verify generated block pack inputs"
         override val order = Int.MIN_VALUE + 1
         override val migratesBuildRoot = true
         override val registeredRuleIds = setOf(rule)
@@ -51,12 +59,14 @@ internal class ForgeGeneratedBlockPack(
         val file = root.resolve(GeneratedPackArtifacts.PATH)
         return try {
             require(formats == ForgePackSurfaceReview.Formats(8, 9, 9, 10)) { "Unexpected pack type versions" }
-            val edit = GeneratedPackArtifacts.review(root, evidence)
+            require(!bootstrap || !mixedOptions()) { "Overlapping mixin metadata profile" }
+            val edit = GeneratedPackArtifacts.review(root, evidence, bootstrap)
             if (checkOnly || edit.before() == edit.after()) return PassResult(stage, emptyList())
-            if (write) GeneratedPackArtifacts.publish(root, evidence, edit)
+            if (write) GeneratedPackArtifacts.publish(root, evidence, edit, bootstrap)
+            val scope = if (bootstrap) "a mixin bootstrap with no asset or data payload"
+                else edit.blocks().toString() + " self-drop block resource graphs"
             val change = Change(file, edit.line(),
-                "Preserve the staged metadata and split client 9 from server 10 for " +
-                    edit.blocks() + " self-drop block resource graphs",
+                "Preserve the staged metadata and split client 9 from server 10 for " + scope,
                 edit.before(), edit.after(), Confidence.HIGH, rule)
             PassResult(stage, listOf(change), acceptedMatches = listOf(rule))
         } catch (error: Exception) {
