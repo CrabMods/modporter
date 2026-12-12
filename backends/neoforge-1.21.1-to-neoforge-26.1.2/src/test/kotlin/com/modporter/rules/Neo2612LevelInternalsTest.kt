@@ -315,6 +315,40 @@ class Neo2612LevelInternalsTest {
         assertTrue(failed.errors.any { "needs a literal mod id" in it }, failed.errors.joinToString())
     }
 
+    @Test fun `local tickets stay per invocation and delayed removals use the same reference`() {
+        for (wrongKey in listOf(false, true)) {
+            val (source, api) = fixture(temp.resolve("local-$wrongKey").createDirectories())
+            val file = put(source, "src/main/java/example/Region.java", """
+                package example;
+                import net.minecraft.server.level.ServerLevel;
+                import net.minecraft.server.level.TicketType;
+                import net.minecraft.world.level.ChunkPos;
+                class Region {
+                    private static final TicketType<ChunkPos> GLOBAL =
+                        TicketType.create("global", java.util.Comparator.comparingLong(ChunkPos::toLong));
+                    Runnable hold(ServerLevel level, ChunkPos pos, ChunkPos other) {
+                        TicketType<ChunkPos> ticket = TicketType.create("temp",
+                            java.util.Comparator.comparingLong(net.minecraft.world.level.ChunkPos::toLong), 80);
+                        level.getChunkSource().addRegionTicket(GLOBAL, pos, 2, pos);
+                        level.getChunkSource().removeRegionTicket(GLOBAL, pos, 2, pos);
+                        level.getChunkSource().addRegionTicket(ticket, pos, 2, pos);
+                        return () -> level.getChunkSource().removeRegionTicket(ticket, pos, 2, ${if (wrongKey) "other" else "pos"});
+                    }
+                }
+            """.trimIndent())
+            val result = pass(source, api)
+            if (wrongKey) {
+                assertTrue(result.errors.any { "position as its key" in it }, result.errors.joinToString())
+            } else {
+                assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+                val output = file.readText()
+                assertTrue("TicketType ticket = new net.minecraft.server.level.TicketType(80," in output, output)
+                assertTrue("addTicketWithRadius(ticket, pos, 2)" in output && "removeTicketWithRadius(ticket, pos, 2)" in output, output)
+                assertTrue("removeTicketWithRadius(GLOBAL, pos, 2)" in output, output)
+            }
+        }
+    }
+
     @Test fun `dragon fights tickets containers border delegates carvers and structure starts take their 26_1_2 forms`() {
         val (source, api) = fixture()
         val world = put(source, "src/main/java/example/World.java", """
