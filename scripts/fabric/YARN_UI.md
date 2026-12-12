@@ -112,3 +112,7 @@ scroll conditions and out-of-range UVs. No acceptance is implied.
   the authored release graph, remote Gradle scripts, mod dependencies,
   version expansion, license placement, remap, AP order or successful
   runtime. Those remain independent gates. No Windows step is executed.
+
+For a separately approved private packaging experiment, see the
+[independent UI verifier](YARN_UI_INDEPENDENT.md). Its output is never
+a Loom result or a second-hop input.
