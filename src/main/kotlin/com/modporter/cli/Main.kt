@@ -115,6 +115,16 @@ class PortCommand : CliktCommand(
             )
         }
 
+        val options = PipelineOptions(
+            offline = offline,
+            resolveDeps = resolveDeps,
+            addToolCredit = addToolCredit,
+            portCandidates = candidates,
+            routeRuleInputs = routeRuleInputs
+        )
+
+        // Build the selected providers once. Reject invalid combinations before copying anything.
+        val execute = migrationUsage { MigrationEngine.preparePort(context, options, dryRun, confidence) }
         if (!dryRun && projectDir != src) {
             val sourcePath = src.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
@@ -124,14 +134,6 @@ class PortCommand : CliktCommand(
         }
 
         val targetDir = if (dryRun) src else projectDir
-        val options = PipelineOptions(
-            offline = offline,
-            resolveDeps = resolveDeps,
-            addToolCredit = addToolCredit,
-            portCandidates = candidates,
-            routeRuleInputs = routeRuleInputs
-        )
-
         echo("===========================================")
         echo("  ${AppInfo.name} v${AppInfo.version}")
         echo("  Route: ${context.route.id}")
@@ -144,7 +146,7 @@ class PortCommand : CliktCommand(
         echo("===========================================")
         echo()
 
-        val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        val result = migrationUsage { execute(targetDir) }
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)

@@ -60,6 +60,13 @@ object MigrationEngine {
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
+        return select(context, options, dryRun, confidence).pipeline.run(project)
+    }
+
+    private data class Selection(val profile: String?, val pipeline: Pipeline)
+
+    private fun select(context: MigrationContext, options: PipelineOptions,
+                       dryRun: Boolean, confidence: Confidence): Selection {
         require(context.route.status == RouteStatus.AVAILABLE ||
             (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
@@ -67,7 +74,44 @@ object MigrationEngine {
         val validatedOptions = options.copy(validatedRouteRuleInputProfile = activeProfile)
         options.portCandidates.verifyFor(context.target.coordinate)
         val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, validatedOptions) }
-        return Pipeline(passes, confidence, dryRun, "${context.source.platform} → ${context.target.platform}", context).run(project)
+        return Selection(activeProfile, Pipeline(passes, confidence, dryRun,
+            "${context.source.platform} → ${context.target.platform}", context))
+    }
+
+    /**
+     * Select the actual passes before the CLI allocates its output. A prepared set can be consumed
+     * only once: some passes share state across a prepass and its corresponding apply phase.
+     * Recheck the external selector and pinned dependencies after the intervening copy.
+     */
+    internal fun preparePort(context: MigrationContext, options: PipelineOptions, dryRun: Boolean,
+                             confidence: Confidence): (Path) -> PipelineResult {
+        val marker = options.routeRuleInputs
+        val before = fingerprint(marker)
+        val selection = select(context, options, dryRun, confidence)
+        val pending = java.util.concurrent.atomic.AtomicBoolean(true)
+        return { project ->
+            check(pending.compareAndSet(true, false)) { "A prepared migration may only run once" }
+            require(requireRouteRuleMode(context, marker, dryRun) == selection.profile &&
+                before.contentEquals(fingerprint(marker))) { "Route-rule input manifest changed during project copy" }
+            options.portCandidates.verifyFor(context.target.coordinate)
+            selection.pipeline.run(project)
+        }
+    }
+
+    private fun fingerprint(marker: Path?): ByteArray? {
+        if (marker == null) return null
+        val file = marker.toAbsolutePath().normalize()
+        require(Files.isRegularFile(file, NOFOLLOW_LINKS) && file.toRealPath() == file) {
+            "Route-rule input manifest must be a physical regular file"
+        }
+        return try {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            java.security.DigestInputStream(Files.newInputStream(file, READ, NOFOLLOW_LINKS), digest).use {
+                it.transferTo(java.io.OutputStream.nullOutputStream())
+            }
+            digest.digest()
+        } catch (e: java.io.IOException) {
+            throw IllegalArgumentException("Could not fingerprint route-rule inputs", e)
+        }
     }
 }
-
