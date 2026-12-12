@@ -289,33 +289,7 @@ $keyboard
     """.trimIndent()
 
     // Label and callback before the bounds, matching Button.builder(...).bounds(...).
-    val plain = """
-        private ModPortButton modporterButton(Component label, Button.OnPress press,
-                int x, int y, int width, int height) {
-            return new ModPortButton(x, y, width, height, label, press);
-        }
-
-        private final class ModPortButton extends Button {
-            private ModPortButton(int x, int y, int width, int height, Component label, Button.OnPress press) {
-                super(x, y, width, height, label, press);
-            }
-
-            private void modporterFocus(boolean value) { setFocused(value); }
-
-$drawBegin
-                ModPortLayout.slices(x, y, width, v, (left, top, u, row, w, h) ->
-                    blit(pose, left, top, u, row, w, h));
-$drawLabel
-            }
-        }
-
-        static final class ModPortLayout {
-            private ModPortLayout() {}
-
-            @FunctionalInterface interface Tile {
-                void draw(int x, int y, int u, int v, int w, int h);
-            }
-
+    val plain = buttons("ModPortButton", "width, v", """
             // Native 200 x 20 widget texture, fixed height 20 and two 20px caps.
             // The centre is distributed exactly, not stretched or clipped.
             static void slices(int x, int y, int width, int v, Tile draw) {
@@ -335,7 +309,69 @@ $drawLabel
                     cursor += span;
                 }
                 draw.draw(x + width - 20, y, 180, v, 20, 20);
+            }""".removePrefix("\n"))
+
+    val rows = buttons("Button", "width, height, v", """
+            // A 16 x 16 close control has 8-pixel side caps and no middle
+            // column. The two vertical slices sample the centre of the source
+            // strip. Keep the native order: top corners, bottom, then sides.
+            static void slices(int x, int y, int width, int height, int v, Tile draw) {
+                if (height == 16) {
+                    draw.draw(x, y, 0, v, 8, 4);
+                    draw.draw(x + 8, y, 192, v, 8, 4);
+                    draw.draw(x, y + 12, 0, v + 16, 8, 4);
+                    draw.draw(x + 8, y + 12, 192, v + 16, 8, 4);
+                    draw.draw(x, y + 4, 0, v + 6, 8, 8);
+                    draw.draw(x + 8, y + 4, 192, v + 6, 8, 8);
+                    return;
+                }
+                if (width == 200) {
+                    draw.draw(x, y, 0, v, width, 20);
+                    return;
+                }
+                int cap = Math.min(20, width / 2);
+                int interior = width - 2 * cap, available = 200 - 2 * cap;
+                draw.draw(x, y, 0, v, cap, 20);
+                int count = -Math.floorDiv(-interior, available);
+                int cursor = x + cap, tail = 0;
+                for (int i = 0; i < count; i++) {
+                    int span = interior / count;
+                    tail += interior % count;
+                    if (tail >= count) { ++span; tail -= count; }
+                    draw.draw(cursor, y, cap + (available - span) / 2, v, span, 20);
+                    cursor += span;
+                }
+                draw.draw(x + width - cap, y, 200 - cap, v, cap, 20);
+            }""".removePrefix("\n"))
+
+    private fun buttons(button: String, dimensions: String, slices: String) = """
+        private $button modporterButton(Component label, Button.OnPress press,
+                int x, int y, int width, int height) {
+            return new ModPortButton(x, y, width, height, label, press);
+        }
+
+        private final class ModPortButton extends Button {
+            private ModPortButton(int x, int y, int width, int height, Component label, Button.OnPress press) {
+                super(x, y, width, height, label, press);
             }
+
+            private void modporterFocus(boolean value) { setFocused(value); }
+
+$drawBegin
+                ModPortLayout.slices(x, y, $dimensions, (left, top, u, row, w, h) ->
+                    blit(pose, left, top, u, row, w, h));
+$drawLabel
+            }
+        }
+
+        static final class ModPortLayout {
+            private ModPortLayout() {}
+
+            @FunctionalInterface interface Tile {
+                void draw(int x, int y, int u, int v, int w, int h);
+            }
+
+$slices
 
 $scroll
 
