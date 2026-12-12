@@ -1,0 +1,9 @@
+package @MIXINS@;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(net.minecraft.client.gui.screen.TitleScreen.class)
+public interface PorterCopyrightAccess {
+    @Accessor("COPYRIGHT") static net.minecraft.text.Text porter$getTitleCredit() { throw new AssertionError(); }
+}

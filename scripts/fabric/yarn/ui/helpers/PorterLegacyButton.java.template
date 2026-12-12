@@ -1,0 +1,47 @@
+package @HELPERS@;
+
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.ButtonTextures;
+import net.minecraft.client.gui.widget.TexturedButtonWidget;
+import net.minecraft.screen.ScreenTexts;
+import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import com.mojang.blaze3d.systems.RenderSystem;
+
+/** An authored image with UV states is not a GUI sprite name. */
+public class PorterLegacyButton extends TexturedButtonWidget {
+    protected final Identifier texture;
+    protected final int u, v, hoveredVOffset, textureWidth, textureHeight;
+
+    public PorterLegacyButton(int x, int y, int width, int height, int u, int v, int step,
+                              Identifier texture, int textureWidth, int textureHeight, PressAction press) {
+        this(x, y, width, height, u, v, step, texture, textureWidth, textureHeight, press, ScreenTexts.EMPTY);
+    }
+
+    public PorterLegacyButton(int x, int y, int width, int height, int u, int v, int step,
+                              Identifier texture, int textureWidth, int textureHeight, PressAction press, Text message) {
+        super(x, y, width, height, new ButtonTextures(texture, texture), press, message);
+        this.texture = texture;
+        this.u = u;
+        this.v = v;
+        this.hoveredVOffset = step;
+        this.textureWidth = textureWidth;
+        this.textureHeight = textureHeight;
+    }
+
+    @Override
+    public void renderWidget(DrawContext context, int mouseX, int mouseY, float delta) {
+        renderButton(context, mouseX, mouseY, delta);
+    }
+
+    public void renderButton(DrawContext context, int mouseX, int mouseY, float delta) {
+        drawTexture(context, texture, getX(), getY(), u, v, hoveredVOffset, width, height, textureWidth, textureHeight);
+    }
+
+    public void drawTexture(DrawContext context, Identifier image, int x, int y,
+                            int u, int v, int step, int width, int height, int tw, int th) {
+        int row = !isNarratable() ? v + 2 * step : isSelected() ? v + step : v;
+        RenderSystem.enableDepthTest();
+        context.drawTexture(image, x, y, (float) u, (float) row, width, height, tw, th);
+    }
+}

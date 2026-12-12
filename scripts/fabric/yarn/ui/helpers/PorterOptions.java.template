@@ -1,0 +1,40 @@
+package @HELPERS@;
+
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.option.GameOptionsScreen;
+import net.minecraft.client.gui.widget.OptionListWidget;
+
+public final class PorterOptions extends OptionListWidget {
+    private final int fullHeight;
+    public PorterOptions(MinecraftClient client, int width, int fullHeight, GameOptionsScreen owner) {
+        super(client, width, owner);
+        this.fullHeight = fullHeight;
+    }
+    @Override public int getRowWidth() { return 400; }
+    @Override protected int getScrollbarX() { return this.width / 2 + 156; }
+    @Override protected WidgetEntry getEntryAtPosition(double x, double y) {
+        WidgetEntry entry = super.getEntryAtPosition(x, y);
+        return x < this.getScrollbarX() ? entry : null;
+    }
+    @Override public boolean mouseReleased(double x, double y, int button) {
+        super.mouseReleased(x, y, button);
+        return false;
+    }
+    // Every button reached a row. A click on empty space was consumed only on left.
+    private int porter$headerButton;
+    @Override protected boolean isSelectButton(int button) { return true; }
+    @Override protected boolean clickedHeader(int x, int y) { return porter$headerButton == 0; }
+    @Override public boolean mouseClicked(double x, double y, int button) {
+        int restore = porter$headerButton;
+        porter$headerButton = button;
+        try { return super.mouseClicked(x, y, button); }
+        finally { porter$headerButton = restore; }
+    }
+    @Override protected void drawMenuListBackground(DrawContext c) {
+        PorterDraw.panel(c, getX(), getY(), getRight(), getBottom(), getScrollAmount());
+    }
+    @Override protected void drawHeaderAndFooterSeparators(DrawContext c) {
+        PorterDraw.edges(c, getX(), getY(), getRight(), getBottom(), fullHeight);
+    }
+}

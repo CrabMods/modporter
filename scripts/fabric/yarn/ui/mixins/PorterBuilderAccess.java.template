@@ -1,0 +1,10 @@
+package @MIXINS@;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(net.minecraft.client.render.BufferBuilder.class)
+public interface PorterBuilderAccess {
+    @Accessor("allocator") net.minecraft.client.util.BufferAllocator porter$getAllocator();
+    @Accessor("building") boolean porter$isBuilding();
+}

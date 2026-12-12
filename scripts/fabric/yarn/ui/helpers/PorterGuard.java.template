@@ -1,0 +1,24 @@
+package @HELPERS@;
+
+import net.minecraft.client.render.BufferBuilder;
+import net.minecraft.client.render.Tessellator;
+import net.minecraft.client.util.BufferAllocator;
+import @MIXINS@.PorterAllocatorAccess;
+import @MIXINS@.PorterBuilderAccess;
+import @MIXINS@.PorterTessellatorAccess;
+
+/** Reopen a batch, not an already ended 1.21 builder; never consume foreign work. */
+public final class PorterGuard {
+    private PorterGuard() {}
+
+    public static void requireEnded(BufferBuilder previous, Tessellator owner) {
+        PorterBuilderAccess state = (PorterBuilderAccess) previous;
+        BufferAllocator allocator = ((PorterTessellatorAccess) owner).porter$getAllocator();
+        if (state.porter$getAllocator() != allocator)
+            throw new IllegalArgumentException("Builder belongs to a different tessellator");
+        PorterAllocatorAccess pool = (PorterAllocatorAccess) allocator;
+        if (state.porter$isBuilding() || pool.porter$getOffset() != pool.porter$getPrevious()
+                || pool.porter$getClearCount() == -1)
+            throw new IllegalStateException("Batch is active, unclaimed, or closed");
+    }
+}

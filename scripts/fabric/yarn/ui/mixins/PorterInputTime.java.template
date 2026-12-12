@@ -1,0 +1,20 @@
+package @MIXINS@;
+
+import @HELPERS@.PorterTickClock;
+import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import net.minecraft.client.gui.widget.TextFieldWidget;
+
+@Mixin(TextFieldWidget.class)
+abstract class PorterInputTime {
+    @Shadow private long lastSwitchFocusTime;
+
+    @ModifyExpressionValue(method = "renderWidget(Lnet/minecraft/client/gui/DrawContext;IIF)V",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/util/Util;getMeasuringTimeMs()J"),
+            require = 1, expect = 1, allow = 1)
+    private long porter$oldInputClock(long now) {
+        return this instanceof PorterTickClock clock ? clock.porter$caretTime(lastSwitchFocusTime) : now;
+    }
+}

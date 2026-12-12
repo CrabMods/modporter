@@ -1,0 +1,9 @@
+package @HELPERS@;
+
+import net.minecraft.client.toast.SystemToast;
+
+/** Dedicated stable identity for the removed tutorial hint; same native 5s period. */
+public final class PorterToast {
+    private PorterToast() {}
+    public static final SystemToast.Type HINT = new SystemToast.Type();
+}

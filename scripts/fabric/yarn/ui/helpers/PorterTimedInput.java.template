@@ -1,0 +1,19 @@
+package @HELPERS@;
+
+import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.gui.widget.TextFieldWidget;
+import net.minecraft.text.Text;
+
+/** Only the project-owned input retains the old six-tick caret phase. */
+public final class PorterTimedInput extends TextFieldWidget implements PorterTickClock {
+    private int focusedTicks;
+    public PorterTimedInput(TextRenderer font, int x, int y, int w, int h, TextFieldWidget previous, Text label) {
+        super(font, x, y, w, h, previous, label);
+    }
+    @Override public void setFocused(boolean focused) {
+        super.setFocused(focused);
+        if (focused) focusedTicks = 0;
+    }
+    public void tick() { focusedTicks++; }
+    @Override public long porter$caretTime(long start) { return start + (long)(focusedTicks / 6) * 300L; }
+}

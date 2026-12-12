@@ -1,0 +1,5 @@
+package @HELPERS@;
+
+public interface PorterTickClock {
+    long porter$caretTime(long start);
+}
