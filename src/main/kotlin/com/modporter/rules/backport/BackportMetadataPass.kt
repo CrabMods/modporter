@@ -9,10 +9,11 @@ import com.modporter.platforms.PlatformCoordinate
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
-/** Literal Java FML metadata only. Neither external dependencies nor loader manifests are guessed. */
+/** Literal Java FML metadata only; preserved third-party declarations are not native binding proof. */
 internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordinate) : Pass {
     override val name = "Backport literal Java mod metadata"
     override val order = 19
@@ -28,6 +29,9 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
     private val resourceName = Regex("""^(["'])([a-zA-Z_0-9./-]+)\1[ \t]*(?:#.*)?$""")
     private val bool = Regex("""^(?:true|false)[ \t]*(?:#.*)?$""")
     private val depKeys = setOf("modId", "type", "versionRange", "ordering", "side")
+    // Same required dependency schema on both JavaFML 26.1.2 and 1.21.1. Deliberately
+    // admit only canonical numeric lower bounds; the actual installed artifact is separate.
+    private val externalLowerBound = Regex("""\[(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,3},\)""")
 
     init {
         require(forge || (from.toString() == "neoforge@26.1.2" && to.toString() == "neoforge@1.21.1")) {
@@ -37,8 +41,9 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
 
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
-    private data class Edit(val from: Path, val to: Path, val before: String, val after: String, val owner: String)
-    private data class Translation(val text: String, val owner: String)
+    private data class Edit(val from: Path, val to: Path, val before: String, val after: String, val owner: String,
+                            val pendingDependencies: List<String>)
+    private data class Translation(val text: String, val owner: String, val pendingDependencies: List<String>)
     private enum class Table { ROOT, MOD, DEP, BUILTIN }
     private data class Row(val text: String, val offset: Int)
     private data class Field(val row: Row, val match: MatchResult) {
@@ -60,7 +65,7 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
                     require(!Files.exists(oldName, NOFOLLOW_LINKS)) { "Existing mods.toml collides with native loader metadata" }
                     val before = src.readText()
                     val translated = translate(before, src.parent.parent)
-                    edits += Edit(src, if (forge) oldName else src, before, translated.text, translated.owner)
+                    edits += Edit(src, if (forge) oldName else src, before, translated.text, translated.owner, translated.pendingDependencies)
                 } catch (err: IllegalArgumentException) {
                     errors += "${project.relativize(src)}: ${err.message}"
                 }
@@ -68,7 +73,10 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
         }
         if (edits.isEmpty() && errors.isEmpty()) errors += "No literal neoforge.mods.toml source sets found"
         // Inspection may show candidate edits in other source sets, but a refused apply did not write them.
-        if (apply && errors.isNotEmpty()) return PassResult(name, emptyList(), errors)
+        val pending = edits.flatMap { edit -> edit.pendingDependencies.map { dependency ->
+            "${project.relativize(edit.from).invariantSeparatorsPathString}: $EXTERNAL_BINDING_PENDING $dependency"
+        } }
+        if (apply && (errors.isNotEmpty() || pending.isNotEmpty())) return PassResult(name, emptyList(), errors, skipped = pending)
         if (apply) edits.forEach {
             if (it.to == it.from) it.to.writeText(it.after)
             else {
@@ -80,7 +88,7 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
         return PassResult(name, edits.map {
             Change(it.from, 1, "Translate required platform dependencies to ${it.to.fileName}", it.before, it.after,
                 Confidence.HIGH, "backport-literal-mod-metadata")
-        }, errors, notes = if (forge || errors.isNotEmpty() ||
+        }, errors, skipped = pending, notes = if (forge || errors.isNotEmpty() ||
             edits.singleOrNull()?.from != project.resolve("src/main/resources/META-INF/neoforge.mods.toml")) emptyList()
             else listOf(ReportNote("backport-javafml-owner", edits.single().owner)))
     }
@@ -170,13 +178,29 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
         }
         val platform = blocks.filter { it.kind == Table.DEP }
         require(platform.all { it.owner == mod }) { "Dependency section does not belong to the declared mod" }
-        val pairs = platform.map { it.read("modId") to it }
+        val pairs = platform.map { dependency ->
+            val id = requireNotNull(dependency.read("modId")) { "Missing literal modId in dependency section" }
+            require(forge || idPattern.matches(id)) { "Invalid literal dependency modId: $id" }
+            id to dependency
+        }
         require(pairs.map { it.first }.distinct().size == pairs.size) { "Repeated dependency id" }
         fun dep(id: String) = requireNotNull(pairs.singleOrNull { it.first == id }?.second) { "Missing required $id dependency" }
         val loader = dep("neoforge")
         val game = dep("minecraft")
-        require(pairs.size == 2 && listOf(loader, game).all { it.rows.keys == depKeys }) {
+        val external = pairs.filter { (id, _) -> id != "neoforge" && id != "minecraft" }
+        require((!forge || external.isEmpty()) && listOf(loader, game).all { it.rows.keys == depKeys }) {
             "Nonplatform dependency or extra dependency metadata requires explicit loader binding"
+        }
+        val pendingDependencies = external.map { (id, dependency) ->
+            require(id != mod && id !in setOf("forge", "javafml", "lowcodefml") &&
+                dependency.rows.keys == depKeys &&
+                dependency.read("type") == "required" &&
+                dependency.read("side") == "BOTH" &&
+                dependency.read("ordering") in setOf("NONE", "AFTER", "BEFORE") &&
+                dependency.read("versionRange")?.matches(externalLowerBound) == true) {
+                "Nonplatform dependency $id has no proved shared JavaFML declaration"
+            }
+            id
         }
         require(listOf(loader, game).all {
             it.read("type") == "required" && it.read("ordering") == "NONE" && it.read("side") == "BOTH"
@@ -222,6 +246,10 @@ internal class BackportMetadataPass(from: PlatformCoordinate, to: PlatformCoordi
         val output = StringBuilder(input).also { out ->
             changes.sortedByDescending { it.first }.forEach { (start, end, text) -> out.replace(start, end, text) }
         }.toString()
-        return Translation(output, mod)
+        return Translation(output, mod, pendingDependencies)
+    }
+
+    companion object {
+        internal const val EXTERNAL_BINDING_PENDING = "backport-external-dependency-binding-pending:"
     }
 }

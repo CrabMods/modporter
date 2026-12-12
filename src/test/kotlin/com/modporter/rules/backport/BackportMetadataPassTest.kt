@@ -98,6 +98,60 @@ class BackportMetadataPassTest {
         assertEquals(needed, source.readText())
     }
 
+    @Test fun requiredExternalNeoDeclarationIsPreservedButCannotApplyOrEnterForge() {
+        val source = neo()
+        val external = "[[dependencies.examplemod]]\n" +
+            "modId = 'external' # keep id\ntype = \"required\"\nversionRange = '[1.2.3,)'\n" +
+            "ordering = 'AFTER' # preserve order\nside = 'BOTH'\n"
+        val original = (source.readText() + external).replace("\n", "\r\n")
+        source.writeText(original)
+        val pass = BackportMetadataPass(next, middle)
+        val preview = pass.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.errors.toString())
+        assertEquals("examplemod", preview.notes.single().text)
+        assertTrue(preview.skipped.single().endsWith("backport-external-dependency-binding-pending: external"))
+        val after = preview.changes.single().after
+        assertEquals("modLoader = \"javafml\"\r\nloaderVersion = \"[1,)\"\r\n" +
+            original.replace("[26.1.2.126,)", "[21.1,)").replace(
+                "versionRange = \"[26.1.2]\"\r\nordering", "versionRange = \"[1.21.1,1.22)\"\r\nordering"), after)
+        assertEquals(original, source.readText())
+        val blockedApply = pass.apply(root)
+        assertTrue(blockedApply.changes.isEmpty())
+        assertEquals(preview.skipped, blockedApply.skipped)
+        assertEquals(original, source.readText())
+        source.writeText(after)
+        val forge = BackportMetadataPass(middle, old).apply(root)
+        assertTrue(forge.errors.single().contains("Nonplatform dependency"))
+        assertEquals(after, source.readText())
+        assertFalse(source.resolveSibling("mods.toml").exists())
+    }
+
+    @Test fun thirdPartyDoesNotExcuseAmbiguousOrUnprovedMetadata() {
+        val source = neo()
+        val base = source.readText()
+        val extra = "[[dependencies.examplemod]]\nmodId = \"external\"\ntype = \"required\"\n" +
+            "versionRange = \"[1.0.0,)\"\nordering = \"AFTER\"\nside = \"BOTH\"\n"
+        val pass = BackportMetadataPass(next, middle)
+        for ((bad, reason) in listOf(
+            extra.replace("external", "minecraft") to "Repeated dependency id",
+            extra.replace("external", "neoforge") to "Repeated dependency id",
+            extra.replace("dependencies.examplemod", "dependencies.someone") to "does not belong",
+            extra.replace("versionRange = \"[1.0.0,)\"", "versionRange = \"[1.0.0,2.0.0\"") to "shared JavaFML declaration",
+            extra.replace("side = \"BOTH\"", "side = \"CLIENT\"") to "shared JavaFML declaration",
+            extra.replace("type = \"required\"", "type = \"optional\"") to "shared JavaFML declaration",
+            (extra + "custom = \"value\"\n") to "shared JavaFML declaration",
+            (extra + "[[mods]]\nmodId = \"another\"\n") to "Exactly one literal mod owner"
+        )) {
+            val invalid = base + bad
+            source.writeText(invalid)
+            val refused = pass.apply(root)
+            assertTrue(refused.errors.single().contains(reason), refused.errors.toString())
+            assertTrue(refused.changes.isEmpty())
+            assertTrue(refused.skipped.isEmpty())
+            assertEquals(invalid, source.readText())
+        }
+    }
+
     @Test fun malformedBasicStringAndQuotedBooleanNeverReachTheOutput() {
         val source = neo()
         val original = source.readText()

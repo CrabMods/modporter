@@ -67,9 +67,12 @@ internal object NeoBackportH1Java {
             }
             val itemCandidates = sources.filterValues { NeoBackportStaticItemFactories.mayHaveFactories(SourceMask.mask(it)) }
             if (candidates.isEmpty() && itemCandidates.isEmpty()) return DeveloperPlan(identifier)
-            require(metadata.errors.isEmpty() && metadata.skipped.isEmpty() && metadata.notes.size == 1) {
-                "No unique analyzed JavaFML owner"
-            }
+            require(metadata.errors.isEmpty() && metadata.notes.size == 1 && metadata.skipped.all {
+                it.matches(Regex(
+                    Regex.escape("src/main/resources/META-INF/neoforge.mods.toml: " +
+                        BackportMetadataPass.EXTERNAL_BINDING_PENDING) + " [a-z][a-z0-9_]{1,63}"
+                ))
+            }) { "No unique analyzed JavaFML owner" }
             val owner = metadata.notes.single()
             require(owner.section == "backport-javafml-owner" && owner.text.matches(Regex("[a-z][a-z0-9_]{1,63}"))) {
                 "Invalid JavaFML ownership receipt"
@@ -90,8 +93,9 @@ internal object NeoBackportH1Java {
             }
             // A declared third-party compile dependency may own a same-package type or callbacks.
             // It does not make this review-grade preview a complete classpath admission.
-            val dependencyDeclarations = Regex("""\b(?:implementation|api|compileOnly|runtimeOnly|annotationProcessor|localRuntime)\b""")
-                .containsMatchIn(code)
+            val dependencyDeclarations = metadata.skipped.isNotEmpty() ||
+                Regex("""\b(?:implementation|api|compileOnly|runtimeOnly|annotationProcessor|localRuntime)\b""")
+                    .containsMatchIn(code)
             val entries = facts.values.flatMap { it.entryTypes() }
             require(entries.size == 1) { "Ambiguous or absent native Java mod entrypoint" }
             require(facts.values.none { it.unscopedLifecycle() }) { "Reflection or explicit loader lifecycle requires independent ownership" }
