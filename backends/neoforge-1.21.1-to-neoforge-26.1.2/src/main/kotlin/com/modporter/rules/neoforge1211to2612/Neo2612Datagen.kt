@@ -2041,6 +2041,23 @@ class Neo2612Datagen {
             if (deferrals?.covers(call) == true) continue
             // A carrier's own tag site takes no lookup: the carrier materializes it later (Neo2612LookupCarriers).
             if (carriers?.covers(call) == true) continue
+            // A static ingredient array can be initialized before tags are bound. It is a
+            // runtime field, so the datagen reachability filter cannot own its lookup.
+            if (call.nameAsString == "of" && call.arguments.size == 1 &&
+                call.parentNode.orElse(null) is ArrayInitializerExpr &&
+                call.findAncestor(com.github.javaparser.ast.body.FieldDeclaration::class.java).orElse(null)?.let { field ->
+                    field.isStatic && field.isFinal && field.variables.singleOrNull()?.typeAsString?.endsWith("Ingredient[]") == true
+                } == true && methodOf(call)?.declaringType()?.qualifiedName == "net.minecraft.world.item.crafting.Ingredient" &&
+                runCatching { Neo2612Resolution.type(call.getArgument(0), sourceTypes).describe() }.getOrNull() ==
+                    "net.minecraft.tags.TagKey<net.minecraft.world.item.Item>") {
+                val helper = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyIngredientTag"
+                deferredTagSites += siteKey(call)
+                actions += {
+                    call.setArgument(0, ObjectCreationExpr().setType(StaticJavaParser.parseClassOrInterfaceType(helper))
+                        .addArgument(call.getArgument(0).clone()))
+                }
+                continue
+            }
             // Sites the data run does not reach take no data-run lookup (reported by the data-run scope).
             if (siteKey(call) in skippedSites) continue
             // Provider callbacks may sit in field initializers; they carry their own lookup.

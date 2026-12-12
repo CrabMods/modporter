@@ -259,6 +259,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
     // context value across method boundaries only when every call supplies a field
     // populated by that exact getter and the callee uses it solely for model draws.
     private val forwardedDispatchers = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
+    private val forwardedOwners = mutableSetOf<String>()
 
     private fun bindForwardedDispatchers() {
         val methods = units.filter { unit -> unit.imports.any { it.nameAsString == DISPATCHER || it.isAsterisk && it.nameAsString == DISPATCHER.substringBeforeLast('.') } }.flatMap { u -> u.findAll(MethodDeclaration::class.java).filter { m ->
@@ -310,6 +311,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
             val sources = calls.map { dispatcherField(it.getArgument(0))?.let(origins::get) }
             if (sources.any { it == null }) continue
             forwardedDispatchers.addAll(refs)
+            forwardedOwners += method.resolve().declaringType().qualifiedName
             selected += parameter.type.asClassOrInterfaceType()
             for (source in sources.filterNotNull()) {
                 selected += source.type
@@ -781,7 +783,9 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                             } == true
                     val explicitBlockLayer = bufferCall?.nameAsString == "renderSingleBlock" &&
                         bufferCall.arguments.size == 7 && bufferCall.getArgument(6) === call && consumerOwner(bufferCall) == DISPATCHER
-                    if ((modelUnit || directDraw || blockEntityLayer || explicitBlockLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
+                    val helperLayer = forwardedOwners.isNotEmpty() && bufferCall != null && bufferCall.arguments.size == 2 &&
+                        bufferCall.getArgument(1) === call && bufferSource(bufferCall.getArgument(0)) && declaringType(bufferCall) in forwardedOwners
+                    if ((modelUnit || directDraw || blockEntityLayer || explicitBlockLayer || helperLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
                         used = true
                         unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes.${call.nameAsString}()")) }
                     }
@@ -836,6 +840,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                         val modelDraw = owner == MODEL_RENDERER && call.nameAsString == "renderModel" && call.arguments.size == 11
                         val stored = if (modelDraw && !fromSource) storedLayer(call.getArgument(index)) else null
                         val heldModelBuffer = modelDraw && (stored != null || sameHeldLayer(call.getArgument(index), call.getArgument(10)))
+                        val fixed = if (heldModelBuffer && stored == null) fixedLayer(call.getArgument(10)) else null
                         // A VertexConsumer the caller holds receives the quads of the layer the caller names (tesselateBlock with
                         // its render type), as 1.21.1 putBulkData wrote them.
                         val heldConsumer = !fromSource && owner == MODEL_RENDERER && call.nameAsString == "tesselateBlock" && call.arguments.size == 12 &&
@@ -862,7 +867,9 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                                 buffer.arguments.addFirst(source)
                             } else if (heldModelBuffer) {
                                 val wrapped = MethodCallExpr(StaticJavaParser.parseExpression("$pkg.LegacyBlockRenderer"), "held")
-                                    .addArgument(call.getArgument(index).clone()).addArgument(stored ?: call.getArgument(10).clone())
+                                    .addArgument(call.getArgument(index).clone()).addArgument(stored ?: fixed?.let {
+                                        StaticJavaParser.parseExpression<Expression>("$pkg.LegacyRenderTypes.$it()")
+                                    } ?: call.getArgument(10).clone())
                                 call.setArgument(index, wrapped)
                             }
                             call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBlockRenderer"))

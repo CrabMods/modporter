@@ -591,6 +591,12 @@
       "targetSourceSha256": "5936da723efbd025b5325ae7a685073ca44b7365e86170b21318dcf3dccdbdd1"
     },
     {
+      "from": "net.minecraft.world.entity.animal.ShoulderRidingEntity",
+      "to": "net.minecraft.world.entity.animal.parrot.ShoulderRidingEntity",
+      "targetSource": "net/minecraft/world/entity/animal/parrot/ShoulderRidingEntity.java",
+      "targetSourceSha256": "968f204c02c75bfb59aefbb976483e6b778b0e8d34cfcd4de26a87bd83924d4a"
+    },
+    {
       "from": "net.minecraft.world.entity.animal.Pig",
       "to": "net.minecraft.world.entity.animal.pig.Pig",
       "targetSource": "net/minecraft/world/entity/animal/pig/Pig.java",

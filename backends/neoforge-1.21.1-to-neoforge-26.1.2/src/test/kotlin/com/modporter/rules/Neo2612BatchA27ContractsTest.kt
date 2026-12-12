@@ -53,6 +53,44 @@ class Neo2612BatchA27ContractsTest {
     }
 
     @Test
+    fun `respawn orientation, jukebox holders and tag registries retain their inputs`() {
+        val (root, api) = setupProject("blockContracts")
+        put(api, "net/minecraft/server/level/ServerPlayer.java", """
+            package net.minecraft.server.level;
+            public class ServerPlayer { public record RespawnPosAngle(Object pos, float angle) {} }
+        """)
+        put(api, "net/neoforged/neoforge/event/TagsUpdatedEvent.java", """
+            package net.neoforged.neoforge.event;
+            public class TagsUpdatedEvent { public Object getRegistryAccess() { return null; } }
+        """)
+        put(api, "net/minecraft/world/item/JukeboxPlayable.java", """
+            package net.minecraft.world.item;
+            public class JukeboxPlayable { public Song song() { return null; }
+                public static class Song { public Object unwrap(Object value) { return null; } }
+            }
+        """)
+        val file = put(root, "src/main/java/example/BlockUses.java", """
+            package example;
+            import net.minecraft.server.level.ServerPlayer;
+            import net.minecraft.world.item.JukeboxPlayable;
+            import net.neoforged.neoforge.event.TagsUpdatedEvent;
+            class BlockUses {
+                Object angle(Object position, float yaw) { return new ServerPlayer.RespawnPosAngle(position, yaw); }
+                Object registry(TagsUpdatedEvent event) { return event.getRegistryAccess(); }
+                Object registryAccess() { return null; }
+                Object music(JukeboxPlayable playable) { return playable.song().unwrap(this.registryAccess()); }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = file.readText()
+        assertTrue("RespawnPosAngle(position, yaw, 0.0F)" in out, out)
+        assertTrue("return event.getRegistries()" in out, out)
+        assertTrue("modporter\$jukeboxSong(playable.song(), this.registryAccess())" in out, out)
+        assertTrue("return java.util.Optional.of(song)" in out, out)
+    }
+
+    @Test
     fun `block interactions read and clear shoulder data only after returning on the client`() {
         val (root, api) = setupProject("shoulders")
         put(api, "net/minecraft/world/level/Level.java", """

@@ -343,6 +343,8 @@ class Neo2612DatagenProviderContractsTest {
             import net.minecraft.world.item.crafting.Ingredient;
             import net.minecraft.core.HolderSet;
             class TagUse {
+                static final net.minecraft.tags.TagKey<Item> KEY = new net.minecraft.tags.TagKey<>();
+                static final Ingredient[] slots = new Ingredient[] { Ingredient.of(KEY) };
                 Ingredient resolve(HolderSet<Item> input, Ingredient modporterTag0) {
                     return input.unwrap().map(Ingredient::of, values -> modporterTag0);
                 }
@@ -352,6 +354,7 @@ class Neo2612DatagenProviderContractsTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         assertContains(file.readText(), "modporterTag1 -> net.minecraft.world.item.crafting.Ingredient.of(new com.modporter.generated.example.v2612.datagen.LegacyIngredientTag(modporterTag1))")
         assertContains(file.readText(), "values -> modporterTag0")
+        assertContains(file.readText(), "Ingredient.of(new com.modporter.generated.example.v2612.datagen.LegacyIngredientTag(KEY))")
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyIngredientTag.java").isRegularFile())
     }
 

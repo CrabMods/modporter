@@ -116,7 +116,7 @@ class Neo2612BakedModelsTest {
         assertFalse(printed.contains("BlockRenderDispatcher"), printed)
         assertContains(printed, "final VertexConsumer vertices = buffers.getBuffer(type);")
         assertContains(printed, "LegacyBlockRenderer.held(vertices, type)")
-        assertContains(printed, "LegacyBlockRenderer.held(vertices, RenderType.cutout())")
+        assertContains(printed, "LegacyBlockRenderer.held(vertices, com.modporter.generated.example.v2612.client.model.LegacyRenderTypes.cutout())")
         assertContains(printed, "context.blockModelResolver()")
         assertContains(printed, "net.minecraft.client.renderer.block.BlockModelResolver forwarded")
         assertContains(printed, "LegacyBlockRenderer.held(vertices, this.captured)")

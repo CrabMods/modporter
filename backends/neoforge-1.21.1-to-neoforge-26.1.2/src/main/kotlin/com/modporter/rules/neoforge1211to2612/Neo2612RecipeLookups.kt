@@ -979,7 +979,14 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             val legacyResult = (scope as? NameExpr)?.let { legacyResultContext(it, call) }
             val byKeyLevel = if (holder == null && legacyResult == null && scope is NameExpr) levelFromRegistryAccess(call.getArgument(0)) else null
             var usedByKeyLevel = false
-            val proven = legacyResult != null ||
+            val resultSlot = holder is NameExpr && clientCollection != null && run {
+                val body = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val variable = body?.findAll(VariableDeclarator::class.java)?.singleOrNull { it.nameAsString == holder.nameAsString }
+                val get = variable?.initializer?.orElse(null) as? MethodCallExpr
+                get?.nameAsString == "getRecipeUsed" && get.arguments.isEmpty() &&
+                    runCatching { get.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() == "net.minecraft.world.inventory.ResultContainer"
+            }
+            val proven = resultSlot || legacyResult != null ||
                 scope is NameExpr && (recipeConverterMethod(scope) || jeiCookingComparison(scope, call)) ||
                 receiver != null && (receiver.second || scope is NameExpr && (domainReceiver(scope, call) || passedRecipes(scope, 0) != null)) ||
                 // Lead decision 3: a receiver whose every value is proven by its flow (a lambda parameter has no static type).
