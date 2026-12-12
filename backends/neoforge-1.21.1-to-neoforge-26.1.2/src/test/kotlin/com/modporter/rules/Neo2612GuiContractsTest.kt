@@ -813,6 +813,35 @@ class Neo2612GuiContractsTest {
             "reads a member of 1.21.1 LayeredDraw")
     }
 
+    @Test fun `uniform isolated item scales preserve XY and draw order without accepting mixed depth`() {
+        val code = """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.world.item.ItemStack;
+            public class Icons {
+                void draw(GuiGraphics graphics, ItemStack first, ItemStack second, float scale, int x, int y, int step) {
+                    graphics.pose().pushPose();
+                    graphics.pose().scale(scale, scale, scale);
+                    graphics.renderItem(first, (int)(x / scale), (int)(y / scale));
+                    x += step * 2;
+                    y -= (step * 5) / 2;
+                    graphics.renderItem(second, (int)(x / scale), (int)(y / scale));
+                    graphics.pose().popPose();
+                }
+            }
+        """
+        val root = project("icons", mapOf("Icons.java" to code))
+        val result = pass(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = root.resolve("src/main/java/example/Icons.java").readText()
+        assertTrue(out.contains("graphics.pose().scale(scale, scale);"), out)
+        assertTrue(result.notes.any { "uniform item-only scale" in it.text }, result.notes.toString())
+        assertTrue(out.contains("first, (int)") && out.indexOf("first, (int)") < out.indexOf("second, (int)"), out)
+        refuses("mixed", "Icons.java", code.replace("x += step * 2;", "graphics.fill(0, 0, 1, 1, 0);"), "scales GUI depth")
+        refuses("itemz", "Icons.java", code.replace("first, (int)(x / scale), (int)(y / scale)", "first, x, y, 0, 10"),
+            "scales GUI depth")
+    }
+
     @Test fun `rotations depth scales and item overlays without an exact 26_1_2 form fail closed`() {
         refuses("outofplane", "Screens.java", screens.replace("Axis.ZP.rotationDegrees(-20.0F)", "Axis.XP.rotationDegrees(90.0F)"), "not an Axis.ZP/ZN rotation")
         refuses("last", "Screens.java", screens.replace("graphics.drawCenteredString(", "graphics.pose().last(); graphics.drawCenteredString("),

@@ -1118,6 +1118,13 @@
       "targetSourceSha256": "13fbb93d7dbbd966327ff73df6195782943ad66c64ef8a0b3c7ef18c37633046"
     },
     {
+      "from": "net.minecraft.client.model.IronGolemModel",
+      "to": "com.modporter.generated.@MODID@.v2612.client.entity.LegacyIronGolemModel",
+      "targetSource": "/rules/neoforge1211to2612/LegacyIronGolemModel.java.template",
+      "targetSourceSha256": "f105e7684041736380c412ea4471ef973e1bb049e564652ce3fdf7105fe3be3f",
+      "outsideMixins": true
+    },
+    {
       "from": "net.minecraft.client.model.SpiderModel",
       "to": "com.modporter.generated.@MODID@.v2612.client.entity.LegacySpiderModel",
       "targetSource": "/rules/neoforge1211to2612/LegacySpiderModel.java.template",

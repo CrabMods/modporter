@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.client.model.animal.golem.IronGolemModel;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.client.model.geom.builders.LayerDefinition;
+import net.minecraft.client.renderer.entity.state.IronGolemRenderState;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.animal.golem.IronGolem;
+
+/**
+ * Bridge the old two callbacks to the target's native animation. The native model
+ * resets its whole part tree. Animate a separate tree so custom parts and changes
+ * made between prepareMobModel and setupAnim survive on the caller's model.
+ */
+public class LegacyIronGolemModel<T extends IronGolem> extends LegacyHierarchicalModel<T> {
+    private final ModelPart root;
+    private final ModelPart reference = createBodyLayer().bakeRoot();
+    private final IronGolemModel animator = new IronGolemModel(reference);
+    private final IronGolemRenderState state = new IronGolemRenderState();
+
+    public LegacyIronGolemModel(ModelPart root) {
+        this.root = root;
+    }
+
+    public static LayerDefinition createBodyLayer() {
+        return IronGolemModel.createBodyLayer();
+    }
+
+    @Override
+    public ModelPart root() {
+        return root;
+    }
+
+    public ModelPart getFlowerHoldingArm() {
+        return root.getChild("right_arm");
+    }
+
+    @Override
+    public void prepareMobModel(T entity, float swing, float speed, float partialTick) {
+        int attack = entity.getAttackAnimationTick();
+        state.walkAnimationPos = swing;
+        state.walkAnimationSpeed = speed;
+        state.attackTicksRemaining = attack > 0 ? attack - partialTick : 0;
+        state.offerFlowerTick = attack > 0 ? 0 : entity.getOfferFlowerTick();
+        if (attack > 0 && state.attackTicksRemaining <= 0) {
+            // The old callback tested the integer timer before subtracting partialTick.
+            float last = 1.5F * Mth.triangleWave(state.attackTicksRemaining, 10.0F) - 2.0F;
+            root.getChild("left_arm").xRot = last;
+            root.getChild("right_arm").xRot = last;
+            return;
+        }
+        animator.setupAnim(state);
+        root.getChild("left_arm").xRot = reference.getChild("left_arm").xRot;
+        root.getChild("right_arm").xRot = reference.getChild("right_arm").xRot;
+    }
+
+    @Override
+    public void setupAnim(T entity, float swing, float speed, float age, float yaw, float pitch) {
+        state.walkAnimationPos = swing;
+        state.walkAnimationSpeed = speed;
+        state.yRot = yaw;
+        state.xRot = pitch;
+        animator.setupAnim(state);
+        copyRotation("head");
+        copyRotation("left_leg");
+        copyRotation("right_leg");
+    }
+
+    private void copyRotation(String name) {
+        ModelPart part = root.getChild(name);
+        ModelPart value = reference.getChild(name);
+        part.xRot = value.xRot;
+        part.yRot = value.yRot;
+    }
+}
