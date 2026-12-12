@@ -87,6 +87,7 @@ abstract class ModPorterContentGate {
     private boolean observed;
     private CompletableFuture<UUID> target;
     private UUID targetId;
+    private int targetNetworkId = -1;
     private record GroundProof(UUID uuid, Item item, int ticks) {}
     private GroundProof groundProof;
     private int aimTicks;
@@ -158,7 +159,7 @@ abstract class ModPorterContentGate {
             issued = null;
             observed = false;
             restoring = current == null;
-            if (restoring) serverRestored = server.submit(this::verifyRestoration);
+            if (restoring) serverRestored = null;
         }
         if (++waiting > 240) {
             throw new IllegalStateException("Timed out verifying " + current + " inputs=" + dispatched
@@ -167,14 +168,29 @@ abstract class ModPorterContentGate {
                 + " hit=" + (mc.hitResult instanceof EntityHitResult hit ? hit.getEntity() : mc.hitResult)
                 + " held=" + mc.player.getMainHandItem() + " screen=" + mc.screen + " restoring=" + restoring
                 + " key=" + issued + " observed=" + observed + " aiming=" + aimTicks
+                + " player=" + mc.player.position() + " target=" + targetId + " networkId=" + targetNetworkId
+                + " clientTarget=" + (targetNetworkId < 0 ? null : mc.level.getEntity(targetNetworkId))
                 + " usingItem=" + mc.player.isUsingItem() + " prepared=" + (target != null && target.isDone())
                 + " serverTick=" + server.getTickCount() + " serverThread=" +
                     java.util.Arrays.toString(server.getRunningThread().getStackTrace()));
         }
         if (restoring) {
-            if (!serverRestored.isDone() || !serverRestored.join() || !restored(mc.player)) return false;
-            if (center != null && (!clear(mc.level) || (lastNetworkId != -1 && mc.level.getEntity(lastNetworkId) != null))) return false;
-            if (++settle < 2) return false;
+            // Wait for the client to observe the returned inventory and teleport.
+            // Verify the server after that synchronization, then recheck both sides.
+            if (!restored(mc.player) || (center != null && (!clear(mc.level) ||
+                    (lastNetworkId != -1 && mc.level.getEntity(lastNetworkId) != null)))) {
+                settle = 0;
+                return false;
+            }
+            if (serverRestored == null) {
+                serverRestored = server.submit(this::verifyRestoration);
+                return false;
+            }
+            if (!serverRestored.isDone() || !serverRestored.join()) return false;
+            if (++settle < 2) {
+                serverRestored = server.submit(this::verifyRestoration);
+                return false;
+            }
             done = true;
             LOG.info("[ModPorterContent] RESTORED {} {}", namespace, playerId);
             LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
@@ -245,6 +261,10 @@ abstract class ModPorterContentGate {
     private void nextInput() {
         Input input = Input.values()[dispatched.size()];
         Live live = current;
+        // A new attempt begins only after the preceding input was witnessed.
+        // Apply the same deadline to each action regardless of time spent by the previous one.
+        waiting = 0;
+        targetNetworkId = -1;
         target = server.submit(() -> prepareTarget(live, input));
         issued = null;
         observed = false;
@@ -280,6 +300,11 @@ abstract class ModPorterContentGate {
             Entity entity = spawn(EntityType.COW, level, interactionEntityPos(live));
             if (!(entity instanceof Mob mob)) throw new IllegalStateException("Cannot spawn interaction target");
             mob.setNoAi(true);
+            // A multi-block mining action can still remove the floor after the reset.
+            // Keep the next living target in reach without interfering with the attack.
+            mob.setNoGravity(true);
+            mob.setDeltaMovement(Vec3.ZERO);
+            targetNetworkId = mob.getId();
             return mob.getUUID();
         }
         return null;
@@ -310,10 +335,13 @@ abstract class ModPorterContentGate {
             if (mc.screen != null || mc.player.isUsingItem()
                     || mc.player.getMainHandItem().getItem() != current.subject().item()) return false;
             Input input = Input.values()[dispatched.size()];
+            Entity liveTarget = targetNetworkId < 0 ? null : mc.level.getEntity(targetNetworkId);
+            if (targetId != null && (liveTarget == null || !liveTarget.isAlive()
+                    || !targetId.equals(liveTarget.getUUID()))) return false;
             Vec3 aim = switch (input) {
                 case ATTACK_AIR, USE_AIR -> mc.player.getEyePosition().add(0, 5, 1);
                 case ATTACK_BLOCK, USE_BLOCK -> Vec3.atBottomCenterOf(current.pos());
-                case ATTACK_ENTITY, USE_ENTITY -> Vec3.atBottomCenterOf(interactionEntityPos(current)).add(0, 0.8, 0);
+                case ATTACK_ENTITY, USE_ENTITY -> liveTarget.getBoundingBox().getCenter();
             };
             // Let Minecraft ray trace the actual view; never inject a hit result or invoke the handler directly.
             mc.player.lookAt(EntityAnchorArgument.Anchor.EYES, aim);
@@ -684,7 +712,18 @@ abstract class ModPorterContentGate {
 
     private boolean verifyRestoration() {
         if (center == null) return true;
-        if (!restored(player()) || !clear(server.overworld())) throw new IllegalStateException("Server state not restored");
+        ServerPlayer player = player();
+        if (!restored(player) || !clear(server.overworld())) {
+            var changedSlots = new ArrayList<Integer>();
+            for (int slot = 0; slot < savedSlots.size(); slot++) {
+                if (!ItemStack.matches(player.getInventory().getItem(slot), savedSlots.get(slot))) changedSlots.add(slot);
+            }
+            throw new IllegalStateException("Server state not restored: player=" + player.position()
+                + " expected=" + new Vec3(x, y, z) + " flying=" + player.getAbilities().flying
+                + " expectedFlying=" + flying + " using=" + player.isUsingItem()
+                + " menu=" + player.containerMenu + " changedSlots=" + changedSlots
+                + " areaClear=" + clear(server.overworld()));
+        }
         for (Entity entity : server.overworld().getAllEntities()) {
             if (!entity.isRemoved() && !originalEntities.contains(entity.getUUID())
                     && entity.blockPosition().closerThan(center, 8)) {
@@ -762,6 +801,7 @@ abstract class ModPorterContentGate {
         player.onUpdateAbilities();
         player.setYRot(yaw);
         player.setXRot(pitch);
+        player.setDeltaMovement(Vec3.ZERO);
         player.teleportTo(x, y, z);
         return null;
     }
