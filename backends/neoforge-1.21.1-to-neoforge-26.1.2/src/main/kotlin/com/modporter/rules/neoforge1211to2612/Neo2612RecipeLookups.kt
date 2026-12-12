@@ -152,7 +152,86 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             "the server's recipe JSON HashMap order (SimpleJsonResourceReloadListener#prepare) and the client's per-type packet grouping")
     }
 
+    private data class ClientCollection(val sourceType: String, val manager: MethodCallExpr)
+
+    // 26.1.2's recipe book stores display entries. A mod-owned, single-type search index
+    // still needs ordered RecipeHolders from the server, including an id for every lookup.
+    private val clientCollection by lazy {
+        val candidates = units.filter { u -> u.imports.any { it.nameAsString == OLD_COLLECTION } }
+        val creation = candidates.flatMap { it.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java) }
+            .singleOrNull { it.type.nameAsString == "RecipeCollection" } ?: return@lazy null
+        if (creation.arguments.size != 2 ||
+            runCatching { creation.type.resolve().describe() }.getOrNull() != OLD_COLLECTION) return@lazy null
+        val handler = creation.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return@lazy null
+        val event = handler.parameters.singleOrNull() ?: return@lazy null
+        if (runCatching { event.type.resolve().describe() }.getOrNull() != OLD_UPDATE_EVENT) return@lazy null
+        val query = handler.findAll(MethodCallExpr::class.java).singleOrNull {
+            it.nameAsString == "getAllRecipesFor" && it.arguments.size == 1
+        } ?: return@lazy null
+        val manager = query.scope.orElse(null) as? MethodCallExpr ?: return@lazy null
+        if (manager.nameAsString != "getRecipeManager" || manager.arguments.isNotEmpty() ||
+            manager.scope.orElse(null)?.toString() != event.nameAsString) return@lazy null
+        val origin = query.parentNode.orElse(null) as? VariableDeclarator ?: return@lazy null
+        val singleton = creation.getArgument(1) as? MethodCallExpr ?: return@lazy null
+        if (singleton.nameAsString != "of" || singleton.arguments.size != 1 ||
+            runCatching { singleton.resolve().declaringType().qualifiedName }.getOrNull() !in
+                setOf("com.google.common.collect.ImmutableList", "java.util.List")) return@lazy null
+        val mapping = creation.parentNode.orElse(null)?.parentNode?.orElse(null) as? LambdaExpr ?: return@lazy null
+        if (mapping.parameters.singleOrNull()?.nameAsString != singleton.getArgument(0).toString()) return@lazy null
+        val map = mapping.parentNode.orElse(null) as? MethodCallExpr ?: return@lazy null
+        if (map.nameAsString != "map" || map.scope.orElse(null)?.toString() != origin.nameAsString + ".stream()") return@lazy null
+        val type = runCatching { query.getArgument(0).calculateResolvedType().asReferenceType() }.getOrNull() ?: return@lazy null
+        if (type.qualifiedName != RECIPE_TYPE) return@lazy null
+        val recipe = type.typeParametersValues().singleOrNull()?.takeIf { it.isReferenceType }?.asReferenceType() ?: return@lazy null
+        if (recipe.qualifiedName !in sourceTypes || !results.covers(recipe.qualifiedName, emptyList())) return@lazy null
+        ClientCollection(recipe.qualifiedName, manager)
+    }
+
+    private fun clientRecipeIndex(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val imported = unit.imports.singleOrNull { it.nameAsString == OLD_COLLECTION } ?: return
+        val collection = clientCollection ?: return
+        require(syncedContent) { "The client recipe index needs a synced registry and a server recipe channel" }
+        used = true
+        actions += { imported.setName("$helperPackage.RecipeCollection") }
+        if (collection.manager.findCompilationUnit().orElse(null) !== unit) return
+        val eventImport = unit.imports.single { it.nameAsString == OLD_UPDATE_EVENT }
+        val handler = collection.manager.findAncestor(MethodDeclaration::class.java).orElseThrow()
+        actions += {
+            eventImport.setName("net.neoforged.neoforge.client.event.RecipesReceivedEvent")
+            handler.getParameter(0).setType("RecipesReceivedEvent")
+            check(collection.manager.replace(StaticJavaParser.parseExpression<Expression>(
+                "$helperPackage.LegacyClientRecipeLookup.of(net.minecraft.client.Minecraft.getInstance().getConnection())")))
+        }
+    }
+
+    private fun previewSetter(scope: NameExpr, call: MethodCallExpr): Boolean {
+        if (clientCollection == null || call.getArgument(0).toString() != "Minecraft.getInstance().level.registryAccess()") return false
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (owner.extendedTypes.none { runCatching { it.resolve().describe() }.getOrNull() ==
+                "net.minecraft.client.gui.components.ImageButton" }) return false
+        val param = method.parameters.singleOrNull() ?: return false
+        val assignment = call.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr ?: return false
+        if (assignment.value !== call || assignment.target !is FieldAccessExpr) return false
+        val parameterType = runCatching { param.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+        val input = when (parameterType) {
+            RECIPE -> param.nameAsString
+            RECIPE_HOLDER -> param.nameAsString + ".value()"
+            else -> return false
+        }
+        val statements = method.body.orElse(null)?.statements ?: return false
+        val i = statements.indexOfFirst { it === assignment.parentNode.orElse(null) }
+        val previous = statements.getOrNull(i - 1) as? com.github.javaparser.ast.stmt.ExpressionStmt ?: return false
+        val save = previous.expression as? com.github.javaparser.ast.expr.AssignExpr ?: return false
+        if (save.target.toString() != "this.$scope" || save.value.toString() != input) return false
+        if (parameterType == RECIPE && scope.nameAsString != param.nameAsString) return false
+        val widgetField = owner.getFieldByName(scope.nameAsString).orElse(null) ?: return false
+        if (runCatching { widgetField.elementType.resolve().asReferenceType().qualifiedName }.getOrNull() != RECIPE) return false
+        return method.findAll(MethodCallExpr::class.java).any { it.nameAsString == "setTooltip" }
+    }
+
     fun plan(unit: CompilationUnit, actions: MutableList<() -> Unit>, replaced: (MethodCallExpr) -> Boolean) {
+        clientRecipeIndex(unit, actions)
         val delegates = levelDelegates.values.filter { it.method.findCompilationUnit().orElse(null) === unit }
         for (delegate in delegates) actions += {
             delegate.getter.replace(delegate.getter.scope.orElseThrow().clone())
@@ -1058,6 +1137,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
     }
 
     private fun legacyResultContext(scope: NameExpr, call: MethodCallExpr): LegacyResultContext? {
+        if (previewSetter(scope, call)) return LegacyResultContext.LEVEL
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
         val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
         val methodName = method.nameAsString
@@ -1969,10 +2049,12 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
 
     private fun lookupHelpers(): Map<Path, String> {
         val names = (if (used) listOf("LegacyRecipeLookup", "LegacyClientRecipeLookup") else emptyList()) +
+            (if (used && clientCollection != null) listOf("RecipeCollection") else emptyList()) +
             (if (levelDelegates.isEmpty()) emptyList() else listOf("LegacyRecipeLevel"))
         return names.associate { name ->
             val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template")) { "Missing recipe lookup template: $name" }
                 .bufferedReader().use { it.readText() }.replace("@PACKAGE@", helperPackage).replace("@MODID@", modId)
+                .replace("@RECIPE_CLASS@", clientCollection?.sourceType.orEmpty())
                 .replace(Regex("@LEVEL_DELEGATE@\\r?\\n")) {
                     if (levelDelegates.isEmpty()) "" else
                         "        if (level instanceof LegacyRecipeLevel delegate) return of(delegate.modporter\$recipeLevel());\n"
@@ -1987,6 +2069,8 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         const val CLIENT_PACKET_LISTENER = "net.minecraft.client.multiplayer.ClientPacketListener"
         const val SERVER_LEVEL = "net.minecraft.server.level.ServerLevel"
         const val MINECRAFT_SERVER = "net.minecraft.server.MinecraftServer"
+        const val OLD_COLLECTION = "net.minecraft.client.gui.screens.recipebook.RecipeCollection"
+        const val OLD_UPDATE_EVENT = "net.neoforged.neoforge.client.event.RecipesUpdatedEvent"
         const val RECIPE_MANAGER = "net.minecraft.world.item.crafting.RecipeManager"
         const val RECIPE_TYPE = "net.minecraft.world.item.crafting.RecipeType"
         const val RECIPE = "net.minecraft.world.item.crafting.Recipe"

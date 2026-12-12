@@ -168,6 +168,70 @@ class Neo2612RecipeLookupsTest {
 
     private val lookup = "com.modporter.generated.example.v2612.recipes.LegacyRecipeLookup"
 
+    @Test fun `client search indexes keep typed recipe holders when the recipe book switches to display entries`() {
+        val (source, api) = fixture("clientIndex")
+        put(api, "net/neoforged/neoforge/client/event/RecipesUpdatedEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class RecipesUpdatedEvent {
+                public net.minecraft.world.item.crafting.RecipeManager getRecipeManager() { return null; }
+            }
+        """)
+        put(api, "net/minecraft/client/gui/screens/recipebook/RecipeCollection.java", """
+            package net.minecraft.client.gui.screens.recipebook;
+            public class RecipeCollection {
+                public RecipeCollection(net.minecraft.core.RegistryAccess access,
+                    java.util.List<net.minecraft.world.item.crafting.RecipeHolder<?>> entries) {}
+            }
+        """)
+        put(api, "net/minecraft/core/RegistryAccess.java",
+            "package net.minecraft.core; public interface RegistryAccess extends HolderLookup.Provider {}")
+        put(api, "net/minecraft/client/gui/components/ImageButton.java",
+            "package net.minecraft.client.gui.components; public class ImageButton { public void setTooltip(String tooltip) {} }")
+        val level = api.resolve("net/minecraft/world/level/Level.java")
+        level.writeText(level.readText().trimEnd().dropLast(1) +
+            " public net.minecraft.core.RegistryAccess registryAccess() { return null; } }")
+        val reader = put(source, "src/main/java/example/Index.java", """
+            package example;
+            import java.util.List;
+            import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
+            import net.neoforged.neoforge.client.event.RecipesUpdatedEvent;
+            public class Index {
+                static void update(RecipesUpdatedEvent event) {
+                    var all = event.getRecipeManager().getAllRecipesFor(Types.COOKING.get());
+                    all.stream().map(holder -> new RecipeCollection(null, List.of(holder))).toList();
+                }
+            }
+        """)
+        val button = put(source, "src/main/java/example/Button.java", """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.world.item.crafting.Recipe;
+            import net.minecraft.world.item.crafting.RecipeHolder;
+            public class Button extends net.minecraft.client.gui.components.ImageButton {
+                private Recipe<?> value;
+                private net.minecraft.world.item.ItemStack icon;
+                public void select(Recipe<?> value) {
+                    this.value = value;
+                    this.icon = value.getResultItem(Minecraft.getInstance().level.registryAccess());
+                    setTooltip(icon.toString());
+                }
+                public void selectFromHolder(RecipeHolder<?> selected) {
+                    this.value = selected.value();
+                    this.icon = value.getResultItem(Minecraft.getInstance().level.registryAccess());
+                    setTooltip(icon.toString());
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertContains(reader.readText(), "RecipesReceivedEvent")
+        assertContains(reader.readText(), "LegacyClientRecipeLookup.of(")
+        assertEquals(2, button.readText().split("getResultItemInLevel(").size - 1)
+        val pkg = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes")
+        assertContains(pkg.resolve("RecipeCollection.java").readText(), "List<RecipeHolder<example.Cooking>>")
+        assertContains(pkg.resolve("LegacyRecipeLookup.java").readText(), "sendRecipes(")
+    }
+
     @Test fun `a virtual level keeps looking up the recipes of its final backing level`() {
         val (source, api) = fixture("virtual-recipe-level")
         val virtual = put(source, "src/main/java/example/VirtualLevel.java", """
