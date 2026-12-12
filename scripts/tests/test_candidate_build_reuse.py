@@ -70,6 +70,25 @@ class AssemblyReuseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing successful build"):
             reuse.find(self.current, self.java)
 
+    def test_distinct_run_paths_require_identical_verified_registry_and_item_inventory(self):
+        def result(folder, item):
+            folder.mkdir(exist_ok=True)
+            raw = folder / "registry.json"
+            raw.write_text('{"items":["a"]}', encoding="utf-8")
+            proof = dict(path=f"build/route-candidates/{folder.name}/registry.json", sha256=file_sha(raw),
+                         inputTreeDigest="same", jarSha256="same")
+            manifest = folder / "content.json"
+            manifest.write_text(json.dumps(dict(source=dict(runtimeReceipt=proof), expectedRegisteredItemIds=[item])))
+            return dict(manifest=artifact(manifest), runtimeReceipt=proof)
+        left = result(self.old.parent, "test:a")
+        right = result(self.current.parent, "test:a")
+        self.assertEqual(reuse.verified_manifest(left), reuse.verified_manifest(right))
+        changed = result(self.current.parent, "test:b")
+        self.assertNotEqual(reuse.verified_manifest(left), reuse.verified_manifest(changed))
+        (self.current.parent / "registry.json").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "registry receipt changed"):
+            reuse.verified_manifest(changed)
+
     def test_sealed_post_datagen_tree_supports_deleted_and_added_generated_files(self):
         previous = json.loads(self.old.read_text())
         added = self.generated.with_name("after.json")

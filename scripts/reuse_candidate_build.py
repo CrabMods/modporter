@@ -27,6 +27,24 @@ def verify_artifacts(node):
             verify_artifacts(item)
 
 
+def verified_manifest(result):
+    """Only the run-local path of a proven registry receipt may differ between profiles."""
+    verify_artifacts({k: v for k, v in result.items() if k != "runtimeReceipt"})
+    manifest = Path(result["manifest"]["path"]).resolve(strict=True)
+    payload = read(manifest)
+    registry = result.get("runtimeReceipt")
+    check(registry == payload.get("source", {}).get("runtimeReceipt"), "registry proof and manifest disagree")
+    if not registry:
+        return result["manifest"]["sha256"]
+    path = Path(registry["path"])
+    check(not path.is_absolute() and ".." not in path.parts and
+          path.parts == ("build", "route-candidates", manifest.parent.name, path.name),
+          "registry receipt outside its run")
+    check(file_sha(manifest.parent / path.name) == registry["sha256"], "registry receipt changed")
+    del payload["source"]["runtimeReceipt"]["path"]
+    return payload
+
+
 def source_matches(root, module, snapshot, direct, generated):
     # The direct jar is assembled before native datagen updates src/generated.
     # Reconstruct only those exact resource bytes, keeping every other source
@@ -65,9 +83,10 @@ def match(prior, current, java):
     steps = previous["steps"]
     for key in ("expected-content-manifest", "direct-build", "datagen", "build"):
         check(steps[key]["passed"] is True, f"missing successful {key}")
-        verify_artifacts(steps[key]["result"])
-    check(steps["expected-content-manifest"]["result"]["manifest"]["sha256"] ==
-          current["steps"]["expected-content-manifest"]["result"]["manifest"]["sha256"], "different content manifest")
+        if key != "expected-content-manifest":
+            verify_artifacts(steps[key]["result"])
+    check(verified_manifest(steps["expected-content-manifest"]["result"]) ==
+          verified_manifest(current["steps"]["expected-content-manifest"]["result"]), "different content manifest")
     snapshot = read(prior.parent / "strict-cache-fingerprint.json")
     check(snapshot["case"] == current["modId"] and snapshot["target"] == "neoforge@26.1.2", "different target")
     for name, file in (("java", java), ("javaModules", java.parent.parent / "lib/modules")):
