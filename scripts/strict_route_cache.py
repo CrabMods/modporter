@@ -60,6 +60,17 @@ def packaged_fingerprint(scope, before, current, receipt):
     accepted = read(receipt)
     canonical = steps["build"]["result"]
     data = steps["datagen"]["result"]["evidence"]
+    data_record = read(data["path"])
+    generated = data_record.get("applicable") is True
+    if not generated:
+        # NeoGradle's JUnit launch can create two argument files outside build/.
+        # Require an exact match of the rest of the original project. The new key
+        # still includes every byte of both files, including the launch classpath.
+        launch_files = {f"runs/junit/junit_{kind}_args.txt": None for kind in ("jvm", "test")}
+        if (data_record.get("applicable") is not False or data_record.get("passed") is not True
+                or tree_sha(project, SOURCE_SCRATCH, True, original_bytes=launch_files)
+                != before["trees"]["candidateProject"]):
+            raise ValueError("Unexpected project change without native datagen")
     if not (ledger["passed"] is True and ledger["scope"] == "strict"
             and Path(ledger["projectRoot"]).samefile(project) and Path(record["path"]).samefile(receipt)
             and canonical["packagedSourceSha256"] == tree_sha(project, SOURCE_SCRATCH)
@@ -67,8 +78,7 @@ def packaged_fingerprint(scope, before, current, receipt):
             and steps["direct-build"]["result"]["jar"]["sha256"] == accepted["candidate"]["sha256"]
             == current["files"]["candidate"]
             and canonical["jar"]["sha256"] == accepted["postDatagenBuild"]["sha256"]
-            and data["sha256"] == accepted["datagenEvidence"]["sha256"] == file_sha(data["path"])
-            and read(data["path"])["applicable"] is True):
+            and data["sha256"] == accepted["datagenEvidence"]["sha256"] == file_sha(data["path"])):
         raise ValueError("A changed project is not the verified datagen output")
     return updated
 

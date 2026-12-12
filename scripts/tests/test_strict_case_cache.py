@@ -79,7 +79,7 @@ class StrictCaseCacheTests(unittest.TestCase):
     def record(self):
         remember(self.scope, self.receipt, self.entry, fingerprint(self.scope))
 
-    def post_datagen_run(self):
+    def post_datagen_run(self, junit_only=False):
         project = self.root / "candidate-project"
         project.mkdir()
         self.scope["mode"] = "native"
@@ -88,10 +88,11 @@ class StrictCaseCacheTests(unittest.TestCase):
         self.scope["profile"]["gate"] = "strict"
         # The CLI seals this snapshot in a separate file before the build.
         before = json.loads(json.dumps(fingerprint(self.scope)))
-        generated = project / "generated.json"
+        generated = project / ("runs/junit/junit_jvm_args.txt" if junit_only else "generated.json")
+        generated.parent.mkdir(parents=True, exist_ok=True)
         generated.write_text("{}", encoding="utf-8")
         data = self.root / "datagen.json"
-        data.write_text('{"applicable": true}', encoding="utf-8")
+        data.write_text(json.dumps(dict(applicable=not junit_only, passed=True)), encoding="utf-8")
         self.accepted.update(datagenEvidence=artifact(data), postDatagenBuild=artifact(generated))
         self.receipt.write_text(json.dumps(self.accepted), encoding="utf-8")
         steps = {
@@ -112,6 +113,14 @@ class StrictCaseCacheTests(unittest.TestCase):
         (project / "unexpected").write_text("changed", encoding="utf-8")
         self.assertIsNone(lookup_receipt(fingerprint(self.scope), self.root))
         with self.assertRaisesRegex(ValueError, "verified datagen output"):
+            retain(self.scope, before, self.receipt, self.root)
+
+    def test_junit_argument_files_are_bound_even_without_datagen(self):
+        before, project = self.post_datagen_run(junit_only=True)
+        retained = retain(self.scope, before, self.receipt, self.root)
+        self.assertEqual(lookup_receipt(fingerprint(self.scope), self.root), retained)
+        (project / "runs/junit/other.txt").write_text("changed", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Unexpected project change"):
             retain(self.scope, before, self.receipt, self.root)
 
     def test_datagen_does_not_excuse_changed_inputs_or_a_different_receipt(self):
