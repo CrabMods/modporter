@@ -20,6 +20,7 @@ record CallbackCohort(Map<TypeElement, Plan> plans, Set<TypeElement> codecs) {
                                   Set<Path> selected, boolean old) {
         var plans = new LinkedHashMap<TypeElement, Plan>();
         var codecs = new LinkedHashSet<TypeElement>();
+        var consumers = new LinkedHashMap<TypeElement, ExecutableElement>();
         for (var owner : units.keySet()) {
             if (!selected.contains(files.get(owner)) || owner.getKind() != ElementKind.CLASS ||
                 !owner.getModifiers().equals(ABSTRACT)) continue;
@@ -34,6 +35,7 @@ record CallbackCohort(Map<TypeElement, Plan> plans, Set<TypeElement> codecs) {
             var observer = observer(units.get(relay.listener()), relay.listener(), relay.codec());
             require(observer.equals(relay.called()), "The relay must call the declared observer method");
             codecs.add(relay.codec());
+            consumers.put(relay.listener(), observer);
             plans.put(owner, relay.plan());
             plans.put(relay.listener(), new Plan(List.of(), List.of("listener:" + relay.listener() +
                 "." + observer.getSimpleName() + ":set:" + relay.codec())));
@@ -49,11 +51,12 @@ record CallbackCohort(Map<TypeElement, Plan> plans, Set<TypeElement> codecs) {
                     method.getSimpleName() + ":" + owner)));
             }
         }
+        var forwarders = ObserverForwarder.inspect(units, files, selected, consumers, plans);
         // Do not absorb an implementation via the usual inherited-codec closure.
         for (var entry : units.entrySet()) {
             var model = entry.getValue().task().getTypes();
             for (var role : plans.keySet()) require(role.equals(entry.getKey()) ||
-                !model.isSubtype(entry.getKey().asType(), role.asType()),
+                role.equals(forwarders.get(entry.getKey())) || !model.isSubtype(entry.getKey().asType(), role.asType()),
                 "Concrete or derived dispatch and observer implementations require a separate proof");
         }
         return new CallbackCohort(Collections.unmodifiableMap(plans), Set.copyOf(codecs));

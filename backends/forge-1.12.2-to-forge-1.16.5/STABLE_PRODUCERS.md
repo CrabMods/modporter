@@ -404,3 +404,19 @@ constructors keep their original labels and causes. No listener body, concrete
 dispatch implementation, transport registration or network scheduling is
 generated. This is not a proof of an external implementation or a complete
 protocol.
+
+### Stateless observer forwarding
+
+A direct listener implementation may relay the changed set to an independent
+source base class. The only supported adapter has an implicit constructor,
+no fields or sibling methods, and one exact overriding method. That method must
+pass the original set, once and unconditionally, to the inherited public
+`void` operation accepting exactly `Iterable<?>`. Resolution must agree on both
+targets. The receiver's source is compared byte-for-byte and is still subject
+to the unselected-consumer check.
+
+This extends the closed input graph, not the number of source edits. Neither
+the adapter nor its downstream algorithm is regenerated. Copies, wrappers,
+alternate receivers, erased/raw parameters, narrower overloads, intercepted
+exceptions and unknown callers remain outside the profile. This does not
+authorize a concrete network dispatcher, runtime registration or UI migration.
