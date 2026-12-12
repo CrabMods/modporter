@@ -5657,15 +5657,23 @@ internal fun StructuralRefactorPass.markFinalizeSpawnRequiredDeprecatedOverride(
         val attachedDeprecated = method.annotations.filter { it.nameAsString.substringAfterLast('.') == "Deprecated" }
         if (attachedDeprecated.isNotEmpty()) continue
         if (!noOtherNamedType("Deprecated") || unit.imports.any { it.isAsterisk || it.name.identifier == "Deprecated" }) continue
-        val override = method.annotations.singleOrNull { denotesJdkAnnotation("Override", it) } ?: continue
+        val override = method.annotations.singleOrNull { denotesJdkAnnotation("Override", it) }
         if (!noOtherNamedType("java") || unit.imports.any { it.name.identifier == "java" }) continue
-        val anchor = override.range.orElse(null)?.begin ?: continue
+        // A native override may have a return annotation but no explicit @Override.
+        // Preserve annotation order and reject ambiguous override spellings.
+        val anchor = if (override != null) override.range.orElse(null)?.begin else {
+            if (method.annotations.isEmpty() || method.annotations.any {
+                    it.nameAsString.substringAfterLast('.') == "Override"
+                }) continue
+            method.modifiers.firstOrNull()?.range?.orElse(null)?.begin
+        } ?: continue
         val line = lines.getOrNull(anchor.line - 1) ?: continue
         val at = line + anchor.column - 1
-        if (at !in source.indices || source[at] != '@') continue
+        if (at !in source.indices || (override != null && source[at] != '@')) continue
         val indent = source.substring(line, at)
         if (indent.any { it != ' ' && it != '\t' }) continue
-        insertions += line to "$indent@java.lang.Deprecated$newline"
+        val annotation = if (override == null) "@Deprecated" else "@java.lang.Deprecated"
+        insertions += line to "$indent$annotation$newline"
     }
     var edited = source
     for ((at, annotation) in insertions.sortedByDescending { it.first }) {

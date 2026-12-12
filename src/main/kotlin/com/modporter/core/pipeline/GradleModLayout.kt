@@ -29,6 +29,14 @@ object GradleModLayout {
     fun modModule(projectDir: Path): Path {
         if (projectDir.resolve("src/main/java").isDirectory() || isLoaderBuild(projectDir)) return projectDir
         val sourceProjects = subprojectDirs(projectDir).filter { it.resolve("src/main/java").isDirectory() }
+        // Several applied ForgeGradle projects remain ambiguous even if just one
+        // checks in a descriptor. Its peers can generate theirs at build time.
+        val forgeProjects = sourceProjects.filter { dir ->
+            buildFiles.map { dir.resolve(it) }.filter { it.isRegularFile() }.any { file ->
+                "net.minecraftforge.gradle" in SourceMask.appliedBuildCode(file.readText())
+            }
+        }
+        if (forgeProjects.size > 1) return projectDir
         val declaredMods = sourceProjects.filter(::hasModDescriptor)
         // Shared code can use ModDevGradle for the Minecraft classes without defining a mod.
         return if (declaredMods.isNotEmpty()) declaredMods.singleOrNull() ?: projectDir
