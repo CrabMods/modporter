@@ -1,0 +1,313 @@
+package $C;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.client.model.ModelBase;
+import net.minecraft.client.model.ModelCreeper;
+import net.minecraft.client.model.ModelSpider;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.entity.Render;
+import net.minecraft.client.renderer.entity.RenderBiped;
+import net.minecraft.client.renderer.entity.RenderCreeper;
+import net.minecraft.client.renderer.entity.RenderDragon;
+import net.minecraft.client.renderer.entity.RenderEnderman;
+import net.minecraft.client.renderer.entity.RenderPig;
+import net.minecraft.client.renderer.entity.RenderPlayer;
+import net.minecraft.client.renderer.entity.RenderSheep;
+import net.minecraft.client.renderer.entity.RenderSlime;
+import net.minecraft.client.renderer.entity.RenderSnowMan;
+import net.minecraft.client.renderer.entity.RenderSpider;
+import net.minecraft.client.renderer.entity.RenderWither;
+import net.minecraft.client.renderer.entity.RenderWolf;
+import net.minecraft.client.renderer.entity.RendererLivingEntity;
+import net.minecraft.client.renderer.entity.layers.LayerBipedArmor;
+import net.minecraft.client.renderer.entity.layers.LayerCreeperCharge;
+import net.minecraft.client.renderer.entity.layers.LayerEnderDragonEyes;
+import net.minecraft.client.renderer.entity.layers.LayerEndermanEyes;
+import net.minecraft.client.renderer.entity.layers.LayerRenderer;
+import net.minecraft.client.renderer.entity.layers.LayerSaddle;
+import net.minecraft.client.renderer.entity.layers.LayerSheepWool;
+import net.minecraft.client.renderer.entity.layers.LayerSlimeGel;
+import net.minecraft.client.renderer.entity.layers.LayerSpiderEyes;
+import net.minecraft.client.renderer.entity.layers.LayerWitherAura;
+import net.minecraft.client.renderer.entity.layers.LayerWolfCollar;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.monster.EntityEnderman;
+import net.minecraft.item.ItemArmor;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.client.ForgeHooksClient;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/**
+ * Source living renderers drew up to four passes after the main model: shouldRenderPass chose each pass's texture,
+ * GL state and model. The target draws layers instead, so a ported renderer gets one layer that runs the source
+ * loop, first among its layers like the source passes, which ran before the equipped items.
+ */
+public final class LegacyRenderPasses {
+    private static final ResourceLocation GLINT = new ResourceLocation("textures/misc/enchanted_item_glint.png");
+    private static final ResourceLocation ENDERMAN_EYES = new ResourceLocation("textures/entity/enderman/enderman_eyes.png");
+    private static final String[] VANILLA_ARMOUR = {"leather", "chainmail", "iron", "diamond", "gold"};
+    private static final Map<String, ResourceLocation> ARMOUR_TEXTURES = new HashMap<String, ResourceLocation>();
+    private static final Field LAYERS = ReflectionHelper.findField(RendererLivingEntity.class, "layerRenderers", "field_177097_h");
+
+    private LegacyRenderPasses() {
+    }
+
+    /**
+     * The pass model a ported renderer starts with, from its first field initializer. Its passes become its first
+     * layer; where the renderer replaces its vanilla superclass's passes, the target layers drawing those go.
+     */
+    @SuppressWarnings("unchecked")
+    public static ModelBase install(RendererLivingEntity<?> renderer) {
+        if (!(renderer instanceof LegacyLivingRenderer)) return null;
+        List<LayerRenderer<?>> layers;
+        try {
+            layers = (List<LayerRenderer<?>>) LAYERS.get(renderer);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+        if (overridesPasses(renderer)) {
+            for (Iterator<LayerRenderer<?>> it = layers.iterator(); it.hasNext(); ) {
+                if (replacedBySourcePasses(renderer, it.next())) it.remove();
+            }
+        }
+        layers.add(0, new PassLayer(renderer));
+        return firstPassModel(renderer);
+    }
+
+    private static boolean overridesPasses(RendererLivingEntity<?> renderer) {
+        try {
+            Method pass = renderer.getClass().getMethod("legacyRenderPass", EntityLivingBase.class, int.class, float.class);
+            return pass.getDeclaringClass() != LegacyLivingRenderer.class;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
+    /** The target layers that draw what the vanilla superclass's source shouldRenderPass drew. */
+    private static boolean replacedBySourcePasses(RendererLivingEntity<?> renderer, LayerRenderer<?> layer) {
+        if (renderer instanceof RenderCreeper) return layer instanceof LayerCreeperCharge;
+        if (renderer instanceof RenderEnderman) return layer instanceof LayerEndermanEyes;
+        if (renderer instanceof RenderDragon) return layer instanceof LayerEnderDragonEyes;
+        if (renderer instanceof RenderBiped || renderer instanceof RenderPlayer) return layer instanceof LayerBipedArmor;
+        if (renderer instanceof RenderPig) return layer instanceof LayerSaddle;
+        if (renderer instanceof RenderSheep) return layer instanceof LayerSheepWool;
+        if (renderer instanceof RenderSlime) return layer instanceof LayerSlimeGel;
+        if (renderer instanceof RenderSpider) return layer instanceof LayerSpiderEyes;
+        if (renderer instanceof RenderWither) return layer instanceof LayerWitherAura;
+        if (renderer instanceof RenderWolf) return layer instanceof LayerWolfCollar;
+        return false;
+    }
+
+    /** The pass model the source vanilla superclass constructor set. */
+    private static ModelBase firstPassModel(RendererLivingEntity<?> renderer) {
+        if (renderer instanceof RenderEnderman || renderer instanceof RenderDragon || renderer instanceof RenderSnowMan
+            || renderer instanceof RenderWither) return renderer.getMainModel();
+        if (renderer instanceof RenderSpider) return new ModelSpider();
+        if (renderer instanceof RenderCreeper) return new ModelCreeper(2.0F);
+        return null;
+    }
+
+    /** The source RenderEnderman pass: the eyes, full bright, over the pass model. */
+    public static int endermanEyes(Render<?> renderer, EntityEnderman entity, int pass, float partialTicks) {
+        if (pass != 0) return -1;
+        renderer.bindTexture(ENDERMAN_EYES);
+        GlStateManager.enableBlend();
+        GlStateManager.disableAlpha();
+        GlStateManager.blendFunc(1, 1);
+        GlStateManager.disableLighting();
+        GlStateManager.depthMask(!entity.isInvisible());
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 61680.0F, 0.0F);
+        GlStateManager.enableLighting();
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+        return 1;
+    }
+
+    /** The source RenderBiped and RenderPlayer func_82408_c: the armour overlay before a dyed piece's second draw. */
+    public static void armorOverlay(Object renderer, EntityLivingBase entity, int pass) {
+        if (!(renderer instanceof RenderBiped) && !(renderer instanceof RenderPlayer)) return;
+        ItemStack stack = entity.getCurrentArmor(3 - pass);
+        if (stack != null && stack.getItem() instanceof ItemArmor) {
+            ((Render<?>) renderer).bindTexture(getArmorResource(entity, stack, pass, "overlay"));
+            GlStateManager.resetColor();
+            GlStateManager.color(1.0F, 1.0F, 1.0F);
+        }
+    }
+
+    /** The source RenderBiped.getArmorResource: the prefix table, layer 2 for leggings, then the item's own texture. */
+    public static ResourceLocation getArmorResource(Entity entity, ItemStack stack, int slot, String type) {
+        ItemArmor item = (ItemArmor) stack.getItem();
+        String prefix = item.renderIndex < VANILLA_ARMOUR.length ? VANILLA_ARMOUR[item.renderIndex]
+            : LegacyRenderingRegistry.armourPrefix(item.renderIndex);
+        String path = String.format("textures/models/armor/%s_layer_%d%s.png", prefix, slot == 2 ? 2 : 1,
+            type == null ? "" : String.format("_%s", type));
+        path = ForgeHooksClient.getArmorTexture(entity, stack, path, slot, type);
+        ResourceLocation location = ARMOUR_TEXTURES.get(path);
+        if (location == null) {
+            location = new ResourceLocation(path);
+            ARMOUR_TEXTURES.put(path, location);
+        }
+        return location;
+    }
+
+    // The target still declares SetArmorModel, but its player renderer no longer posts it.
+    // Run the old event from a layer and leave untouched slots to the normal Forge armor hook.
+    private static final ThreadLocal<ArmorPass> CURRENT_ARMOR = new ThreadLocal<>();
+
+    @SuppressWarnings("unchecked")
+    public static void attachArmor(RenderPlayer player) {
+        try {
+            List<LayerRenderer<?>> layers = (List<LayerRenderer<?>>) LAYERS.get(player);
+            for (LayerRenderer<?> layer : layers) {
+                if (layer instanceof PassLayer && ((PassLayer) layer).passes instanceof ArmorPass) return;
+            }
+            ArmorPass pass = new ArmorPass(player);
+            for (int i = 0; i < layers.size(); i++) {
+                if (layers.get(i).getClass() != LayerBipedArmor.class) continue;
+                layers.set(i, new LayerBipedArmor(player) {
+                    @Override public ItemStack getCurrentArmor(EntityLivingBase entity, int slot) {
+                        if (slot >= 1 && slot <= 4 && pass.handled[slot - 1]) return null;
+                        return super.getCurrentArmor(entity, slot);
+                    }
+                });
+                break;
+            }
+            layers.add(0, new PassLayer(player, pass));
+        } catch (IllegalAccessException failure) {
+            throw new IllegalStateException("Cannot register player armor layer", failure);
+        }
+    }
+
+    public static void selectArmorModel(RendererLivingEntity<?> renderer, ModelBase model) {
+        ArmorPass pass = CURRENT_ARMOR.get();
+        if (pass == null || pass.renderer != renderer) throw new IllegalStateException("No active armor pass");
+        pass.model = model;
+    }
+
+    private static final class ArmorPass implements LegacyLivingRenderer {
+        final boolean[] handled = new boolean[4];
+        final RenderPlayer renderer;
+        ModelBase model;
+        ArmorPass(RenderPlayer renderer) { this.renderer = renderer; }
+        public ModelBase legacyRenderPassModel() { return model; }
+
+        public int legacyRenderPass(EntityLivingBase entity, int index, float partial) {
+            int slot = 3 - index;
+            model = null;
+            handled[slot] = false;
+            net.minecraft.entity.player.EntityPlayer player = (net.minecraft.entity.player.EntityPlayer) entity;
+            net.minecraftforge.client.event.RenderPlayerEvent.SetArmorModel event =
+                new net.minecraftforge.client.event.RenderPlayerEvent.SetArmorModel(player, renderer, slot, partial,
+                    player.getCurrentArmor(slot));
+            ArmorPass previous = CURRENT_ARMOR.get();
+            CURRENT_ARMOR.set(this);
+            try {
+                net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(event);
+                if (event.result > 0 && model == null) throw new IllegalStateException("Selected armor pass has no model");
+                handled[slot] = event.result >= 0;
+                return event.result;
+            } finally {
+                if (previous == null) CURRENT_ARMOR.remove(); else CURRENT_ARMOR.set(previous);
+            }
+        }
+    }
+
+    private static final class PassLayer implements LayerRenderer<EntityLivingBase> {
+        private final RendererLivingEntity<?> renderer;
+        private final LegacyLivingRenderer passes;
+
+        PassLayer(RendererLivingEntity<?> renderer) {
+            this(renderer, (LegacyLivingRenderer) renderer);
+        }
+
+        PassLayer(RendererLivingEntity<?> renderer, LegacyLivingRenderer passes) {
+            this.renderer = renderer;
+            this.passes = passes;
+        }
+
+        @Override
+        public void doRenderLayer(EntityLivingBase entity, float limbSwing, float limbSwingAmount, float partialTicks,
+                                  float ageInTicks, float netHeadYaw, float headPitch, float scale) {
+            ModelBase main = renderer.getMainModel();
+            ModelBase first = passes.legacyRenderPassModel();
+            if (first != null) {
+                first.swingProgress = main.swingProgress;
+                first.isRiding = main.isRiding;
+                first.isChild = main.isChild;
+            }
+            for (int i = 0; i < 4; ++i) {
+                int j = passes.legacyRenderPass(entity, i, partialTicks);
+                // Source pass code may set GL state directly; the target state cache must not skip the next change.
+                GlStateManager.resetColor();
+                if (j > 0) {
+                    ModelBase model = passes.legacyRenderPassModel();
+                    model.setLivingAnimations(entity, limbSwing, limbSwingAmount, partialTicks);
+                    model.render(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scale);
+                    if ((j & 240) == 16) {
+                        passes.legacyPassSpecial(entity, i, partialTicks);
+                        GlStateManager.resetColor();
+                        passes.legacyRenderPassModel().render(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scale);
+                    }
+                    if ((j & 15) == 15) {
+                        glint(entity, passes.legacyRenderPassModel(), limbSwing, limbSwingAmount, partialTicks, ageInTicks,
+                            netHeadYaw, headPitch, scale);
+                    }
+                    GlStateManager.enableBlend();
+                    GlStateManager.disableBlend();
+                    GlStateManager.disableAlpha();
+                    GlStateManager.enableAlpha();
+                }
+            }
+            GlStateManager.depthMask(false);
+            GlStateManager.depthMask(true);
+        }
+
+        private void glint(EntityLivingBase entity, ModelBase model, float limbSwing, float limbSwingAmount, float partialTicks,
+                           float ageInTicks, float netHeadYaw, float headPitch, float scale) {
+            float time = (float) entity.ticksExisted + partialTicks;
+            renderer.bindTexture(GLINT);
+            GlStateManager.disableBlend();
+            GlStateManager.enableBlend();
+            GlStateManager.color(0.5F, 0.5F, 0.5F, 1.0F);
+            GlStateManager.depthFunc(515);
+            GlStateManager.depthFunc(514);
+            GlStateManager.depthMask(true);
+            GlStateManager.depthMask(false);
+            for (int k = 0; k < 2; ++k) {
+                GlStateManager.enableLighting();
+                GlStateManager.disableLighting();
+                float tint = 0.76F;
+                GlStateManager.color(0.5F * tint, 0.25F * tint, 0.8F * tint, 1.0F);
+                GlStateManager.blendFunc(768, 1);
+                GlStateManager.matrixMode(5890);
+                GlStateManager.loadIdentity();
+                float shift = time * (0.001F + (float) k * 0.003F) * 20.0F;
+                GlStateManager.scale(0.33333334F, 0.33333334F, 0.33333334F);
+                GlStateManager.rotate(30.0F - (float) k * 60.0F, 0.0F, 0.0F, 1.0F);
+                GlStateManager.translate(0.0F, shift, 0.0F);
+                GlStateManager.matrixMode(5888);
+                model.render(entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scale);
+            }
+            GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+            GlStateManager.matrixMode(5890);
+            GlStateManager.depthMask(true);
+            GlStateManager.loadIdentity();
+            GlStateManager.matrixMode(5888);
+            GlStateManager.enableLighting();
+            GlStateManager.disableBlend();
+            GlStateManager.depthFunc(515);
+        }
+
+        @Override
+        public boolean shouldCombineTextures() {
+            return true;
+        }
+    }
+}

@@ -81,7 +81,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
         """.trimIndent() + "\n"
     )) }
 
-    fun plan(unit: CompilationUnit): List<() -> Unit> {
+    fun plan(unit: CompilationUnit, claimedCall: (MethodCallExpr) -> Boolean = { false }): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for ((targetUnit, _, method) in emptyArmorOverrides) {
             if (targetUnit === unit) {
@@ -99,6 +99,7 @@ internal class Neo2612EntityQueries(private val project: Path, private val units
             if (!armorCall && !waterCall) continue
             require(!method.isStatic) { "Entity query is not an instance method: $call" }
             refuseSourceOverrides(if (armorCall) setOf("getArmorSlots", "createEquipment") else setOf(call.nameAsString))
+            if (claimedCall(call)) continue
             if (armorCall) {
                 proveArmorIteration(unit, call)
                 require(units.none { source -> source.findAll(MethodDeclaration::class.java).any { it.nameAsString == equipmentMethod } }) {

@@ -3998,7 +3998,7 @@ bus.addListener(ActualListenerRegistry::register);
             package com.example.network;
 
             import com.example.network.packet.clientbound.ClientNoticePacket;
-            import com.example.network.packet.clientbound.BossPacket;
+            import com.example.network.packet.serverbound.BossPacket;
             import com.example.network.packet.serverbound.ServerActionPacket;
             import com.aetherteam.nitrogen.network.BasePacket;
             import net.minecraft.network.FriendlyByteBuf;
@@ -4045,8 +4045,8 @@ bus.addListener(ActualListenerRegistry::register);
                 }
             }
         """.trimIndent())
-        clientboundDir.resolve("BossPacket.java").writeText("""
-            package com.example.network.packet.clientbound;
+        serverboundDir.resolve("BossPacket.java").writeText("""
+            package com.example.network.packet.serverbound;
 
             import com.aetherteam.nitrogen.network.BasePacket;
             import net.minecraft.network.FriendlyByteBuf;
@@ -4107,6 +4107,7 @@ bus.addListener(ActualListenerRegistry::register);
             package com.example;
 
             import com.aetherteam.nitrogen.network.PacketRelay;
+            import com.example.network.packet.serverbound.BossPacket;
             import com.example.network.ExamplePacketHandler;
             import com.example.network.packet.clientbound.ClientNoticePacket;
             import com.example.network.packet.serverbound.ServerActionPacket;
@@ -4122,6 +4123,8 @@ bus.addListener(ActualListenerRegistry::register);
                 public void send(ServerLevel level, ServerPlayer player) {
                     // PacketRelay.sendToPlayer(ExamplePacketHandler.INSTANCE, new ClientNoticePacket(101), player);
                     PacketRelay.sendToPlayer(ExamplePacketHandler.INSTANCE, new ClientNoticePacket(1), player);
+                    // PacketRelay.sendToServer(ExamplePacketHandler.INSTANCE, new BossPacket.Display(5));
+                    PacketRelay.sendToPlayer(ExamplePacketHandler.INSTANCE, new BossPacket.Display(5), player);
                     PacketRelay.sendToServer(ExamplePacketHandler.INSTANCE, new ServerActionPacket(2));
                     PacketRelay.sendToAll(ExamplePacketHandler.INSTANCE, new ClientNoticePacket(3));
                     PacketRelay.sendToNear(ExamplePacketHandler.INSTANCE, new ClientNoticePacket(4), player.getX(), player.getY(), player.getZ(), 8.0, level.dimension());
@@ -4131,7 +4134,7 @@ bus.addListener(ActualListenerRegistry::register);
 
         val result = StructuralRefactorPass().apply(tempDir)
         val clientPacket = clientboundDir.resolve("ClientNoticePacket.java").readText()
-        val bossPacket = clientboundDir.resolve("BossPacket.java").readText()
+        val bossPacket = serverboundDir.resolve("BossPacket.java").readText()
         val serverPacket = serverboundDir.resolve("ServerActionPacket.java").readText()
         val handler = networkDir.resolve("ExamplePacketHandler.java").readText()
         val main = srcDir.resolve("ExampleMod.java").readText()

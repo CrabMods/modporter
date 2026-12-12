@@ -1,0 +1,61 @@
+package $C;
+
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldServer;
+import net.minecraftforge.common.util.FakePlayerFactory;
+
+/** Player-less tile use runs only on the logical server. The item retains its ordinary placement checks. */
+public final class LegacyAutomation {
+    private LegacyAutomation() {}
+
+    // While World is ticking tiles, a newly placed tile is queued and still has no world.
+    // An item may initialize the replacement immediately. Run the actual item callback at
+    // the end of that world tick, after World has finished mutating its tile list.
+    private static final LegacyAutomation INSTANCE = new LegacyAutomation();
+    private static final java.util.Map<World, java.util.List<Runnable>> pending = new java.util.IdentityHashMap<>();
+    private static boolean listening;
+
+    public static void queue(final Item item, final ItemStack stack, final EntityPlayer player, final World world,
+                             final BlockPos pos, final EnumFacing face, final float x, final float y, final float z) {
+        if (world.isRemote) return;
+        if (!listening) {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(INSTANCE);
+            listening = true;
+        }
+        final net.minecraft.tileentity.TileEntity previous = world.getTileEntity(pos);
+        java.util.List<Runnable> tasks = pending.get(world);
+        if (tasks == null) pending.put(world, tasks = new java.util.ArrayList<Runnable>());
+        tasks.add(new Runnable() {
+            public void run() {
+                if (world.isBlockLoaded(pos) && previous == world.getTileEntity(pos))
+                    use(item, stack, player, world, pos, face, x, y, z);
+            }
+        });
+    }
+
+    @net.minecraftforge.fml.common.eventhandler.SubscribeEvent
+    public void finish(net.minecraftforge.fml.common.gameevent.TickEvent.WorldTickEvent event) {
+        if (event.world.isRemote || event.phase != net.minecraftforge.fml.common.gameevent.TickEvent.Phase.END) return;
+        java.util.List<Runnable> tasks = pending.remove(event.world);
+        if (tasks != null) for (Runnable task : tasks) task.run();
+    }
+
+    @net.minecraftforge.fml.common.eventhandler.SubscribeEvent
+    public void unload(net.minecraftforge.event.world.WorldEvent.Unload event) {
+        if (!event.world.isRemote) pending.remove(event.world);
+    }
+
+    public static boolean use(Item item, ItemStack stack, EntityPlayer player, World world, BlockPos pos,
+                              EnumFacing face, float x, float y, float z) {
+        if (player == null) {
+            if (world.isRemote) return false;
+            player = FakePlayerFactory.getMinecraft((WorldServer) world);
+        }
+        return item.onItemUse(stack, player, world, pos, face, x, y, z);
+    }
+}

@@ -1,0 +1,35 @@
+package $C;
+
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import thaumcraft.api.blocks.BlocksTC;
+import thaumcraft.api.items.ItemsTC;
+
+/**
+ * Thaumcraft 4's lookup of its items and blocks by field name and metadata (ItemApi) on Thaumcraft 5, which exposes
+ * them as ItemsTC and BlocksTC fields. Each pair is the Thaumcraft 5 object of the same English name
+ * (Thaumcraft 4 en_US.lang key -> Thaumcraft 5 en_US.lang key, variant order from Thaumcraft 5's registration).
+ * A key without a pair fails instead of answering null, so a port never loses a recipe input silently.
+ */
+public final class LegacyThaumcraftItems {
+    private LegacyThaumcraftItems() {
+    }
+
+    public static ItemStack getItem(String name, int meta) {
+        // item.ItemResource.2.name=Thaumium Ingot -> item.ingot.thaumium.name (ingots: thaumium, void, brass)
+        if ("itemResource".equals(name) && meta == 2) return stack(ItemsTC.ingots, 0);
+        // item.ItemResource.7.name=Enchanted Fabric -> item.fabric.name
+        if ("itemResource".equals(name) && meta == 7) return stack(ItemsTC.fabric, 0);
+        throw new IllegalArgumentException("Thaumcraft 4 item " + name + ":" + meta + " has no Thaumcraft 5 pair");
+    }
+
+    public static ItemStack getBlock(String name, int meta) {
+        // tile.blockCosmeticSolid.4.name=Thaumium Block -> tile.metal.thaumium.name (MetalType THAUMIUM, VOID, BRASS)
+        if ("blockCosmeticSolid".equals(name) && meta == 4) return new ItemStack(BlocksTC.metal, 1, 0);
+        throw new IllegalArgumentException("Thaumcraft 4 block " + name + ":" + meta + " has no Thaumcraft 5 pair");
+    }
+
+    private static ItemStack stack(Item item, int meta) {
+        return new ItemStack(item, 1, meta);
+    }
+}

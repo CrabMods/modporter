@@ -741,4 +741,64 @@ class Neo2612RecipeLookupsTest {
             assertEquals(before, snapshot(source))
         }
     }
+
+    @Test fun `private recipe-manager helpers and single-source private fields dispatch through Level`() {
+        val (source, api) = fixture("carriers")
+        val carriers = put(source, "src/main/java/example/Carriers.java", """
+            package example;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.item.crafting.*;
+            import net.minecraft.resources.ResourceLocation;
+            import java.util.*;
+            class Carriers {
+                private final RecipeManager manager;
+                Carriers(Level level) {
+                    this.manager = level.getRecipeManager();
+                }
+                List<RecipeHolder<Cooking>> all() {
+                    return manager.getAllRecipesFor(Types.COOKING.get());
+                }
+                Optional<RecipeHolder<?>> viaLocalHelper(Level level, ResourceLocation a, ResourceLocation b) {
+                    RecipeManager rm = level.getRecipeManager();
+                    load(rm, a);
+                    return load(rm, b);
+                }
+                private Optional<RecipeHolder<?>> load(RecipeManager recipeManager, ResourceLocation id) {
+                    return recipeManager.byKey(id);
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = carriers.readText()
+        assertTrue(out.contains("private final net.minecraft.world.level.Level manager;"), out)
+        assertTrue(out.contains("this.manager = level;"), out)
+        assertTrue(out.contains("return $lookup.of(manager).getAllRecipesFor(Types.COOKING.get());"), out)
+        assertTrue(out.contains("net.minecraft.world.level.Level rm = level;"), out)
+        assertTrue(out.contains("private Optional<RecipeHolder<?>> load(net.minecraft.world.level.Level recipeManager, Identifier id)"), out)
+        assertTrue(out.contains("return $lookup.of(recipeManager).byKey("), out)
+
+        val (badSource, badApi) = fixture("carriers-escape")
+        put(badSource, "src/main/java/example/BadCarriers.java", """
+            package example;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.item.crafting.*;
+            import net.minecraft.resources.ResourceLocation;
+            import java.util.*;
+            class BadCarriers {
+                Optional<RecipeHolder<?>> mixed(Level level, RecipeManager unknown, ResourceLocation id) {
+                    RecipeManager rm = level.getRecipeManager();
+                    load(unknown, id);
+                    return load(rm, id);
+                }
+                private Optional<RecipeHolder<?>> load(RecipeManager recipeManager, ResourceLocation id) {
+                    return recipeManager.byKey(id);
+                }
+            }
+        """)
+        val before = snapshot(badSource)
+        val badResult = apply(badSource, badApi)
+        assertTrue(badResult.errors.any { "escapes the supported recipe lookups" in it }, badResult.errors.joinToString())
+        assertEquals(before, snapshot(badSource))
+    }
 }

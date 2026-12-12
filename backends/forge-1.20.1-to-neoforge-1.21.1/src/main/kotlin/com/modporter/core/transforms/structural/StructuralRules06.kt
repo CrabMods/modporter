@@ -5562,12 +5562,11 @@ internal fun StructuralRefactorPass.generatedRunAsFancyHelper(): String =
 """.trimEnd()
 
 internal fun StructuralRefactorPass.markRequiredDeprecatedOverrides(source: String): String {
-    var result = markFinalizeSpawnRequiredDeprecatedOverride(source)
+    val result = markFinalizeSpawnRequiredDeprecatedOverride(source)
     val executableCode = maskJavaCommentsAndLiterals(result)
     if (!executableCode.contains("@Override") ||
         !executableCode.contains("getParticleIcon(") &&
-        !executableCode.contains("getTransforms(") &&
-        !executableCode.contains("finalizeSpawn(")) {
+        !executableCode.contains("getTransforms(")) {
         return result
     }
     val insertions = mutableListOf<Pair<Int, String>>()
@@ -5578,10 +5577,6 @@ internal fun StructuralRefactorPass.markRequiredDeprecatedOverrides(source: Stri
         val requiredDeprecatedOverride = when (method.name) {
             "getParticleIcon" -> method.header.contains("@Override") && method.header.contains("TextureAtlasSprite") && method.header.contains("()")
             "getTransforms" -> method.header.contains("@Override") && method.header.contains("ItemTransforms") && method.header.contains("()")
-            "finalizeSpawn" -> method.header.contains("SpawnGroupData") &&
-                method.header.contains("ServerLevelAccessor") &&
-                method.header.contains("DifficultyInstance") &&
-                method.header.contains("MobSpawnType")
             else -> false
         }
         if (!requiredDeprecatedOverride) continue
@@ -5593,31 +5588,98 @@ internal fun StructuralRefactorPass.markRequiredDeprecatedOverrides(source: Stri
         insertions += method.range.first + insertionMatch.range.first to "${indent}@Deprecated\n"
     }
     if (insertions.isEmpty()) return result
+    var edited = result
     insertions.sortedByDescending { it.first }.forEach { (offset, text) ->
-        result = result.substring(0, offset) + text + result.substring(offset)
+        edited = edited.substring(0, offset) + text + edited.substring(offset)
     }
-    return result
+    return edited
 }
 
 internal fun StructuralRefactorPass.markFinalizeSpawnRequiredDeprecatedOverride(source: String): String {
-    if (!source.contains("finalizeSpawn(") ||
-        !source.contains("ServerLevelAccessor") ||
-        !source.contains("DifficultyInstance") ||
-        !source.contains("MobSpawnType") ||
-        !source.contains("SpawnGroupData")) {
+    if (!source.contains("finalizeSpawn") || !source.contains("SpawnGroupData") || source.contains("\\u")) {
         return source
     }
-    val pattern = Regex(
-        """(?m)^([ \t]*)((?:@[A-Za-z_$][\w$.]*(?:\([^)]*\))?\s*\r?\n\1)*)(public\s+SpawnGroupData\s+finalizeSpawn\s*\([^{};]*ServerLevelAccessor[^{};]*DifficultyInstance[^{};]*MobSpawnType[^{};]*SpawnGroupData[^{};]*\)\s*\{)"""
+    val newline = if (source.contains("\r\n")) "\r\n" else "\n"
+    if (source.replace("\r\n", "").contains('\r')) return source
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
+    val parsed = parser.parse(source)
+    if (!parsed.isSuccessful) return source
+    val unit = parsed.result.orElse(null) ?: return source
+    val pkg = unit.packageDeclaration.orElse(null)?.nameAsString.orEmpty()
+    val returns = "net.minecraft.world.entity.SpawnGroupData"
+    val expected = listOf(
+        "net.minecraft.world.level.ServerLevelAccessor",
+        "net.minecraft.world.DifficultyInstance",
+        "net.minecraft.world.entity.MobSpawnType",
+        returns
     )
-    return pattern.replace(source) { match ->
-        val annotations = match.groupValues[2]
-        if (Regex("""(?m)^[ \t]*@(?:java\.lang\.)?Deprecated\b""").containsMatchIn(annotations)) {
-            match.value
-        } else {
-            "${match.groupValues[1]}${annotations}${match.groupValues[1]}@Deprecated\n${match.groupValues[1]}${match.groupValues[3]}"
-        }
+    val mob = "net.minecraft.world.entity.Mob"
+    val deprecatedDescriptor = "(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/world/DifficultyInstance;Lnet/minecraft/world/entity/MobSpawnType;Lnet/minecraft/world/entity/SpawnGroupData;)Lnet/minecraft/world/entity/SpawnGroupData;"
+    val lines = listOf(0) + source.indices.filter { source[it] == '\n' }.map { it + 1 }
+
+    fun noOtherNamedType(name: String): Boolean {
+        val local = if (pkg.isEmpty()) name else "$pkg.$name"
+        return !projectSourceDeclarations.declares(local) &&
+            unit.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).none { it.nameAsString == name } &&
+            unit.findAll(com.github.javaparser.ast.type.TypeParameter::class.java).none { it.nameAsString == name }
     }
+    fun denotesJdkAnnotation(name: String, site: com.github.javaparser.ast.expr.AnnotationExpr): Boolean {
+        if (site.nameAsString == "java.lang.$name") {
+            return noOtherNamedType("java") && unit.imports.none { it.name.identifier == "java" }
+        }
+        if (site.nameAsString != name || !noOtherNamedType(name) || unit.imports.any { it.isAsterisk }) return false
+        val couldImport = unit.imports.filter { it.name.identifier == name }
+        return couldImport.isEmpty() ||
+            (couldImport.size == 1 && !couldImport.single().isStatic && couldImport.single().nameAsString == "java.lang.$name")
+    }
+    fun platformTypeOf(type: com.github.javaparser.ast.type.Type, site: com.github.javaparser.ast.Node): String? {
+        val named = type as? ClassOrInterfaceType ?: return null
+        if (named.typeArguments.isPresent) return null
+        val resolved = projectSourceDeclarations.resolve(named, site) as? ProjectSourceDeclarations.TypeRef.Named ?: return null
+        return resolved.name.takeUnless(projectSourceDeclarations::declares)
+    }
+    val insertions = mutableListOf<Pair<Int, String>>()
+    for (method in unit.findAll(MethodDeclaration::class.java)) {
+        if (method.nameAsString != "finalizeSpawn" || !method.isPublic || method.isStatic ||
+            method.body.isEmpty || method.parameters.size != 4 || method.typeParameters.isNotEmpty()) continue
+        if (platformTypeOf(method.type, method) != returns ||
+            method.parameters.any { it.isVarArgs } ||
+            method.parameters.map { platformTypeOf(it.type, it) } != expected) continue
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+        val parent = owner.extendedTypes.singleOrNull()?.let { platformTypeOf(it, owner) } ?: continue
+        // Confirm the exact nearest target declaration, not an unrelated overload
+        // or a mod's override with the same simple name.
+        val definition = com.modporter.mapping.TargetMembers.inheritedMethod(parent, "finalizeSpawn", deprecatedDescriptor)
+        if (definition?.owner != mob || definition.access != "public") continue
+        // Read the method's actual annotation nodes, independent of annotation
+        // indentation or an attached comment. Uncertain/shadow spellings are
+        // abstentions, not aliases for java.lang.Deprecated.
+        val attachedDeprecated = method.annotations.filter { it.nameAsString.substringAfterLast('.') == "Deprecated" }
+        if (attachedDeprecated.isNotEmpty()) continue
+        if (!noOtherNamedType("Deprecated") || unit.imports.any { it.isAsterisk || it.name.identifier == "Deprecated" }) continue
+        val override = method.annotations.singleOrNull { denotesJdkAnnotation("Override", it) }
+        if (!noOtherNamedType("java") || unit.imports.any { it.name.identifier == "java" }) continue
+        // A native override may have a return annotation but no explicit @Override.
+        // Preserve annotation order and reject ambiguous override spellings.
+        val anchor = if (override != null) override.range.orElse(null)?.begin else {
+            if (method.annotations.isEmpty() || method.annotations.any {
+                    it.nameAsString.substringAfterLast('.') == "Override"
+                }) continue
+            method.modifiers.firstOrNull()?.range?.orElse(null)?.begin
+        } ?: continue
+        val line = lines.getOrNull(anchor.line - 1) ?: continue
+        val at = line + anchor.column - 1
+        if (at !in source.indices || (override != null && source[at] != '@')) continue
+        val indent = source.substring(line, at)
+        if (indent.any { it != ' ' && it != '\t' }) continue
+        val annotation = if (override == null) "@Deprecated" else "@java.lang.Deprecated"
+        insertions += line to "$indent$annotation$newline"
+    }
+    var edited = source
+    for ((at, annotation) in insertions.sortedByDescending { it.first }) {
+        edited = edited.substring(0, at) + annotation + edited.substring(at)
+    }
+    return edited
 }
 
 internal data class ClientColorAliasDeclaration(val alias: String, val range: IntRange)

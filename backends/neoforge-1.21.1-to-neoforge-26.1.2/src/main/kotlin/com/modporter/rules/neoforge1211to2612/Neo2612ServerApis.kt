@@ -36,7 +36,8 @@ import java.nio.file.Path
  *   1..4 becomes `permissions().hasPermission(Permissions.COMMANDS_*)`; `withPermission(n)` with a constant 0..4 takes
  *   `LevelBasedPermissionSet.forLevel(PermissionLevel.*)`. A player's level is read through a `Player` receiver (the only
  *   1.21.1 `getPermissionLevel` overrides are ServerPlayer's and LocalPlayer's, whose 26.1.2 `permissions()` hold the same
- *   level); any other level, receiver, or a project `getPermissionLevel()` override fails closed.
+ *   level). Dynamic player thresholds use the same checks with explicit legacy bounds. Non-player receivers and
+ *   project `getPermissionLevel()` overrides still fail closed.
  * - `new ServerBossEvent(name, color, overlay)` drew its id from Mth's private, process-wide, thread-safe, unseeded
  *   source (1.21.1 ServerBossEvent.java:20, Mth.java:37, :297); 26.1.2 takes the id (ServerBossEvent.java:20) and keeps only
  *   `Mth#createInsecureUUID(RandomSource)` (:320): `LegacyServerApis.createInsecureUUID()` draws it the same way.
@@ -190,13 +191,23 @@ internal class Neo2612ServerApis(
                 }
                 "hasPermissions" -> if (params == listOf("int") && owner.qualifiedName == ENTITY) {
                     val level = constant(call.getArgument(0))
-                    require(level != null && level in 1..4 && receiverIs(call, PLAYER, types)) {
-                        "1.21.1 Entity#hasPermissions(int) compared getPermissionLevel() (Entity.java:3106-3110: 0, ServerPlayer.java:1669 the profile's op " +
-                            "level, LocalPlayer.java:405 the level from entity events 24..28); 26.1.2 asks Player#permissions() (Player.java:1924 NO_PERMISSIONS, " +
-                            "ServerPlayer.java:2004, LocalPlayer.java:422/505-523), which non-player entities lack: only a Player receiver with a constant " +
-                            "level 1..4 has an exact Permissions.COMMANDS_* check: $call"
+                    val receiver = call.scope.orElse(null)
+                    require(receiverIs(call, PLAYER, types) && (receiver !is SuperExpr || receiver.typeName.isEmpty)) {
+                        "1.21.1 Entity#hasPermissions(int) compared getPermissionLevel(); only a Player receiver has " +
+                            "an equivalent permissions() check in 26.1.2: $call"
                     }
-                    actions += call to { permissionCheck(call, level!!) }
+                    if (level != null && level in 1..4) {
+                        actions += call to { permissionCheck(call, level) }
+                    } else {
+                        use()
+                        note(project, unit, call, "Player permission thresholds",
+                            "preserves the legacy comparison for dynamic levels, including zero and values outside 0..4")
+                        actions += call to {
+                            val scope = call.scope.orElse(null)
+                            call.setScope(StaticJavaParser.parseExpression(helper()))
+                            call.arguments.add(0, if (scope == null || scope is SuperExpr) ThisExpr() else scope)
+                        }
+                    }
                 }
                 "getSharedSpawnPos" -> if (params.isEmpty() && isA(owner, LEVEL) && platform(owner.qualifiedName)) {
                     note(project, unit, call, SPAWN, "reads 26.1.2 Level#getRespawnData().pos() (ServerLevel.java:1512: the server's effective respawn " +

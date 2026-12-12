@@ -1,0 +1,25 @@
+package $C;
+
+import io.netty.util.concurrent.GenericFutureListener;
+import net.minecraft.network.NetworkManager;
+import net.minecraft.network.Packet;
+import net.minecraft.network.PacketBuffer;
+
+public final class LegacyPayload {
+    private LegacyPayload() {}
+
+    public static byte[] read(PacketBuffer buffer) {
+        byte[] bytes = new byte[buffer.readableBytes()];
+        buffer.getBytes(buffer.readerIndex(), bytes);
+        return bytes;
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public static void send(NetworkManager connection, Packet packet, GenericFutureListener... listeners) {
+        if (listeners == null || listeners.length == 0) {
+            connection.sendPacket(packet);
+        } else {
+            connection.sendPacket(packet, listeners[0], java.util.Arrays.copyOfRange(listeners, 1, listeners.length));
+        }
+    }
+}

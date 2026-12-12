@@ -65,6 +65,16 @@ class Neo2612PrintedSourceTest {
         Neo2612PrintedSource.verify(unit, rendered.source, parser)
     }
 
+    @Test fun `large source printing can bypass the lexical index with the same verification`() {
+        val unit = parser.parse(source).result.orElseThrow()
+        val rendered = Neo2612PrintedSource.printVerified(unit, parser, preferCanonical = true) {
+            error("The lexical printer must not be entered")
+        }
+        assertTrue(rendered.canonicalFormatting)
+        assertContains(rendered.source, "The registry this key is for")
+        Neo2612PrintedSource.verify(unit, rendered.source, parser)
+    }
+
     @Test fun `a comment retained by the typed printer still counts when generic traversal misses it`() {
         val text = "class Example { void run() {\n// kept by the typed printer\nwork();\n} }"
         val unit = object : CompilationUnit() {

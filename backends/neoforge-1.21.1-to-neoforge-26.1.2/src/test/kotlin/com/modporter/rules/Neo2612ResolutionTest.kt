@@ -339,4 +339,98 @@ class Neo2612ResolutionTest {
         assertEquals("java.util.stream.Stream.forEach(java.util.function.Consumer<? super T>)", Neo2612Resolution.method(calls.getValue("forEach"), types).qualifiedSignature)
         assertEquals("java.util.Map.Entry.getValue()", Neo2612Resolution.method(calls.getValue("getValue"), types).qualifiedSignature)
     }
+
+    @Test fun `return target typing bidirectional alignment and lambda receiver fields resolve generic chains`() {
+        val library = temp.resolve("ret/lib").createDirectories()
+        library.resolve("Box.java").writeText("""
+            package lib;
+            public interface Box<T> {}
+        """.trimIndent())
+        library.resolve("Codec.java").writeText("""
+            package lib;
+            public class Codec<A> implements Box<A> {
+                public final String tag = "codec";
+                public static <T> Codec<T> make(java.util.function.Function<T, String> fn) { return new Codec<>(); }
+                public <S> Box<S> mapValue(java.util.function.Function<S, Codec<S>> fn) { return new Codec<>(); }
+            }
+        """.trimIndent())
+        library.resolve("Holder.java").writeText("""
+            package lib;
+            public class Holder<V> { public final V value = null; }
+        """.trimIndent())
+        library.resolve("Registry.java").writeText("""
+            package lib;
+            public class Registry {
+                public static <T> Box<T> wrap(T value) { return null; }
+                public static <R> void accept(java.util.function.Consumer<Holder<Codec<R>>> c, Codec<R> r) {}
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("ret")))
+        val unit = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(types))).parse("""
+            import lib.*;
+            class Codecs {
+                <E extends Codec<String>> Codec<E> fromReturn() {
+                    return Codec.make(e -> e.tag);
+                }
+                <E extends Codec<String>> Box<E> bidir(Codec<String> outer) {
+                    return Codec.make(s -> s.tag);
+                }
+                void lambdaField(Codec<String> c) {
+                    Registry.accept(h -> { String x = h.value.tag; }, c);
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val lambdas = unit.findAll(com.github.javaparser.ast.expr.LambdaExpr::class.java)
+        assertEquals("lib.Codec", Neo2612Resolution.lambdaParameterErasure(lambdas[0], 0, types)?.asReferenceType()?.qualifiedName)
+        assertEquals("lib.Codec", Neo2612Resolution.lambdaParameterErasure(lambdas[1], 0, types)?.asReferenceType()?.qualifiedName)
+        val tagField = unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).last { it.nameAsString == "tag" }
+        assertEquals("tag", Neo2612Resolution.field(tagField, types).name)
+    }
+
+    @Test fun `inherited interface type arguments substitute into applicative record codec getters`() {
+        val library = temp.resolve("dfu/lib").createDirectories()
+        library.resolve("K1.java").writeText("package lib; public interface K1 {}")
+        library.resolve("App.java").writeText("package lib; public interface App<F extends K1, A> {}")
+        library.resolve("MapCodec.java").writeText("""
+            package lib;
+            public interface MapCodec<A> {
+                <O> RecordBuilder<O, A> forGetter(java.util.function.Function<O, A> getter);
+            }
+        """.trimIndent())
+        library.resolve("RecordBuilder.java").writeText("""
+            package lib;
+            public class RecordBuilder<O, A> implements App<RecordBuilder.Mu<O>, A> {
+                public static final class Mu<O> implements K1 {}
+                public static <O> Codec<O> create(java.util.function.Function<Instance<O>, App<Mu<O>, O>> fn) { return null; }
+                public static final class Instance<O> implements Applicative<Mu<O>> {}
+            }
+        """.trimIndent())
+        library.resolve("Applicative.java").writeText("""
+            package lib;
+            public interface Applicative<F extends K1> {
+                <T> App<F, T> group(App<F, T> first);
+            }
+        """.trimIndent())
+        library.resolve("Codec.java").writeText("""
+            package lib;
+            public interface Codec<A> {
+                static Codec<Double> doubleRange() { return null; }
+                MapCodec<Double> optionalFieldOf(String name);
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver(ReflectionTypeSolver(), JavaParserTypeSolver(temp.resolve("dfu")))
+        val unit = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(types))).parse("""
+            import lib.*;
+            class Target {
+                private Double armor;
+                static final Codec<Target> CODEC = RecordBuilder.create(instance ->
+                    instance.group(Codec.doubleRange().optionalFieldOf("armor").forGetter(o -> o.armor)));
+            }
+        """.trimIndent()).result.orElseThrow()
+        val lambdas = unit.findAll(com.github.javaparser.ast.expr.LambdaExpr::class.java)
+        assertEquals("lib.RecordBuilder.Instance", Neo2612Resolution.lambdaParameterErasure(lambdas[0], 0, types)?.asReferenceType()?.qualifiedName)
+        assertEquals("Target", Neo2612Resolution.lambdaParameterErasure(lambdas[1], 0, types)?.asReferenceType()?.qualifiedName)
+        val armorField = unit.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).single { it.nameAsString == "armor" }
+        assertEquals("armor", Neo2612Resolution.field(armorField, types).name)
+    }
 }

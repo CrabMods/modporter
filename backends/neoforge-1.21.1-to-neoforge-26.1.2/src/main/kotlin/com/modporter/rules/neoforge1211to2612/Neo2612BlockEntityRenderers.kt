@@ -58,6 +58,10 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
     private val pkg by lazy { "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.client.render" }
     private val legacyVirtual = Neo2612LegacyVirtualBlockEntities(project)
     private var virtualBlockEntities = false
+    // The owner check below can only match members declared on the source renderer interface.
+    private val rendererMemberNames by lazy {
+        runCatching { types?.solveType(RENDERER)?.declaredMethods?.mapTo(mutableSetOf()) { it.name } }.getOrNull()
+    }
 
     private companion object {
         const val RENDERER = "net.minecraft.client.renderer.blockentity.BlockEntityRenderer"
@@ -148,7 +152,32 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 boundsDefaults.forEach { it.setTypeName(StaticJavaParser.parseName("$pkg.LegacyBlockEntityRenderer")) }
             }
         }
-        bindRendererValues(units, legacyTypes)
+        val legacyTypeFqns = legacyTypes.mapNotNull { runCatching { it.resolve().qualifiedName }.getOrNull() }.toSet()
+        val legacySubtypes = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
+        if (legacyTypeFqns.isNotEmpty()) {
+            for (unit in units) for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (type.isInterface || type in legacyTypes) continue
+                if (runCatching { type.resolve().allAncestors.any { it.qualifiedName in legacyTypeFqns } }.getOrDefault(false)) {
+                    legacySubtypes += type
+                }
+            }
+        }
+        val legacyHierarchy = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>()).apply {
+            addAll(legacyTypes)
+            addAll(legacySubtypes)
+        }
+        fun isHierarchyLegacyRender(method: MethodDeclaration): Boolean {
+            if (method.nameAsString != "render" || method.parameters.size != 6 || method.isStatic) return false
+            val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+            if (owner !in legacyHierarchy) return false
+            if (isLegacyRender(method)) return true
+            if (runCatching { method.parameters.drop(1).map { it.type.resolve().describe() } }.getOrNull() != RENDER) return false
+            val expectedBe = runCatching {
+                owner.resolve().allAncestors.firstOrNull { it.qualifiedName == RENDERER }?.typeParametersValues()?.singleOrNull()?.describe()
+            }.getOrNull() ?: return false
+            return runCatching { method.getParameter(0).type.resolve().describe() }.getOrNull() == expectedBe
+        }
+        bindRendererValues(units, legacyHierarchy)
         bindNameplateCamera(units)
         // 1.21.1 item stack renderers (BlockEntityWithoutLevelRenderer subclasses, named or anonymous).
         val itemBodies = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
@@ -237,7 +266,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
         fun inLegacy(node: Node): Boolean {
             var current: Node? = node.parentNode.orElse(null)
             while (current != null) {
-                if (current in legacyTypes || current in safeTypes || current in itemBodies || current in safeMethods) return true
+                if (current in legacyHierarchy || current in safeTypes || current in itemBodies || current in safeMethods) return true
                 current = current.parentNode.orElse(null)
             }
             return false
@@ -259,13 +288,13 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 other !== owner && runCatching { other.resolve().allAncestors.any { it.qualifiedName == ownerFqn } }.getOrDefault(false)
             }
         }
-        val helpers = (legacyTypes + safeTypes + itemBodies.filterIsInstance<ClassOrInterfaceDeclaration>()).flatMap { type ->
+        val helpers = (legacyHierarchy + safeTypes + itemBodies.filterIsInstance<ClassOrInterfaceDeclaration>()).flatMap { type ->
             type.methods.filter { method ->
-                !isLegacyRender(method) && !renderByItem(method) &&
+                !isHierarchyLegacyRender(method) && !renderByItem(method) &&
                     (method.isStatic || method.isPrivate || !isOverriddenInProject(type, method))
             }
         }
-        legacyTypes.flatMap { it.methods.filter(::isLegacyRender) }.forEach { method -> if (!reassigned(method, method.getParameter(3))) proven += method.getParameter(3) }
+        legacyHierarchy.flatMap { it.methods.filter(::isHierarchyLegacyRender) }.forEach { method -> if (!reassigned(method, method.getParameter(3))) proven += method.getParameter(3) }
         itemBodies.flatMap { body -> body.findAll(MethodDeclaration::class.java).filter(::renderByItem) }
             .forEach { method -> if (!reassigned(method, method.getParameter(3))) proven += method.getParameter(3) }
         val helperNames = helpers.map { it.nameAsString }.toSet()
@@ -354,7 +383,17 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                     "render" -> {
                         if (call.arguments.size != 6) continue
                         val declaration = runCatching { call.resolve().toAst().orElse(null) }.getOrNull() as? MethodDeclaration ?: continue
-                        require(!isLegacyRender(declaration)) { "Direct legacy block entity rendering needs a target submission contract: $call" }
+                        if (!isHierarchyLegacyRender(declaration)) continue
+                        val scope = call.scope.orElse(null)
+                        val enclosingMethod = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                        val enclosingType = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        val allowedSuperRender = scope is SuperExpr && scope.typeName.isEmpty &&
+                            enclosingMethod != null && enclosingType != null &&
+                            enclosingMethod.parentNode.orElse(null) === enclosingType &&
+                            enclosingType in legacySubtypes &&
+                            isHierarchyLegacyRender(enclosingMethod) &&
+                            parameterOf(call.getArgument(3)) in proven
+                        require(allowedSuperRender) { "Direct legacy block entity rendering needs a target submission contract: $call" }
                     }
                 }
             }
@@ -612,6 +651,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 }
             }
             for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (rendererMemberNames?.contains(call.nameAsString) == false) continue
                 val declaring = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
                 if (declaring != RENDERER || call === virtual?.immediateCall) continue
                 val scope = call.scope.orElse(null)
@@ -632,6 +672,7 @@ class Neo2612BlockEntityRenderers(private val project: Path, units: List<Compila
                 }
             }
             for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
+                if (rendererMemberNames?.contains(reference.identifier) == false) continue
                 val declaring = runCatching { reference.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
                 require(declaring != RENDERER) { "A 1.21.1 BlockEntityRenderer member reference has no 26.1.2 counterpart: $reference" }
             }

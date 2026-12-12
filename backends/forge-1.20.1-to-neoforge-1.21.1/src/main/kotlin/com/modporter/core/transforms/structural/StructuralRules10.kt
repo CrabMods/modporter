@@ -8,6 +8,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -1168,22 +1169,21 @@ internal fun StructuralRefactorPass.migrateUseItemOnInteractionResultReturns(pro
 }
 
 /**
- * Extract mod-bus @SubscribeEvent methods into static inner classes.
- * In NeoForge 1.21.1:
- * - @EventBusSubscriber (no bus specified) = game bus, requires static methods
- * - Instance registration via modEventBus.register(this) conflicts with @EventBusSubscriber
- * - Client-only events can't be registered on the server
- *
- * This method:
- * 1. Finds all @SubscribeEvent methods that handle mod-bus events
- * 2. Separates them into client-only vs common mod-bus events
- * 3. Creates inner classes with @EventBusSubscriber(bus=MOD) / @EventBusSubscriber(bus=MOD, value=Dist.CLIENT)
- * 4. Removes modEventBus.register(this) since inner classes auto-register
-*/
+ * Adapt legacy mod-bus handlers that still need static registration. NeoForge already
+ * loads exact @EventBusSubscriber owners on their declared distribution and dispatches
+ * their static @SubscribeEvent methods by event type. Moving those methods would
+ * change or lose their existing registration and owner identity.
+ */
 internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Path, dryRun: Boolean): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
     if (!srcDir.exists()) return changes
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
+    val externalRegistrationTypes by lazy {
+        val types = JavaProjectTypeIndex.build(srcDir)
+        !types.hasSourceTypeDefinition(NEO_EVENT_BUS_SUBSCRIBER) &&
+            !types.hasSourceTypeDefinition(NEO_SUBSCRIBE_EVENT)
+    }
 
     walkJavaSourceRoots(srcDir)
         .filter { it.extension == "java" }
@@ -1195,6 +1195,16 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
             if (!Regex("""@\s*SubscribeEvent\b""").containsMatchIn(executableContent)) return@forEach
             val code = executableContent
             val imports = javaNonStaticImports(code)
+            // Parse only files that could already declare an exact registration owner.
+            // All other candidates keep the existing cached lexical path.
+            val existingStaticRegistrations = if ("EventBusSubscriber" in code && externalRegistrationTypes) {
+                val parsed = parser.parse(content)
+                if (!parsed.isSuccessful) return@forEach
+                val unit = parsed.result.orElse(null) ?: return@forEach
+                existingNativeStaticSubscriberLines(unit)
+            } else {
+                emptySet()
+            }
 
             val lines = content.lines().toMutableList()
             val executableLines = executableContent.lines()
@@ -1207,6 +1217,11 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
             while (i < lines.size) {
                 if (executableLines.getOrNull(i)?.trimStart()?.startsWith("@SubscribeEvent") == true) {
                     val annotLine = i
+                    // Use the AST annotation's exact line, not a class/name prefix or nearest comment.
+                    if (annotLine + 1 in existingStaticRegistrations) {
+                        i++
+                        continue
+                    }
                     var methodLine = i + 1
                     while (methodLine < executableLines.size && executableLines[methodLine].trimStart().startsWith("@")) {
                         methodLine++
@@ -1359,6 +1374,23 @@ internal fun StructuralRefactorPass.extractClientOnlyEventMethods(projectDir: Pa
         }
 
     return changes
+}
+
+private const val NEO_EVENT_BUS_SUBSCRIBER = "net.neoforged.fml.common.EventBusSubscriber"
+private const val NEO_SUBSCRIBE_EVENT = "net.neoforged.bus.api.SubscribeEvent"
+
+private fun existingNativeStaticSubscriberLines(unit: CompilationUnit): Set<Int> {
+    val exact = ExactJavaSemantics(unit)
+    return unit.findAll(MethodDeclaration::class.java).flatMap { method ->
+        if (!method.isStatic) return@flatMap emptyList<Int>()
+        val owner = method.parentNode.orElse(null) as? TypeDeclaration<*> ?: return@flatMap emptyList<Int>()
+        if (owner.annotations.none {
+                exact.exactTypeReference(it.nameAsString, "EventBusSubscriber", NEO_EVENT_BUS_SUBSCRIBER)
+            }) return@flatMap emptyList<Int>()
+        method.annotations.filter {
+            exact.exactTypeReference(it.nameAsString, "SubscribeEvent", NEO_SUBSCRIBE_EVENT)
+        }.mapNotNull { it.begin.orElse(null)?.line }
+    }.toSet()
 }
 
 internal fun StructuralRefactorPass.migrateCommonBusModEventListeners(projectDir: Path, dryRun: Boolean): List<Change> {
@@ -1580,7 +1612,14 @@ internal fun StructuralRefactorPass.migrateStaticModBusSubscribers(projectDir: P
                     mainChanged = true
                 }
             }
-            (handlers.map { it.annotationRange } + listOf(annotation.range))
+            // An unrecognized event or an annotation with extra arguments must still be
+            // discovered by FML. Never remove the class subscriber while it owns such a hook.
+            val retained = Regex("""@(?:net\.neoforged\.bus\.api\.)?SubscribeEvent\b""")
+                .findAll(executableCode).any { marker ->
+                    javaTypeBlockContainingOffset(marker.range.first, typeBlocks) == owner &&
+                        handlers.none { marker.range.first in it.annotationRange }
+                }
+            (handlers.map { it.annotationRange } + if (retained) emptyList() else listOf(annotation.range))
                 .distinct()
                 .sortedByDescending { it.first }
                 .forEach { text = text.removeRange(it.first, it.last + 1) }

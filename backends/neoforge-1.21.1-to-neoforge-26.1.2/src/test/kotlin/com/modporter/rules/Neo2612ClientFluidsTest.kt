@@ -519,6 +519,24 @@ class Neo2612ClientFluidsTest {
                 }
             }
         """
+        val custom = menu.replace(
+            "private static final ResourceLocation[] ICONS",
+            "private static final String MOD_ID = \"example\";\n" +
+                "private static final ResourceLocation CUSTOM = ResourceLocation.fromNamespaceAndPath(MOD_ID, \"item/slot\");\n" +
+                "private static final ResourceLocation[] ICONS"
+        ).replace("InventoryMenu.EMPTY_ARMOR_SLOT_SHIELD);", "CUSTOM);")
+        val customRoot = project("owned-slot", mapOf("Menu.java" to custom))
+        val assets = customRoot.resolve("src/main/resources/assets/example/textures")
+        val authored = assets.resolve("item/slot.png")
+        authored.parent.createDirectories()
+        val pixels = java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        pixels.setRGB(0, 0, 0xff336699.toInt())
+        assertTrue(javax.imageio.ImageIO.write(pixels, "png", authored.toFile()))
+        val customResult = run(customRoot)
+        assertTrue(customResult.errors.isEmpty(), customResult.errors.joinToString())
+        assertContains(customRoot.resolve("src/main/java/example/Menu.java").readText(), "return CUSTOM;")
+        assertContentEquals(authored.readBytes(), assets.resolve("gui/sprites/item/slot.png").readBytes())
+
         val root = project("slots", mapOf("Menu.java" to menu, "Thrown.java" to thrown))
         val result = run(root)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())

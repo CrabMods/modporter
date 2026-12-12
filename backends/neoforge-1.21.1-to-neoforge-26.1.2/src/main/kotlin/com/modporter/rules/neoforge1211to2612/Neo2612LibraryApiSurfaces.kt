@@ -16,6 +16,8 @@ import java.util.zip.ZipFile
  * declared classes as an external dependency contract.
  */
 internal object Neo2612LibraryApiSurfaces {
+    const val BOTANIA_MODULE = "vazkii.botania:botania-neoforge-1.21.1"
+    const val TARGET_BOTANIA = "curse.maven:botania-revived-1725641:10205416"
     const val PONDER_MODULE = "net.createmod.ponder:ponder-neoforge"
     const val TARGET_PONDER = "$PONDER_MODULE:1.0.52+mc26.1.2"
     const val CATNIP_MODULE = "net.createmod.catnip:catnip-neoforge"

@@ -1083,6 +1083,12 @@ internal class Neo2612GuiPose(
                             planar(operation) to null
                         }
                     }
+                    (uniform || z != null && z > 0.0) && isolatedItemScale(operation) -> {
+                        notes += ReportNote("GUI pose", "`$file:${line(operation)}` `$operation`: uniform item-only scale. " +
+                            "26.1.2 scales the item icon in XY and submits items in order with native model depth. " +
+                            "The 1.21.1 Z factor has no equivalent for non-positive factors or overlapping icons.")
+                        planar(operation) to null
+                    }
                     z != null && z > 0.0 || uniform -> {
                         val refusal = depthScaleScope(operation, allowText = true, explicitReceiver = explicitReceiver)
                         if (refusal != null) null to "$where scales GUI depth by `$depth`: $refusal"
@@ -1254,6 +1260,35 @@ internal class Neo2612GuiPose(
         } ?: return null
         val aliases = root.findAll(VariableDeclarator::class.java).filter { graphicsOf(it.initializer.orElse(null)) == graphics }.map { it.nameAsString }.toSet()
         return graphics to aliases
+    }
+
+    /** A push/scale/pop region drawing only item icons, with local coordinate arithmetic between draws.
+     * Mixed GUI draws, rotations, nested transformations and explicit item offsets keep their own checks. */
+    private fun isolatedItemScale(operation: MethodCallExpr): Boolean {
+        if (operation.arguments.any { it.toString() != operation.getArgument(2).toString() }) return false
+        val (graphics, _) = poseReceivers(operation) ?: return false
+        val statement = operation.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return false
+        val index = block.statements.indexOfFirst { it === statement }
+        if (index < 1 || poseStatement(block.statements[index - 1], graphics, "pushPose") == null) return false
+        var draws = 0
+        for (next in block.statements.drop(index + 1)) {
+            if (poseStatement(next, graphics, "popPose") != null) return draws > 0
+            if (itemDraw(next, graphics)) {
+                val call = (next as ExpressionStmt).expression as MethodCallExpr
+                if (call.arguments.any { arg -> arg.findAll(NameExpr::class.java).any { it.nameAsString == graphics } ||
+                        arg.findAll(MethodCallExpr::class.java).any {
+                            it.nameAsString !in setOf("getX", "getY") || it.arguments.isNotEmpty() || it.scope.isPresent
+                        } }) return false
+                draws++
+            } else {
+                val move = (next as? ExpressionStmt)?.expression as? AssignExpr ?: return false
+                if (move.target !is NameExpr || move.operator !in setOf(AssignExpr.Operator.PLUS, AssignExpr.Operator.MINUS) ||
+                    move.findAll(NameExpr::class.java).any { it.nameAsString == graphics } ||
+                    move.value.findAll(Expression::class.java).any { it !is BinaryExpr && it !is EnclosedExpr && !effectFree(it) }) return false
+            }
+        }
+        return false
     }
 
     /**

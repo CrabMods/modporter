@@ -3,9 +3,13 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ReturnStmt
 import java.nio.file.Path
@@ -85,6 +89,48 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
             }
         }
     }
+
+    /**
+     * Source recipes with a mod-registered type and the SDK's empty getIngredients have no grid placement.
+     * Keep their station lookup, matching and results outside the vanilla placement gate.
+     */
+    private fun hasNoGridPlacement(root: TypeDeclaration<*>, subtypes: List<TypeDeclaration<*>>): Boolean {
+        if (root is ClassOrInterfaceDeclaration && root.extendedTypes.isNotEmpty()) return false
+        val controlsPlacement = setOf("getIngredients", "isSpecial", "placementInfo", "recipeBookCategory", "display")
+        if (root.methods.any { it.nameAsString in controlsPlacement } ||
+            subtypes.any { type -> type.methods.any { it.nameAsString in controlsPlacement || it.nameAsString == "getType" } }) return false
+        val candidate = root.getMethodsByName("getType").singleOrNull { it.parameters.isEmpty() } ?: return false
+        val returned = (candidate.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
+        val get = (returned as? MethodCallExpr)?.takeIf { it.nameAsString == "get" && it.arguments.isEmpty() } ?: return false
+        val holder = sourceField(get.scope.orElse(null)) ?: return false
+        val declaration = holder.parentNode.orElse(null) as? FieldDeclaration ?: return false
+        if (!declaration.isStatic || !declaration.isFinal) return false
+        val registered = (holder.initializer.orElse(null) as? MethodCallExpr)?.takeIf {
+            it.nameAsString == "register" && it.arguments.size == 2 && it.getArgument(0).isStringLiteralExpr
+        } ?: return false
+        val registry = sourceField(registered.scope.orElse(null)) ?: return false
+        val create = (registry.initializer.orElse(null) as? MethodCallExpr)?.takeIf {
+            it.nameAsString == "create" && it.arguments.size == 2
+        } ?: return false
+        val key = create.getArgument(0) as? FieldAccessExpr ?: return false
+        return key.nameAsString == "RECIPE_TYPE" &&
+            runCatching { key.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.minecraft.core.registries.Registries" &&
+            runCatching { create.resolve().declaringType().qualifiedName }.getOrNull() == "net.neoforged.neoforge.registries.DeferredRegister" &&
+            runCatching { registered.resolve().declaringType().qualifiedName }.getOrNull() == "net.neoforged.neoforge.registries.DeferredRegister"
+    }
+
+    private fun sourceField(expression: Expression?): VariableDeclarator? = runCatching {
+        val resolved = when (expression) {
+            is NameExpr -> expression.resolve()
+            is FieldAccessExpr -> expression.resolve()
+            else -> return null
+        }.takeIf { it.isField } ?: return null
+        when (val node = resolved.toAst().orElse(null)) {
+            is VariableDeclarator -> node
+            is FieldDeclaration -> node.variables.singleOrNull { it.nameAsString == resolved.name }
+            else -> null
+        }
+    }.getOrNull()
 
     private val actions = IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
     private var used = false
@@ -321,10 +367,10 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                     subtype !== type &&
                         runCatching { subtype.resolve().allAncestors.any { it.qualifiedName == qn } }.getOrDefault(true)
                 }
-                val nonCraftingPolicy = neverCrafts(type, inputDesc, subtypes)
+                val nonCraftingPolicy = neverCrafts(type, inputDesc, subtypes) || hasNoGridPlacement(type, subtypes)
                 plan += {
                     // The 26.1.2 recipe manager exempts special recipes from crafting-grid placement.
-                    // Source recipes with no item crafting result keep their own non-grid lookup behavior.
+                    // Origin-proven non-grid recipes retain their own station lookup without grid placement.
                     if (nonCraftingPolicy) {
                         type.addMember(StaticJavaParser.parseMethodDeclaration("@Override public boolean isSpecial() { return true; }"))
                     } else if (type.methods.none { it.nameAsString == "placementInfo" && it.parameters.isEmpty() }) {

@@ -1,0 +1,28 @@
+package $C;
+
+import net.minecraft.profiler.Profiler;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.WorldServer;
+import net.minecraft.world.WorldSettings;
+import net.minecraft.world.storage.ISaveHandler;
+import net.minecraft.world.storage.WorldInfo;
+
+/** The source constructor loaded the level description and initialized server storage before returning. */
+public class LegacyWorldServer extends WorldServer {
+    public LegacyWorldServer(MinecraftServer server, ISaveHandler saves, String name, int dimension,
+                             WorldSettings settings, Profiler profiler) {
+        super(server, saves, loadInfo(saves, name, settings), dimension, profiler);
+        super.init();
+        if (!worldInfo.isInitialized()) {
+            initialize(settings);
+            worldInfo.setServerInitialized(true);
+        }
+    }
+
+    private static WorldInfo loadInfo(ISaveHandler saves, String name, WorldSettings settings) {
+        WorldInfo loaded = saves.loadWorldInfo();
+        if (loaded == null) return new WorldInfo(settings, name);
+        loaded.setWorldName(name);
+        return loaded;
+    }
+}

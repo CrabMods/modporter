@@ -39,12 +39,14 @@ internal class Neo2612JukeboxDatagen(private val project: Path, units: List<Comp
     private val used: Boolean
 
     init {
-        val referenced = sourceSongKeys(units)
+        // Only static project resources contribute to this bootstrap. Song keys supplied
+        // by runtime packs still use the native Item.Properties API.
+        val files = songFiles()
+        val referenced = if (files.isEmpty()) emptySet() else sourceSongKeys(units)
         if (referenced.isEmpty()) {
             songs = emptyList()
             used = false
         } else {
-            val files = songFiles()
             val available = files.mapTo(linkedSetOf()) { it.key }
             val matched = referenced.intersect(available)
             if (matched.isEmpty()) {
@@ -203,9 +205,9 @@ internal class Neo2612JukeboxDatagen(private val project: Path, units: List<Comp
             val data = root.path.resolve("data")
             if (!data.isDirectory()) continue
             Files.list(data).use { namespaces -> namespaces.filter { it.isDirectory() }.sorted().toList() }.forEach { namespace ->
-                require(namespace.name.matches(NAMESPACE)) { "Invalid jukebox-song namespace directory: $namespace" }
                 val folder = namespace.resolve("jukebox_song")
                 if (!folder.isDirectory()) return@forEach
+                require(namespace.name.matches(NAMESPACE)) { "Invalid jukebox-song namespace directory: $namespace" }
                 Files.walk(folder).use { walk -> walk.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList() }
                     .forEach { file ->
                         val relative = folder.relativize(file).invariantSeparatorsPathString.removeSuffix(".json")

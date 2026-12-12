@@ -88,7 +88,10 @@ public final class ClientValidationHarness {
     private static ExactJarVerifier.Evidence targetEvidence;
     private static ExpectedContentManifest expectedContent;
     private static Map<String, Object> expectedContentManifestArtifact;
+    private static Map<String, Object> jeiFeatureEvidence;
     private static Phase phase = Phase.VERIFY_JAR;
+    private static ModPorterDimensionGate dimensionGate;
+    private static ModPorterContentGate contentGate;
     private static long clientTick;
     private static int titleTicks;
     private static int readyTicks;
@@ -198,7 +201,8 @@ public final class ClientValidationHarness {
         clientTick++;
         try {
             ensureInitialized();
-            if (clientTick > config.maxClientTicks() &&
+            long contentBudget = contentGate == null ? 0L : 100L * contentGate.size();
+            if (clientTick > config.maxClientTicks() + contentBudget &&
                     phase != Phase.STOP_REQUESTED) {
                 throw new IllegalStateException(
                     "Client validation timed out at tick " + clientTick
@@ -213,6 +217,8 @@ public final class ClientValidationHarness {
                 case VERIFY_JAR -> verifyJar();
                 case WAIT_FOR_TITLE -> waitForTitle(minecraft);
                 case WAIT_FOR_WORLD -> waitForWorld(minecraft);
+                case VISIT_DIMENSIONS -> visitDimensions(minecraft);
+                case EXERCISE_CONTENT -> exerciseContent(minecraft);
                 case WAIT_FOR_SERVER_BASELINE ->
                     finishServerBaseline(minecraft);
                 case OPEN_CREATIVE_SCREEN -> openCreativeScreen(minecraft);
@@ -293,6 +299,9 @@ public final class ClientValidationHarness {
         synchronized (ClientValidationHarness.class) {
             if (!clientLane() || sealed) {
                 return;
+            }
+            if (phase == Phase.VISIT_DIMENSIONS && dimensionGate.expects((ClientLevel) event.getLevel())) {
+                return; // A respawn packet changes the client level inside the same integrated server.
             }
             worldLoadCount++;
             if (worldLoadCount > 1) {
@@ -426,6 +435,8 @@ public final class ClientValidationHarness {
 
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("naturalExitRequested", true);
+            extra.put("dimensionVisits", dimensionGate.evidence());
+            extra.put("worldContent", contentGate.evidence());
             extra.put("nativeOverworldSaveObserved", true);
             extra.put("integratedServerStoppedEventObserved", true);
             extra.put("renderFrameCount", renderFrameCount);
@@ -463,6 +474,9 @@ public final class ClientValidationHarness {
             extra.put("nativeStackEquality",
                 "count+ItemStack.isSameItemSameComponents");
             extra.put("serverPlayerStateRestored", true);
+            if (jeiFeatureEvidence != null) {
+                extra.put("jeiFeatureEvidence", jeiFeatureEvidence);
+            }
             extra.put("serverCleanupFenceTicks",
                 cleanupServerState.serverTick()
                     - cleanupFenceStartServerState.serverTick());
@@ -589,6 +603,61 @@ public final class ClientValidationHarness {
                 "Expected exactly one client world load before readiness, observed "
                     + worldLoadCount);
         }
+        dimensionGate = new ModPorterDimensionGate() {
+            @Override String id(net.minecraft.world.level.Level level) {
+                return level.dimension().identifier().toString();
+            }
+
+            @Override void surfaceTicket(ServerLevel level, net.minecraft.world.level.ChunkPos chunk, boolean add) {
+                var type = net.minecraft.server.level.TicketType.PORTAL;
+                if (add) level.getChunkSource().addTicketWithRadius(type, chunk, 2);
+                else level.getChunkSource().removeTicketWithRadius(type, chunk, 2);
+            }
+
+            @Override int minY(ServerLevel level) {
+                return level.getMinY();
+            }
+
+            @Override boolean spawning(ServerLevel level) {
+                return level.getGameRules().get(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS);
+            }
+
+            @Override void spawning(ServerLevel level, boolean enabled) {
+                level.getGameRules().set(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS, enabled, level.getServer());
+            }
+
+            @Override boolean move(ServerPlayer player, ServerLevel level, double x, double y, double z, float yaw, float pitch) {
+                return player.teleportTo(level, x, y, z, java.util.Set.of(), yaw, pitch, true);
+            }
+        };
+        phase = Phase.VISIT_DIMENSIONS;
+    }
+
+    private static void visitDimensions(Minecraft minecraft) {
+        if (!dimensionGate.tick(minecraft)) return;
+        requireLoadedWorld(minecraft);
+        contentGate = new ModPorterContentGate(config.expectedModId()) {
+            @Override void resetCooldown(ServerPlayer player, ItemStack stack) {
+                if (player.getCooldowns().isOnCooldown(stack)) player.getCooldowns().removeCooldown(player.getCooldowns().getCooldownGroup(stack));
+            }
+            @Override net.minecraft.world.entity.Entity spawn(net.minecraft.world.entity.EntityType<?> type,
+                    ServerLevel level, net.minecraft.core.BlockPos pos) {
+                return type.spawn(level, pos, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+            }
+        };
+        phase = Phase.EXERCISE_CONTENT;
+    }
+
+    @SubscribeEvent
+    public static void onItemInteraction(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered event) {
+        if (phase == Phase.EXERCISE_CONTENT && contentGate != null) {
+            contentGate.interaction(event.getHand(), event.isAttack(), event.isUseItem());
+        }
+    }
+
+    private static void exerciseContent(Minecraft minecraft) {
+        if (!contentGate.tick(minecraft)) return;
+        requireLoadedWorld(minecraft);
         HolderLookup.Provider registries = minecraft.level.registryAccess();
         baselinePlayerInventory = playerInventorySnapshots(
             minecraft.player, registries);
@@ -847,6 +916,9 @@ public final class ClientValidationHarness {
             throw new IllegalStateException(
                 "Registered item creative partition count mismatch");
         }
+        if (List.of(System.getProperty("exactJarValidation.runtimeIntegrations", "").split(";")).contains("jei")) {
+            verifyJeiIngredientVisibility(expectedIds);
+        }
         ExactJarValidationMod.LOGGER.info(
             "[ExactJarValidation] Creative partition for {}: displayedDefault={}, displayedCustom={}, searchOnly={}, untabbed={}, guiVerified={}",
             modId, displayedDefaultItemIds.size(),
@@ -881,6 +953,37 @@ public final class ClientValidationHarness {
             if (tagKey != null) {
                 searchTrees.creativeTagSearch(tagKey);
             }
+        }
+    }
+
+    private static void verifyJeiIngredientVisibility(Collection<Identifier> expectedIds) {
+        try {
+            // The installed JEI binary supplies this API. The base harness deliberately has no JEI classpath.
+            Class<?> internal = Class.forName("mezz.jei.common.Internal");
+            Class<?> runtimeApi = Class.forName("mezz.jei.api.runtime.IJeiRuntime");
+            Class<?> filterApi = Class.forName("mezz.jei.api.runtime.IIngredientFilter");
+            Object runtime = internal.getMethod("getJeiRuntime").invoke(null);
+            Object filter = runtimeApi.getMethod("getIngredientFilter").invoke(runtime);
+            Collection<?> displayed = (Collection<?>) filterApi.getMethod("getFilteredItemStacks").invoke(filter);
+            Set<Identifier> visible = new java.util.TreeSet<>();
+            Set<Identifier> expected = Set.copyOf(expectedIds);
+            for (Object ingredient : displayed) {
+                if (ingredient instanceof ItemStack stack && !stack.isEmpty()) {
+                    Identifier id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+                    if (expected.contains(id)) {
+                        visible.add(id);
+                    }
+                }
+            }
+            if (visible.isEmpty()) {
+                throw new IllegalStateException("JEI displayed no expected item in its native ingredient filter");
+            }
+            jeiFeatureEvidence = Map.of(
+                "passed", true,
+                "visibleTargetItemIds", visible.stream().map(Identifier::toString).toList()
+            );
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Cannot verify the installed JEI ingredient filter", failure);
         }
     }
 
@@ -2323,7 +2426,7 @@ public final class ClientValidationHarness {
         evidence.put("commandsExecuted", 0);
         evidence.put("slotClicksSent", 0);
         evidence.put("scope",
-            "Harness only opens, traverses, screenshots, and closes the native creative inventory");
+            "Creative inventory phase after the in-world content and dimension checks");
         return evidence;
     }
 
@@ -2468,8 +2571,6 @@ public final class ClientValidationHarness {
                 resetCreativeScroll(screen);
                 restoreScreenshotMouse(minecraft);
                 screen.onClose();
-            } else {
-                minecraft.setScreen(null);
             }
         } catch (Throwable cleanupFailure) {
             cleanupPassed = false;
@@ -2614,6 +2715,8 @@ public final class ClientValidationHarness {
         VERIFY_JAR,
         WAIT_FOR_TITLE,
         WAIT_FOR_WORLD,
+        VISIT_DIMENSIONS,
+        EXERCISE_CONTENT,
         WAIT_FOR_SERVER_BASELINE,
         OPEN_CREATIVE_SCREEN,
         WAIT_FOR_FIRST_RENDER,

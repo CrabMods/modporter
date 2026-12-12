@@ -1,0 +1,32 @@
+package $C;
+
+import buildcraft.api.blueprints.SchematicBlock;
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+
+/** The source schematic's block and metadata fields, kept by the target as one block state. */
+public final class LegacySchematics {
+    private LegacySchematics() {
+    }
+
+    public static Block block(SchematicBlock schematic) {
+        IBlockState state = schematic.state;
+        return state == null ? null : state.getBlock();
+    }
+
+    public static int meta(SchematicBlock schematic) {
+        IBlockState state = schematic.state;
+        return state == null ? 0 : state.getBlock().getMetaFromState(state);
+    }
+
+    public static Block setBlock(SchematicBlock schematic, Block block) {
+        schematic.state = block == null ? null : block.getStateFromMeta(meta(schematic));
+        return block;
+    }
+
+    public static int setMeta(SchematicBlock schematic, int meta) {
+        IBlockState state = schematic.state;
+        if (state != null) schematic.state = state.getBlock().getStateFromMeta(meta);
+        return meta;
+    }
+}

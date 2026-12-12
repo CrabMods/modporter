@@ -70,7 +70,12 @@ internal object Neo2612SafeTypeRewriter {
         val byTopType = IdentityHashMap<Type, MutableList<PlannedEdit>>()
         for ((cit, transform) in uniqueEdits) {
             var top: Type = cit
-            while (top.parentNode.orElse(null) is Type) {
+            while (top.parentNode.orElse(null).let {
+                    it is Type &&
+                        it !is com.github.javaparser.ast.type.TypeParameter &&
+                        it !is com.github.javaparser.ast.type.IntersectionType &&
+                        it !is com.github.javaparser.ast.type.UnionType
+                }) {
                 top = top.parentNode.get() as Type
             }
             byTopType.getOrPut(top) { mutableListOf() } += PlannedEdit(cit, stepsFromTop(top, cit), transform)
@@ -152,6 +157,23 @@ internal object Neo2612SafeTypeRewriter {
                             val liveTop = parent.implementedTypes[implIdx]
                             if (liveTop === top) {
                                 parent.implementedTypes[implIdx] = projectByOrigRefs(top, topEdits).asClassOrInterfaceType()
+                            } else {
+                                applyOnReplacedLiveTop(liveTop, topEdits)
+                            }
+                        }
+                    } else {
+                        actions += top to {
+                            top.replace(projectByOrigRefs(top, topEdits))
+                        }
+                    }
+                }
+                parent is com.github.javaparser.ast.type.TypeParameter && top is ClassOrInterfaceType -> {
+                    val boundIdx = parent.typeBound.indexOfFirst { it === top }
+                    if (boundIdx >= 0) {
+                        actions += parent to {
+                            val liveTop = parent.typeBound[boundIdx]
+                            if (liveTop === top) {
+                                parent.typeBound[boundIdx] = projectByOrigRefs(top, topEdits).asClassOrInterfaceType()
                             } else {
                                 applyOnReplacedLiveTop(liveTop, topEdits)
                             }

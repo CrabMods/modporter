@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Optional;
+import java.util.function.Function;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.WorldDimensions;
+import net.minecraft.world.level.levelgen.WorldOptions;
+
+public final class LegacyFreshWorldRules {
+    private static final ThreadLocal<Selection> ACTIVE = new ThreadLocal<>();
+
+    private LegacyFreshWorldRules() {}
+
+    public record Settings(LevelSettings level, GameRules rules) {}
+
+    private record Selection(String id, GameRules rules) {}
+
+    public static Settings settings(String name, GameType type, boolean hardcore, Difficulty difficulty,
+                                    boolean commands, GameRules rules, WorldDataConfiguration config) {
+        return new Settings(new LevelSettings(name, type, new LevelSettings.DifficultySettings(difficulty, hardcore, false),
+            commands, config), rules);
+    }
+
+    public static void create(WorldOpenFlows flows, String id, Settings settings, WorldOptions options,
+                              Function<HolderLookup.Provider, WorldDimensions> dimensions, Screen parent) {
+        Selection enclosing = ACTIVE.get();
+        ACTIVE.set(new Selection(id, settings.rules()));
+        try {
+            flows.createFreshLevel(id, settings.level(), options, dimensions, parent);
+        } finally {
+            if (enclosing == null) ACTIVE.remove();
+            else ACTIVE.set(enclosing);
+        }
+    }
+
+    public static Optional<GameRules> rulesFor(String id, Optional<GameRules> defaults) {
+        Selection selection = ACTIVE.get();
+        return selection != null && selection.id().equals(id) ? Optional.of(selection.rules()) : defaults;
+    }
+}

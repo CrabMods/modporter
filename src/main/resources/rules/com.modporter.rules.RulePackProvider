@@ -1,3 +1,4 @@
+com.modporter.rules.legacy.Forge1710To189RulePackProvider
 com.modporter.rules.legacy.Forge1201ToNeo1211RulePackProvider
 com.modporter.rules.forge1182to1192.Forge1182ToForge1192RulePackProvider
 com.modporter.rules.forge1182to1192.Forge1181ToForge1192CommonRulePackProvider

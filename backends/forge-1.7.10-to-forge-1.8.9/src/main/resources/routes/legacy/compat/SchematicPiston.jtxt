@@ -1,0 +1,22 @@
+package $C;
+
+import buildcraft.api.blueprints.IBuilderContext;
+import java.util.List;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.BlockPos;
+
+/**
+ * The source BuildCraft piston schematic, a metadata-rotated tile schematic (the target's keeps no tile data):
+ * mod schematics built on it keep the tile data they store and restore.
+ */
+public class SchematicPiston extends SchematicRotateMeta {
+    public SchematicPiston() {
+        super(new int[]{2, 5, 3, 4}, true);
+    }
+
+    @Override
+    public void placeInWorld(IBuilderContext context, BlockPos pos, List<ItemStack> stacks) {
+        int localMeta = LegacySchematics.meta(this) & 7;
+        context.world().setBlockState(pos, LegacySchematics.block(this).getStateFromMeta(localMeta), 3);
+    }
+}

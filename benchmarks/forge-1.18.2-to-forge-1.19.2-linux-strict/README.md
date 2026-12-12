@@ -16,3 +16,18 @@ This independent forward route begins on the current ModPorter main. It does not
 | Reputation | 1.1.0 Beta | Behavioral reputation changes and same-world persistence |
 
 Strict count at branch creation: 0/10. A source audit, compile, server smoke or one focused fixture does not qualify. Pin exact sources, rights, published original JARs, target dependencies and current main; verify reproducible builds and actual full mod behavior, native Linux client rendering and interactions and dedicated server with save/stop/reopen whenever applicable. Preserve full evidence privately. Generic rules follow main's pipeline and qualify by platform/API version, typed mappings, AST or schema; never by mod/project ID, package or path workaround. A benchmark fixture can describe mod-specific expected behavior. If a donor misses substantial original content and no credible baseline exists, defer explicitly without removing it from the target count or claiming acceptance.
+
+## Route-specific dependency inputs
+
+CI keeps the main branch's bootstrap, toolchains and legacy rule checks.
+For local work on this route, use the [Forge 1.18.2 to 1.19.2 profile](https://github.com/CrabMods/modporter-dependencies/blob/3fcbb70b66a41482cbea13729066f19a61fad0a4/pipelines/forge-1.18.2-to-1.19.2/pipeline.json)
+at that same dependency revision. Run these commands from the dependency repository:
+
+```sh
+python -B modporter_dependencies.py describe --pipeline forge-1.18.2-to-1.19.2
+python -B modporter_dependencies.py fetch --pipeline forge-1.18.2-to-1.19.2 --directory "$PWD/forge-1192-inputs"
+```
+
+The profile supplies Forge 40.3.0 and 43.5.0 MDKs and installers. It does not
+replace a project's own source loader version, Gradle wrapper, named development
+classpath or runtime dependencies. Record those separately when they differ.

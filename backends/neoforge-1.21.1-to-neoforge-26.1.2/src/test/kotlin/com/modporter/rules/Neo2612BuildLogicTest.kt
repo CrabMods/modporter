@@ -244,10 +244,12 @@ class Neo2612BuildLogicTest {
         val groovy = root.resolve("a/build.gradle")
         val property = root.resolve("b/build.gradle")
         val bom = root.resolve("c/build.gradle.kts")
+        val named = root.resolve("d/build.gradle")
         val texts = mapOf(
             groovy to "test {\n    useJUnitPlatform()\n}\ndependencies {\n    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'\n}\n",
             property to "dependencies {\n  testImplementation \"org.junit.jupiter:junit-jupiter-api:${'$'}{junit_version}\"\n  testRuntimeOnly(\"org.junit.jupiter:junit-jupiter-engine:${'$'}junit_version\")\n}",
             bom to "dependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n}\n",
+            named to "dependencies {\n    testImplementation group: 'org.junit.jupiter', name: 'junit-jupiter', version: '5.10.3'\n}\n",
         )
 
         val rewrite = logic.junitPlatformLauncher(root, texts)
@@ -260,6 +262,8 @@ class Neo2612BuildLogicTest {
             rewrite.texts[property])
         assertEquals("dependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n" +
             "    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}\n", rewrite.texts[bom])
+        assertEquals("dependencies {\n    testImplementation group: 'org.junit.jupiter', name: 'junit-jupiter', version: '5.10.3'\n" +
+            "    testRuntimeOnly platform('org.junit:junit-bom:5.10.3')\n    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'\n}\n", rewrite.texts[named])
         assertTrue(rewrite.notes.any { it.startsWith("b/build.gradle: testRuntimeOnly declares") && "(= 5.9.3)" in it }, rewrite.notes.toString())
         assertEquals(emptyMap(), logic.junitPlatformLauncher(root, texts + rewrite.texts).texts) // the launcher is declared now
     }

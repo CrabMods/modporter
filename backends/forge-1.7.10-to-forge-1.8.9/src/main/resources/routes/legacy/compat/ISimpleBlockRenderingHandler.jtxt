@@ -1,0 +1,15 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.world.IBlockAccess;
+
+/** A source SDK block render handler (client only): draws one custom block render type. */
+public interface ISimpleBlockRenderingHandler {
+    void renderInventoryBlock(Block block, int metadata, int modelId, LegacyRenderBlocks renderer);
+
+    boolean renderWorldBlock(IBlockAccess world, int x, int y, int z, Block block, int modelId, LegacyRenderBlocks renderer);
+
+    boolean shouldRender3DInInventory(int modelId);
+
+    int getRenderId();
+}

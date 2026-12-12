@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "sourceModule": "curse.maven:geckolib-388172",
+  "sourceVersion": "6304958",
+  "sourceSha256": "18ed56f73327525fa96bf90c5e98c044641d2287447215810a464a77468b5e0a",
+  "targetVersion": "9770647",
+  "targetModules": {
+    "curse.maven:geckolib-388172": "89ff84f7c76b468e609d09553d8e7e197bb2be902af204319d88ccf6b3a184c9"
+  },
+  "types": [
+    {
+      "from": "software.bernie.geckolib.animatable.GeoAnimatable",
+      "to": "com.geckolib.animatable.GeoAnimatable",
+      "targetSource": "com/geckolib/animatable/GeoAnimatable.class",
+      "targetSourceSha256": "cb2684b62e21eaa3b2f44f05e800b0ae4cb106120ca5249b95b03027aec18d65"
+    },
+    {
+      "from": "software.bernie.geckolib.animatable.GeoEntity",
+      "to": "com.geckolib.animatable.GeoEntity",
+      "targetSource": "com/geckolib/animatable/GeoEntity.class",
+      "targetSourceSha256": "f34ab4258b19b7a8d712a551d645d52ccf1e91cf6a2033d22a15696a2ba02372"
+    },
+    {
+      "from": "software.bernie.geckolib.animatable.instance.AnimatableInstanceCache",
+      "to": "com.geckolib.animatable.instance.AnimatableInstanceCache",
+      "targetSource": "com/geckolib/animatable/instance/AnimatableInstanceCache.class",
+      "targetSourceSha256": "4c4220e87afa533ee7a9676d2ff34c92a6ff24e87a8bae4de3799e0af7460a5d"
+    },
+    {
+      "from": "software.bernie.geckolib.animation.AnimatableManager",
+      "to": "com.geckolib.animatable.manager.AnimatableManager",
+      "targetSource": "com/geckolib/animatable/manager/AnimatableManager.class",
+      "targetSourceSha256": "dcd23a5ca7f2f09fedc519e1fca3bc9c42e8a8a08ed5a54047cf8eb93b0c6266"
+    },
+    {
+      "from": "software.bernie.geckolib.animation.AnimatableManager.ControllerRegistrar",
+      "to": "com.geckolib.animatable.manager.AnimatableManager.ControllerRegistrar",
+      "targetSource": "com/geckolib/animatable/manager/AnimatableManager$ControllerRegistrar.class",
+      "targetSourceSha256": "e7f0f308cfeb745858253f64f6a9e3e5e3de3d40e5a609d9b3f58563d94044f0"
+    },
+    {
+      "from": "software.bernie.geckolib.animation.AnimationController",
+      "to": "com.geckolib.animation.AnimationController",
+      "targetSource": "com/geckolib/animation/AnimationController.class",
+      "targetSourceSha256": "28a17792ab275184338b7732a373cdcf34c73b68755b6cc10ab5652bed3a70d2"
+    },
+    {
+      "from": "software.bernie.geckolib.animation.PlayState",
+      "to": "com.geckolib.animation.object.PlayState",
+      "targetSource": "com/geckolib/animation/object/PlayState.class",
+      "targetSourceSha256": "dab8c36cb136bd139afb35526f14a977e58c95dde784cd2a5b69046ed8c7591c"
+    },
+    {
+      "from": "software.bernie.geckolib.animation.RawAnimation",
+      "to": "com.geckolib.animation.RawAnimation",
+      "targetSource": "com/geckolib/animation/RawAnimation.class",
+      "targetSourceSha256": "83c00e2002d697d2aa64e1eb5fbc70a6c6306d25a62720bbaf1bb204a21e2fb6"
+    },
+    {
+      "from": "software.bernie.geckolib.cache.object.GeoBone",
+      "to": "com.geckolib.cache.model.GeoBone",
+      "targetSource": "com/geckolib/cache/model/GeoBone.class",
+      "targetSourceSha256": "152f7cc4cd5d0ee3739c154cd7a91314efba5d86644c71e853db07535dc55ba8"
+    },
+    {
+      "from": "software.bernie.geckolib.constant.DataTickets",
+      "to": "com.geckolib.constant.DataTickets",
+      "targetSource": "com/geckolib/constant/DataTickets.class",
+      "targetSourceSha256": "71be9637820d2a3001ed9ee9331cdeffc3efbb285f5fe9819a33b6c9fed6b7ec"
+    },
+    {
+      "from": "software.bernie.geckolib.model.GeoModel",
+      "to": "com.geckolib.model.GeoModel",
+      "targetSource": "com/geckolib/model/GeoModel.class",
+      "targetSourceSha256": "00e877b9b9aeecb76cc1d693959def1813b173808c009559cc07710eded0ff03"
+    },
+    {
+      "from": "software.bernie.geckolib.util.GeckoLibUtil",
+      "to": "com.geckolib.util.GeckoLibUtil",
+      "targetSource": "com/geckolib/util/GeckoLibUtil.class",
+      "targetSourceSha256": "f18d7c6b9d66065bd4aa29b4bb52c6655070cad211ab4885e62bbfad2e6d23ce"
+    }
+  ]
+}

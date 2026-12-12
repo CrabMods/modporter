@@ -1,0 +1,46 @@
+package $C;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraftforge.client.event.TextureStitchEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.FMLCommonHandler;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.relauncher.Side;
+
+/**
+ * The source BuildCraft registered the icons of every gate statement on the item atlas; the target leaves each
+ * statement to stitch its own sprite. Source statements are registered as they are built.
+ */
+public final class LegacyStatements {
+    private static final Set<LegacyStatement> STATEMENTS = Collections.newSetFromMap(new IdentityHashMap<>());
+    private static boolean installed;
+
+    private LegacyStatements() {
+    }
+
+    public static synchronized boolean track(Object statement) {
+        if (!(statement instanceof LegacyStatement)) return false;
+        STATEMENTS.add((LegacyStatement) statement);
+        if (!installed && FMLCommonHandler.instance().getSide() == Side.CLIENT) {
+            installed = true;
+            MinecraftForge.EVENT_BUS.register(new Stitch());
+        }
+        return true;
+    }
+
+    private static synchronized LegacyStatement[] statements() {
+        return STATEMENTS.toArray(new LegacyStatement[0]);
+    }
+
+    public static final class Stitch {
+        @SubscribeEvent
+        public void pre(TextureStitchEvent.Pre event) {
+            TextureMap map = event.map;
+            IIconRegister items = LegacyClient.iconRegister(map, true);
+            for (LegacyStatement statement : statements()) statement.legacyRegisterIcons(items);
+        }
+    }
+}

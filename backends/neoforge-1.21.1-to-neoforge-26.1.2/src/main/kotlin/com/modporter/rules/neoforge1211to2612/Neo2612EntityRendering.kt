@@ -55,7 +55,9 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                              private val mixins: Neo2612GeneratedMixins? = null,
                              /** The resolved 1.21.1 modules: library client contracts (Curios) are keyed by their coordinates. */
                              modules: List<com.modporter.platforms.neoforge.ResolvedSourceModule> = emptyList(),
-                             private val blockCameraOrientations: Set<MethodCallExpr> = emptySet()) {
+                             private val blockCameraOrientations: Set<MethodCallExpr> = emptySet(),
+                             private val nativeAvatarModelClaims: Set<Node> = emptySet(),
+                             private val nativeAvatarModelUnit: (CompilationUnit) -> Boolean = { false }) {
     companion object {
         const val DISPATCHER = "net.minecraft.client.renderer.entity.EntityRenderDispatcher"
         const val MODEL_PART = "net.minecraft.client.model.geom.ModelPart"
@@ -110,6 +112,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "net.minecraft.client.model.ZombieModel" to "LegacyZombieModel",
             "net.minecraft.client.model.SkeletonModel" to "LegacySkeletonModel",
             "net.minecraft.client.model.HumanoidArmorModel" to "LegacyHumanoidArmorModel",
+            "net.minecraft.client.model.IronGolemModel" to "LegacyIronGolemModel",
             "net.minecraft.client.model.SpiderModel" to "LegacySpiderModel",
             "net.minecraft.client.model.PlayerModel" to "LegacyPlayerModel",
             "net.minecraft.client.model.BoatModel" to "LegacyBoatModel",
@@ -234,6 +237,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             "SLIME" to ("LegacySlimeModel" to "@C@.createInnerBodyLayer()"),
             "SLIME_OUTER" to ("LegacySlimeModel" to "@C@.createOuterBodyLayer()"),
             "SILVERFISH" to ("LegacySilverfishModel" to "@C@.createBodyLayer()"),
+            "IRON_GOLEM" to ("LegacyIronGolemModel" to "@C@.createBodyLayer()"),
             "SHEEP" to ("LegacySheepModel" to "@C@.createBodyLayer()"),
             "SHEEP_FUR" to ("LegacySheepFurModel" to "@C@.createFurLayer()"),
             "SPIDER" to ("LegacySpiderModel" to "@C@.createSpiderBodyLayer()"), "CAVE_SPIDER" to ("LegacySpiderModel" to "@C@.createSpiderBodyLayer()"),
@@ -572,13 +576,13 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
      * PartPose itself, ModelPart.storePose/getInitialPose, or such a source member, so a unit naming none of them
      * holds no PartPose value and its x/y/z field reads are not pose reads.
      */
-    private val poseMembers = units.flatMap { unit ->
+    private val poseHolders = units.flatMap { unit ->
         unit.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java).filter { it.elementType.toString().contains("PartPose") }
             .flatMap { field -> field.variables.map { it.nameAsString } } +
             unit.findAll(MethodDeclaration::class.java).filter { it.type.toString().contains("PartPose") }.map { it.nameAsString } +
             unit.findAll(com.github.javaparser.ast.body.RecordDeclaration::class.java).flatMap { record ->
                 record.parameters.filter { it.type.toString().contains("PartPose") }.map { it.nameAsString } }
-    }.toSet()
+    }.toSet() + setOf("PartPose", "storePose", "getInitialPose")
 
     /** Legacy armor layer sites per unit; the armour family's worn materials must have their equipment assets. */
     private val armorSites = IdentityHashMap<CompilationUnit, MutableList<String>>()
@@ -794,6 +798,8 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                     Neo2612GeneratedMixins.Side.CLIENT, family = "first-person hand mixins"))
             }
         }
+        // A native-avatar identity claim is bound before first planning (not a late permissive rebind).
+        claimedNodes += nativeAvatarModelClaims
         // The layer target sites are re-expressed whole by the vanilla layer adapter (their renderer types included).
         claimedNodes += vanillaLayers.claims
         claimedNodes += legacyHandRenderers.claims
@@ -862,9 +868,10 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
 
     /** 1.21.1 PartPose public final fields are 26.1.2 record components: a read becomes the accessor call. */
     private fun bindPoses(unit: CompilationUnit) {
-        val text = com.modporter.platforms.SourceMask.mask(unit.toString())
-        val holders = listOf("PartPose", "storePose", "getInitialPose") + poseMembers
-        if (holders.none { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(text) }) return
+        // Only identifiers can carry a pose value. Inspect them without printing each whole compilation unit.
+        if (unit.findFirst(SimpleName::class.java) { it.identifier in poseHolders }.isEmpty &&
+            unit.findFirst(Name::class.java) { it.identifier in poseHolders }.isEmpty &&
+            unit.findFirst(MethodReferenceExpr::class.java) { it.identifier in poseHolders }.isEmpty) return
         for (access in unit.findAll(FieldAccessExpr::class.java)) {
             if (access.nameAsString !in POSE_FIELDS) continue
             // 1.21.1 PartPose fields are final: an assigned field is never a pose field.
@@ -1231,6 +1238,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         // A static factory call (PigModel.createBodyLayer) names its model through the import or qualified name only.
         val masked = com.modporter.platforms.SourceMask.mask(unit.toString())
         for ((vanilla, generated) in VANILLA_MODELS + MODEL_SUPPORT) {
+            if (vanilla == Neo2612AvatarModelFlow.PLAYER_MODEL && nativeAvatarModelUnit(unit)) continue
             if (unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == vanilla } || masked.contains(vanilla)) {
                 models = true
                 vanillaModels += generated

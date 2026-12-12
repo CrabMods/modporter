@@ -1,5 +1,6 @@
 package com.modporter.validation;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -12,10 +13,15 @@ import net.minecraft.gametest.framework.TestData;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.capabilities.ItemCapability;
 import net.neoforged.neoforge.event.RegisterGameTestsEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
@@ -44,6 +50,7 @@ public final class GameTestValidationHarness {
     private static boolean successCalled;
     private static boolean upstreamStarted;
     private static long finishedAtTick;
+    private static Map<String, Object> botaniaProviderEvidence;
 
     private GameTestValidationHarness() {}
 
@@ -86,12 +93,88 @@ public final class GameTestValidationHarness {
             ExactJarValidationMod.LOGGER.info(
                 "[ExactJarValidation] PASS target-jar-origin");
             ledger.start("native-gametest-smoke", helper.getTick());
+            if (config.expectedModId().equals("constructionwand") &&
+                    List.of(System.getProperty("exactJarValidation.runtimeIntegrations", "").split(";")).contains("botania")) {
+                botaniaProviderEvidence = verifyBotaniaBlockProvider(helper);
+            }
             helper.succeed();
             finishedAtTick = helper.getTick();
             successCalled = true;
         } catch (Exception exception) {
-            throw new IllegalStateException("Exact-JAR native smoke failed", exception);
+            // The GameTest XML contains only the wrapper message. Preserve the underlying error too.
+            ExactJarValidationMod.LOGGER.error("[ExactJarValidation] Native GameTest failure", exception);
+            throw new IllegalStateException("Exact-JAR native smoke failed: " + exception, exception);
         }
+    }
+
+    /** Exercise the registered inventory handler with real Botania items on the isolated GameTest server. */
+    private static Map<String, Object> verifyBotaniaBlockProvider(GameTestHelper helper)
+            throws ReflectiveOperationException {
+        Class<?> wandType = Class.forName("thetadev.constructionwand.ConstructionWand");
+        Object wand = wandType.getField("instance").get(null);
+        Object containers = wandType.getField("containerManager").get(wand);
+        var count = containers.getClass().getMethod("countItems", Player.class, ItemStack.class, ItemStack.class);
+        var use = containers.getClass().getMethod("useItems", Player.class, ItemStack.class, ItemStack.class, int.class);
+
+        Player player = helper.makeMockPlayer(GameType.SURVIVAL);
+        ItemStack rod = botaniaStack("dirt_rod");
+        ItemStack tablet = botaniaStack("mana_tablet");
+        ItemStack dirt = new ItemStack(Items.DIRT);
+        ItemStack stone = new ItemStack(Items.STONE);
+        var capType = Class.forName("velrondevs.botania.api.BotaniaCapabilities");
+        var manaType = Class.forName("velrondevs.botania.api.mana.ManaItem");
+        @SuppressWarnings("unchecked")
+        var manaCapability = (ItemCapability<?, Void>) capType.getField("MANA_ITEM").get(null);
+        Object mana = tablet.getCapability(manaCapability);
+        if (!manaType.isInstance(mana)) {
+            throw new IllegalStateException("The Botania mana tablet lacks its mana capability");
+        }
+        var getMana = manaType.getMethod("getMana");
+        var inventory = player.getInventory();
+        var previous = inventory.getItem(0);
+        try {
+            inventory.setItem(0, tablet);
+            manaType.getMethod("addMana", int.class).invoke(mana, 150);
+            int before = (int) getMana.invoke(mana);
+            int available = (int) count.invoke(containers, player, dirt, rod);
+            int rejected = (int) use.invoke(containers, player, stone, rod, 1);
+            int afterRejected = (int) getMana.invoke(mana);
+            int remaining = (int) use.invoke(containers, player, dirt, rod, 1);
+            int after = (int) getMana.invoke(mana);
+            int availableAfter = (int) count.invoke(containers, player, dirt, rod);
+            // Botania Revived only counts sources whose balance strictly exceeds one use.
+            // Compare the actual adapter with its native provider at 75 and 76 mana.
+            @SuppressWarnings("unchecked")
+            var blockCap = (ItemCapability<?, Void>) capType.getField("BLOCK_PROVIDER").get(null);
+            Object provider = rod.getCapability(blockCap);
+            var nativeCount = Class.forName("velrondevs.botania.api.item.BlockProvider").getMethod(
+                "getBlockCount", Player.class, ItemStack.class, net.minecraft.world.level.block.Block.class);
+            int nativeAfter = (int) nativeCount.invoke(provider, player, rod, net.minecraft.world.level.block.Blocks.DIRT);
+            manaType.getMethod("addMana", int.class).invoke(mana, 1);
+            int at76 = (int) count.invoke(containers, player, dirt, rod);
+            int nativeAt76 = (int) nativeCount.invoke(provider, player, rod, net.minecraft.world.level.block.Blocks.DIRT);
+            if (before != 150 || available != 2 || rejected != 1 || afterRejected != before ||
+                    remaining != 0 || after != 75 || nativeAfter != 0 || availableAfter != nativeAfter ||
+                    (int) getMana.invoke(mana) != 76 || nativeAt76 != 1 || at76 != nativeAt76) {
+                throw new IllegalStateException("The registered Botania provider did not supply exactly one dirt block: "
+                    + List.of(before, available, rejected, afterRejected, remaining, after, availableAfter, nativeAfter, at76, nativeAt76));
+            }
+            return Map.of("passed", true, "provider", "botania:dirt_rod", "manaBefore", before,
+                "availableBefore", available, "stoneRemaining", rejected, "manaAfterStone", afterRejected,
+                "dirtRemaining", remaining, "manaAfterDirt", after, "availableAfter", availableAfter,
+                "boundary", Map.of("nativeAt75", nativeAfter, "wandAt76", at76, "nativeAt76", nativeAt76));
+        } finally {
+            inventory.setItem(0, previous);
+        }
+    }
+
+    private static ItemStack botaniaStack(String path) {
+        var id = Identifier.fromNamespaceAndPath("botania", path);
+        var item = BuiltInRegistries.ITEM.getValue(id);
+        if (item == null || !id.equals(BuiltInRegistries.ITEM.getKey(item))) {
+            throw new IllegalStateException("Missing integration item " + id);
+        }
+        return new ItemStack(item);
     }
 
     @SubscribeEvent
@@ -105,7 +188,24 @@ public final class GameTestValidationHarness {
     /** Upstream mode binds the exact JAR before the native runner starts the candidate's tests. */
     @SubscribeEvent
     public static void onStarted(ServerStartedEvent event) {
-        if (!gameTestLane() || !upstreamMode()) return;
+        if (!gameTestLane()) return;
+        var ids = new java.util.TreeSet<String>();
+        for (ServerLevel level : event.getServer().getAllLevels()) ids.add(level.dimension().identifier().toString());
+        var path = java.nio.file.Path.of(System.getProperty("exactJarValidation.runtimeDirectory"), "gametest-dimensions.json");
+        try {
+            var declarations = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(path)).getAsJsonObject();
+            for (var entry : declarations.entrySet()) {
+                // Dependencies may have disabled modules. Their conditions must be evaluated by the loader.
+                var conditions = entry.getValue().getAsJsonObject().getAsJsonArray("neoforge:conditions");
+                if ((conditions == null || conditions.isEmpty()) && !ids.contains(entry.getKey())) {
+                    throw new IllegalStateException("GameTest lost a declared dimension: " + entry.getKey());
+                }
+            }
+            System.out.println("[ModPorterGameTest] Loaded native dimensions " + ids);
+        } catch (java.io.IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+        }
+        if (!upstreamMode()) return;
         try {
             if (!(event.getServer() instanceof GameTestServer) || worldLoadCount != 1 || upstreamStarted) {
                 throw new IllegalStateException("Expected one native GameTestServer with one overworld");
@@ -159,11 +259,15 @@ public final class GameTestValidationHarness {
             ledger.pass(finishedAtTick, true, List.of(), Map.of(
                 "testId", SMOKE.toString(), "nativeSucceedCalled", true,
                 "invocationCount", invocationCount, "maxTicks", 20));
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("nativeGameTestServer", true);
+            details.put("serverStoppedEventObserved", true);
+            details.put("nativeResultRequiresOuterLogAndExitAudit", true);
+            if (botaniaProviderEvidence != null) {
+                details.put("botaniaBlockProvider", botaniaProviderEvidence);
+            }
             ReceiptSupport.writeImmutableJson(config.receiptPath(),
-                ledger.receipt(config, worldLoadCount, target, Map.of(
-                    "nativeGameTestServer", true,
-                    "serverStoppedEventObserved", true,
-                    "nativeResultRequiresOuterLogAndExitAudit", true)));
+                ledger.receipt(config, worldLoadCount, target, details));
             ExactJarValidationMod.LOGGER.info(
                 "[ExactJarValidation] PASS native-gametest-smoke");
             ExactJarValidationMod.LOGGER.info(
