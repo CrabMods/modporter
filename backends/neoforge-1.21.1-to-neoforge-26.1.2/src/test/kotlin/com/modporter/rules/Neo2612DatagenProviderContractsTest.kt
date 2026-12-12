@@ -317,6 +317,44 @@ class Neo2612DatagenProviderContractsTest {
         assertTrue(text.contains("LegacyDatagenDefaults.fluid(this.registries, fluid, 400, patch)"),text)
     }
 
+    @Test fun `unwrapped item holders keep the tag branch lazy and leave the direct branch intact`() {
+        val api = temp.resolve("holder-api")
+        common.forEach { (path, value) -> put(api, path, value) }
+        put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+            package net.minecraft.world.item.crafting;
+            public class Ingredient { public static Ingredient of(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) { return null; } }
+        """)
+        put(api, "net/minecraft/core/HolderSet.java", """
+            package net.minecraft.core;
+            import net.minecraft.tags.TagKey;
+            import java.util.List;
+            public interface HolderSet<T> { com.mojang.datafixers.util.Either<TagKey<T>,List<T>> unwrap(); }
+        """)
+        put(api, "com/mojang/datafixers/util/Either.java", """
+            package com.mojang.datafixers.util;
+            import java.util.function.Function;
+            public class Either<L,R> { public <U> U map(Function<L,U> left, Function<R,U> right) { return null; } }
+        """)
+        val source = temp.resolve("holder-branch").createDirectories()
+        put(source, "gradle.properties", "mod_id=example\n")
+        val file = put(source, "src/main/java/example/TagUse.java", """
+            package example;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.crafting.Ingredient;
+            import net.minecraft.core.HolderSet;
+            class TagUse {
+                Ingredient resolve(HolderSet<Item> input, Ingredient modporterTag0) {
+                    return input.unwrap().map(Ingredient::of, values -> modporterTag0);
+                }
+            }
+        """)
+        val result = run(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertContains(file.readText(), "modporterTag1 -> net.minecraft.world.item.crafting.Ingredient.of(new com.modporter.generated.example.v2612.datagen.LegacyIngredientTag(modporterTag1))")
+        assertContains(file.readText(), "values -> modporterTag0")
+        assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/datagen/LegacyIngredientTag.java").isRegularFile())
+    }
+
     @Test fun `private ingredient factories used only by static fields retain lazy tag membership`() {
         val api = temp.resolve("tag-api")
         common.forEach { (path, value) -> put(api, path, value) }

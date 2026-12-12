@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.animal.golem.IronGolem;
+import net.minecraft.world.entity.monster.Phantom;
+import net.minecraft.world.entity.monster.breeze.Breeze;
+import net.minecraft.world.entity.player.Player;
+
+/** Type-only calls can concern a non-living target and must not require an entity instance. */
+public interface LegacyMobTypeFilter {
+    boolean canAttackType(EntityType<?> type);
+
+    static boolean test(LivingEntity actor, EntityType<?> type) {
+        java.util.Objects.requireNonNull(actor);
+        if (actor instanceof LegacyMobTypeFilter custom) return custom.canAttackType(type);
+        return inherited(actor, type);
+    }
+
+    static boolean inherited(LivingEntity actor, EntityType<?> type) {
+        if (actor instanceof Phantom || !(actor instanceof Mob)) return true;
+        if (actor instanceof Breeze) return type == EntityType.PLAYER || type == EntityType.IRON_GOLEM;
+        if (actor instanceof IronGolem golem &&
+                (type == EntityType.CREEPER || type == EntityType.PLAYER && golem.isPlayerCreated())) return false;
+        return type != EntityType.GHAST;
+    }
+
+    static boolean livingAllows(LivingEntity actor, LivingEntity target) {
+        return (!(target instanceof Player) || actor.level().getDifficulty() != Difficulty.PEACEFUL)
+            && target.canBeSeenAsEnemy();
+    }
+}

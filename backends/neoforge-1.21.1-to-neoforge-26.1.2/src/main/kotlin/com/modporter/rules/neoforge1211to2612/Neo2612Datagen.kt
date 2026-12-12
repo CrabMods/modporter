@@ -1803,6 +1803,32 @@ class Neo2612Datagen {
 
     fun plan(project: Path, unit: CompilationUnit, reprints: MutableList<Expression> = mutableListOf()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        // HolderSet.unwrap().map(Ingredient::of, ...) selects the removed
+        // TagKey overload on its left arm. Keep the caller's right arm and
+        // the old first-query timing, including tags that resolve to no items.
+        for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
+            if (ref.identifier != "of") continue
+            val scope = ref.scope as? TypeExpr ?: continue
+            if (runCatching { scope.type.resolve().describe() }.getOrNull() != "net.minecraft.world.item.crafting.Ingredient") continue
+            val map = ref.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            if (map.nameAsString != "map" || map.arguments.size != 2 || map.getArgument(0) !== ref) continue
+            val unwrap = map.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (unwrap.nameAsString != "unwrap" || unwrap.arguments.isNotEmpty() ||
+                runCatching { Neo2612Resolution.method(unwrap, sourceTypes).declaringType().qualifiedName }.getOrNull() != "net.minecraft.core.HolderSet") continue
+            val receiver = unwrap.scope.orElse(null) ?: continue
+            if (runCatching { Neo2612Resolution.type(receiver, sourceTypes).describe() }.getOrNull() !=
+                "net.minecraft.core.HolderSet<net.minecraft.world.item.Item>") continue
+            val used = unit.findAll(SimpleName::class.java).map { it.identifier }.toSet()
+            val local = generateSequence(0) { it + 1 }.map { "modporterTag$it" }.first { it !in used }
+            val tag = "com.modporter.generated.${modId(project)}.v2612.datagen.LegacyIngredientTag"
+            deferredTagSites += siteKey(ref)
+            inWorldNotes += "`$ref` at ${siteKey(ref)} retains the lazy item tag, including the empty-tag barrier. " +
+                "The target holder list cannot carry the barrier stack's custom name."
+            actions += {
+                check(ref.replace(StaticJavaParser.parseExpression<Expression>(
+                    "$local -> net.minecraft.world.item.crafting.Ingredient.of(new $tag($local))")))
+            }
+        }
         planModelFolders(unit, actions)
         planPackOutputRecipePaths(unit, actions)
         // A unit inheriting a linked library's model-generator replicas names that library's (Neo2612LinkedDatagenTypes).
