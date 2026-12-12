@@ -51,7 +51,7 @@ final class GeneratedPackArtifacts {
         }
     }
 
-    private static String sha(byte[] content) throws Exception {
+    static String sha(byte[] content) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
     }
 
@@ -223,7 +223,9 @@ final class GeneratedPackArtifacts {
         Path root = project.toAbsolutePath().normalize();
         check(root.equals(root.toRealPath()), "Indirect project root");
         String[] fields = evidence.split("\t", -1);
-        check(fields.length == 6 && fields[0].matches("[a-f0-9]{64}") && fields[2].matches("[a-f0-9]{64}"),
+        boolean bound = bootstrap && fields.length == 14 && fields[0].equals("return-v1");
+        if (bound) fields = Arrays.copyOfRange(fields, 1, fields.length);
+        check(fields.length == (bound ? 13 : 6) && fields[0].matches("[a-f0-9]{64}") && fields[2].matches("[a-f0-9]{64}"),
                 "Expected two external artifacts and build pins");
         Path release = Path.of(fields[1]);
         Path stage = Path.of(fields[3]);
@@ -240,7 +242,9 @@ final class GeneratedPackArtifacts {
             check(Files.notExists(root.resolve("src/generated"), NOFOLLOW_LINKS), "Unexpected generated root");
             var scope = MixinBootstrapResources.bind(root, main);
             var packed = jar(release, fields[0], true, scope);
-            return scope.review(main, packed, staged);
+            var edit = scope.review(main, packed, staged);
+            if (bound) scope.checkReturn(root, fields);
+            return edit;
         }
         layout(root.resolve("src/generated"), Set.of("resources"));
         var generated = resources(root.resolve(GENERATED), names);

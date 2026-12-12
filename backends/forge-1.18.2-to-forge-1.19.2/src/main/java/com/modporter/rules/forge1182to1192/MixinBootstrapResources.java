@@ -27,6 +27,7 @@ final class MixinBootstrapResources {
     private static final String INJECT = "Lorg/spongepowered/asm/mixin/injection/Inject;";
     private final String config, owner, map;
     private String target, selector;
+    private byte[] original;
 
     private MixinBootstrapResources(String config, String owner, String map) {
         this.config = config;
@@ -84,6 +85,7 @@ final class MixinBootstrapResources {
     /** Bind the release class identity and the annotation selectors. Never execute it. */
     void observe(String path, byte[] bytes) {
         if (!path.equals(owner + ".class")) return;
+        original = bytes;
         var reader = new ClassReader(bytes);
         require(reader.getClassName().equals(owner));
         reader.accept(new ClassVisitor(Opcodes.ASM9) {
@@ -100,6 +102,10 @@ final class MixinBootstrapResources {
                 };
             }
         }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+    }
+
+    void checkReturn(Path root, String[] fields) throws Exception {
+        MixinReturnBinding.check(root, fields, owner, original, target, selector, map);
     }
 
     private AnnotationVisitor single(String field, boolean type) {

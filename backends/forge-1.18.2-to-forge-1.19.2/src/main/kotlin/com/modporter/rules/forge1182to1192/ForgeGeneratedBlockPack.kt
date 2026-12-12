@@ -22,7 +22,12 @@ internal class ForgeGeneratedBlockPack @JvmOverloads constructor(
         }
     }
 
-    private val rule = if (bootstrap) "forge-mixin-bootstrap-typed-pack" else "forge-generated-block-typed-pack"
+    private val pinnedReturn = bootstrap && evidence.startsWith("return-v1\t")
+    private val rule = when {
+        pinnedReturn -> "forge-mixin-return-typed-pack"
+        bootstrap -> "forge-mixin-bootstrap-typed-pack"
+        else -> "forge-generated-block-typed-pack"
+    }
     override val name = if (bootstrap) "Forge mixin bootstrap pack metadata" else "Forge generated block pack metadata"
     override val order = Int.MAX_VALUE - 1
     override val migratesBuildRoot = true
@@ -63,8 +68,11 @@ internal class ForgeGeneratedBlockPack @JvmOverloads constructor(
             val edit = GeneratedPackArtifacts.review(root, evidence, bootstrap)
             if (checkOnly || edit.before() == edit.after()) return PassResult(stage, emptyList())
             if (write) GeneratedPackArtifacts.publish(root, evidence, edit, bootstrap)
-            val scope = if (bootstrap) "a mixin bootstrap with no asset or data payload"
-                else edit.blocks().toString() + " self-drop block resource graphs"
+            val scope = when {
+                pinnedReturn -> "a return injection with a checked target selector and reference map"
+                bootstrap -> "a mixin bootstrap with no asset or data payload"
+                else -> edit.blocks().toString() + " self-drop block resource graphs"
+            }
             val change = Change(file, edit.line(),
                 "Preserve the staged metadata and split client 9 from server 10 for " + scope,
                 edit.before(), edit.after(), Confidence.HIGH, rule)
