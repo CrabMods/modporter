@@ -682,6 +682,25 @@ class Neo2612BakedModelsTest {
         }
     """
 
+    @Test fun `a render layer argument follows the single block renderer even outside a model unit`() {
+        val root = project("block-layer", """
+            package example;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.renderer.RenderType;
+            import net.neoforged.neoforge.client.model.data.ModelData;
+            class Flower {
+                void draw(net.minecraft.world.level.block.state.BlockState state, com.mojang.blaze3d.vertex.PoseStack pose,
+                          net.minecraft.client.renderer.MultiBufferSource buffers) {
+                    Minecraft.getInstance().getBlockRenderer().renderSingleBlock(state, pose, buffers, 15, 0, ModelData.EMPTY, RenderType.cutout());
+                }
+            }
+        """, "Flower.java")
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/Flower.java").readText()
+        assertTrue("LegacyBlockRenderer.renderSingleBlock" in output && "LegacyRenderTypes.cutout()" in output, output)
+    }
+
     @Test fun `1_21_1 block model consumers port onto the legacy block renderer and the standalone registry`() {
         val root = project("consumers", consumers, "Consumers.java")
         val result = run(root)

@@ -1367,6 +1367,7 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
             val chain = ancestors(resolved)
             if (RENDER_LAYER in chain) {
                 legacyClasses += declaration
+                Neo2612BufferedLayerState(types, declarations).plan(unit, declaration, unitActions, rendererNotes)
                 declaration.methods.filter(::isLayerRender).forEach { method ->
                     if (!reassigned(method, method.getParameter(1))) submissionBuffers += method.getParameter(1)
                 }
@@ -1944,6 +1945,27 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (!inLegacy(call)) continue
             when (call.nameAsString) {
+                "getItemInHandRenderer" -> {
+                    if (call.arguments.isNotEmpty() || owner(call, setOf(DISPATCHER)) != DISPATCHER) continue
+                    val dispatcher = call.scope.orElse(null) as? MethodCallExpr ?: continue
+                    val minecraft = dispatcher.scope.orElse(null) as? MethodCallExpr ?: continue
+                    if (dispatcher.nameAsString != "getEntityRenderDispatcher" || dispatcher.arguments.isNotEmpty() ||
+                        minecraft.nameAsString != "getInstance" || minecraft.arguments.isNotEmpty() ||
+                        owner(dispatcher, setOf("net.minecraft.client.Minecraft")) == null ||
+                        owner(minecraft, setOf("net.minecraft.client.Minecraft")) == null) continue
+                    val render = call.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                    if (render.nameAsString != "renderItem" || render.arguments.size != 7 || render.scope.orElse(null) !== call ||
+                        owner(render, setOf(IN_HAND_RENDERER)) == null) continue
+                    require(parameterOf(render.getArgument(5)) in proven) {
+                        "A legacy in-hand draw must use the current render submission's buffers: $render"
+                    }
+                    renderers = true
+                    items = true
+                    unitActions += {
+                        val factory = MethodCallExpr(StaticJavaParser.parseExpression("$target.InHand"), "fromClient")
+                        check(call.replace(factory.addArgument(minecraft.clone())))
+                    }
+                }
                 "getItemRenderer" -> {
                     if (call.arguments.isNonEmpty || owner(call, ITEM_RENDERER_OWNERS) == null) continue
                     require(call.scope.map(::effectFree).orElse(true)) {

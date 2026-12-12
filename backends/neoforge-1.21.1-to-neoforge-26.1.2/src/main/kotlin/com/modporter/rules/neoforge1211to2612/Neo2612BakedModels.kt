@@ -677,7 +677,9 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                                         } && method.getParameter(1).type.resolve().describe() == "net.minecraft.world.level.block.state.BlockState"
                                     }.getOrDefault(false)
                             } == true
-                    if ((modelUnit || directDraw || blockEntityLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
+                    val explicitBlockLayer = bufferCall?.nameAsString == "renderSingleBlock" &&
+                        bufferCall.arguments.size == 7 && bufferCall.getArgument(6) === call && consumerOwner(bufferCall) == DISPATCHER
+                    if ((modelUnit || directDraw || blockEntityLayer || explicitBlockLayer) && declaringType(call) == LEGACY_RENDER_TYPE) {
                         used = true
                         unitActions += { call.replace(StaticJavaParser.parseExpression("$pkg.LegacyRenderTypes.${call.nameAsString}()")) }
                     }
