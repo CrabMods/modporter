@@ -2469,6 +2469,32 @@ if ($script:gameLog.Count -gt 0) {
     }
 }
 
+# Only pre-world diagnostics reproduced by an independent client with the same
+# external JARs are eligible. Never remove game-only findings or missing markers.
+$clientDependencyControl = $null
+if ($Lane -eq 'client' -and $findings.Count -gt 0 -and $env:MODPORTER_CLIENT_DEPENDENCY_CONTROL) {
+    $control = Join-Path $PSScriptRoot '../../../../scripts/external_client_control.py'
+    $pythonExe = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $raw = & $pythonExe -B $control (Split-Path -Parent $LogPath) $env:MODPORTER_CLIENT_DEPENDENCY_CONTROL
+    if ($LASTEXITCODE -ne 0) { throw 'Dependency control validation failed' }
+    $comparison = $raw | ConvertFrom-Json
+    $byLine = @{}
+    foreach ($match in $comparison.matches) { $byLine[[int]$match.line] = $match }
+    $unmatched = [Collections.Generic.List[object]]::new()
+    foreach ($finding in $findings) {
+        $number = [int]$finding.line
+        if ($byLine.ContainsKey($number) -and !$finding.Contains('log') -and
+                $finding.severity -in @('warning','fatal')) {
+            $allowed.Add($byLine[$number])
+            $byLine.Remove($number)
+            $clientDependencyControl = $comparison.record
+        } else {
+            $unmatched.Add($finding)
+        }
+    }
+    $findings = $unmatched
+}
+
 # Keep entries in line order within each log.
 $findings = [Collections.Generic.List[object]]::new([object[]]@($findings | Sort-Object -Stable { [int]$_.line }))
 $allowed = [Collections.Generic.List[object]]::new([object[]]@($allowed | Sort-Object -Stable { [int]$_.line }))
@@ -2638,6 +2664,7 @@ $audit = [ordered]@{
         $null
     }
     runtimeWarningPolicy = 'verified-upstream-and-vanilla.v2'
+    clientDependencyControl = $clientDependencyControl
     findingCount = $findings.Count
     allowedConditionCount = $allowed.Count
     findings = @($findings)

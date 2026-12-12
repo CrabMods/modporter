@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import verify_dimension_gate as dimensions
+import verify_inherited_build as inherited_build
 from verify_strict_acceptance import bind_candidate_payload, sha_bytes, tree_manifest
 from verify_neo2612_direct_data import (
     data_payload, inspect as inspect_direct_data, legacy_air_entries, loot_entries, source_coverage, source_data_files,
@@ -1532,7 +1533,11 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
         return []
     require(proof_path is not None, "Excluded non-lint build tasks require --inherited-build-tasks proof")
     proof = read(proof_path)
-    require(proof.get("schema") == "modporter.inherited-1211-build-tasks.v1", "Wrong inherited build tasks schema")
+    require(proof.get("schema") == inherited_build.SCHEMA, "Wrong inherited build tasks schema")
+    for key in ("inputBuildScript", "assembleLog", "probeLog", "tasksLog"):
+        ref = proof.get(key, {})
+        require(isinstance(ref, dict) and ref.get("path") and Path(ref["path"]).is_absolute()
+                and ref.get("sha256") and ref.get("bytes"), f"Missing sealed inherited evidence: {key}")
     verify_records(proof)
     require(same_path(proof["inputRoot"], input_root) and proof.get("sourceModule") == gradle_path(source_module),
             "Inherited build tasks proof names another input or module")
@@ -1542,7 +1547,6 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
     assemble_log = Path(proof["assembleLog"]["path"]).read_text(encoding="utf-8-sig")
     require("BUILD SUCCESSFUL" in assemble_log and not re.search(r"(?m)^> Task .* FAILED\s*$", assemble_log),
             "Accepted 1.21.1 input assemble did not pass in inherited build tasks proof")
-    tasks_log = Path(proof["tasksLog"]["path"]).read_text(encoding="utf-8-sig")
     records = []
     seen = set()
     for task in excluded:
@@ -1554,19 +1558,12 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
                 f"Task is not eligible for inherited 1.21.1 exclusion: {task}")
         require(path not in seen, f"Inherited excluded tasks repeat: {path}")
         seen.add(path)
-        if path == ":test" or path.endswith(":test"):
-            prefix = path[:-5]
-            reproduced = any(
-                re.search(rf"(?m)^> Task {re.escape(candidate)} FAILED\s*$", tasks_log)
-                for candidate in (path, f"{prefix}:compileTestJava", f"{prefix}:compileTestKotlin")
-            )
-        else:
-            reproduced = bool(re.search(rf"(?m)^> Task {re.escape(path)} FAILED\s*$", tasks_log))
-        require(reproduced, f"Inherited excluded task did not fail on accepted 1.21.1 input: {path}")
         require(re.search(rf"(?m)^> Task {re.escape(path)} SKIPPED\s*$", build_log),
                 f"Inherited excluded task was not skipped in candidate build: {path}")
         records.append(dict(path=path, type=task_type, reason=INHERITED_TASK_FAILURE_REASON))
-    require(set(proof.get("tasks") or []) == seen, "Inherited build tasks proof task set differs from archive record")
+    require(sorted(proof.get("tasks") or []) == sorted(seen), "Inherited build tasks proof task set differs from archive record")
+    inherited_build.compare(Path(proof["probeLog"]["path"]), Path(proof["tasksLog"]["path"]), sorted(seen),
+                            {task["path"] for task in excluded if task["type"] == "org.gradle.api.tasks.testing.Test"})
     return records
 
 
@@ -2202,6 +2199,10 @@ def main():
                   sourceModule=gradle_path(args.source_module), archiveTask=export["archiveTask"],
                   excludedBuildTasks=excluded_lint,
                   inheritedExcludedBuildTasks=inherited_excluded,
+                  inheritedBuildEvidence=({"proof": artifact(args.inherited_build_tasks),
+                                           "records": read(args.inherited_build_tasks),
+                                           "verifier": artifact(inherited_build.__file__)}
+                                          if inherited_excluded else None),
                   archiveRecord=artifact(args.archive_export), archiveAccounting=accounting,
                   postDatagenBuild=artifact(jar), directData=direct_data,
                   baselineArchiveComparison=baseline_comparison,

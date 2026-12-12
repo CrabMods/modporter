@@ -285,7 +285,17 @@ diagnostics separately. Evidence must match the exact occurrence and its source,
 such as the original resources, a matching baseline log with identical content,
 or the pinned game assets. A namespace or a matching substring alone cannot
 establish origin. Crashes, incomplete interactions, missing registrations and
-failed assertions remain failures regardless of origin.
+failed runtime assertions remain failures regardless of origin.
+
+For an external client dependency diagnostic, run the same pinned dependencies
+with a different zero-item target in an isolated client session. Set
+`MODPORTER_CLIENT_DEPENDENCY_CONTROL` to its validation evidence directory when
+running the affected profile. The verifier requires a completed client session,
+the same loaded dependency JARs, game, loader, Java, classpath JARs, assets and
+world fixture. Only recognized pre-world diagnostics that match in both the
+console and game logs of both runs with identical occurrence counts qualify.
+The control can supply origin evidence even when its log audit failed. It never
+counts as profile acceptance. Unset the variable for unrelated profiles.
 The strict gates judge the converted mod's logic, not the host's speed: vanilla's server overload
 notice (`Can't keep up! Is the server overloaded? Running Nms or N ticks behind`, logged by
 `MinecraftServer` on the server thread) is recorded in the audit's allowed issues as a host scheduling
@@ -379,6 +389,15 @@ archive set and recorded build steps. If native datagen changed staged resources
 the direct archive must reproduce the earlier source digest. Every integration
 profile still requires its own matching runtime evidence and final verification.
 
+The 26.1.2 candidate build collects diagnostics in one Gradle invocation with
+`--continue`. A failed non-core check may be attributed to the 1.21.1 input
+only after a successful upstream assembly and reproduction of the same
+failure. For tests, both runs must report the same failed cases, exceptions,
+assertion sites and suite counts. An upstream test compilation failure cannot
+explain a failing test in the migrated project. The strict receipt retains the
+original logs and their hashes. Reuse checks the proof again. These exceptions
+do not waive any required runtime scenario or gameplay observation.
+
 The Construction Wand Botania profile includes Masterful Botany, which registers
 the Alfsteel spreader referenced by Botania's axe tag. This also requires Curios and
 LibX. The local LibX prerequisite in `strict-batch2.json` changes the dynamic pack
@@ -391,6 +410,11 @@ dependency in the result. The original archive remains unchanged.
 Each passing lane can be reused if a later lane fails or a different gate
 requests the same runtime inputs. Runtime recycling happens on a lane-cache
 miss, immediately before launch.
+
+The 1.21.1 benchmark worker uses `MODPORTER_BENCHMARK_MAX_HEAP` (default 4 GiB).
+Its child JVMs also default to a 4 GiB maximum heap. An explicit Java heap or
+RAM limit in the environment or on the child command line takes precedence.
+These defaults apply only to the benchmark process tree.
 
 The 1.21.1 benchmark defaults to reusing passing native suites for the same
 source, compiled outputs, resolved launch inputs, fixture world, and requested

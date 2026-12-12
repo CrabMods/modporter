@@ -19,10 +19,6 @@
       "entity": "twilightforest:alpha_yeti",
       "count": 1
     },
-    "twilightforest:final_boss_boss_spawner": {
-      "entity": "twilightforest:plateau_boss",
-      "count": 1
-    },
     "twilightforest:hydra_boss_spawner": {
       "entity": "twilightforest:hydra",
       "count": 1

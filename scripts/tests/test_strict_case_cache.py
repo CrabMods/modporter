@@ -288,6 +288,12 @@ class StrictCaseCacheTests(unittest.TestCase):
             Path(self.scope["files"]["candidate"]).write_bytes(b"different candidate")
             self.assertIsNone(lookup_receipt(fingerprint(effective_scope(self.scope)), self.root))
 
+    def test_old_task_only_exclusion_cannot_be_reused(self):
+        self.accepted["inheritedExcludedBuildTasks"] = [{"path": ":test"}]
+        self.receipt.write_text(json.dumps(self.accepted), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Missing current inherited build evidence"):
+            remember(self.scope, self.receipt, self.entry, fingerprint(self.scope))
+
     def test_verifier_dependency_drift_invalidates_native_reuse(self):
         self.record()
         (self.root / "verifier-policy.py").write_text("# edited policy", encoding="utf-8")

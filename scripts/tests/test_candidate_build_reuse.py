@@ -62,6 +62,20 @@ class AssemblyReuseTest(unittest.TestCase):
                                 "lane-server": {"passed": False}})
         put(self.old, json.dumps(ledger))
 
+    def test_old_exclusion_without_matching_test_failure_proof_is_not_reused(self):
+        previous = json.loads(self.old.read_text())
+        build = previous["steps"]["build"]["result"]
+        export = self.old.parent / "archive.json"
+        export.write_text(json.dumps({"inheritedExcludedTasks": [{"path": ":test"}]}))
+        proof = self.old.parent / "proof.json"
+        proof.write_text(json.dumps({"schema": "modporter.inherited-1211-build-tasks.v1"}))
+        log = self.old.parent / "build.log"
+        log.write_text("> Task :test SKIPPED")
+        build.update(archiveExport=artifact(export), inheritedBuildTasksProof=artifact(proof), buildLog=artifact(log))
+        self.old.write_text(json.dumps(previous))
+        with self.assertRaisesRegex(ValueError, "Wrong inherited build tasks schema"):
+            reuse.find(self.current, self.java)
+
     def test_prior_runtime_failure_can_only_supply_verified_assembly(self):
         self.assertEqual(reuse.find(self.current, self.java), self.old)
         prior = json.loads(self.old.read_text())

@@ -10,6 +10,7 @@ import zipfile
 
 import verify_world_content as content
 import vanilla_sound_evidence as vanilla
+import external_client_control
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "src/main/resources/routes/strict-dimensions.json"
@@ -81,6 +82,7 @@ def reviewed_lines(logs, audit, harness):
     for path, digest in ((console, audit["logSha256"]), (game, audit["gameLog"]["sha256"])):
         require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, "Diagnostic origin audit binds different logs")
     vanilla.verify_audit(audit, harness, console.parent)
+    external_client_control.verify(audit, console.parent)
     for row in audit["allowedConditions"]:
         proof = row.get("evidence") or {}
         kind = proof.get("kind")

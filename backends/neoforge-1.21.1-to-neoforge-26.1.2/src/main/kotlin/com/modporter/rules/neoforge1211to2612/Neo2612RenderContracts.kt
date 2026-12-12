@@ -1929,6 +1929,20 @@ internal class Neo2612RenderContracts(
             }
         }
 
+        // The type move covers imports and access transformers. JavaParser represents
+        // RenderType.OutlineProperty.IS_OUTLINE in an expression as field accesses.
+        for (constant in unit.findAll(FieldAccessExpr::class.java)) {
+            if (constant.nameAsString !in setOf("IS_OUTLINE", "AFFECTS_OUTLINE", "NONE")) continue
+            if (fieldOwner(constant)?.first != "$OLD_RENDER_TYPE.OutlineProperty") continue
+            if (constant.scope.toString() !in setOf("OutlineProperty", "RenderType.OutlineProperty",
+                    "$OLD_RENDER_TYPE.OutlineProperty")) continue
+            touchedUnits += unit
+            actions += {
+                constant.setScope(StaticJavaParser.parseExpression(
+                    "net.minecraft.client.renderer.rendertype.RenderSetup.OutlineProperty"))
+            }
+        }
+
         // RenderStateShard & custom RenderType subclasses / 7-arg create(..., CompositeState)
         val renderStateShardFqn = "net.minecraft.client.renderer.RenderStateShard"
         val customRenderTypeClasses = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { cls ->
