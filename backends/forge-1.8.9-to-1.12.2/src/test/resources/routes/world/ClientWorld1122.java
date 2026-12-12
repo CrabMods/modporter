@@ -1,0 +1,458 @@
+package com.modporter.validation.forge1122;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.Future;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiMainMenu;
+import net.minecraft.client.gui.inventory.GuiInventory;
+import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityList;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.passive.EntityCow;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.ScreenShotHelper;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.RayTraceResult;
+import net.minecraft.world.GameType;
+import net.minecraft.world.WorldServer;
+import net.minecraft.world.WorldSettings;
+import net.minecraft.world.WorldType;
+import net.minecraftforge.common.DimensionManager;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+import static com.modporter.validation.forge1122.LiveContent.require;
+import static com.modporter.validation.forge1122.LiveContent.JSON;
+
+/** Disposable native client + integrated server only. All world mutation and server observations run on its own thread. */
+@Mod(modid="modporterworld1122", name="Forge integrated content validation", version="1", clientSideOnly=true, acceptableRemoteVersions="*")
+public final class ClientWorld1122 {
+    private static final String[] INPUTS = {"ATTACK_AIR","ATTACK_BLOCK","ATTACK_ENTITY","USE_AIR","USE_ENTITY","USE_BLOCK"};
+    private static ClientWorld1122 active;
+    private final List<String> queue = new ArrayList<>();
+    private final List<String> inputs = new ArrayList<>();
+    private final List<ItemStack> saved = new ArrayList<>();
+    private final Set<UUID> previous = new HashSet<>();
+    private Minecraft game;
+    private IntegratedServer server;
+    private WorldServer world;
+    private LiveContent live;
+    private LiveContent.Placement placement;
+    private UUID uuid;
+    private BlockPos pos;
+    private File home;
+    private Future<?> waiting;
+    private String key,kind,id,issued;
+    private Entity sample;
+    private Item item;
+    private int age,step,selected,index,serverTick,frames,entityId,aimId,settled;
+    private boolean flying,spawning,observed,ground,serverReady;
+    private double x,y,z;
+    private float yaw,pitch;
+    private IBlockState synced;
+
+    @Mod.EventHandler
+    public void setup(FMLInitializationEvent unused) {
+        active = this;
+        MinecraftForge.EVENT_BUS.register(this);
+    }
+    private static void log(String data) { System.out.println("[ModPorterContent] " + data); }
+    private void next(int s) { step=s; age=settled=0; }
+    private void task(final int operation, int after) {
+        require(waiting == null,"Unexpected concurrent stage");
+        waiting = server.addScheduledTask(new Runnable() {
+            @Override public void run() { onServer(operation); }
+        });
+        next(after);
+    }
+    private EntityPlayerMP player() {
+        EntityPlayerMP p=server.getPlayerList().getPlayerByUUID(uuid);
+        require(p!=null && p.isEntityAlive() && p.world==world && p.dimension==0 && (preview || p.capabilities.isCreativeMode),
+            "Integrated server has no matching player");
+        return p;
+    }
+    private void boot() throws Exception {
+        live = new LiveContent("integrated");
+        game = Minecraft.getMinecraft();
+        home = new File(System.getProperty("modporter.probe.root")).getCanonicalFile();
+        require(home.equals(game.mcDataDir.getCanonicalFile()) && !new File(home,"saves/"+live.worldName).exists() &&
+            !new File(home,"screenshots/windows-client.png").exists(), "Requires an unused disposable native client root");
+        game.gameSettings.pauseOnLostFocus = false;
+        game.gameSettings.renderDistanceChunks = 4;
+        System.out.println("MODPORTER1122_CLIENT_TARGET_OK " + live.namespace + " " + live.sha + " " + live.nonce);
+        next(1);
+        game.launchIntegratedServer(live.worldName, "ModPorter controlled placement", new WorldSettings(1122L,GameType.CREATIVE,false,false,WorldType.FLAT));
+    }
+
+    private boolean preview;
+    private int shown;
+    private String observedHit;
+
+    private Iterable<BlockPos> area() {
+        return BlockPos.getAllInBox(pos.add(-3,-1,-4),pos.add(3,4,3));
+    }
+    private void begin() {
+        world = server.getWorld(0);
+        EntityPlayerMP p=player();
+        require(server.getFolderName().equals(live.worldName) && !server.isDedicatedServer() &&
+            world.provider.getDimension()==0 && world.isBlockLoaded(new BlockPos(p)), "No local overworld");
+        Set<Integer> more=new TreeSet<>(Arrays.asList(DimensionManager.getStaticDimensionIDs()));
+        more.addAll(Arrays.asList(DimensionManager.getIDs()));
+        more.removeAll(Arrays.asList(-1,0,1));
+        require(more.isEmpty(), "Non-vanilla dimension visits not evidenced: "+more);
+        spawning=world.getGameRules().getBoolean("doMobSpawning");
+        System.out.println("[ModPorterDimensions] BEGIN []");
+        Map<String,Object> dim=new TreeMap<>();
+        dim.put("schema","modporter.dimension-visits.v1");
+        dim.put("dimensions",Collections.emptyList()); dim.put("visits",Collections.emptyMap());
+        dim.put("origin","minecraft:overworld"); dim.put("player",uuid.toString());
+        dim.put("returned",p.dimension==0 && world.isBlockLoaded(new BlockPos(p)));
+        dim.put("spawningRestored",spawning==world.getGameRules().getBoolean("doMobSpawning"));
+        System.out.println("[ModPorterDimensions] PASS "+JSON.toJson(dim));
+        for (String type : Arrays.asList("BLOCK","ITEM","MOB")) {
+            for (String name : live.registry.get(type)) queue.add(type+"/"+name);
+        }
+        x=p.posX; y=p.posY; z=p.posZ; yaw=p.rotationYaw; pitch=p.rotationPitch;
+        flying=p.capabilities.isFlying; selected=p.inventory.currentItem;
+        for(int i=0;i<p.inventory.getSizeInventory();i++) saved.add(p.inventory.getStackInSlot(i).copy());
+        for(Entity e:world.loadedEntityList) previous.add(e.getUniqueID());
+        pos=new BlockPos(p).up(18);
+        for(BlockPos b:area()) require(world.isAirBlock(b) && world.getTileEntity(b)==null,"Not a clean fixture site");
+        log("BEGIN "+live.namespace+" "+JSON.toJson(live.registry));
+        reset(null,true);
+        p.inventory.clear();
+        p.inventoryContainer.detectAndSendChanges();
+        p.setPositionAndUpdate(pos.getX()+0.5,pos.getY(),pos.getZ()-2.5);
+    }
+    private void reset(Entity keep,boolean floor) {
+        for(Entity e:new ArrayList<Entity>(world.loadedEntityList)) {
+            if(e!=keep && !(e instanceof EntityPlayer) && !previous.contains(e.getUniqueID()) && e.getDistanceSq(pos)<110) e.setDead();
+        }
+        for(BlockPos b:area()) {
+            IBlockState state = (floor && b.getY()==pos.getY()-1 ? Blocks.STONE : Blocks.AIR).getDefaultState();
+            if (!world.getBlockState(b).equals(state)) require(world.setBlockState(b,state,3),"Failed to restore test area: "+b);
+        }
+    }
+    private void equip() {
+        EntityPlayerMP p=player();
+        if(p.openContainer!=p.inventoryContainer) p.closeScreen();
+        p.stopActiveHand();
+        p.setHeldItem(EnumHand.MAIN_HAND,new ItemStack(item,1));
+        p.inventoryContainer.detectAndSendChanges();
+        require(p.getHeldItemMainhand().getItem()==item,"Missing server hand");
+    }
+    private void prepare() {
+        reset(null,true);
+        key=queue.get(index);
+        String[] pair=key.split("/",2); kind=pair[0]; id=pair[1]; item=live.items.get(id);
+        log("CHECK "+kind+" "+id);
+        sample=null; ground=false; placement=null; synced=null;
+        serverTick=server.getTickCounter();
+        if(kind.equals("BLOCK")) {
+            equip();
+            placement=new LiveContent.Placement(world,player(),pos,(ItemBlock)item);
+            MinecraftForge.EVENT_BUS.register(placement);
+            return;
+        }
+        if(kind.equals("ITEM")) {
+            equip();
+            EntityItem drop=new EntityItem(world,pos.getX()+2.5,pos.getY()+0.4,pos.getZ()+0.5,new ItemStack(item,1));
+            drop.motionX=drop.motionY=drop.motionZ=0;
+            drop.setInfinitePickupDelay();
+            sample=drop;
+        } else {
+            sample=EntityList.createEntityByIDFromName(new ResourceLocation(id),world);
+            require(sample instanceof EntityLivingBase && sample.getClass()==live.creatures.get(id).getEntityClass(),"Wrong creature "+id);
+            sample.setPosition(pos.getX()+0.5,pos.getY(),pos.getZ()+0.5);
+        }
+        require(world.spawnEntity(sample),"Canceled spawn is not a grounded or living observation: "+id);
+        entityId=sample.getEntityId();
+    }
+    private void groundCheck() {
+        require(sample.isEntityAlive() && sample.onGround && sample.ticksExisted>0 && world.getEntityByID(entityId)==sample &&
+            ((EntityItem)sample).getItem().getItem()==item && !((EntityItem)sample).getItem().isEmpty(),"Grounded stack lost: "+id);
+    }
+    private void beforeInput() {
+        groundCheck();
+        reset(sample,true);
+        IBlockState support=world.getBlockState(pos.down());
+        world.notifyBlockUpdate(pos.down(),support,support,3);
+        equip();
+        aimId=-1;
+        if(INPUTS[inputs.size()].endsWith("ENTITY")) {
+            EntityCow cow=new EntityCow(world);
+            cow.setNoAI(true);
+            cow.setPosition(pos.getX()+0.5,pos.getY(),pos.getZ()+0.5);
+            require(world.spawnEntity(cow),"No live target");
+            aimId=cow.getEntityId();
+        }
+    }
+    private void complete() {
+        int ticks=server.getTickCounter()-serverTick;
+        Map<String,Object> result=new TreeMap<>();
+        require(ticks>=10,"No sustained observation "+key);
+        if (kind.equals("BLOCK")) {
+            result=placement.evidence(ticks);
+            require(synced!=null && synced.equals(placement.read()),"Placement changed or client and server disagree");
+            result.put("clientState",synced.toString()); result.put("clientBefore","minecraft:air");
+            result.put("actorKind","IntegratedPlayer"); result.put("dispatch","KeyBinding.rightClickMouse");
+            result.put("hit",observedHit);
+            MinecraftForge.EVENT_BUS.unregister(placement);
+        } else {
+            require(sample.isEntityAlive() && world.getEntityByID(entityId)==sample && sample.ticksExisted>0,"No living tracked instance");
+            result.put("uuid",sample.getUniqueID().toString()); result.put("networkId",entityId);
+            result.put("serverTicks",ticks);
+            if(kind.equals("ITEM")) {
+                groundCheck();
+                require(inputs.equals(Arrays.asList(INPUTS)),"Incomplete input sequence");
+                result.put("held",true); result.put("onGround",sample.onGround);
+                result.put("inputs",new ArrayList<>(inputs));
+            } else require(((EntityLivingBase)sample).getHealth()>0,"Lost creature");
+        }
+        result.put("clientLoaded",true);
+        log("OK "+key+" "+JSON.toJson(result));
+    }
+    private void restore() {
+        EntityPlayerMP p=player();
+        if (p.openContainer!=p.inventoryContainer) p.closeScreen();
+        p.stopActiveHand();
+        if(preview) p.setGameType(GameType.CREATIVE);
+        preview=false;
+        p.setPositionAndUpdate(x,y,z);
+        p.connection.setPlayerLocation(x,y,z,yaw,pitch);
+        p.capabilities.isFlying=flying;
+        p.sendPlayerAbilities();
+        p.inventory.currentItem=selected;
+        p.inventory.clear();
+        for(int i=0;i<saved.size();i++) p.inventory.setInventorySlotContents(i,saved.get(i).copy());
+        p.inventoryContainer.detectAndSendChanges();
+        reset(null,false);
+    }
+    private boolean restored(EntityPlayer p) {
+        if (p.inventory.currentItem!=selected || p.capabilities.isFlying!=flying ||
+            !p.capabilities.isCreativeMode || p.getDistanceSq(x,y,z)>1 || p.dimension!=0) return false;
+        for(int i=0;i<saved.size();i++) if(!ItemStack.areItemStacksEqual(saved.get(i),p.inventory.getStackInSlot(i))) return false;
+        for(BlockPos b:area()) if(!p.world.isAirBlock(b) || p.world.getTileEntity(b)!=null) return false;
+        return true;
+    }
+    private void onServer(int operation) {
+        switch(operation) {
+            case 0: begin(); break;
+            case 1: prepare(); break;
+            case 2:
+                require(sample.isEntityAlive() && world.getEntityByID(entityId)==sample && server.getTickCounter()-serverTick<=100,
+                    "Dropped item never settled");
+                ground=sample.onGround && sample.ticksExisted>0;
+                if(ground) beforeInput();
+                break;
+            case 3: beforeInput(); break;
+            case 4:
+                placement.read();
+                serverTick=server.getTickCounter();
+                break;
+            case 5:
+                serverReady=server.getTickCounter()-serverTick>=10;
+                if(serverReady) complete();
+                break;
+            case 6: restore(); break;
+            case 7: {
+                EntityPlayerMP p=player();
+                require(restored(p),"Server restoration missing");
+                preview=true;
+                p.setGameType(GameType.SURVIVAL);
+                for(Item entry:live.items.values()) {
+                    if(shown>=36) break;
+                    p.inventory.setInventorySlotContents(shown++,new ItemStack(entry));
+                }
+                p.inventoryContainer.detectAndSendChanges();
+                break;
+            }
+            case 8:
+                require(restored(player()) && spawning==world.getGameRules().getBoolean("doMobSpawning"),"Restoration changed after preview");
+                break;
+            default: throw new IllegalStateException("Unknown server operation");
+        }
+    }
+
+    private boolean held() {
+        ItemStack stack = game.player.getHeldItemMainhand();
+        return !stack.isEmpty() && stack.getItem() == item;
+    }
+    private boolean visible() {
+        Entity e = game.world.getEntityByID(entityId);
+        if (e==null || !e.isEntityAlive() || e.getClass()!=sample.getClass()) return false;
+        if (kind.equals("ITEM")) {
+            ItemStack stack=((EntityItem)e).getItem();
+            return !stack.isEmpty() && stack.getItem()==item && e.onGround;
+        }
+        return e instanceof EntityLivingBase && ((EntityLivingBase)e).getHealth()>0;
+    }
+    private void aim(String action) {
+        double dx=pos.getX()+0.5-game.player.posX, dz=pos.getZ()+0.5-game.player.posZ;
+        double dy=pos.getY()+(action.endsWith("ENTITY")?0.8:0)-game.player.posY-game.player.getEyeHeight();
+        game.player.rotationYaw=(float)Math.toDegrees(Math.atan2(-dx,dz));
+        game.player.rotationPitch=action.endsWith("AIR")?-80F:(float)-Math.toDegrees(Math.atan2(dy,Math.sqrt(dx*dx+dz*dz)));
+    }
+    private boolean matches(String action) {
+        RayTraceResult hit=game.objectMouseOver;
+        if(hit==null || !held() || game.currentScreen!=null || game.player.isHandActive()) return false;
+        if(action.endsWith("AIR")) return hit.typeOfHit.name().equals("MISS");
+        if(action.endsWith("BLOCK")) return hit.typeOfHit.name().equals("BLOCK") && pos.down().equals(hit.getBlockPos()) &&
+            hit.sideHit==EnumFacing.UP && game.world.getBlockState(pos.down()).getBlock()==Blocks.STONE;
+        return hit.typeOfHit.name().equals("ENTITY") && hit.entityHit instanceof EntityCow &&
+            hit.entityHit.isEntityAlive() && ((EntityCow)hit.entityHit).getHealth()>0 && hit.entityHit.getEntityId()==aimId;
+    }
+    public static void observeClick(boolean attack) {
+        ClientWorld1122 c=active;
+        if(c==null || c.issued==null) return;
+        require(!c.observed && attack==c.issued.startsWith("ATTACK") && c.matches(c.issued), "Unexpected click, held stack or hit");
+        c.observed=true;
+        c.observedHit=c.game.objectMouseOver.typeOfHit.name();
+        if(c.kind.equals("BLOCK")) {
+            require(c.game.world.getBlockState(c.pos).getBlock()==Blocks.AIR,"Target occupied before use");
+        } else c.inputs.add(c.issued);
+        System.out.println("MODPORTER1122_NATIVE_INPUT "+c.key+" "+c.issued+" hit="+c.observedHit+" held="+
+            c.game.player.getHeldItemMainhand().getItem().getRegistryName()+
+            " actor="+c.game.player.getUniqueID()+" target="+(c.issued.endsWith("ENTITY")?c.aimId:"-"));
+    }
+    private void queueInput(String action) {
+        if(game.currentScreen!=null || !held() || game.player.isHandActive()) return;
+        aim(action);
+        if(!matches(action)) { settled=0; return; }
+        if(++settled<3) return;
+        issued=action; observed=false;
+        next(6);
+        KeyBinding.onTick((action.startsWith("ATTACK")?game.gameSettings.keyBindAttack:game.gameSettings.keyBindUseItem).getKeyCode());
+    }
+    private boolean previewBound() {
+        if (game.playerController.getCurrentGameType()!=GameType.SURVIVAL || game.player.capabilities.isCreativeMode) return false;
+        int i=0;
+        for(Item entry:live.items.values()) {
+            if(i==shown) break;
+            if(game.player.inventory.getStackInSlot(i++).getItem()!=entry) return false;
+        }
+        return i==shown;
+    }
+    @SubscribeEvent public void render(TickEvent.RenderTickEvent e) {
+        if(e.phase!=TickEvent.Phase.END || step!=14 || ++frames<6) return;
+        require(game.currentScreen instanceof GuiInventory && previewBound(),"Missing inventory frame");
+        ScreenShotHelper.saveScreenshot(home,"windows-client.png",game.displayWidth,game.displayHeight,game.getFramebuffer());
+        require(new File(home,"screenshots/windows-client.png").length()>0,"No screenshot");
+        System.out.println("MODPORTER1122_CLIENT_RENDER_OK "+live.namespace+" "+shown);
+        game.player.closeScreen();
+        next(15);
+    }
+    @SubscribeEvent public void tick(TickEvent.ClientTickEvent e) {
+        if(e.phase!=TickEvent.Phase.END || step<0) return;
+        try {
+            if(++age>(step<=1?2600:200)) throw new IllegalStateException("Timeout step="+step+" key="+key+" input="+issued);
+            if(waiting!=null) {
+                if(!waiting.isDone()) return;
+                waiting.get(); waiting=null;
+            }
+            switch(step) {
+                case 0: boot(); return;
+                case 1:
+                    if(game.world==null || game.player==null || game.player.ticksExisted<30 || game.currentScreen!=null) return;
+                    server=game.getIntegratedServer(); uuid=game.player.getUniqueID();
+                    require(server!=null && game.player.dimension==0 && game.world.isBlockLoaded(new BlockPos(game.player)), "No active integrated world");
+                    task(0,2); return;
+                case 2:
+                    if(!game.world.isBlockLoaded(pos) || game.player.getDistanceSq(pos)>16 || age<5) return;
+                    if(index==queue.size()) {task(6,12);return;}
+                    inputs.clear();
+                    task(1,3); return;
+                case 3:
+                    if(kind.equals("BLOCK")) {
+                        if(game.world.getBlockState(pos).getBlock()==Blocks.AIR) queueInput("USE_BLOCK");
+                    } else if(visible() && ++settled>=4) {
+                        if(kind.equals("ITEM")) task(2,4); else task(5,9);
+                    }
+                    return;
+                case 4:
+                    if(!ground) task(2,4); else next(5);
+                    return;
+                case 5:
+                    require(visible(),"Lost dropped item before interaction");
+                    queueInput(INPUTS[inputs.size()]);return;
+                case 6:
+                    if(!observed || age<6) return;
+                    issued=null;
+                    if(kind.equals("BLOCK")) {
+                        task(4,7); return;
+                    }
+                    game.playerController.resetBlockRemoving();
+                    if(game.player.isHandActive()) game.playerController.onStoppedUsingItem(game.player);
+                    if(game.player.openContainer!=game.player.inventoryContainer) game.player.closeScreen();
+                    if(game.currentScreen!=null) game.displayGuiScreen(null);
+                    require(visible(),"Lost drop during input");
+                    if(inputs.size()<INPUTS.length) task(3,5); else task(5,9);
+                    return;
+                case 7:
+                    synced=game.world.getBlockState(pos);
+                    if(synced.getBlock()!=((ItemBlock)item).getBlock()) {settled=0;return;}
+                    if(++settled>=10) task(5,9);
+                    return;
+                case 9:
+                    if(kind.equals("BLOCK")) require(synced.equals(game.world.getBlockState(pos)),"Late client state divergence");
+                    else require(visible(),"Late entity divergence");
+                    if(!serverReady) {task(5,9);return;}
+                    index++;next(2);return;
+                case 12:
+                    if(age>=8 && restored(game.player)) task(7,13);
+                    return;
+                case 13:
+                    if(!previewBound() || age<6) return;
+                    game.displayGuiScreen(new GuiInventory(game.player));next(14);return;
+                case 14: return;
+                case 15:
+                    if(age>=5) task(6,16);
+                    return;
+                case 16:
+                    if(age>=10 && restored(game.player)) task(8,17);
+                    return;
+                case 17:
+                    require(restored(game.player),"Late restoration failure");
+                    log("RESTORED "+live.namespace+" "+uuid);
+                    log("PASS "+live.namespace+" "+index);
+                    game.world.sendQuittingDisconnectingPacket();
+                    game.loadWorld(null);
+                    game.displayGuiScreen(new GuiMainMenu());
+                    next(18); return;
+                case 18:
+                    if(!server.isServerStopped() || age<8) return;
+                    System.out.println("MODPORTER1122_INTEGRATED_SERVER_STOPPED "+live.namespace);
+                    step=-1;game.shutdown();return;
+                default: throw new IllegalStateException("Unknown client stage");
+            }
+        } catch(Exception ex) {
+            step=-1;
+            System.out.println("MODPORTER1122_CLIENT_FAIL "+ex);
+            throw new IllegalStateException("Native world checks failed",ex);
+        }
+    }
+}

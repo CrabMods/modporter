@@ -1,0 +1,155 @@
+package com.modporter.validation.forge1122;
+
+import com.google.gson.Gson;
+import java.io.File;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Blocks;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.WorldServer;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.world.BlockEvent;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.ModContainer;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.registry.EntityEntry;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
+
+/** Test-only binding shared by the dedicated control and native client. No target classes or private field access. */
+public final class LiveContent {
+    static final Gson JSON = new Gson();
+    final String namespace;
+    final String sha;
+    final String nonce;
+    final Map<String,Item> items = new TreeMap<>();
+    final Map<String,EntityEntry> creatures = new TreeMap<>();
+    final Map<String,List<String>> registry = new TreeMap<>();
+    final List<String> blocks = new ArrayList<>();
+    final List<String> others = new ArrayList<>();
+    final String worldName;
+
+    static void require(boolean valid, String reason) {
+        if (!valid) throw new IllegalStateException(reason);
+    }
+    static String hash(File source) throws Exception {
+        require(source.isFile() && source.getName().endsWith(".jar"), "Not a loaded jar");
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        try (java.io.InputStream stream = Files.newInputStream(source.toPath())) {
+            byte[] buffer = new byte[32768];
+            for (int n; (n = stream.read(buffer)) != -1;) hash.update(buffer, 0, n);
+        }
+        StringBuilder result = new StringBuilder();
+        for (byte b : hash.digest()) result.append(String.format(java.util.Locale.ROOT,"%02x", b & 255));
+        return result.toString();
+    }
+
+    LiveContent(String role) throws Exception {
+        namespace = System.getProperty("modporter.probe.target", "");
+        sha = System.getProperty("modporter.probe.sha256", "");
+        nonce = System.getProperty("modporter.probe.session", "");
+        require(role.equals(System.getProperty("modporter.probe.role")), "Wrong probe role");
+        require(namespace.matches("[a-z0-9_.-]+") && !namespace.equals("minecraft") && !namespace.equals("forge"), "Target required");
+        require(nonce.matches("[0-9a-f]{32}") && sha.matches("[0-9a-f]{64}"), "Missing fixture or artifact pin");
+        worldName = "qa1122-" + nonce;
+        File root = new File(System.getProperty("modporter.probe.root")).getCanonicalFile();
+        File sentinel = new File(root, ".modporter-disposable");
+        require(Files.readAllLines(sentinel.toPath()).equals(Collections.singletonList(nonce)), "Not a disposable fixture");
+        ModContainer target = Loader.instance().getIndexedModList().get(namespace);
+        require(target != null && target.getModId().equals(namespace), "Target not loaded");
+        File source = target.getSource().getCanonicalFile();
+        require(source.getParentFile().equals(new File(root, "mods").getCanonicalFile()) && hash(source).equals(sha), "Wrong loaded candidate");
+        for (ResourceLocation name : ForgeRegistries.ITEMS.getKeys()) {
+            if (!namespace.equals(name.getResourceDomain())) continue;
+            Item item = ForgeRegistries.ITEMS.getValue(name);
+            require(item != null && name.equals(item.getRegistryName()) && items.put(name.toString(), item) == null, "Wrong or repeated item: " + name);
+            (item instanceof ItemBlock ? blocks : others).add(name.toString());
+        }
+        for (EntityEntry entry : ForgeRegistries.ENTITIES.getValuesCollection()) {
+            ResourceLocation name = entry.getRegistryName();
+            if (name != null && namespace.equals(name.getResourceDomain()) && EntityLivingBase.class.isAssignableFrom(entry.getEntityClass())) {
+                require(creatures.put(name.toString(), entry) == null, "Duplicate living entity");
+            }
+        }
+        Collections.sort(blocks);
+        Collections.sort(others);
+        registry.put("BLOCK", blocks);
+        registry.put("ITEM", others);
+        registry.put("MOB", new ArrayList<>(creatures.keySet()));
+        require(!items.isEmpty() || !creatures.isEmpty(), "Empty live content cannot pass this probe");
+    }
+
+    static String blockId(IBlockState state) {
+        ResourceLocation id = state.getBlock().getRegistryName();
+        require(id != null && ForgeRegistries.BLOCKS.getValue(id) == state.getBlock(), "Unregistered state");
+        return id.toString();
+    }
+
+    /** Arm on the server thread only. Permission to change the requested block is never granted here. */
+    public static final class Placement {
+        final WorldServer world;
+        final EntityPlayerMP actor;
+        final BlockPos target;
+        final ItemBlock item;
+        final Block expected;
+        private int uses, events;
+        private IBlockState eventState;
+
+        Placement(WorldServer world, EntityPlayerMP actor, BlockPos target, ItemBlock item) {
+            this.world = world; this.actor = actor; this.target = target; this.item = item;
+            expected = item.getBlock();
+            require(expected != null && expected != Blocks.AIR && expected.getRegistryName() != null, "No block for stack");
+            require(world.getBlockState(target).getBlock() == Blocks.AIR && world.getBlockState(target.down()).getBlock() == Blocks.STONE,
+                "Missing clean target or support");
+        }
+
+        @SubscribeEvent(priority=EventPriority.LOWEST)
+        public void use(PlayerInteractEvent.RightClickBlock event) {
+            if (event.getWorld() != world || event.getEntityPlayer() != actor) return;
+            require(++uses == 1 && event.getHand() == EnumHand.MAIN_HAND && event.getFace() == EnumFacing.UP &&
+                event.getPos().equals(target.down()) && event.getItemStack().getItem() == item, "Wrong use-on dispatch");
+        }
+        @SubscribeEvent(priority=EventPriority.LOWEST)
+        public void placed(BlockEvent.EntityPlaceEvent event) {
+            if (event.getWorld() != world || event.getEntity() != actor) return;
+            require(uses == 1 && ++events == 1 && event.getPos().equals(target) && event.getPlacedBlock().getBlock() == expected &&
+                event.getBlockSnapshot().getReplacedBlock().getBlock() == Blocks.AIR, "Unexpected placement event");
+            eventState = event.getPlacedBlock();
+        }
+        IBlockState read() {
+            IBlockState live = world.getBlockState(target);
+            require(uses == 1 && events == 1 && live.getBlock() == expected && live.equals(eventState), "Use did not produce the registered block");
+            return live;
+        }
+        Map<String,Object> evidence(int ticks) {
+            IBlockState state = read();
+            require(ticks >= 10, "No sustained server observation");
+            Map<String,Object> record = new TreeMap<>();
+            record.put("item",item.getRegistryName().toString());
+            record.put("expected",expected.getRegistryName().toString());
+            record.put("placed",blockId(state));
+            record.put("before","minecraft:air");
+            record.put("position",new int[]{target.getX(),target.getY(),target.getZ()});
+            record.put("hand","MAIN_HAND"); record.put("face","UP");
+            record.put("useEvents",uses); record.put("placeEvents",events);
+            record.put("serverState",state.toString()); record.put("serverTicks",ticks);
+            record.put("actor",actor.getUniqueID().toString());
+            return record;
+        }
+    }
+}
