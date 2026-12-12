@@ -56,6 +56,17 @@ class VersionedMigrationTest {
         assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(neo, neo) }
     }
 
+    @Test fun `strict world gates follow every route including new loaders and reverse edges`() {
+        val requirements = listOf("modporter.dimension-visits.v1", "modporter.world-content.v1")
+        for (route in MigrationRoutes.all) {
+            assertEquals(requirements, route.requiredWorldGates)
+            assertEquals(requirements, route.copy(from = route.to, to = route.from).requiredWorldGates)
+        }
+        val external = MigrationRoutes.all.first().copy(id = "custom-loader", from = "fabric@1.20.1",
+            to = "fabric@1.21.1", validationProfile = "custom-native")
+        assertEquals(requirements, external.requiredWorldGates)
+    }
+
     @Test fun `planner prefers available paths and handles cycles without implying composition support`() {
         val base = assertNotNull(MigrationRoutes.get("forge2neo"))
         val second = base.copy(id = "second", from = neo.toString(), to = next.toString(), aliases = emptyList())

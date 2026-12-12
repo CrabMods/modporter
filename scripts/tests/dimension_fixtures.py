@@ -51,8 +51,13 @@ def _attach_client(root, jar, jar_sha, artifacts, harness):
 
     seal("stagingReceipt", json.dumps(dict(lane="client", sourceJarPath=str(jar),
                                          targetJarSha256=jar_sha, targetModId="example")))
+    inventory = dict(BLOCK=[], ITEM=[], MOB=[])
+    harness["worldContent"] = dict(schema="modporter.world-content.v1", namespace="example",
+                                   inventory=inventory, observations={}, player=report["player"], restored=True)
     seal("harnessReceipt", json.dumps(harness))
-    logs = [seal(role, log_text(report)) for role in ("runtimeLog", "gameLog")]
+    content = (f"[ModPorterContent] BEGIN example {json.dumps(inventory)}\n"
+               f"[ModPorterContent] RESTORED example {report['player']}\n[ModPorterContent] PASS example 0\n")
+    logs = [seal(role, log_text(report) + content) for role in ("runtimeLog", "gameLog")]
     proof = gate.verify(logs, [jar], harness)
     seal("dimensionVisits", json.dumps(proof))
     return proof

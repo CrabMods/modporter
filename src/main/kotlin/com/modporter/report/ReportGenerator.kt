@@ -17,6 +17,7 @@ class ReportGenerator {
         val report = RuleReport(
             schemaVersion = 1,
             route = result.migrationContext?.route?.id,
+            requiredWorldGates = result.migrationContext?.route?.requiredWorldGates.orEmpty(),
             dryRun = result.dryRun,
             passes = result.passResults.map { pass ->
                 RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
@@ -49,6 +50,7 @@ class ReportGenerator {
                 appendLine("- Target Java: ${context.target.javaRelease}; mappings: ${context.target.mappingMode}")
                 appendLine("- Target loader: ${context.target.loaderVersion}; Gradle: ${context.target.gradleVersion}")
                 appendLine("- Validation profile: `${context.route.validationProfile}` (separate acceptance gate)")
+                appendLine("- Required world checks: " + context.route.requiredWorldGates.joinToString(", "))
                 context.route.rulePacks.forEach { id ->
                     appendLine("- Rule pack: `$id`, revision ${com.modporter.rules.RulePacks.descriptor(id).revision}")
                 }
@@ -202,7 +204,13 @@ class ReportGenerator {
 }
 
 @Serializable
-private data class RuleReport(val schemaVersion: Int, val route: String?, val dryRun: Boolean, val passes: List<RulePassReport>)
+private data class RuleReport(
+    val schemaVersion: Int,
+    val route: String?,
+    val requiredWorldGates: List<String>,
+    val dryRun: Boolean,
+    val passes: List<RulePassReport>
+)
 
 @Serializable
 private data class RulePassReport(

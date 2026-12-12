@@ -916,9 +916,20 @@ def verify_lane(directory, lane, jar_sha, mod_id):
     require(len(snapshot["files"]) == snapshot["fileCount"], "Source manifest count differs")
     source_root = Path(snapshot["projectRoot"]).resolve()
     excluded = {"build", ".gradle", ".minecraft-mod-testing", ".modporter", ".agents"}
-    live_paths = {p.relative_to(source_root).as_posix() for p in source_root.rglob("*")
-                  if p.is_file() and p.relative_to(source_root).parts[0] not in excluded
-                  and p.relative_to(source_root).as_posix() not in {"AGENTS.md", "mod-build.ps1", "mod-build.cmd"}}
+    # Prune top-level runtime trees before walking. Each one can contain many complete Gradle builds and saves.
+    live_paths = set()
+    pending = [source_root]
+    while pending:
+        parent = pending.pop()
+        for path in parent.iterdir():
+            if parent == source_root and path.name in excluded and path.is_dir():
+                continue
+            require(not path.is_symlink() and not getattr(path, "is_junction", lambda: False)(),
+                    f"Linked validation input: {path}")
+            if path.is_dir():
+                pending.append(path)
+            elif parent != source_root or path.name not in {"AGENTS.md", "mod-build.ps1", "mod-build.cmd"}:
+                live_paths.add(path.relative_to(source_root).as_posix())
     require(live_paths == {f["path"] for f in snapshot["files"]}, "Harness source file set changed")
     for file in snapshot["files"]:
         path = Path(snapshot["projectRoot"]) / file["path"]
@@ -2169,7 +2180,8 @@ def main():
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
     dependencies = [artifact(Path(__file__).with_name(name)) for name in
                     ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py")]
-    dependencies.extend(artifact(path) for path in (dimensions.HARNESS, dimensions.POLICY))
+    dependencies.extend(artifact(path) for path in (dimensions.HARNESS, dimensions.POLICY,
+                        dimensions.HARNESS.with_name("ModPorterContentGate.java"), Path(dimensions.content.__file__)))
     if accounting is not None and accounting["relocatedClassCheck"] is not None:
         dependencies.append(artifact(RELOCATED_CLASS_CHECK))
     if not_applicable is not None:

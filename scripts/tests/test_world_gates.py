@@ -1,0 +1,114 @@
+import copy
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import verify_dimension_gate as gate
+from dimension_fixtures import log_text, report_for
+
+
+class WorldGatesTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.jar = self.root / "candidate.jar"
+        self.log = self.root / "client.log"
+        self.game = self.root / "game.log"
+        self.dimension = "aether:the_aether"
+        self.mob = "aether:sheepuff"
+        with zipfile.ZipFile(self.jar, "w") as jar:
+            jar.writestr("data/aether/dimension/the_aether.json", "{}")
+            jar.writestr("data/aether/dimension_type/other.json", "{}")
+        self.visits = report_for([self.dimension])
+        self.visits["visits"][self.dimension]["naturalMobs"][self.mob] = dict(
+            aiEnabled=True, uuid="12345678-1234-4444-8888-abcdef012345", ticks=41, spawnReason="NATURAL")
+        self.inventory = dict(BLOCK=["aether:soil"], ITEM=["aether:wand"], MOB=[self.mob])
+        self.samples = {
+            "BLOCK/aether:soil": dict(clientLoaded=True, placed="aether:soil"),
+            "ITEM/aether:wand": dict(clientLoaded=True, held=True, onGround=True, inputs=["ATTACK_AIR", "ATTACK_BLOCK", "ATTACK_ENTITY",
+                                            "USE_AIR", "USE_ENTITY", "USE_BLOCK"],
+                                    serverTicks=8, uuid="11111111-2222-4333-8444-555555555555"),
+            "MOB/aether:sheepuff": dict(clientLoaded=True, serverTicks=8, uuid="aaaa1111-2222-4333-8444-555555555555")
+        }
+        self.manifest = dict(targetModId="aether", expectedRegisteredItemIds=["aether:soil", "aether:wand"])
+
+    def transcript(self, visits=None, samples=None):
+        records = self.samples if samples is None else samples
+        lines = [log_text(visits if visits is not None else self.visits),
+                 "[ModPorterContent] BEGIN aether " + json.dumps(self.inventory)]
+        for key, sample in records.items():
+            lines.append("[ModPorterContent] CHECK " + key.replace("/", " ", 1))
+            lines.append(f"[ModPorterContent] OK {key} " + json.dumps(sample))
+        lines.append(f"[ModPorterContent] RESTORED aether {self.visits['player']}")
+        lines.append(f"[ModPorterContent] PASS aether {len(records)}")
+        return "\n".join(lines) + "\n"
+
+    def check(self, text, game=None):
+        self.log.write_text(text, encoding="utf-8")
+        self.game.write_text(text if game is None else game, encoding="utf-8")
+        return gate.verify([self.log, self.game], [self.jar], manifest=self.manifest)
+
+    def test_requires_exact_dimension_and_every_live_item_and_mob(self):
+        proof = self.check(self.transcript())
+        self.assertEqual(proof["expectedDimensions"], [self.dimension])
+        self.assertEqual(proof["worldContent"]["observations"], self.samples)
+        with self.assertRaisesRegex(ValueError, "absent from the running server"):
+            self.check(self.transcript(visits=report_for()))
+        for missing in self.samples:
+            incomplete = {key: value for key, value in self.samples.items() if key != missing}
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "Missing registered content"):
+                self.check(self.transcript(samples=incomplete))
+
+    def test_rejects_a_warning_or_crash_on_either_side_during_transition(self):
+        text = self.transcript()
+        for failure in ("[Server thread/WARN] [world]: missing biome", "[Render thread/ERROR] [renderer]: exception",
+                        "[Server thread/FATAL] [minecraft]: Ticking entity"):
+            bad = text.replace("[ModPorterDimensions] SERVER", failure + "\n[ModPorterDimensions] SERVER")
+            for console, game in ((text, bad), (bad, text)):
+                with self.subTest(failure=failure), self.assertRaisesRegex(ValueError, "warning or error"):
+                    self.check(console, game)
+
+    def test_dropped_item_held_item_and_both_inputs_are_independent(self):
+        for name in ("held", "onGround", "clientLoaded", "inputs", "serverTicks"):
+            samples = copy.deepcopy(self.samples)
+            samples["ITEM/aether:wand"].pop(name)
+            with self.subTest(missing=name), self.assertRaises(ValueError):
+                self.check(self.transcript(samples=samples))
+        self.manifest["expectedRegisteredItemIds"].append("aether:lost_item")
+        with self.assertRaisesRegex(ValueError, "source item registry differ"):
+            self.check(self.transcript())
+
+    def test_every_native_target_and_restored_player_are_required(self):
+        for i in range(6):
+            samples = copy.deepcopy(self.samples)
+            samples["ITEM/aether:wand"]["inputs"].pop(i)
+            with self.subTest(missing=i), self.assertRaisesRegex(ValueError, "interaction targets"):
+                self.check(self.transcript(samples=samples))
+        marker = "[ModPorterContent] RESTORED aether " + self.visits["player"]
+        with self.assertRaisesRegex(ValueError, "restoration"):
+            self.check(self.transcript().replace(marker, ""))
+        with self.assertRaisesRegex(ValueError, "Player changed"):
+            self.check(self.transcript().replace(marker, marker[:-1] + "2"))
+        with self.assertRaisesRegex(ValueError, "In-world registry error"):
+            self.check(self.transcript().replace(marker, "[Render thread/ERROR] item use failed\n" + marker))
+
+    def test_requires_real_mob_ticks_and_an_actual_block(self):
+        for value in (dict(aiEnabled=False), dict(ticks=0), dict(spawnReason="COMMAND")):
+            visits = copy.deepcopy(self.visits)
+            visits["visits"][self.dimension]["naturalMobs"][self.mob].update(value)
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "Invalid natural mob"):
+                self.check(self.transcript(visits))
+        self.samples["BLOCK/aether:soil"]["placed"] = "minecraft:air"
+        with self.assertRaisesRegex(ValueError, "Missing actual placement"):
+            self.check(self.transcript())
+
+    def test_zero_content_still_requires_a_runtime_inventory_and_complete_proof(self):
+        with self.assertRaisesRegex(ValueError, "No complete in-world"):
+            self.check(log_text(self.visits))
+        with self.assertRaisesRegex(ValueError, "No complete native dimension"):
+            self.check("[ModPorterContent] PASS aether 0")

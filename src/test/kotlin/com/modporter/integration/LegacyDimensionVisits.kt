@@ -12,15 +12,30 @@ internal object LegacyDimensionVisits {
     fun policy(): String = Base64.getEncoder().encodeToString(resource("/routes/strict-dimensions.json"))
 
     fun clientSource(harness: String): String {
-        val shared = resource("/benchmark-process/ModPorterDimensionGate.java").decodeToString()
-        val imports = shared.lineSequence().filter { it.startsWith("import ") && it !in harness }.joinToString("\n")
+        val sources = listOf("ModPorterDimensionGate", "ModPorterContentGate").map { name ->
+            resource("/benchmark-process/$name.java").decodeToString()
+        }
+        val imports = sources.flatMap { it.lines() }.filter { it.startsWith("import ") && it !in harness }
+            .distinct().joinToString("\n")
         val packageEnd = harness.indexOf(';') + 1
-        require(packageEnd > 0 && "abstract class ModPorterDimensionGate" in shared)
-        return harness.take(packageEnd) + "\n" + imports + harness.drop(packageEnd) + "\n" +
-            shared.substring(shared.indexOf("abstract class ModPorterDimensionGate")) + "\n" + adapter
+        require(packageEnd > 0)
+        val gates = sources.joinToString("\n") { it.substring(it.indexOf("abstract class ModPorter")) }
+        return harness.take(packageEnd) + "\n" + imports + harness.drop(packageEnd) + "\n" + gates + "\n" + adapter
     }
 
     private val adapter = """
+        final class LegacyContentGate extends ModPorterContentGate {
+            LegacyContentGate(String namespace) { super(namespace); }
+
+            @Override void resetCooldown(ServerPlayer player, ItemStack stack) {
+                if (player.getCooldowns().isOnCooldown(stack.getItem())) player.getCooldowns().removeCooldown(stack.getItem());
+            }
+
+            @Override Entity spawn(EntityType<?> type, ServerLevel level, BlockPos pos) {
+                return type.spawn(level, pos, net.minecraft.world.entity.MobSpawnType.COMMAND);
+            }
+        }
+
         final class LegacyDimensionGate extends ModPorterDimensionGate {
             @Override String id(Level level) { return level.dimension().location().toString(); }
             @Override int minY(ServerLevel level) { return level.getMinBuildHeight(); }
@@ -35,6 +50,33 @@ internal object LegacyDimensionVisits {
             }
         }
     """.trimIndent() + "\n"
+
+    /** Read each byte once. An incomplete record is retried after the native logger flushes it. */
+    class Progress {
+        private var offset = 0L
+        private val seen = mutableSetOf<String>()
+
+        fun additionalSeconds(log: Path): Long {
+            val count = seen.size
+            java.io.RandomAccessFile(log.toFile(), "r").use { file ->
+                file.seek(offset)
+                val limit = file.length()
+                while (file.filePointer < limit) {
+                    val line = file.readLine() ?: break
+                    val next = file.filePointer
+                    if (next >= limit) {
+                        file.seek(next - 1)
+                        if (file.read() != 10) break
+                    }
+                    offset = next
+                    for (marker in listOf("[ModPorterContent] OK ", "[ModPorterDimensions] SERVER ")) {
+                        if (marker in line) seen.add(marker + line.substringAfter(marker).substringBefore(' '))
+                    }
+                }
+            }
+            return 5L * (seen.size - count)
+        }
+    }
 
     fun verifier(repo: Path): Path = repo.resolve("scripts/verify_dimension_gate.py")
 }

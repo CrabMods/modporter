@@ -120,7 +120,8 @@
             val verifier = LegacyDimensionVisits.verifier(repository)
             val python = System.getenv("PYTHON")?.takeIf { it.isNotBlank() } ?: if (isWindows()) "python" else "python3"
             val arguments = mutableListOf(python, "-B", verifier.toString(), "--log", logFile.toString(),
-                "--input", GradleModLayout.modModule(projectDir).toString())
+                "--input", GradleModLayout.modModule(projectDir).toString(),
+                "--namespace", detectBenchmarkModId(GradleModLayout.modModule(projectDir)) ?: caseId)
             if (inputSourceDir != null) arguments += listOf("--input", GradleModLayout.modModule(inputSourceDir).toString())
             val proof = runProcess(arguments, repository, reportsDir.resolve("$caseId-dimension-visits.log"), 60)
             if (proof.status != CheckStatus.PASS) return proof.copy(note = "Dimension gate failed: ${proof.note}")

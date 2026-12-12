@@ -91,6 +91,7 @@ public final class ClientValidationHarness {
     private static Map<String, Object> jeiFeatureEvidence;
     private static Phase phase = Phase.VERIFY_JAR;
     private static ModPorterDimensionGate dimensionGate;
+    private static ModPorterContentGate contentGate;
     private static long clientTick;
     private static int titleTicks;
     private static int readyTicks;
@@ -200,7 +201,8 @@ public final class ClientValidationHarness {
         clientTick++;
         try {
             ensureInitialized();
-            if (clientTick > config.maxClientTicks() &&
+            long contentBudget = contentGate == null ? 0L : 100L * contentGate.size();
+            if (clientTick > config.maxClientTicks() + contentBudget &&
                     phase != Phase.STOP_REQUESTED) {
                 throw new IllegalStateException(
                     "Client validation timed out at tick " + clientTick
@@ -216,6 +218,7 @@ public final class ClientValidationHarness {
                 case WAIT_FOR_TITLE -> waitForTitle(minecraft);
                 case WAIT_FOR_WORLD -> waitForWorld(minecraft);
                 case VISIT_DIMENSIONS -> visitDimensions(minecraft);
+                case EXERCISE_CONTENT -> exerciseContent(minecraft);
                 case WAIT_FOR_SERVER_BASELINE ->
                     finishServerBaseline(minecraft);
                 case OPEN_CREATIVE_SCREEN -> openCreativeScreen(minecraft);
@@ -433,6 +436,7 @@ public final class ClientValidationHarness {
             Map<String, Object> extra = new LinkedHashMap<>();
             extra.put("naturalExitRequested", true);
             extra.put("dimensionVisits", dimensionGate.evidence());
+            extra.put("worldContent", contentGate.evidence());
             extra.put("nativeOverworldSaveObserved", true);
             extra.put("integratedServerStoppedEventObserved", true);
             extra.put("renderFrameCount", renderFrameCount);
@@ -625,6 +629,28 @@ public final class ClientValidationHarness {
 
     private static void visitDimensions(Minecraft minecraft) {
         if (!dimensionGate.tick(minecraft)) return;
+        requireLoadedWorld(minecraft);
+        contentGate = new ModPorterContentGate(config.expectedModId()) {
+            @Override void resetCooldown(ServerPlayer player, ItemStack stack) {
+                if (player.getCooldowns().isOnCooldown(stack)) player.getCooldowns().removeCooldown(player.getCooldowns().getCooldownGroup(stack));
+            }
+            @Override net.minecraft.world.entity.Entity spawn(net.minecraft.world.entity.EntityType<?> type,
+                    ServerLevel level, net.minecraft.core.BlockPos pos) {
+                return type.spawn(level, pos, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+            }
+        };
+        phase = Phase.EXERCISE_CONTENT;
+    }
+
+    @SubscribeEvent
+    public static void onItemInteraction(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered event) {
+        if (phase == Phase.EXERCISE_CONTENT && contentGate != null) {
+            contentGate.interaction(event.getHand(), event.isAttack(), event.isUseItem());
+        }
+    }
+
+    private static void exerciseContent(Minecraft minecraft) {
+        if (!contentGate.tick(minecraft)) return;
         requireLoadedWorld(minecraft);
         HolderLookup.Provider registries = minecraft.level.registryAccess();
         baselinePlayerInventory = playerInventorySnapshots(
@@ -2394,7 +2420,7 @@ public final class ClientValidationHarness {
         evidence.put("commandsExecuted", 0);
         evidence.put("slotClicksSent", 0);
         evidence.put("scope",
-            "Harness only opens, traverses, screenshots, and closes the native creative inventory");
+            "Creative inventory phase after the in-world content and dimension checks");
         return evidence;
     }
 
@@ -2539,8 +2565,6 @@ public final class ClientValidationHarness {
                 resetCreativeScroll(screen);
                 restoreScreenshotMouse(minecraft);
                 screen.onClose();
-            } else {
-                minecraft.setScreen(null);
             }
         } catch (Throwable cleanupFailure) {
             cleanupPassed = false;
@@ -2686,6 +2710,7 @@ public final class ClientValidationHarness {
         WAIT_FOR_TITLE,
         WAIT_FOR_WORLD,
         VISIT_DIMENSIONS,
+        EXERCISE_CONTENT,
         WAIT_FOR_SERVER_BASELINE,
         OPEN_CREATIVE_SCREEN,
         WAIT_FOR_FIRST_RENDER,

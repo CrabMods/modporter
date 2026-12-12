@@ -342,6 +342,9 @@ if ($null -eq $baselineArtifactBefore) {
 # must cover the same source module this lane reads.
 $baselineDocument = Get-Content -Raw -LiteralPath $baselineReceipt | ConvertFrom-Json
 $noItemRegistrations = [bool]$baselineDocument.expectedContentManifest.noItemRegistrations
+if ($Lane -eq 'client') {
+    $runtimeTimeoutSeconds += 5 * [int]$baselineDocument.expectedRegisteredItemCount
+}
 if ($noItemRegistrations -and
         [string]$baselineDocument.expectedContentManifest.noItemRegistrationProof.module -cne $SourceModule) {
     throw "The zero-item proof module ($($baselineDocument.expectedContentManifest.noItemRegistrationProof.module)) is not the lane's source module ($SourceModule)"
@@ -576,6 +579,7 @@ try {
         $staged = Get-Content -LiteralPath $stagingReceipt -Raw | ConvertFrom-Json
         $dimensionArgs = @('-B', $dimensionVerifier, '--log', $runtimeLog, '--log', $gameLog,
             '--harness', $harnessReceipt, '--input', $staged.sourceJarPath, '--input', $originalModuleRoot,
+            '--manifest', $staged.expectedContentManifest.path, '--namespace', $staged.targetModId,
             '--output', $dimensionReceipt)
         if ($InputRoot) {
             $inputModule = if ($SourceModule) { Join-Path $InputRoot $SourceModule } else { $InputRoot }

@@ -9,7 +9,8 @@
         requiresScopedJavaCleanup: Boolean,
         initialOwnedDescendants: List<OwnedProcessIdentity> = emptyList()
     ): CheckResult {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        val worldProgress = LegacyDimensionVisits.Progress()
         var ready = false
         var stopSent = false
         var progressReachedAt: Long? = null
@@ -53,6 +54,13 @@
                 terminateRequestedAt = now
             }
 
+            if (!ready && progressReachedAt != null && runtimeLogPolicy.progressGraceSeconds != null && logFile.exists()) {
+                val additionalSeconds = worldProgress.additionalSeconds(logFile)
+                if (additionalSeconds > 0) {
+                    deadline += TimeUnit.SECONDS.toNanos(additionalSeconds)
+                    progressReachedAt = now
+                }
+            }
             val progressAt = progressReachedAt
             val progressGrace = runtimeLogPolicy.progressGraceSeconds
             if (!ready && !progressTimeoutTriggered && progressAt != null && progressGrace != null &&

@@ -549,6 +549,7 @@
                     readyChecks = clientStartChecks + listOf(
                         RuntimeMarkerCheck("integrated server started", listOf(Regex("""Starting integrated minecraft server version"""))),
                         RuntimeMarkerCheck("dimension visits", listOf(Regex("""\[ModPorterDimensions] PASS """))),
+                        RuntimeMarkerCheck("in-world registry coverage", listOf(Regex("""\[ModPorterContent] PASS """))),
                         RuntimeMarkerCheck("spawn prepared", listOf(Regex("""Time elapsed: \d+ ms"""))),
                         RuntimeMarkerCheck("player joined loaded world", listOf(Regex("""logged in with entity id"""))),
                         RuntimeMarkerCheck("creative tab browse complete", listOf(Regex("""\[ModPorterBenchmark] Creative tab browse complete:""")))
@@ -702,6 +703,12 @@
                 private static String currentTabName = "";
                 private static boolean strictSpawnWaitLogged;
                 private static LegacyDimensionGate dimensions;
+                private static LegacyContentGate content;
+
+                @SubscribeEvent
+                public static void onItemInteraction(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered event) {
+                    if (content != null) content.interaction(event.getHand(), event.isAttack(), event.isUseItem());
+                }
 
                 private enum BrowseState {
                     WAITING_FOR_WORLD,
@@ -788,9 +795,11 @@
                         if (ticks < 40) {
                             return;
                         }
-                        if (minecraft.screen != null) return;
+                        if (dimensions == null && minecraft.screen != null) return;
                         if (dimensions == null) dimensions = new LegacyDimensionGate();
                         if (!dimensions.tick(minecraft)) return;
+                        if (content == null) content = new LegacyContentGate(System.getProperty("modporter.benchmark.modId"));
+                        if (!content.tick(minecraft)) return;
                         browseState = BrowseState.OPEN_SCREEN;
                     }
 

@@ -460,6 +460,11 @@
         assertTrue(!tempDir.resolve("src/main/java/com/modporter/benchmark/ModPorterClientWorldHarness.java").exists())
         assertTrue(harness.readText().contains("package com.modporter.generated.resmod.benchmark;"))
         assertTrue(harness.readText().contains("Creative tab browse complete"))
+        assertTrue(harness.readText().contains("dimensions.tick(minecraft)"))
+        assertTrue(harness.readText().contains("content.tick(minecraft)"))
+        assertTrue(harness.readText().contains("InteractionKeyMappingTriggered"))
+        assertTrue(harness.readText().contains("abstract class ModPorterContentGate"))
+        assertTrue(harness.readText().contains("abstract class ModPorterDimensionGate"))
         // only a mod with no registered items may finish without a tab of its own
         assertTrue(harness.readText().contains(".anyMatch(key -> key.getNamespace().equals(modId));"))
         assertTrue(harness.readText().contains("tabContainsNamespace(tab, modId)"))

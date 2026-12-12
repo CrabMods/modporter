@@ -12,6 +12,7 @@ def dimensionGate = file("../../../src/test/resources/benchmark-process/ModPorte
 def dimensionPolicy = file("../../../src/main/resources/routes/strict-dimensions.json")
 tasks.named("compileJava", JavaCompile) {
     source(dimensionGate)
+    source(file("../../../src/test/resources/benchmark-process/ModPorterContentGate.java"))
 }
 
 def targetConfigArgument = providers.gradleProperty("validationTargetConfig")

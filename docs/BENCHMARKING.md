@@ -295,6 +295,28 @@ active build dependency); the converted mod's own notice still needs matching in
 `strictRealModBenchmark` enables all of those gates. A mod should only be called successfully ported
 when that strict runtime benchmark passes.
 
+### Required in-world checks for every strict route
+
+Every loader and direction must provide both native world checks before a full strict pass.
+New runtime adapters must supply the same evidence to `scripts/verify_dimension_gate.py`.
+An unsupported adapter or an old receipt missing either check cannot count as a pass.
+
+* Visit every non-vanilla server dimension with the client player. Wait for active chunks
+  and server ticks, satisfy the encounters in `strict-dimensions.json`, and return to the
+  overworld. A warning or error during the visit fails the run.
+* Enumerate the target namespace at runtime, including entries absent from creative tabs.
+  Place each block item through native use and check its state on both sides. For each
+  remaining item, verify a grounded drop and the actual main-hand stack. Dispatch attack
+  and use against air, a block and a living target. Verify the key event and crosshair
+  hit for each input. A normal refusal by the item is valid. A missing event, crash or
+  logged error fails the run.
+* Spawn each registered creature, match its identity on the client and server, and
+  observe it alive across ticks. Restore the isolated test area and player inventory.
+  A registry with zero entries still requires a live inventory and completion record.
+
+This checks safe execution of default stacks. Recipes, equipment variants, and interactions
+that need specific targets or game state still need their own functional scenarios.
+
 ## Website acceptance records
 
 The full 26.1.2 route gate writes `website-benchmark-acceptance.json` from

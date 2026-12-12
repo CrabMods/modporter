@@ -13,6 +13,19 @@ class LegacyBenchmarkReceiptCacheTest {
     @TempDir lateinit var temp: Path
 
     @Test
+    fun `the world timeout advances once per complete distinct native observation`() {
+        val progress = LegacyDimensionVisits.Progress()
+        val log = temp.resolve("client.log")
+        val marker = "[ModPorterContent] OK ITEM/example:wand {}"
+        Files.writeString(log, "normal log\n$marker")
+        assertEquals(0L, progress.additionalSeconds(log))
+        Files.writeString(log, "\n$marker\n[ModPorterDimensions] SERVER example:world\n",
+            java.nio.file.StandardOpenOption.APPEND)
+        assertEquals(10L, progress.additionalSeconds(log))
+        assertEquals(0L, progress.additionalSeconds(log))
+    }
+
+    @Test
     fun `a verified runtime suite is reused until the original evidence or scope changes`() {
         val prior = Files.createDirectory(temp.resolve("original"))
         val passed = RealModBenchmarkTest.CheckResult(RealModBenchmarkTest.CheckStatus.PASS, "passed")

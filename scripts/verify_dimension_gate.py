@@ -8,6 +8,8 @@ import sys
 import uuid
 import zipfile
 
+import verify_world_content as content
+
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "src/main/resources/routes/strict-dimensions.json"
 HARNESS = ROOT / "src/test/resources/benchmark-process/ModPorterDimensionGate.java"
@@ -28,7 +30,9 @@ def require(condition, message):
 
 def live_contract():
     return {role: hashlib.sha256(path.read_bytes()).hexdigest() for role, path in (
-        ("policy", POLICY), ("harness", HARNESS), ("verifier", Path(__file__)))}
+        ("policy", POLICY), ("harness", HARNESS), ("verifier", Path(__file__)),
+        ("contentHarness", HARNESS.with_name("ModPorterContentGate.java")),
+        ("contentVerifier", Path(content.__file__)))}
 
 
 def dimension_ids(paths):
@@ -128,7 +132,7 @@ def verify_visits(result, events, expected):
             uuid.UUID(str(record.get("uuid")))
 
 
-def verify(logs, inputs, harness=None):
+def verify(logs, inputs, harness=None, manifest=None, namespace=None):
     require(bool(logs) and bool(inputs), "Dimension checks require runtime logs and source or artifact inputs")
     expected = dimension_ids(inputs)
     result = None
@@ -140,7 +144,10 @@ def verify(logs, inputs, harness=None):
         result = observed
     if harness is not None:
         require(harness.get("dimensionVisits") == result, "Harness and native dimension log disagree")
-    return {"passed": True, "contract": live_contract(), "expectedDimensions": sorted(expected), "runtime": result}
+    coverage = content.verify(logs, harness, manifest, namespace)
+    require(coverage["player"] == result["player"], "Player changed between dimension and content checks")
+    return {"passed": True, "contract": live_contract(), "expectedDimensions": sorted(expected),
+            "runtime": result, "worldContent": coverage}
 
 
 def verify_sealed_client(run, candidate_hash):
@@ -160,8 +167,14 @@ def verify_sealed_client(run, candidate_hash):
             "Dimension evidence is bound to a different mod artifact")
     logs = [artifacts[key]["path"] for key in ("runtimeLog", "gameLog")]
     harness = json.loads(Path(artifacts["harnessReceipt"]["path"]).read_text(encoding="utf-8-sig"))
-    replay = verify(logs, [candidate], harness)
-    require(replay["runtime"] == report.get("runtime")
+    manifest = None
+    if "expectedContentManifest" in staging:
+        ref = staging["expectedContentManifest"]
+        raw = Path(ref["path"]).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == ref["sha256"], "Item registry manifest changed")
+        manifest = json.loads(raw.decode("utf-8-sig"))
+    replay = verify(logs, [candidate], harness, manifest, staging["targetModId"])
+    require(replay["runtime"] == report.get("runtime") and replay["worldContent"] == report.get("worldContent")
             and set(replay["expectedDimensions"]) <= set(report["expectedDimensions"]) <= set(report["runtime"]["dimensions"]),
             "Dimension report disagrees with the candidate or runtime")
     return report
@@ -173,10 +186,13 @@ def main():
     parser.add_argument("--input", action="append", type=Path, required=True)
     parser.add_argument("--harness", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--namespace")
     args = parser.parse_args()
     try:
         harness = json.loads(args.harness.read_text(encoding="utf-8-sig")) if args.harness else None
-        record = verify(args.log, args.input, harness)
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8-sig")) if args.manifest else None
+        record = verify(args.log, args.input, harness, manifest, args.namespace)
         if args.output:
             with args.output.open("x", encoding="utf-8", newline="\n") as out:
                 json.dump(record, out, sort_keys=True, indent=2)

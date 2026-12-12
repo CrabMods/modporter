@@ -1736,6 +1736,11 @@ class RealModBenchmarkTest {
         assertTrue(!tempDir.resolve("src/main/java/com/modporter/benchmark/ModPorterClientWorldHarness.java").exists())
         assertTrue(harness.readText().contains("package com.modporter.generated.resmod.benchmark;"))
         assertTrue(harness.readText().contains("Creative tab browse complete"))
+        assertTrue(harness.readText().contains("dimensions.tick(minecraft)"))
+        assertTrue(harness.readText().contains("content.tick(minecraft)"))
+        assertTrue(harness.readText().contains("InteractionKeyMappingTriggered"))
+        assertTrue(harness.readText().contains("abstract class ModPorterContentGate"))
+        assertTrue(harness.readText().contains("abstract class ModPorterDimensionGate"))
         // only a mod with no registered items may finish without a tab of its own
         assertTrue(harness.readText().contains(".anyMatch(key -> key.getNamespace().equals(modId));"))
         assertTrue(harness.readText().contains("tabContainsNamespace(tab, modId)"))
@@ -3066,6 +3071,7 @@ class RealModBenchmarkTest {
             )
             keyParts += immutableRoots.values
             keyParts += hash(LegacyDimensionVisits.verifier(repo))
+            keyParts += hash(repo.resolve("scripts/verify_world_content.py"))
             keyParts += requestedRuns.sorted()
             for ((task, value) in doc.getValue("runs").jsonObject.toSortedMap()) {
                 keyParts += task
@@ -3749,7 +3755,8 @@ class RealModBenchmarkTest {
             val verifier = LegacyDimensionVisits.verifier(repository)
             val python = System.getenv("PYTHON")?.takeIf { it.isNotBlank() } ?: if (isWindows()) "python" else "python3"
             val arguments = mutableListOf(python, "-B", verifier.toString(), "--log", logFile.toString(),
-                "--input", GradleModLayout.modModule(projectDir).toString())
+                "--input", GradleModLayout.modModule(projectDir).toString(),
+                "--namespace", detectBenchmarkModId(GradleModLayout.modModule(projectDir)) ?: caseId)
             if (inputSourceDir != null) arguments += listOf("--input", GradleModLayout.modModule(inputSourceDir).toString())
             val proof = runProcess(arguments, repository, reportsDir.resolve("$caseId-dimension-visits.log"), 60)
             if (proof.status != CheckStatus.PASS) return proof.copy(note = "Dimension gate failed: ${proof.note}")
@@ -3826,7 +3833,8 @@ class RealModBenchmarkTest {
         requiresScopedJavaCleanup: Boolean,
         initialOwnedDescendants: List<OwnedProcessIdentity> = emptyList()
     ): CheckResult {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        val worldProgress = LegacyDimensionVisits.Progress()
         var ready = false
         var stopSent = false
         var progressReachedAt: Long? = null
@@ -3870,6 +3878,13 @@ class RealModBenchmarkTest {
                 terminateRequestedAt = now
             }
 
+            if (!ready && progressReachedAt != null && runtimeLogPolicy.progressGraceSeconds != null && logFile.exists()) {
+                val additionalSeconds = worldProgress.additionalSeconds(logFile)
+                if (additionalSeconds > 0) {
+                    deadline += TimeUnit.SECONDS.toNanos(additionalSeconds)
+                    progressReachedAt = now
+                }
+            }
             val progressAt = progressReachedAt
             val progressGrace = runtimeLogPolicy.progressGraceSeconds
             if (!ready && !progressTimeoutTriggered && progressAt != null && progressGrace != null &&
@@ -7901,6 +7916,7 @@ class RealModBenchmarkTest {
                     readyChecks = clientStartChecks + listOf(
                         RuntimeMarkerCheck("integrated server started", listOf(Regex("""Starting integrated minecraft server version"""))),
                         RuntimeMarkerCheck("dimension visits", listOf(Regex("""\[ModPorterDimensions] PASS """))),
+                        RuntimeMarkerCheck("in-world registry coverage", listOf(Regex("""\[ModPorterContent] PASS """))),
                         RuntimeMarkerCheck("spawn prepared", listOf(Regex("""Time elapsed: \d+ ms"""))),
                         RuntimeMarkerCheck("player joined loaded world", listOf(Regex("""logged in with entity id"""))),
                         RuntimeMarkerCheck("creative tab browse complete", listOf(Regex("""\[ModPorterBenchmark] Creative tab browse complete:""")))
@@ -8054,6 +8070,12 @@ class RealModBenchmarkTest {
                 private static String currentTabName = "";
                 private static boolean strictSpawnWaitLogged;
                 private static LegacyDimensionGate dimensions;
+                private static LegacyContentGate content;
+
+                @SubscribeEvent
+                public static void onItemInteraction(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered event) {
+                    if (content != null) content.interaction(event.getHand(), event.isAttack(), event.isUseItem());
+                }
 
                 private enum BrowseState {
                     WAITING_FOR_WORLD,
@@ -8140,9 +8162,11 @@ class RealModBenchmarkTest {
                         if (ticks < 40) {
                             return;
                         }
-                        if (minecraft.screen != null) return;
+                        if (dimensions == null && minecraft.screen != null) return;
                         if (dimensions == null) dimensions = new LegacyDimensionGate();
                         if (!dimensions.tick(minecraft)) return;
+                        if (content == null) content = new LegacyContentGate(System.getProperty("modporter.benchmark.modId"));
+                        if (!content.tick(minecraft)) return;
                         browseState = BrowseState.OPEN_SCREEN;
                     }
 

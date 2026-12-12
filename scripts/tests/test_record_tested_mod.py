@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from record_tested_mod import collect, incorporate
+from dimension_fixtures import attach
 
 
 class RecordedAcceptanceTests(unittest.TestCase):
@@ -26,7 +27,7 @@ class RecordedAcceptanceTests(unittest.TestCase):
         path.write_bytes(raw)
         return {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}
 
-    def case(self, *, prepared=False, scope="strict"):
+    def case(self, *, prepared=False, scope="strict", world_gates=True):
         root = self.root
         original = root / "original"
         original.mkdir(exist_ok=True)
@@ -41,11 +42,14 @@ class RecordedAcceptanceTests(unittest.TestCase):
             "migration": {"from": "neoforge@1.21.1", "to": "neoforge@26.1.2", "sourceSdkInventorySha256": "e" * 64},
         }), encoding="utf-8")
         lanes = ["server", "gametest"] if scope == "headless" else ["server", "gametest", "client"]
+        checks = {name: {"passed": True, "unknownLogFindingCount": 0} for name in lanes}
+        if world_gates and "client" in checks:
+            checks["client"]["dimensionVisits"] = attach(root, root / "candidate.jar", {}, {})
         acceptance = self.evidence("acceptance.json", {
             "schema": "modporter.neo2612-candidate-strict-checkpoint.v1", "passed": True,
             "modId": "example", "target": "neoforge@26.1.2", "producer": {"sha256": "a" * 64},
             "candidate": {"sha256": "b" * 64}, "directData": {"native": {"loaded": 1}},
-            "lanes": {name: {"passed": True, "unknownLogFindingCount": 0} for name in lanes},
+            "lanes": checks,
         })
         manifest = self.evidence("manifest.json", {"targetModId": "example", "source": {
             "commit": "c" * 40, "repository": "https://github.com/CrabMods/Example.git"
@@ -80,6 +84,10 @@ class RecordedAcceptanceTests(unittest.TestCase):
         (ledger.parent / "acceptance.json").write_text('{"passed": true}', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Evidence changed"):
             collect(ledger)
+
+    def test_old_client_smoke_cannot_be_presented_as_current_strict(self):
+        with self.assertRaisesRegex(ValueError, "item and creature evidence"):
+            collect(self.case(world_gates=False))
 
     def test_historical_full_scope_is_still_readable(self):
         self.assertEqual(collect(self.case(scope="full"))["status"], "strict")
