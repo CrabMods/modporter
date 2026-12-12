@@ -59,6 +59,37 @@ class YarnRulesTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "overlapping"):
             self.clients()
 
+    def test_optional_positioned_callback_is_not_a_mandatory_client(self):
+        directive = {"config": "sample.config.json", "environment": "client"}
+        key = "?demo.hooks.MyMixin"
+        optional = {"package": "demo.hooks", "client": ["MyMixin"], "required": False}
+
+        def optional_clients(env="client", **changes):
+            self.put(self.src, MOD_FILE, json.dumps(self.metadata | {
+                "mixins": [directive | {"environment": env}]}))
+            self.put(self.src, "src/main/resources/sample.config.json", json.dumps(optional | changes))
+            tree = scan(self.src)
+            facts, layout, _ = profile_check(self.profile(), tree, self.lock.read_bytes())
+            return unconditional_clients(tree, layout, facts, include_optional=True)
+
+        self.assertEqual(optional_clients(), [key])
+        self.assertFalse(self.clients())
+        for geometry in ({"env": "*"}, {"env": "server"}, {"plugin": "demo.Other"},
+                         {"required": 0}, {"required": True}, {"client": ["MyMixin", "Other"]},
+                         {"refmap": "unknown.json"}, {"mixins": ["More"]}):
+            with self.subTest(**geometry):
+                self.assertNotIn(key, optional_clients(**geometry))
+
+    def test_positioner_destination_and_types_pinned_in_both_versions(self):
+        for target in (True, False):
+            members = {row[-2]: row for row in signatures(target)}
+            self.assertEqual(members["method_51435"], (
+                "net/minecraft/class_332", "m",
+                "(Lnet/minecraft/class_327;Ljava/util/List;IILnet/minecraft/class_8000;)V",
+                "method_51435", "drawTooltip"))
+            self.assertEqual(members["field_41687"], (
+                "net/minecraft/class_8001", "f", "Lnet/minecraft/class_8000;", "field_41687", "INSTANCE"))
+
     def test_unknown_or_stale_profiles(self):
         profile = self.profile()
         for changes in [{"schema": True}, {"kind": "unverified"}, {"acceptAll": True},

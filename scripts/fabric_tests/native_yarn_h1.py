@@ -24,7 +24,7 @@ def check(value, error):
 
 
 
-def adversarial(folder, work, profile, pin):
+def adversarial(folder, work, profile, pin, positions):
     """Different package and names; ambiguous project behavior must not turn into a match."""
     from fabric.qualified_h1 import Compiler
     supplied = json.loads(profile.read_bytes())["inputs"]
@@ -207,6 +207,82 @@ public class Start implements net.fabricmc.api.ClientModInitializer {
                       encoding="utf-8")
     network("extra-call", "unmatched factory")
 
+    if not positions:
+        return
+    # A fresh class, field names, package and callback. The external renderer is
+    # read from the sealed profile, not from a sample-specific production rule.
+    proof = positions[0]
+    owner, method = proof["owner"], proof["method"]
+    import re
+    check(re.fullmatch(r"[a-zA-Z0-9_.$]+", owner) and re.fullmatch(r"[a-zA-Z_$][a-zA-Z0-9_$]*", method),
+          "invalid witness")
+    units.write_text("j/demo/Library.java\nj/demo/Unrelated.java\n", encoding="utf-8")
+    local.write_text('''package demo;
+abstract class Mark implements net.minecraft.text.StringVisitable { Detail row; }
+abstract class Detail implements net.minecraft.client.item.TooltipData,
+        net.minecraft.client.gui.tooltip.TooltipComponent {}
+''', encoding="utf-8")
+    fresh = '''package demo;
+import java.util.List;
+import com.mojang.datafixers.util.Either;
+import net.minecraft.client.item.TooltipData;
+import net.minecraft.text.StringVisitable;
+import org.spongepowered.asm.mixin.injection.*;
+@org.spongepowered.asm.mixin.Mixin(RENDERER.class)
+public class Library {
+    @Inject(at = @At("HEAD"), method = "ENTRY", require = 0)
+    private void adjust(net.minecraft.client.gui.DrawContext ctx,
+             List<Either<StringVisitable, TooltipData>> rows, int px, int py,
+             net.minecraft.client.font.TextRenderer f, net.minecraft.item.ItemStack it,
+             org.spongepowered.asm.mixin.injection.callback.CallbackInfo flow) {
+        for (int k=0; k<rows.size(); ++k) {
+            var pair=rows.get(k);
+            var part=pair.left();
+            if (part.isEmpty()) continue;
+            var tag=part.get();
+            if (tag instanceof Mark) {
+                var payload=((Mark)tag).row;
+                rows.set(k,Either.right(payload));
+            }
+        }
+    }
+}
+'''.replace("RENDERER", owner).replace("ENTRY", method)
+    anchor = holder.relative_to(base)
+    flag = "?demo.Library\n"
+    for name, config, value in (
+            ("unregistered", "", fresh),
+            ("side-effect", flag, fresh.replace("var pair=", "System.out.print(k); var pair=")),
+            ("other-index", flag, fresh.replace("rows.set(k,", "rows.set(0,")),
+            ("wrong-at", flag, fresh.replace('"HEAD"', '"TAIL"')),
+            ("positive", flag, fresh)):
+        holder.write_text(value, encoding="utf-8")
+        empty.write_text(config, encoding="utf-8")
+        result, dest = scanner("positioned-" + name)
+        output = (dest / anchor).read_text(encoding="utf-8")
+        if name == "positive":
+            check(len(result["positioners"]) == 1 and not result["held"] and not result["targetErrors"]
+                  and output.count("rows.set(k,Either.right(payload));") == 2
+                  and output.count("require = 0") == 2 and "modporter$positioned$adjust(" in output,
+                  "missing independently attributed overload")
+        else:
+            check(not result["positioners"] and any("positioned tooltip:" in s["reason"] for s in result["held"])
+                  and output.count("@Inject(") == 1 and "modporter$positioned" not in output,
+                  name + " changed callback scope")
+    # Change individual ASM dataflow facts, without touching the private inputs.
+    home = Path(os.environ["JAVA_HOME"]).resolve(strict=True) / "bin"
+    controls = work / "positioned-controls"
+    controls.mkdir()
+    subprocess.run([str(home / "javac"), "-proc:none", "-cp", code,
+                    "-d", str(controls), str(SCRIPTS / "fabric_tests/PositionedControls.java")],
+                   check=True, timeout=25, cwd=folder)
+    verified = subprocess.run([str(home / "java"), "-XX:ActiveProcessorCount=2", "-Xmx384m",
+                               "-cp", code + os.pathsep + str(controls), "PositionedControls",
+                               str(old), str(new), owner, method, proof["dispatch"]],
+                              check=True, timeout=45, text=True, capture_output=True, cwd=folder)
+    check(verified.stdout.count("held ") == 7 and "positioned-controls-ok" in verified.stdout,
+          "missing negative control")
+
 
 def native():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -327,7 +403,14 @@ def native():
                   and b"shouldShowDebugHud()" not in staged[scope["source_read"]["path"]].contents,
                   "changed existing callback or conflated F3 with layer visibility")
             report["debug_accessor"] = debug["mixin"]
-        adversarial(folder, work, args.profile, args.trusted_profile_sha256)
+        positions = applied["positioned_tooltips"]
+        for row in positions:
+            sites = [s for s in applied["bindings"] if s["path"] == row["path"]
+                     and s["rule"].startswith("yarn.tooltip-positioner-split.")]
+            check(len(sites) == 2 and {s["rule"].rsplit(".", 1)[-1] for s in sites} == {"default", "explicit"}
+                  and len({s["after"] for s in sites}) == 2, "partial or overlapping overload projection")
+        report["positioned_pairs"] = len(positions)
+        adversarial(folder, work, args.profile, args.trusted_profile_sha256, positions)
         print(json.dumps(report, indent=2, sort_keys=True))
 
 

@@ -188,6 +188,38 @@ or suppress direct calls. Actual accessor remapping, Mixin application,
 third-party interactions and client rendering require separate checks.
 No food, tooltip or HUD review authorizes replacing removed textures.
 
+## One list conversion, two positioned draws
+
+A nonmandatory client-only renderer hook can appear to work with a bare
+selector even though the target AP maps it to only the default-position
+overload. `positioned_tooltips` records the external owner, method,
+dispatch and two handler names found by attribution (not by mod ID).
+
+- Require a private, optional, non-cancelling `HEAD` hook with exactly
+  one indexed, in-place `Either.left(marker)` to `Either.right(data)`
+  conversion. The marker's data must itself be both TooltipData and a
+  TooltipComponent. No user callbacks, extra writes, guards, emission of
+  events, other handlers or configurable Mixin plugins are copied.
+- Check the actual old draw and both new bodies, including the mapping
+  lambdas, collection type, marker identity, text wrap width, arguments
+  and draw order. The new overloads must not call one another. Verify
+  the target API's direct dispatch uses the same private final ArrayList
+  on mutually exclusive paths and consumes the positioner only when
+  non-null. Indirect calls by third parties are not covered.
+- Preserve the existing handler and its optional policy, make its
+  descriptor explicit, then attach the identical conversion to the
+  second descriptor with an unused positioner argument. Preserve
+  ordering and identity, including ordinary entries. Do not replace
+  the original renderer, event subscriptions or positioning logic.
+  Re-attribute both hooks. A held proof does not generate a sibling.
+
+Only the pinned API, not third-party code outside that API, is examined
+for the dispatch. A successful source proof is not evidence that an AP
+wrote both remaps, that optional classes actually loaded, or that the
+client drew a tooltip. Verify the refmap and both transformed bodies,
+exercise the default and explicit paths with real list entries, and test
+with and without the optional dependency before shipping.
+
 ## Verification
 
 - `python3 -B -m unittest discover -s scripts/fabric_tests` runs only Fabric tests.
@@ -200,7 +232,9 @@ No food, tooltip or HUD review authorizes replacing removed textures.
   conditional initialization, computed arguments and an unmatched call.
   With a multi-rule intent it also verifies rehashed tampering, partial
   scope isolation, exact attribution and client Mixin registration.
-  Only locally supplied private inputs are used.
+  For an applicable positioned pair, extra controls check a renamed
+  source, unrelated side effects, indexing, registration and seven
+  in-memory dataflow mutations. Only local private inputs are used.
 - A successful **plan** may contain nonzero target compiler errors. Read
   `target_javac_errors_without_processors`, `held_sites` and `remaining_gates`.
   This is not Mixin AP, working gameplay, a Loom build or Linux validation.

@@ -21,7 +21,8 @@ from fabric_yarn_route_preflight import DECLARATION
 
 PROFILE = "fabric-yarn-h1-inputs.v1"
 RULES = Path(__file__).resolve().parent / "yarn"
-PASSES = ("YarnContract.java", "YarnPass.java", "PayloadPass.java", "FoodPass.java", "DebugPass.java")
+PASSES = ("YarnContract.java", "YarnPass.java", "PayloadPass.java", "FoodPass.java", "DebugPass.java",
+          "PositionedPass.java")
 YARN = {
     SOURCE: ("1.20.1+build.10", "5444b470f35b892862908bb27314c0b5b325369fd60896d8d809e635d5371bea"),
     TARGET: ("1.21.1+build.3", "4ec570889585cb958b7d3c9dd94ce4064b16ab797dffec152bc8486c59a4010b"),
@@ -77,7 +78,7 @@ def profile_check(doc, tree, raw_lock):
     return facts, layout, units
 
 
-def unconditional_clients(tree, layout, facts):
+def unconditional_clients(tree, layout, facts, *, include_optional=False):
     directives = facts["mixin_declarations"]
     require(isinstance(directives, list), "malformed mixin registration")
     configs, owners, clients = set(), set(), set()
@@ -106,6 +107,12 @@ def unconditional_clients(tree, layout, facts):
                 owner = pkg + "." + simple
                 require(owner not in owners, "overlapping mixin registrations")
                 owners.add(owner)
+                if (include_optional and side == "client" and env == "client"
+                        and config.get("required") is False and entries == [simple]
+                        and set(config) <= {"package", "client", "compatibilityLevel", "required"}
+                        and len(layout.files(tree, "java", owner.replace(".", "/") + ".java")) == 1):
+                    # Distinct namespace: never authorize a mandatory selector or debug accessor.
+                    clients.add("?" + owner)
                 if side == "client" and env != "server" and "plugin" not in config and "parent" not in config \
                         and config.get("required") is True and isinstance(injectors, dict) \
                         and type(injectors.get("defaultRequire")) is int and injectors["defaultRequire"] == 1 \
@@ -125,6 +132,9 @@ def signatures(target):
     expected = {
         (2960, "m", pair + resource, "method_43902", "tryParse" if target else "of"),
         (2960, "m", pair + "V", "<init>", "<init>"),
+        (332, "m", "(Lnet/minecraft/class_327;Ljava/util/List;IILnet/minecraft/class_8000;)V", "method_51435",
+         "drawTooltip"),
+        (8001, "f", "Lnet/minecraft/class_8000;", "field_41687", "INSTANCE"),
         (2561, "m", "()Lnet/minecraft/class_5250;", "method_43473", "empty"),
         (2561, "m", "()Lnet/minecraft/class_7417;", "method_10851", "getContent"),
         (1836, "m", "()Z", "method_47370", "isCreative"),
@@ -164,6 +174,8 @@ def mapping_inputs(mapping, source, work):
         owners = {315: "client/option/GameOptions", 340: "client/gui/hud/DebugHud", 310: "client/MinecraftClient",
                   2561: "text/Text", 7417: "text/TextContent", 5250: "text/MutableText",
                   2960: "util/Identifier", 5684: "client/gui/tooltip/TooltipComponent", 1799: "item/ItemStack",
+                  8000: "client/gui/tooltip/TooltipPositioner", 8001: "client/gui/tooltip/HoveredTooltipPositioner",
+                  5348: "text/StringVisitable", 332: "client/gui/DrawContext", 327: "client/font/TextRenderer",
                   3324: "server/PlayerManager", 1657: "entity/player/PlayerEntity",
                   2535: "network/ClientConnection", 3222: "server/network/ServerPlayerEntity",
                   5632: "item/tooltip/TooltipData" if target else "client/item/TooltipData",
@@ -483,7 +495,7 @@ def stage(source, lock_path, profile_path, trusted, work, intent_path=None, inte
     lock = checked_bytes(lock_path, doc.get("sdk_lock_sha256"), source, MAX_PROFILE)
     tree = scan(source)
     facts, layout, units = profile_check(doc, tree, lock)
-    clients = unconditional_clients(tree, layout, facts)
+    clients = unconditional_clients(tree, layout, facts, include_optional=True)
     mappings = mapping_inputs(doc["mappings"], source, work)
     tools, old, new, new_libs, old_libs = profile_inputs(doc["inputs"], source, work)
     verify_roles(SOURCE, old, old_libs)
@@ -505,7 +517,7 @@ def stage(source, lock_path, profile_path, trusted, work, intent_path=None, inte
                            compiler.path((new, *new_libs)), draft, active, basis, *approval)
     evidence = json_object(result.encode("utf-8"), "Yarn attributed pass")
     require(set(evidence) == {"sites", "held", "targetErrors", "impacts", "payloadCandidates",
-                              "foodCandidates", "debugCandidates"}
+                              "foodCandidates", "debugCandidates", "positioners"}
             and all(isinstance(v, list) for v in evidence.values()), "invalid pass output")
     impacts = evidence["impacts"]
     require(len(impacts) <= 1 and (not approval or len(impacts) == 1 and digest(
@@ -538,6 +550,7 @@ def stage(source, lock_path, profile_path, trusted, work, intent_path=None, inte
         "review": docs, "applied_intent_sha256": intent_sha, "source_java_files": len(units),
         "intermediate_tree_sha256": tree_digest(staged), "changes": changes, "bindings": evidence["sites"],
         "play_s2c": packet, "food": families[0], "debug": families[1],
+        "positioned_tooltips": evidence["positioners"],
         "held_sites": evidence["held"], "target_javac_errors_without_processors": evidence["targetErrors"],
         "remaining_gates": ["complete API and behavior projection", "full target graph, AP, archive, and runtime"],
         "artifact_build": "NOT_RUN", "effective_target_graph": "NOT_VERIFIED", "handoff": "NOT_ADMITTED",

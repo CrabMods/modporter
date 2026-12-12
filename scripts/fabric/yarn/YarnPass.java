@@ -33,9 +33,10 @@ public final class YarnPass {
     record Hold(String path, long line, String reason) {}
     record Problem(String path, long line, String code) {}
     record Impact(String path, String owner, String callback, long line, String inputSha256) {}
-    record Scope(Set<String> client, String binding, String accepted) {}
+    record Scope(Set<String> client, String binding, String accepted, Path before, Path after) {}
     record Report(List<Witness> sites, List<Hold> held, List<Problem> targetErrors, List<String> impacts,
-                  List<Hold> payloadCandidates,List<Hold> foodCandidates,List<Hold> debugCandidates) {}
+                  List<Hold> payloadCandidates,List<Hold> foodCandidates,List<Hold> debugCandidates,
+                  List<PositionedPass.Proof> positioners) {}
     record Place(String path, int offset, String symbol) {}
 
     abstract static class Visit extends TreePathScanner<Void,Void> {
@@ -267,6 +268,7 @@ public final class YarnPass {
                         && m.getReturnType().getKind() == TypeKind.VOID
                         && method != null && raw(map.get("method")).equals("\""+method+"\"")
                         && m.getModifiers().contains(Modifier.PRIVATE);
+                PositionedPass.apply(this,t,m,a,owner,method,exact);
                 if (owner.equals(YarnContract.COMPONENT) && YarnContract.CONVERT.equals(method)) {
                     String rest = "," + CALLBACK + "Returnable)";
                     if (exact && at(map).equals("HEAD")
@@ -348,7 +350,14 @@ public final class YarnPass {
                     if (prior.end() <= e.anchor()) pos += prior.text().length() - (prior.end()-prior.start());
                     else require(prior.start() >= e.anchor(), "overlapping witness");
                 }
-                report.sites().add(new Witness(path, line(e.start()), e.anchor(), pos, e.rule(), e.symbol()));
+                boolean sibling=e.rule().equals(PositionedPass.RULE+".explicit");
+                if (sibling) {
+                    int annotation=e.text().indexOf('@');
+                    require(annotation>=0,"generated callback lacks an annotation");
+                    pos=result.length()-e.text().length()+annotation;
+                }
+                report.sites().add(new Witness(path, line(sibling?e.anchor():e.start()), e.anchor(), pos,
+                        e.rule(), e.symbol()));
             }
             return result.append(text,cursor,text.length()).toString();
         }
@@ -356,9 +365,11 @@ public final class YarnPass {
 
     static final class Target extends Visit {
         final Set<Place> symbols;
-        Target(JavacTask task, CompilationUnitTree unit, String path, Set<Place> symbols) throws IOException {
+        final Set<Place> positions;
+        Target(JavacTask task, CompilationUnitTree unit, String path, Set<Place> symbols, Set<Place> positions) throws IOException {
             super(task, unit, path);
             this.symbols = symbols;
+            this.positions = positions;
         }
         void add(Tree t, String value) {
             if (!value.isEmpty()) symbols.add(new Place(path,start(t),value));
@@ -386,7 +397,15 @@ public final class YarnPass {
         }
         @Override public Void visitMethod(MethodTree t, Void v) {
             if (trees.getElement(getCurrentPath()) instanceof ExecutableElement m) {
-                for (var a : t.getModifiers().getAnnotations()) add(t,selector(m,a));
+                for (var a : t.getModifiers().getAnnotations()) {
+                    String symbol=selector(m,a);
+                    if (positions.contains(new Place(path,start(t),symbol))) {
+                        PositionedPass.verifyHandler(this,t,m,a,true,args(m).equals(PositionedPass.EXTRA));
+                        var target=task.getElements().getTypeElement(mixin());
+                        require(target!=null && trees.getPath(target)==null,"source shadows external renderer");
+                    }
+                    add(t,symbol);
+                }
             }
             return super.visitMethod(t,v);
         }
@@ -420,6 +439,14 @@ public final class YarnPass {
             }
             require(units.size() == paths.size(), "incomplete source analysis");
             Set<Place> symbols = new HashSet<>();
+            Set<Place> positions=new HashSet<>();
+            if (!source) {
+                for (var site:report.sites()) if (site.rule().startsWith(PositionedPass.RULE+".")) {
+                    positions.add(new Place(site.path(),site.after(),site.symbol()));
+                    require(report.targetErrors().stream().noneMatch(error->site.path().equals(error.path())),
+                            "error in positioned callback");
+                }
+            }
             for (var unit : units) {
                 String path = name(base,unit.getSourceFile());
                 require(paths.contains(path), "unexpected source file");
@@ -434,7 +461,7 @@ public final class YarnPass {
                     Files.createDirectories(file.getParent());
                     Files.writeString(file,pass.apply(),StandardOpenOption.CREATE_NEW);
                 } else {
-                    new Target(task,unit,path,symbols).scan(unit,null);
+                    new Target(task,unit,path,symbols,positions).scan(unit,null);
                 }
             }
             if (!source) {
@@ -482,7 +509,7 @@ public final class YarnPass {
         YarnContract.verify(Path.of(args[2]),false);
         YarnContract.verify(Path.of(args[3]),true);
         Report report = new Report(new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),
-                new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),new ArrayList<>());
+                new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),new ArrayList<>());
         require(args[8].matches("[0-9a-f]{64}"), "need an independently pinned input set");
         String accepted = null;
         if (args.length == 11) {
@@ -492,7 +519,8 @@ public final class YarnPass {
             accepted = new String(raw, StandardCharsets.UTF_8);
             require(Arrays.equals(accepted.getBytes(StandardCharsets.UTF_8),raw),"invalid UTF-8");
         }
-        var scope = new Scope(Set.copyOf(Files.readAllLines(Path.of(args[7]))),args[8],accepted);
+        var scope = new Scope(Set.copyOf(Files.readAllLines(Path.of(args[7]))),args[8],accepted,
+                Path.of(args[2]),Path.of(args[3]));
         Files.createDirectory(draft);
         attribute(base,files,args[4],draft,report,scope);
         require(accepted == null || report.impacts().size() == 1, "no unique approved hook");
