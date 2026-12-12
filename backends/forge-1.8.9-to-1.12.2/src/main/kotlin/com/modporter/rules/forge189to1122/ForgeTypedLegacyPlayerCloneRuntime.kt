@@ -35,7 +35,8 @@ internal object ForgeTypedLegacyPlayerCloneRuntime {
         return ForgeTypedLegacyNbtRuntime.Planned(edits,inputs,pin,capability)
     }
 
-    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, selectedProfile: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
+    internal fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String, selectedProfile: String,
+                         includePlayer: Boolean = true): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
         require("\\u" !in source) { "Unicode escapes are outside the exact legacy player clone source profile" }
         val edits = mutableListOf<ForgeTypedLegacyNbtRuntime.Edit>()
         fun pos(t: Tree) = trees.sourcePositions.getStartPosition(unit,t).toInt()
@@ -50,7 +51,7 @@ internal object ForgeTypedLegacyPlayerCloneRuntime {
             val selected = (value.asType() as? DeclaredType)?.asElement()
             if (!stockType(selected,player)) return null
             return when {
-                value.simpleName.contentEquals("entityPlayer") && stockType(value.enclosingElement,stock) ->
+                includePlayer && value.simpleName.contentEquals("entityPlayer") && stockType(value.enclosingElement,stock) ->
                     "entityPlayer" to "player"
                 value.simpleName.contentEquals("original") && stockType(value.enclosingElement,clone) ->
                     "original" to "original"

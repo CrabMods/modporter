@@ -1,0 +1,4 @@
+net/minecraft/init/Bootstrap register ()V func_151354_b
+net/minecraft/util/math/BlockPos getX ()I func_177958_n
+net/minecraft/util/math/BlockPos getY ()I func_177956_o
+net/minecraft/util/math/BlockPos getZ ()I func_177952_p

@@ -27,7 +27,21 @@ internal object ForgeLegacyIeepInstancePlanner {
         }
     }
 
-    fun plan(file: Path, source: String, pinnedOldSdk: Path): Plan {
+    enum class Abi(val version: String, bridge: String) {
+        INITIAL("0.1.0", "ieepV1"),
+        DIRECT("0.2.0", "ieepV2");
+
+        val requiredRuntime = "required-after:modporter_ieep_1122_runtime@[$version]"
+        val register = "modporter\$$bridge\$register"
+        val lookup = "modporter\$$bridge\$lookup"
+    }
+
+    fun plan(file: Path, source: String, pinnedOldSdk: Path, abi: Abi = Abi.INITIAL): Plan {
+        val requiredRuntime = abi.requiredRuntime
+        val register = abi.register
+        val lookup = abi.lookup
+        if (abi == Abi.DIRECT && ("com.modporter.runtime" in source || "modporter_ieep_1122_runtime" in source))
+            return Plan(emptyList(), "Existing runtime or dependency requires explicit composition review")
         if ("IExtendedEntityProperties" !in source) return Plan(emptyList(), "No explicit old callback import")
         if ("\\u" in source || "modporter\$" in source) return Plan(emptyList(), "Escaped or already reserved source preimage")
         val compiler = ToolProvider.getSystemJavaCompiler() ?: return Plan(emptyList(), "Full JDK required")
@@ -195,7 +209,10 @@ internal object ForgeLegacyIeepInstancePlanner {
 
 
     /** Attribute the exact output before any source write; this does not execute processors or emit classes. */
-    fun verifyTarget(file: Path, output: String, plan: Plan, targetClasspath: List<Path>) {
+    fun verifyTarget(file: Path, output: String, plan: Plan, targetClasspath: List<Path>, abi: Abi = Abi.INITIAL) {
+        val requiredRuntime = abi.requiredRuntime
+        val register = abi.register
+        val lookup = abi.lookup
         val jdk = requireNotNull(ToolProvider.getSystemJavaCompiler()) { "A full JDK is required for target IEEP attribution" }
         val diag = DiagnosticCollector<JavaFileObject>()
         jdk.getStandardFileManager(diag, null, Charsets.UTF_8).use { fm ->
@@ -228,6 +245,7 @@ internal object ForgeLegacyIeepInstancePlanner {
                         val returns = if (isRegister) stringType else targetProperty
                         require(owner?.qualifiedName?.contentEquals(entity) == true &&
                             trees.getPath(owner) == null && Modifier.STATIC !in method.modifiers &&
+                            (abi != Abi.DIRECT || method.modifiers == setOf(Modifier.PUBLIC, Modifier.FINAL)) &&
                             method.parameters.map { it.asType().toString() } == params &&
                             method.returnType.toString() == returns) {
                             "Staged IEEP invocation is not the exact non-static target Entity bridge"
@@ -265,13 +283,10 @@ internal object ForgeLegacyIeepInstancePlanner {
         else -> (trees.getElement(path) as? VariableElement)?.constantValue as? String
     }
 
-    private const val requiredRuntime = "required-after:modporter_ieep_1122_runtime@[0.1.0]"
     private const val oldProperty = "net.minecraftforge.common.IExtendedEntityProperties"
     private const val entity = "net.minecraft.entity.Entity"
     private const val stringType = "java.lang.String"
     private const val targetProperty = "com.modporter.runtime.forge1122.ieep.LegacyEntityProperties.IExtendedEntityProperties"
-    private const val register = "modporter\$ieepV1\$register"
-    private const val lookup = "modporter\$ieepV1\$lookup"
     private val oldNames = setOf("registerExtendedProperties", "getExtendedProperties")
     private val nativeStateHolds = setOf("getUniqueID", "getPersistentID", "getEntityData", "setUniqueId")
     private val opaqueOwners = setOf("java.lang.Class", "java.lang.reflect.Method", "java.lang.reflect.Field", "java.lang.invoke.MethodHandles")

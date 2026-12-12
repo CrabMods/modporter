@@ -1,0 +1,23 @@
+private static byte[] target() {
+        StringBuilder text = new StringBuilder("types");
+        SortedSet<String> names = new TreeSet<>();
+        for (Type t : Type.getAll()) names.add(t.getName());
+        for (String n : names) text.append('\t').append(n);
+        text.append('\n');
+        for (int id = 0; id < 256; id++) {
+            Biome b = Biome.getBiomeForId(id);
+            if (b == null) continue;
+            if (Biome.getIdForBiome(b)!=id) throw new AssertionError("id");
+            text.append(id).append('\t').append("<name-unavailable-on-server>").append('\t')
+                .append(ForgeRegistries.BIOMES.getKey(b));
+            names.clear();
+            if (!BiomeDictionary.hasAnyType(b)) {
+                text.append("\t?");
+            } else {
+                for (Type t : BiomeDictionary.getTypes(b)) names.add(t.getName());
+                for (String n : names) text.append('\t').append(n);
+            }
+            text.append('\n');
+        }
+        return text.toString().getBytes(StandardCharsets.US_ASCII);
+    }

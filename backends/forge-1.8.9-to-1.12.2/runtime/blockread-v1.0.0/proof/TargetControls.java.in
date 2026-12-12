@@ -1,0 +1,51 @@
+private static final class Reentrant extends Base {
+        Reentrant() { super(true); }
+        @Override public Chunk getChunkFromBlockCoords(BlockPos pos) {
+            if (REQUEST.requested(this,pos)) throw new AssertionError("scope leaked into chunk");
+            // A modern nested read of the very same pair must still see the target height hook.
+            if (kind(super.getBlockState(pos)) != 'a') throw new AssertionError("nested native read");
+            Base inner = new Base(true);
+            inner.input = pos;
+            if (kind(selected(inner,pos)) != 's' || inner.nativeHeights != 0)
+                throw new AssertionError("inner request");
+            return observed;
+        }
+    }
+    private static final class Concurrent extends Base {
+        Concurrent() { super(true); }
+        @Override public IBlockState getBlockState(final BlockPos pos) {
+            if (!REQUEST.requested(this,pos) || REQUEST.requested(this,new BlockPos(0,0,0)))
+                throw new AssertionError("request identity");
+            final boolean[] good = {false};
+            Thread t = new Thread(new Runnable() {
+                @Override public void run() {
+                    good[0] = !REQUEST.requested(Concurrent.this,pos);
+                }
+            });
+            t.start();
+            try { t.join(); } catch (InterruptedException failure) { throw new AssertionError(failure); }
+            if (!good[0]) throw new AssertionError("cross-thread scope");
+            if (kind(super.getBlockState(new BlockPos(0,0,0))) != 'a') throw new AssertionError("different identity");
+            return super.getBlockState(pos);
+        }
+    }
+    private static void control(PrintStream out) {
+        BlockPos p = new BlockPos(0,0,0);
+        Reentrant r = new Reentrant();
+        r.input = p;
+        if (kind(selected(r,p)) != 's' || r.nativeHeights != 1 || REQUEST.requested(r,p))
+            throw new AssertionError("re-entry");
+        Concurrent c = new Concurrent();
+        c.input = p;
+        if (kind(selected(c,p)) != 's' || c.nativeHeights != 1 || REQUEST.requested(c,p))
+            throw new AssertionError("thread isolation");
+        Base b = new Base(true);
+        b.stopChunk = true;
+        if (!outcome(b,p,false).startsWith("#:") || REQUEST.requested(b,p) || !outcome(b,p,true).equals("a:"))
+            throw new AssertionError("exception cleanup");
+        try { REQUEST.read("bad",b,p); throw new AssertionError("token"); }
+        catch (LinkageError bad) { if (!bad.getMessage().startsWith("MODPORTER_ABI_MISMATCH")) throw bad; }
+        try { REQUEST.base(b,p); throw new AssertionError("unscoped base"); }
+        catch (LinkageError bad) { if (!bad.getMessage().startsWith("MODPORTER_BLOCKREAD_HOLD")) throw bad; }
+        out.println("BLOCK_CONTROLS:nested:thread:identity:cleanup:abi:unscoped");
+    }

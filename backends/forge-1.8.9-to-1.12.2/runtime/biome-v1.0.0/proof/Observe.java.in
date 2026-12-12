@@ -1,0 +1,45 @@
+Locale before = Locale.getDefault();
+                try {
+                    for (Locale lang : new Locale[]{Locale.US, Locale.forLanguageTag("tr-TR")}) {
+                        Locale.setDefault(lang);
+                        String[] selectors = TAGS;
+                        for (String raw : selectors) {
+                            try {
+                                out.println("Type/" + lang + "/" + raw + "=" + PARSE.name());
+                            } catch (NullPointerException | IllegalArgumentException e) {
+                                out.println("Type/" + lang + "/" + raw + "=" + e);
+                            }
+                        }
+                        for (int i = -1; i < 256; i++) {
+                            BIOME b = i == -1 ? null : LOOKUP;
+                            if (i >= 0 && (b == null || !MEMBER)) continue;
+                            try {
+                                TAG[] types = GET;
+                                TAG[] again = GET;
+                                if (types == again || !Arrays.equals(types,again))
+                                    throw new AssertionError("not a fresh ordered copy");
+                                StringBuilder row = new StringBuilder();
+                                row.append(ID).append('/').append(NAME.toLowerCase());
+                                for (TAG t : types) {
+                                    if (t != REPARSE) throw new AssertionError("not canonical");
+                                    row.append('/').append(t.name());
+                                }
+                                out.println("TYPES/" + lang + "/" + i + "=" + row);
+                            } catch (NullPointerException e) {
+                                out.println("TYPES/" + lang + "/" + i + "=" + e);
+                            }
+                            try {
+                                out.println("b.biomeID/" + i + "=" + ID);
+                            } catch (NullPointerException e) {
+                                out.println("b.biomeID/" + i + "=" + e);
+                            }
+                            try {
+                                out.println("b.biomeName/" + i + "=" + NAME);
+                            } catch (NullPointerException e) {
+                                out.println("b.biomeName/" + i + "=" + e);
+                            }
+                        }
+                    }
+                } finally {
+                    Locale.setDefault(before);
+                }

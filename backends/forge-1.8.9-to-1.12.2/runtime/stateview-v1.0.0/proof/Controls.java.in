@@ -1,0 +1,18 @@
+if (FMLLaunchHandler.isDeobfuscatedEnvironment()) throw new AssertionError("not installed");
+        Loader loader = Loader.instance();
+        if (loader.getModState(loader.getIndexedModList().get("modporter_state_view_1122")) != LoaderState.ModState.AVAILABLE)
+            throw new AssertionError("not loaded");
+        for (boolean trip : new boolean[]{false,true}) {
+            Block b = trip ? wire : command;
+            int legacy = trip ? 2 : 8;
+            IBlockState untouched = b.getStateFromMeta(legacy);
+            int before = b.getMetaFromState(untouched);
+            if (untouched == from(b, legacy) || (trip ? before != 0 : before != 8)) throw new AssertionError("native changed");
+            try { meta(b, untouched); throw new AssertionError("untrusted state"); }
+            catch (LinkageError e) { if (!e.getMessage().startsWith("MODPORTER_STATE_VIEW_HOLD:")) throw e; }
+            try { meta(b, trip ? firstCommand : firstLine); throw new AssertionError("wrong block"); }
+            catch (LinkageError e) { if (!e.getMessage().startsWith("MODPORTER_STATE_VIEW_HOLD:")) throw e; }
+        }
+        try { NativeStateViews.initial("other", wire); throw new AssertionError("ABI"); }
+        catch (LinkageError e) { if (!e.getMessage().startsWith("MODPORTER_ABI_MISMATCH:")) throw e; }
+        System.out.println("STATE_CONTROLS:2_FOREIGN:2_CROSS:1_ABI:2_ORIGINAL_CODECS");

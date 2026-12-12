@@ -1,0 +1,127 @@
+package check.entry;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.Random;
+import net.minecraft.init.Bootstrap;
+import MAPPED_POS;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.terraingen.DecorateBiomeEvent;
+import net.minecraftforge.event.terraingen.DecorateBiomeEvent.Decorate;
+import net.minecraftforge.event.terraingen.DecorateBiomeEvent.Decorate.EventType;
+import net.minecraftforge.event.terraingen.TerrainGen;
+import net.minecraftforge.fml.common.eventhandler.Event.Result;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+EXTRA_IMPORTS
+@SuppressWarnings("deprecation")
+public final class LoaderEntry {
+    private static final Random RNG = new Random(48251);
+    private static int traps;
+    private static final EventType[] TYPES = {
+        EventType.BIG_SHROOM, EventType.CACTUS, EventType.CLAY, EventType.DEAD_BUSH, EventType.LILYPAD,
+        EventType.FLOWERS, EventType.GRASS, EventType.LAKE_WATER, EventType.LAKE_LAVA, EventType.PUMPKIN,
+        EventType.REED, EventType.SAND, EventType.SAND_PASS2, EventType.SHROOM, EventType.TREE, EventType.CUSTOM, null
+    };
+    private static final class Hostile extends Decorate {
+        private final EventType evil;
+        Hostile(BlockPos at, EventType kind) {
+            super(null, RNG, at, kind);
+            evil = kind == EventType.TREE ? EventType.CUSTOM : EventType.TREE;
+        }
+        public EventType getType() { traps++; return evil; }
+        public BlockPos getPos() { traps++; return null; }
+    }
+
+    private static EventType type(Decorate evt) { return TYPE_READ; }
+    private static BlockPos origin(DecorateBiomeEvent evt) { return POS_READ; }
+    private static String coordinates(BlockPos at) {
+        return at.getX() + "/" + at.getY() + "/" + at.getZ();
+    }
+    public static final class Observer {
+        public int calls;
+        public String position;
+        public EventType kind;
+        @SubscribeEvent public void remember(Decorate evt) {
+            calls++;
+            kind = type(evt);
+            position = coordinates(origin(evt));
+        }
+    }
+    LISTENER
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side() != Side.SERVER) throw new AssertionError();
+        PrintStream out = System.out;
+        Bootstrap.register();
+        SETUP
+        LISTENER_INIT
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int mismatch = 0, count = 0, singleChanged = 0, chunkChanged = 0;
+        int[] edges = { 0, -1, 1, -15, 15, -16, 16, 17, Integer.MIN_VALUE, Integer.MAX_VALUE };
+        int state = 0x31415926;
+        try (PrintStream sink = new PrintStream(buf, true, "UTF-8")) {
+            try { listener.decorate(null); throw new AssertionError("null event"); }
+            catch (NullPointerException expected) { sink.println("null-type"); }
+            try { listener.snapshot(null); throw new AssertionError("null parent"); }
+            catch (NullPointerException expected) { sink.println("null-position"); }
+            for (int i=0;i<266;i++) {
+                state = state * 1664525 + 1013904223;
+                int x = (i < edges.length ? edges[i] : state);
+                int y = (i < edges.length ? edges[edges.length-1-i] : Integer.rotateLeft(state,11));
+                int z = (i < edges.length ? edges[(i+3)%edges.length] : ~state);
+                BlockPos raw = new BlockPos(x, y, z);
+                BlockPos start = new BlockPos(x >> 4 << 4, 0, z >> 4 << 4);
+                for (int k = 0;k<TYPES.length;k++) {
+                    EventType kind = TYPES[k];
+                    for (int variant = 0;variant<3;variant++) {
+                        BlockPos expected = variant == 2 ? start : raw;
+                        Decorate evt = variant == 0 ? new Decorate(null, RNG, raw, kind) :
+                                variant == 1 ? new Hostile(raw, kind) : CHUNK_EVENT;
+                        Result before = (i & 1) == 0 ? Result.ALLOW : Result.DEFAULT;
+                        evt.setResult(before);
+                        traps = 0;
+                        EventType found = type(evt);
+                        BlockPos actual = origin(evt);
+                        boolean deny = listener.decorate(evt);
+                        String snapshot = listener.snapshot(evt);
+                        if (traps != 0 || found != kind || (variant < 2 && actual != expected) ||
+                            !coordinates(expected).equals(coordinates(actual)) || !snapshot.equals(coordinates(expected)) ||
+                            deny != (kind == EventType.TREE) || evt.getResult() != (deny ? Result.DENY : before))
+                            throw new AssertionError("bad field " + count + ":" + i + ":" + k + ":" + variant);
+                        sink.println(count + ":" + i + ":" + k + ":" + variant + ":" + found + ":" + snapshot + ":" + deny + ":" + evt.getResult());
+                        NAIVE
+                        count++;
+                    }
+                }
+            }
+            Observer observer = new Observer();
+            MinecraftForge.TERRAIN_GEN_BUS.register(observer);
+            MinecraftForge.TERRAIN_GEN_BUS.register(listener);
+            for (int i=0;i<32;i++) {
+                int x = (i-17)*16, z = (16-i)*16;
+                BlockPos start = new BlockPos(x,0,z);
+                EventType kind = (i & 1) == 1 ? EventType.TREE : EventType.GRASS;
+                boolean decorate = TERRAIN_CHUNK;
+                if (decorate != (kind != EventType.TREE) || observer.kind != kind ||
+                    !coordinates(start).equals(observer.position) || observer.calls != i+1)
+                    throw new AssertionError("native bus " + i + ":" + observer.calls + ":" + decorate);
+                sink.println("bus:" + i + ":" + observer.kind + ":" + observer.position + ":" + decorate);
+            }
+            for (int j=0;j<32;j++) {
+                BlockPos location = new BlockPos(16*j+3, 67, -16*j-1);
+                boolean result = TerrainGen.decorate(null,RNG,location,EventType.TREE);
+                if (result || observer.calls != 33+j) throw new AssertionError("post " + j);
+                if (!coordinates(location).equals(observer.position)) singleChanged++;
+            }
+            MinecraftForge.TERRAIN_GEN_BUS.unregister(listener);
+            MinecraftForge.TERRAIN_GEN_BUS.unregister(observer);
+        }
+        Files.write(Paths.get("decoration.obs"),buf.toByteArray(),StandardOpenOption.CREATE_NEW);
+        out.println("DECORATION_MATRIX:" + count + ":getterDifferences=" + mismatch + ":placementDifferences=" + chunkChanged);
+        out.println("DECORATION_BUS:32:unalignedDifferences=" + singleChanged);
+    }
+}

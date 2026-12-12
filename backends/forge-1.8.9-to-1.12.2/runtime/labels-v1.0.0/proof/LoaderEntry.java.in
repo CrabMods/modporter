@@ -1,0 +1,82 @@
+package check.entry;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.Collections;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.client.resources.FolderResourcePack;
+import net.minecraft.client.resources.I18n;
+import net.minecraft.client.resources.IResourcePack;
+import net.minecraft.client.resources.LanguageManager;
+import net.minecraft.client.resources.SimpleReloadableResourceManager;
+import net.minecraft.client.resources.data.SERIALIZER;
+import net.minecraft.init.Bootstrap;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+
+@SuppressWarnings("deprecation")
+public final class LoaderEntry {
+    private static final class Named extends Block {
+        private final String key;
+        int calls;
+        Named(String key) { super(Material.ROCK_SLOT); this.key = key; }
+        @Override public String getUnlocalizedName() { calls++; return key; }
+    }
+
+    private static void put(Block b, String value) {
+        PUT
+    }
+    private static void show(PrintStream out, Named block, String stage) {
+        String key = block.key + ".name";
+        out.println(stage + "|" + block.calls + "|" + I18n.format(key) + "|" + TRANSLATOR.translateToLocal(key));
+    }
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side()!=Side.CLIENT) throw new AssertionError("client required");
+        ENV_CHECK
+        Bootstrap.register();
+        SERIALIZER codec = new SERIALIZER();
+        SimpleReloadableResourceManager resources = new SimpleReloadableResourceManager(codec);
+        LanguageManager language = new LanguageManager(codec, "LANG_CODE");
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(data,true,"UTF-8")) {
+            Named a = new Named("tile.shared");
+            Named b = new Named("tile.unicode");
+            Named c = new Named("tile.absent");
+            language.onResourceManagerReload(resources);
+            show(out,a,"before");
+            put(a,"first"); put(a,"updated");
+            put(b,"雪と桜 = 示例");
+            show(out,a,"deferred"); show(out,b,"deferred");
+            language.onResourceManagerReload(resources);
+            show(out,a,"fallback"); show(out,b,"fallback"); show(out,c,"unchanged");
+            put(a,"next");
+            show(out,a,"beforePack");
+            resources.reloadResources(Collections.<IResourcePack>singletonList(new FolderResourcePack(new File("pack"))));
+            language.onResourceManagerReload(resources);
+            show(out,a,"pack"); show(out,b,"pack"); show(out,c,"pack");
+            LanguageManager localized = new LanguageManager(codec, "OTHER_CODE");
+            localized.onResourceManagerReload(resources);
+            show(out,a,"translated"); show(out,b,"translated"); show(out,c,"translated");
+            resources.reloadResources(Collections.<IResourcePack>emptyList());
+            localized.onResourceManagerReload(resources);
+            show(out,a,"secondary"); show(out,b,"secondary"); show(out,c,"secondary");
+            language.onResourceManagerReload(resources);
+            show(out,a,"afterPack"); show(out,b,"afterPack"); show(out,c,"afterPack");
+            try { put(a,null); out.println("null-value:accepted"); }
+            catch (IllegalArgumentException | NullPointerException expected) { out.println("null-value:" + expected); }
+            try { put(null,"bad"); out.println("null-owner:accepted"); }
+            catch (IllegalArgumentException | NullPointerException expected) { out.println("null-owner:" + expected); }
+            language.onResourceManagerReload(resources);
+            show(out,a,"final");
+        }
+        Files.write(Paths.get("labels.obs"),data.toByteArray(),StandardOpenOption.CREATE_NEW);
+        System.out.println("LANGUAGE_PROOF");
+    }
+}

@@ -1,0 +1,171 @@
+package check.entry;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.profiler.Profiler;
+import net.minecraft.util.BLOCKPOS;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldProviderSurface;
+import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.IChunkProvider;
+import net.minecraft.world.storage.WorldInfo;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.LoaderState;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.server.FMLServerHandler;
+
+public final class LoaderEntry {
+    private static final StringBuilder LOG = new StringBuilder();
+    private static final RuntimeException STOP = new RuntimeException("stop");
+    private static int preinit;
+    private static int rows;
+    private static int directMismatches;
+    private static int valueMismatches;
+
+    public static void observed() {
+        if (!"blockreadproof".equals(Loader.instance().activeModContainer().getModId()) || preinit++ != 0)
+            throw new AssertionError("owner");
+    }
+
+    private static final class Probe extends BlockPos {
+        private final int x, y, z, mode;
+        private int ordinal;
+        Probe(int x, int y, int z, int mode) {
+            super(x,y,z); this.x=x; this.y=y; this.z=z; this.mode=mode;
+        }
+        private int sample(char axis, int value) {
+            LOG.append(axis);
+            if (++ordinal == mode) throw STOP;
+            if (mode == -1 && ordinal == 3) return 30000000;
+            if (mode == -2 && ordinal == 6) return 256;
+            return value;
+        }
+        @Override public int getX() { return sample('X',x); }
+        @Override public int getY() { return sample('Y',y); }
+        @Override public int getZ() { return sample('Z',z); }
+    }
+
+    private static final class ObservedChunk extends Chunk {
+        final Base owner;
+        ObservedChunk(Base owner) { super(owner,0,0); this.owner = owner; }
+        @Override public IBlockState getBlockState(BlockPos pos) {
+            if (pos != owner.input) throw new AssertionError("chunk argument identity");
+            LOG.append('c');
+            if (owner.stopChunk) throw STOP;
+            return Blocks.STONE_SLOT.getDefaultState();
+        }
+    }
+    private static class Base extends World {
+        final ObservedChunk observed;
+        final boolean hostile;
+        int nativeHeights;
+        BlockPos input;
+        boolean stopChunk;
+        Base(boolean hostile) {
+            super(null, new WorldInfo(new NBTTagCompound()), new WorldProviderSurface(), new Profiler(), false);
+            this.hostile = hostile;
+            observed = new ObservedChunk(this);
+        }
+        @Override protected IChunkProvider createChunkProvider() { throw new AssertionError("chunk generation"); }
+        ABSTRACT_METHOD
+        HEIGHT_METHOD
+        @Override public Chunk getChunkFromBlockCoords(BlockPos pos) {
+            if (input != pos) throw new AssertionError("world argument identity");
+            LOG.append('q');
+            return observed;
+        }
+    }
+    private static class Extension extends Base {
+        Extension() { super(true); }
+        @Override public IBlockState getBlockState(BlockPos pos) {
+            LOG.append('v');
+            if (input != pos) throw new AssertionError("override argument identity");
+            return pos == null ? null : Blocks.STONE_SLOT.getDefaultState();
+        }
+    }
+    private static final class Descendant extends Extension {}
+    private static final class Twice extends Base {
+        Twice() { super(true); }
+        @Override public IBlockState getBlockState(BlockPos pos) {
+            LOG.append('d');
+            IBlockState first = super.getBlockState(pos);
+            LOG.append(kind(first));
+            return super.getBlockState(pos);
+        }
+    }
+    private static char kind(IBlockState state) {
+        if (state == null) return 'n';
+        if (state == Blocks.AIR_SLOT.getDefaultState()) return 'a';
+        if (state == Blocks.STONE_SLOT.getDefaultState()) return 's';
+        throw new AssertionError("unrecognized state");
+    }
+    private static IBlockState selected(World w, BlockPos pos) {
+        return READ_EXPRESSION;
+    }
+    private static String outcome(Base world, BlockPos pos, boolean direct) {
+        LOG.setLength(0);
+        if (world != null) world.input = pos;
+        char result;
+        try {
+            World receiver = world;
+            result = kind(direct ? receiver.getBlockState(pos) : selected(receiver,pos));
+        } catch (NullPointerException missing) {
+            if (missing.getMessage() != null) throw missing;
+            result = '!';
+        } catch (RuntimeException stopped) {
+            if (stopped != STOP) throw stopped;
+            result = '#';
+        }
+        return result + ":" + LOG;
+    }
+    private static void one(PrintStream sink, Base world, int x, int y, int z, int mode) {
+        int before = world.nativeHeights;
+        String actual = outcome(world, new Probe(x,y,z,mode),false);
+        if (world.nativeHeights != before) throw new AssertionError("private validator became overridable");
+        String direct = outcome(world, new Probe(x,y,z,mode),true);
+        if (!actual.equals(direct)) directMismatches++;
+        if (actual.charAt(0) != direct.charAt(0)) valueMismatches++;
+        sink.println((rows++) + "/" + x + "/" + y + "/" + z + "/" + mode + "/" + actual);
+    }
+    EXTRA_METHODS
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side() != Side.SERVER) throw new AssertionError();
+        PrintStream out = System.out;
+        Bootstrap.register();
+        FMLServerHandler.instance().beginServerLoading(null);
+        if (!net.minecraftforge.common.ForgeModContainer.disableVersionCheck) throw new AssertionError("offline");
+        FMLServerHandler.instance().finishServerLoading();
+        if (!Loader.instance().isInState(LoaderState.AVAILABLE) || preinit != 1) throw new AssertionError("not available");
+        MODULE_CHECK
+        Base[] worlds = {new Base(false),new Base(true),new Extension(),new Descendant(),new Twice()};
+        int[] edges = {Integer.MIN_VALUE,-30000001,-30000000,-29999999,-1,0,1,29999999,30000000,30000001,Integer.MAX_VALUE};
+        int[] vertical = {Integer.MIN_VALUE,-1,0,1,127,254,255,256,257,Integer.MAX_VALUE};
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PrintStream sink = new PrintStream(bytes,true,"UTF-8")) {
+            sink.println(outcome(null,new BlockPos(0,0,0),false));
+            for (Base w : worlds) {
+                sink.println(outcome(w,null,false));
+                for (int x : edges) for (int z : edges) for (int y : vertical) {
+                    for (int mode : new int[]{0,-1,-2}) one(sink,w,x,y,z,mode);
+                }
+                for (int trap=1;trap<=12;trap++) one(sink,w,7,31,-10,trap);
+                w.stopChunk = true;
+                one(sink,w,1,1,1,0);
+                w.stopChunk = false;
+                one(sink,w,1,1,1,0);
+            }
+            GENERATED_CALLS
+        }
+        CONTROL_CHECKS
+        Files.write(Paths.get("block.obs"),bytes.toByteArray(),StandardOpenOption.CREATE_NEW);
+        out.println("BLOCK_MATRIX:" + rows + ":direct=" + directMismatches + ":value=" + valueMismatches);
+    }
+}

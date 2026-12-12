@@ -1,0 +1,122 @@
+package check.entry;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.IdentityHashMap;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockTripWire;
+import net.minecraft.block.material.Material;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Bootstrap;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.LoaderState;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.server.FMLServerHandler;
+IMPORT
+
+@SuppressWarnings("deprecation")
+public final class LoaderEntry {
+    private static final String ABI = "forge1122-block-state-view/1";
+    private static final class Extension extends Block {
+        int captured, reads;
+        Extension() { super(Material.ROCK_SLOT); }
+        @Override public IBlockState getStateFromMeta(int value) {
+            captured = value; reads++;
+            if (value == -7) throw new IllegalArgumentException("extension");
+            return super.getDefaultState();
+        }
+        @Override public int getMetaFromState(IBlockState state) {
+            reads++;
+            if (state == null) return -5;
+            return captured;
+        }
+    }
+
+    private static IBlockState from(Block b, int value) { return FROM; }
+    private static IBlockState initial(Block b) { return DEFAULT; }
+    private static int meta(Block b, IBlockState state) { return META; }
+
+    private static int ticks;
+    private static IBlockState firstLine, firstCommand;
+    public static void observed() {
+        Block wire = Blocks.WIRE_SLOT;
+        Block command = Blocks.COMMAND_SLOT;
+        if (!"lookupfixture".equals(Loader.instance().activeModContainer().getModId()))
+            throw new AssertionError("pre-init owner");
+        firstLine = initial(wire);
+        firstCommand = initial(command);
+        phase("PREINITIALIZATION");
+    }
+    public static void phase(String label) {
+        if (!label.equals(Loader.instance().getLoaderState().name())) throw new AssertionError(label);
+        if (initial(Blocks.WIRE_SLOT) != firstLine || initial(Blocks.COMMAND_SLOT) != firstCommand)
+            throw new AssertionError("view identity changed");
+        ticks++;
+    }
+
+    private static void enumerate(PrintStream out) {
+        IdentityHashMap<IBlockState,Boolean> states = new IdentityHashMap<>();
+        Block wire = Blocks.WIRE_SLOT;
+        Block command = Blocks.COMMAND_SLOT;
+        IBlockState nativeWire = wire.getDefaultState(), nativeCommand = command.getDefaultState();
+        for (int value = 0; value < 16; value++) {
+            IBlockState base = from(wire, value);
+            for (int flags = 0; flags < 16; flags++) {
+                IBlockState s = base.withProperty(BlockTripWire.NORTH, (flags & 1) != 0)
+                    .withProperty(BlockTripWire.EAST, (flags & 2) != 0)
+                    .withProperty(BlockTripWire.SOUTH, (flags & 4) != 0)
+                    .withProperty(BlockTripWire.WEST, (flags & 8) != 0);
+                if (s.getBlock() != wire || states.put(s, true) != null || meta(wire, s) != value)
+                    throw new AssertionError("wire: " + value + ":" + flags);
+                out.println("wire/" + value + "/" + flags + "=" + s + "/" + (s == firstLine) + "/" + (base == s));
+            }
+        }
+        for (int value = 0; value < 2; value++) {
+            IBlockState s = from(command, value);
+            if (s.getBlock() != command || states.put(s,true) != null || meta(command,s) != value)
+                throw new AssertionError("command: " + value);
+            out.println("command/" + value + "=" + s + "/" + (s == firstCommand));
+        }
+        if (states.size() != 258) throw new AssertionError();
+        int[] inputs = {Integer.MIN_VALUE, -2147483647, -65537, -257, -256, -17, -16, -15, -8, -2, -1, 0, 1, 15, 16,
+                        17, 31, 32, 255, 256, 65535, 65536, 2147483646, Integer.MAX_VALUE};
+        for (int value : inputs) {
+            IBlockState line = from(wire, value), cmd = from(command, value);
+            if (!states.containsKey(line) || !states.containsKey(cmd) ||
+                line != from(wire, value & 15) || cmd != from(command, value & 1)) throw new AssertionError();
+            out.println("signed/" + value + "=" + meta(wire,line) + "/" + meta(command,cmd));
+        }
+        Extension custom = new Extension();
+        for (int value : new int[]{-7,0,13,Integer.MAX_VALUE,Integer.MIN_VALUE}) {
+            try {
+                IBlockState s = from(custom, value);
+                out.println("custom/" + value + "=" + (s == initial(custom)) + "/" + meta(custom,s) + "/" + custom.reads);
+            } catch (IllegalArgumentException e) {
+                out.println("custom/" + value + "=" + e.getMessage() + "/" + custom.reads);
+            }
+        }
+        out.println("custom/null=" + meta(custom,null) + "/" + custom.reads);
+        if (nativeWire != wire.getDefaultState() || nativeCommand != command.getDefaultState())
+            throw new AssertionError("stock defaults changed");
+        EXTRA
+    }
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side() != Side.SERVER) throw new AssertionError();
+        PrintStream out = System.out;
+        Bootstrap.register();
+        FMLServerHandler.instance().beginServerLoading(null);
+        if (!net.minecraftforge.common.ForgeModContainer.disableVersionCheck) throw new AssertionError("offline");
+        FMLServerHandler.instance().finishServerLoading();
+        phase("AVAILABLE");
+        if (ticks != 4) throw new AssertionError("phases");
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PrintStream capture = new PrintStream(bytes, true, "UTF-8")) { enumerate(capture); }
+        Files.write(Paths.get("states.obs"), bytes.toByteArray(), StandardOpenOption.CREATE_NEW);
+        out.println("STATE_PAIR:" + ticks + ":" + bytes.size());
+    }
+}

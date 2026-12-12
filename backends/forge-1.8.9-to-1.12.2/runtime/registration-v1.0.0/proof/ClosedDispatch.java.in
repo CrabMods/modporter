@@ -1,0 +1,31 @@
+private static final String ABI = "forge1122-native-block-registration/1";
+    private static final class Discovered {
+        private static final NativeBlockRegistration.Factory OWN = new NativeBlockRegistration.Factory() {
+        @Override public ItemBlock create(Block b) { return new OwnItem(b); }
+    };
+        static Block custom(Block b, String name) { return NativeBlockRegistration.custom(ABI,b,name,OWN); }
+    }
+    private static Block route(Block b, Class<? extends ItemBlock> kind, String name) {
+        if (kind == null) return NativeBlockRegistration.noItem(ABI,b,name);
+        if (kind == ItemBlock.class) return NativeBlockRegistration.standard(ABI,b,name);
+        if (kind == ItemAnvilBlock.class) return NativeBlockRegistration.anvil(ABI,b,name);
+        if (kind == ItemLilyPad.class) return NativeBlockRegistration.lily(ABI,b,name);
+        if (kind == ItemCloth.class) return NativeBlockRegistration.cloth(ABI,b,name);
+        if (kind == ItemPiston.class) return NativeBlockRegistration.piston(ABI,b,name);
+        if (kind == ItemSnow.class) return NativeBlockRegistration.snow(ABI,b,name);
+        if (kind == OwnItem.class) return Discovered.custom(b,name);
+        throw new AssertionError("fixture type outside eleven preselected cases");
+    }
+    private static void collision() {
+        Block candidate = new SampleBlock();
+        try {
+            NativeBlockRegistration.standard(ABI,candidate,"tile.mixedcase");
+            throw new AssertionError("fold collision was accepted");
+        } catch (LinkageError expected) {
+            if (!expected.getMessage().contains("folded key collision")) throw expected;
+        }
+        if (ForgeRegistries.BLOCKS.containsValue(candidate) || GameData.getBlockItemMap().containsKey(candidate)
+                || ForgeRegistries.ITEMS.containsKey(new ResourceLocation(DOMAIN,"tile.mixedcase")))
+            throw new AssertionError("collision made a partial write");
+        System.out.println("FOLD_COLLISION_HELD");
+    }

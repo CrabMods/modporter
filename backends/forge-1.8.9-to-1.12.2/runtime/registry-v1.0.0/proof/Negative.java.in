@@ -1,0 +1,58 @@
+package check.entry;
+
+import com.modporter.runtime.forge1122.registry.NativeBlockKeys;
+import java.io.PrintStream;
+import net.minecraft.block.Block;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.LoaderState;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.server.FMLServerHandler;
+
+public final class LoaderEntry {
+    private static final String ABI = "forge1122-native-block-keys/1";
+    private static final String STOCK = "71cbc9b73fc37b2a28e1fd74476a8b45646793c26c60a55fa236a87af97f55e3";
+    private static final String PAIR = STOCK + ":" + STOCK;
+    private static int phases, checks;
+    public static void observed() { phase("PREINITIALIZATION"); }
+    public static void phase(String step) {
+        if (!Loader.instance().getLoaderState().name().equals(step)) throw new AssertionError(step);
+        phases++;
+    }
+    private static void reject(String label, String abi, String pair, String reason) {
+        try {
+            NativeBlockKeys.parse(abi, pair, "198");
+            throw new AssertionError("no refusal: " + label);
+        } catch (LinkageError e) {
+            if (e.getMessage() == null || !e.getMessage().contains(reason)) throw e;
+            checks++;
+            System.out.println("BLOCK_KEYS_GUARD:" + label + ":" + e.getMessage());
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side() != Side.SERVER || FMLLaunchHandler.isDeobfuscatedEnvironment())
+            throw new AssertionError();
+        PrintStream out = System.out;
+        Bootstrap.register();
+        FMLServerHandler.instance().beginServerLoading(null);
+        if (!net.minecraftforge.common.ForgeModContainer.disableVersionCheck) throw new AssertionError("offline");
+        FMLServerHandler.instance().finishServerLoading();
+        phase("AVAILABLE");
+        if (phases != 4) throw new AssertionError();
+        reject("abi", ABI + "/wrong", PAIR, "MODPORTER_ABI_MISMATCH");
+        reject("pair", ABI, STOCK, "invalid phase pair");
+        reject("null", ABI, null, "invalid phase pair");
+        GUARDS
+        Block air = ForgeRegistries.BLOCKS.getValue(new ResourceLocation("minecraft:air"));
+        Block later = ForgeRegistries.BLOCKS.getValue(new ResourceLocation("minecraft:end_rod"));
+        if (air == null || later == null || air == later || NativeBlockKeys.name(ABI, PAIR, later) != null ||
+            NativeBlockKeys.parse(ABI, PAIR, "198") != air ||
+            NativeBlockKeys.find(ABI, PAIR, "minecraft", "end_rod") != air ||
+            NativeBlockKeys.parse(ABI, PAIR, "end_rod") != null)
+            throw new AssertionError("target keys leaked through the legacy view");
+        out.println("BLOCK_KEYS_NEGATIVE:" + checks + ":TARGET_ONLY_UNSEEN");
+    }
+}

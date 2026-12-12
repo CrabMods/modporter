@@ -32,7 +32,11 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
             ForgeTypedLegacyNbtRuntime.Capability.HURT else ForgeTypedLegacyNbtRuntime.Capability.NBT) : Pass {
     private val profile = sharedRuntime?.entry?.coordinate?.let(Forge189LegacyRuntimePin::profileFor)
     private val optRule = typedCapability?.selector ?: ForgeTypedLegacyNbtRuntime.profile
-    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON) "Forge shared legacy raw ItemStack item/tag comparison"
+    override val name = if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENTS)
+        "Forge native non-virtual event slots (shared 2.0.0)"
+        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENT_STACK)
+            "Forge native event slots and raw ItemStack comparison (shared 2.1.0)"
+        else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON) "Forge shared legacy raw ItemStack item/tag comparison"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY, ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115)) "Forge shared legacy stack tag equality"
         else if (typedCapability in setOf(ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL, ForgeTypedLegacyNbtRuntime.Capability.ENCHANTMENT_LEVEL_ON_V115)) "Forge shared legacy enchantment level"
         else if (typedCapability == ForgeTypedLegacyNbtRuntime.Capability.LIVING_DROPS) "Forge shared legacy living drops list"
@@ -103,6 +107,8 @@ internal class ForgeBlockPosNativeDifficultyPass(private val sharedRuntime: Pinn
                 Forge189LegacyRuntimePin.verifyEnchantmentOnV115(runtime)
             val snapshot=sources.associate { it.path to it.text }
             when(cap) {
+                ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENTS, ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENT_STACK ->
+                    ForgeNativeEventSlots.plan(snapshot,typedRuntimeInputs,runtime,cap)
                 ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON ->
                     ForgeTypedLegacyStackItemTagRuntime.plan(snapshot,typedRuntimeInputs,runtime)
                 ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY, ForgeTypedLegacyNbtRuntime.Capability.STACK_TAG_EQUALITY_ON_V115 ->

@@ -30,7 +30,7 @@ internal object ForgeTypedLegacyLivingDropsRuntime {
         return ForgeTypedLegacyNbtRuntime.Planned(edits,inputs,pin,capability)
     }
 
-    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
+    internal fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, source: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
         require("\\u" !in source) { "Unicode escapes are outside the exact legacy living drops source profile" }
         val edits = mutableListOf<ForgeTypedLegacyNbtRuntime.Edit>()
         fun pos(t: Tree) = trees.sourcePositions.getStartPosition(unit,t).toInt()

@@ -5,6 +5,8 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleExecution
+import com.modporter.rules.forge189to1122.ForgeLegacyIeepInstancePlanner.Abi
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
@@ -21,8 +23,14 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 /** Opt-in only, with one atomic Java file in the supported source cohort. */
-internal class ForgeLegacyIeepInstancePass(private val inputs: Path) : ProjectScopedPass {
-    override val name = "Forge closed legacy entity properties (opt-in)"
+internal class ForgeLegacyIeepInstancePass(
+    private val inputs: Path,
+    private val abi: Abi = Abi.INITIAL
+) : ProjectScopedPass {
+    private val selected = if (abi == Abi.DIRECT) directProfile else profile
+    override val registeredRuleIds = if (abi == Abi.DIRECT) setOf(selected) else emptySet()
+    override val name = if (abi == Abi.DIRECT) "Forge direct entity-owned property state (opt-in)"
+        else "Forge closed legacy entity properties (opt-in)"
     override val order = Int.MIN_VALUE
     override fun analyze(projectDir: Path): PassResult = run(projectDir, false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, true)
@@ -32,7 +40,7 @@ internal class ForgeLegacyIeepInstancePass(private val inputs: Path) : ProjectSc
         val manifest = inputs.toAbsolutePath().normalize()
         val manifestBefore = read(manifest, 16384)
         val rows = manifestBefore.removeSuffix("\n").split('\n')
-        require(rows.size == 5 && rows[0] == profile) {
+        require(rows.size == 5 && rows[0] == selected) {
             "Expected selected IEEP profile followed by old SDK, early runtime, named compile-only overlay, and target SDK paths"
         }
         val pins = rows.drop(1).map(Path::of)
@@ -40,11 +48,11 @@ internal class ForgeLegacyIeepInstancePass(private val inputs: Path) : ProjectSc
         val sourceRoot = projectDir.toAbsolutePath().normalize()
         val source = oneJava(sourceRoot)
         val before = read(source, 1048576)
-        val plan = ForgeLegacyIeepInstancePlanner.plan(source, before, pins[0])
+        val plan = ForgeLegacyIeepInstancePlanner.plan(source, before, pins[0], abi)
         require(plan.reason == null) { plan.reason ?: "No closed legacy API cohort" }
         val after = plan.materialize(before)
         require(after != before) { "Empty IEEP rewrite" }
-        ForgeLegacyIeepInstancePlanner.verifyTarget(source, after, plan, listOf(pins[2], pins[1], pins[3]))
+        ForgeLegacyIeepInstancePlanner.verifyTarget(source, after, plan, listOf(pins[2], pins[1], pins[3]), abi)
 
         fun revalidate() {
             checkPins(pins)
@@ -65,12 +73,21 @@ internal class ForgeLegacyIeepInstancePass(private val inputs: Path) : ProjectSc
                 Files.deleteIfExists(tmp)
             }
         }
-        PassResult(name, listOf(Change(source, 1, "Preserve closed legacy entity properties with the exact shared instance ABI",
-            before, after, Confidence.HIGH, profile)), notes = listOf(
-            ReportNote("IEEP runtime", "Install the pinned 0.1.0 early coremod directly and once in the Forge 2859 mods directory. It is not embedded or copied by ModPorter."),
+        val result = PassResult(name, listOf(Change(source, 1, "Preserve closed legacy entity properties with the exact shared instance ABI",
+            before, after, Confidence.HIGH, selected)), notes = listOf(
+            ReportNote("IEEP runtime", "Install the pinned ${abi.version} early coremod directly and once in the Forge 2859 mods directory. It is not embedded or copied by ModPorter."),
             ReportNote("IEEP runtime", "Staged exact source passed target javac attribution. The locally derived pinned named overlay and runtime API are compile inputs only; do not publish or package the overlay."),
             ReportNote("IEEP runtime", "No DataWatcher/network migration, client acceptance, or generic run-time injection into other Forge versions is claimed.")
         ))
+        if (abi == Abi.DIRECT) {
+            val decisions = RuleExecution()
+            for (edit in plan.edits) {
+                if (edit.after != abi.register && edit.after != abi.lookup) continue
+                val line = before.substring(0, edit.start).replace("\r\n", "\n").count { it == '\n' || it == '\r' } + 1
+                decisions.match(selected, source, line).accept()
+            }
+            decisions.recordIn(result)
+        } else result
     } catch (failure: IllegalArgumentException) {
         PassResult(name, emptyList(), errors = listOf(failure.message ?: "Closed IEEP proof not established"))
     } catch (failure: IOException) {
@@ -116,7 +133,8 @@ internal class ForgeLegacyIeepInstancePass(private val inputs: Path) : ProjectSc
     }
 
     private fun checkPins(paths: List<Path>) {
-        val expected = listOf(oldPin, runtimePin, overlayPin, targetPin)
+        val expected = if (abi == Abi.DIRECT) listOf(oldPin, directRuntimePin, directOverlayPin, targetPin)
+            else listOf(oldPin, runtimePin, overlayPin, targetPin)
         for ((i, path) in paths.withIndex()) {
             ensurePhysical(path)
             val digest = MessageDigest.getInstance("SHA-256")
@@ -136,6 +154,9 @@ internal class ForgeLegacyIeepInstancePass(private val inputs: Path) : ProjectSc
 
     companion object {
         const val profile = "forge1122-ieep-closed-instance-v1"
+        const val directProfile = "forge1122-ieep-direct-instance-v2"
+        private const val directRuntimePin = "f5c5bbf74c420d2c3f23a864a6cc72e9bd36be32e5b40d9dd1f6e6e8dad95bc1"
+        private const val directOverlayPin = "db983502239c0591c93d3e12c843fe7c4f5770a28d983c1608fd391200844cdd"
         private const val targetPin = "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec"
         private val unsupportedSourceTopology = setOf(".kt",".kts",".groovy",".scala",".sbt",".gradle",".class",".jar",".clj")
         private const val oldPin = "0f96b578156f7508806de0cc8c26ddd2b3dbd41d28d913ad5531177626629192"

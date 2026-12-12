@@ -1,0 +1,99 @@
+package check.entry;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.Locale;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.init.Bootstrap;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.LoaderState;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.server.FMLServerHandler;
+import CALLER_TYPE;
+
+public final class LoaderEntry {
+    private static int phases;
+    private static final class Orphan extends Block { Orphan() { super(Material.ROCK_SLOT); } }
+    private static final String[] VALUES = {null,"",":","::",":::","::0","air","AIR","stone","STONE","1","+1","-1",
+        "12345678901234567890","minecraft:stone","minecraft:STONE","Minecraft:stone","MINECRAFT:stone","minecraft:",
+        ":stone",":stone:1","minecraft:stone:0","minecraft:log:1","minecraft:leaves:3","minecraft:dirt:0","minecraft:grass",
+        "minecraft:log:15","x:stone","unknown:missing","minecraft:stone:bad","minecraft:stone:1:extra","minecraft:end_rod",
+        "minecraft:concrete","minecraft:grass_path","lookupfixture:order_a","lookupfixture:order_b:0","lookupfixture:Order_A",
+        "lookupfixture:userblock","lookupfixture:UserBlock","lookupfixture:Alias","lookupfixture:virtual_alias",
+        "197","198","199","200","253","254","255","256","4095","2147483647","-2147483648"};
+
+    private static String value(String key) {
+        try {
+            CALLER_NAME row = new CALLER_NAME(key);
+            String state = "none";
+            if (row.getBlock() != null) {
+                IBlockState s = row.toBlockState();
+                CALLER_NAME after = new CALLER_NAME(s);
+                state = (s.getBlock() == row.getBlock()) + "," + after + "," + after.getMeta() +
+                    "," + row.areEqual(after) + "," + row.areEqual(row.getBlock()) + "," + after.areEqual(row);
+            }
+            return row.toString() + "/" + row.isAir() + "/" + row.hasMeta() + "/" + row.getMeta() + "/" + state;
+        } catch (NullPointerException e) { return "NULL:" + e.getMessage(); }
+        catch (ArrayIndexOutOfBoundsException e) { return "BOUNDS:" + e.getMessage(); }
+        catch (NumberFormatException e) { return "NUMBER:" + e.getMessage(); }
+        catch (IllegalArgumentException e) { return "INVALID:" + e.getMessage(); }
+        catch (IllegalStateException e) { return "STATE:" + e.getMessage(); }
+    }
+
+    public static void observed() {
+        if (!"lookupfixture".equals(Loader.instance().activeModContainer().getModId()))
+            throw new AssertionError("preinit caller");
+        phase("PREINITIALIZATION");
+    }
+
+    public static void phase(String label) {
+        String[] expected = {"PREINITIALIZATION","INITIALIZATION","POSTINITIALIZATION","AVAILABLE"};
+        if (!expected[phases++].equals(label) || !label.equals(Loader.instance().getLoaderState().name()))
+            throw new AssertionError("wrong phase");
+        Locale prior = Locale.getDefault();
+        try {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (PrintStream out = new PrintStream(bytes, true, "UTF-8")) {
+                out.println(label);
+                for (String locale : new String[]{"en-US","tr-TR"}) {
+                    Locale.setDefault(Locale.forLanguageTag(locale));
+                    for (String key : VALUES) out.println(locale + "/" + key + "=" + value(key));
+                }
+                Locale.setDefault(Locale.US);
+                try {
+                    out.println("orphan=" + new CALLER_NAME(new Orphan()));
+                    throw new AssertionError("missing reverse key did not throw");
+                } catch (NullPointerException e) { out.println("orphan=NULL:" + e.getMessage()); }
+                if (phases == 4) {
+                    for (int i = -2; i <= 4150; i++) out.println("number/" + i + "=" + value(Integer.toString(i)));
+                    for (int i = 0; i < 198; i++) {
+                        String prefix = new CALLER_NAME(Integer.toString(i)).toString();
+                        for (int meta = 0; meta < 16; meta++)
+                            out.println("state/" + i + "/" + meta + "=" + value(prefix + ":" + meta));
+                    }
+                }
+            }
+            Files.write(Paths.get(label + ".obs"), bytes.toByteArray(), StandardOpenOption.CREATE_NEW);
+        } catch (java.io.IOException e) { throw new AssertionError(e); }
+        finally { Locale.setDefault(prior); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side() != Side.SERVER) throw new AssertionError();
+        PrintStream out = System.out;
+        Bootstrap.register();
+        FMLServerHandler.instance().beginServerLoading(null);
+        if (!net.minecraftforge.common.ForgeModContainer.disableVersionCheck) throw new AssertionError("offline");
+        FMLServerHandler.instance().finishServerLoading();
+        if (!Loader.instance().isInState(LoaderState.AVAILABLE) || phases != 3) throw new AssertionError("lifecycle");
+        MODULE_CHECK
+        phase("AVAILABLE");
+        out.println("AUTHOR_KEYS:" + phases + ":" + VALUES.length);
+    }
+}

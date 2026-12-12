@@ -10,36 +10,100 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
     override val analysisOnlyRouteRuleInputProfiles = setOf(ForgeTypedPartialMathCohortPass.eventPreviewProfile)
     override val id = "forge189-forge1122"
     override val routeRuleInputProfiles = setOf(ForgeTypedPartialMathCohortPass.profile, ForgeTypedPartialMathCohortPass.slotProfile, ForgeTypedPartialMathCohortPass.worldProfile, ForgeTypedPartialMathCohortPass.buttonProfile, ForgeTypedPartialMathCohortPass.experienceProfile, ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile, ForgeTypedPartialMathCohortPass.eventPreviewProfile, ForgeFixedIntWatcherPass.profile, ForgeLegacyIeepInstancePass.profile, ForgeTypedBlocksFieldPass.profile, ForgeTypedItemsBlocksFieldUnionPass.profile, ForgeTypedItemsBlocksWorldFieldUnionPass.profile, ForgeTypedTerrainMaterialFieldsPass.profile, ForgeTypedOwnedMutableBlockPosPass.profile, ForgeTypedSinglePassBlockBoxPass.profile, ForgeTypedTileWorldFieldPass.profile, ForgeTypedDyePaletteReadPass.profile, ForgeTypedLocalChatColourPass.profile, ForgeTypedOwnedStructureCenterPass.profile, ForgeTypedStructureBoxContainsPass.profile, ForgeTypedChunkCoordinateKeyPass.profile, ForgeTypedArrowPickupStatePass.profile, ForgeTypedLocalChatClickPass.profile, ForgeTypedPackedBlockPositionPass.profile, ForgeTypedFreshEntityHitPass.profile, ForgeTypedFreshVectorLengthPass.profile, ForgeTypedCanonicalModelKeyPass.profile, ForgeFreshIntBlockPosPass.profile, ForgeFreshIntBlockPosPass.directionalProfile, ForgeFreshIntBlockPosPass.floatingProfile, ForgeFreshIntBlockPosPass.entitySnapshotProfile, ForgeTypedItemsFieldPass.profile, ForgeTypedTextureAtlasFieldPass.profile, ForgeTypedSlotPositionPass.profile, ForgeTypedArmorInventoryIndexPass.profile, ForgeTypedEntityWorldFieldPass.profile, ForgeTypedItemsEntityWorldUnionPass.profile, ForgeTypedGuiButtonPositionPass.profile, ForgeTypedMinecraftClientFieldPass.profile, ForgeTypedClientFieldUnionPass.profile, ForgeTypedSingleUnitClientFieldUnionPass.profile, ForgeTypedSingleUnitClientFontFieldUnionPass.profile, ForgeTypedAtSlotPreview.profile, ForgeTileRegistrationSpellingPass.profile, ForgeTypedGuiScreenFontPass.profile, ForgeTypedServerConnectionPass.profile, ForgeTypedExperienceSyncPass.profile, ForgeTypedRetainedGuiDrawPass.profile, ForgeTypedEntityVelocityPass.profile, ForgeTypedFreshEntityItemPayloadPass.profile, ForgeTypedClientConnectionPass.profile, ForgeTypedStockSqrtPass.profile, ForgeTypedStockTrigPass.profile, ForgeTypedStockAbsPass.profile, ForgeTypedStockRangedMotionPass.profile, ForgeTypedStockWorldCoordinateMotionPass.profile, ForgeTypedInventoryDisplayNamePass.profile, ForgeTypedCenteredNativeTitlePass.profile, ForgeTypedScreenTextClientCohortPass.profile, ForgeTypedStockVerifiedScalarCohortPass.profile, ForgeTypedDispenserFacingPass.profile, ForgeTypedFreshAttributeNamePass.profile, ForgeTypedFreshAttributeNamePass.watchedProfile, ForgeTypedStockClampPass.profile, ForgeTypedStockIntClampPass.profile, ForgeTypedStockIntClampAndCeilPass.profile, ForgeTypedStockClampFloatRoundingPass.profile, ForgeTypedMinecraftFontPass.profile, ForgeTypedTessellatorCpuPass.profile, ForgeTypedMouseHitKindPass.profile, ForgeTypedBlockLayerPass.profile, ForgeTypedBlockStateContainerPass.profile, ForgeTypedBlockConstructorMaterialPass.profile, ForgeTypedBlockMaskBridgePass.profile, ForgeTypedCommandCallbackBridgePass.profile, ForgeTypedItemAnimationPass.profile, ForgeTypedCommonTranslationLookupPass.profile, ForgeTypedCommonTranslationLookupPass.formattedProfile, ForgeTypedCommonTranslationLookupPass.colorUnionProfile, ForgeTypedCommonTranslationLookupPass.renderedColorUnionProfile, ForgeTypedStockRoundingPass.profile, ForgeTypedStockAngularRandomPass.profile, ForgeTypedNbtPredicatePass.profile, ForgeTypedFreshAabbGrowPass.profile, ForgeTypedLegacyNbtRuntime.profile, ForgeTypedLegacyNbtRuntime.onV115Profile, ForgeTypedLegacyNbtRuntime.mixedProfile, ForgeTypedLegacyHurtRuntime.profile, ForgeTypedLegacyWorldEventRuntime.profile, ForgeTypedLegacyEntityEventRuntime.profile, ForgeTypedLegacyPlayerEventRuntime.profile, ForgeTypedLegacyPlayerCloneRuntime.profile, ForgeTypedLegacyLivingAttackRuntime.profile, ForgeTypedLegacyPlayerCloneRuntime.coinstallProfile, ForgeTypedLegacyLivingDropsRuntime.profile, ForgeTypedSharedAttackAttributeNamePass.profile, ForgeTypedFreshNormalizedVectorPass.profile, ForgeTypedToolMaterialDamagePass.profile, ForgeTypedBlockUpdatePacketPass.profile, ForgeTypedVelocityPacketPass.profile, ForgeTypedSystemTranslationPacketPass.profile, ForgeTypedLegacyEnchantmentRuntime.profile, ForgeTypedLegacyEnchantmentRuntime.onV115Profile, ForgeTypedLegacyStackTagEqualityRuntime.profile, ForgeTypedLegacyStackTagEqualityRuntime.onV115Profile, ForgeTypedLegacyStackItemTagRuntime.profile, ForgeTypedCombinedLightPositionPass.profile, ForgeTypedEntityDistancePass.profile, ForgeTypedFormattingStringsPass.profile, ForgeTypedMouseHitEntityPass.profile, ForgeTypedMouseHitSidePass.profile) +
+        ForgeTypedStockBlocksCohortPass.profile + ForgeTypedPartialMathCohortPass.stockBlocksProfile +
+        ForgeTypedCoordinateCarrier.profile + ForgeTypedDoorReads.profile + ForgeTypedBiomeNames.profile + ForgeNativeEventSlots.profile +
+        ForgeLegacyIeepInstancePass.directProfile + ForgeNativeEventSlots.stackProfile + ForgeTypedProviderSlot.profile +
+        ForgeTypedDecorationSlots.profile + ForgeTypedWorldRead.profile + ForgeTypedBlockKeys.profile + ForgeTypedStateViews.profile +
+        ForgeTypedBiomeMembership.profile + ForgeTypedBlockLabels.profile + ForgeTypedBlockLabels.gameplay +
+        ForgeTypedBlockRegistration.profile + ForgeTypedBlockRegistration.gameplay + ForgeTypedItemFactory.profile +
+        ForgeTypedClientModelBoundary.profile +
         ForgeTypedLegacyNbtRuntime.Capability.entries.filter { it.requiresV18Cohabitation || it.requiresV112Cohabitation }.map { it.selector }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental) { "Forge 1.8.9 -> 1.12.2 source-only migration requires --experimental" }
         val sourceOnly = listOf(ForgeWorldGeneratorSignaturePass(), ForgeMathHelperSignaturePass(), ForgeBlocksStaticFieldPass(), ForgeEntityEventGetterPass(), ForgeEntityWorldFieldPass(), ForgeWorldSpawnEntityPass(), ForgeServerHandlerPlayerFieldPass(), ForgeEntityDistancePass(), ForgeDamageSourceAccessorPass(), ForgeWorldProviderDimensionPass(), ForgeItemsStaticFieldPass(), ForgeChatFormattingTextPass(), ForgeSharedAttributeFieldPass(), ForgeMaterialStaticFieldPass(), ForgeSharedAttributeNamePass(), ForgeVec3ScalarLocalPass(), ForgeNativeNavigatorClearPass(), ForgeDamageSourceSingletonFieldPass(), ForgeRenderItemMesherAliasPass(), ForgeBlockExpDropOverridePass(), ForgeCreativeBuildingTabPass(), ForgeModelBakeryVariantsOwnerPass(), ForgeBlockPosSpawnLocalPass(), ForgePlainPlayerChatPass(), ForgeByteBufStackBoundaryPass(), ForgeInventoryNullSlotBoundaryPass(), ForgeLiteralResourcePathCasePass(), ForgeLegacyTranslationFacadePass(), ForgeImmutableMeshVariantLocationsPass(), ForgeConstantNativeMesherRegistrationPass(), ForgeInventoryDisplayNameComponentsPass(), ForgeInventoryUsableCallbackPass(), ForgeNativeMinableClosurePass(), ForgeStepSoundPositionCallbackPass(), ForgeNativeRayOperandVectorsPass())
         val runtimePin = Forge189LegacyRuntimePin.resolve(options.portCandidates, context.target.coordinate)
+        val stateViews = options.validatedRouteRuleInputProfile == ForgeTypedStateViews.profile
+        val registrations = options.validatedRouteRuleInputProfile == ForgeTypedBlockRegistration.gameplay
+        val labels = registrations || options.validatedRouteRuleInputProfile == ForgeTypedBlockLabels.gameplay
+        val biomeMembership = labels || options.validatedRouteRuleInputProfile == ForgeTypedBiomeMembership.profile
+        val blockKeys = biomeMembership || stateViews || options.validatedRouteRuleInputProfile == ForgeTypedBlockKeys.profile
+        val blockRead = blockKeys || options.validatedRouteRuleInputProfile == ForgeTypedWorldRead.profile
+        val decoration = blockRead || options.validatedRouteRuleInputProfile == ForgeTypedDecorationSlots.profile
+        require(decoration == (runtimePin?.entry?.coordinate == ForgeTypedDecorationSlots.coordinate)) {
+            "The native 2.2.0 decoration runtime and its specific typed profile must be selected together"
+        }
+        val clientOwner = options.validatedRouteRuleInputProfile == ForgeTypedClientModelBoundary.profile
+        val constructors = clientOwner || options.validatedRouteRuleInputProfile == ForgeTypedItemFactory.profile
+        if (constructors || options.validatedRouteRuleInputProfile == ForgeTypedBlockRegistration.profile) {
+            require(runtimePin == null) { "Standalone registration does not select an event runtime" }
+            return listOf(ForgeTypedPartialMathCohortPass(requireNotNull(options.routeRuleInputs),
+                freshBlocks = true, directFactories = constructors, clientOwner = clientOwner))
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeTypedBlockLabels.profile) {
+            require(runtimePin == null) { "Standalone labels do not select an event runtime" }
+            return listOf(ForgeTypedPartialMathCohortPass(requireNotNull(options.routeRuleInputs), blockLabels = true))
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeNativeEventSlots.stackProfile) {
+            require(runtimePin?.entry?.coordinate == ForgeNativeEventSlots.stackCoordinate) {
+                "Native event and stack slots require the exact 2.1.0 runtime catalog"
+            }
+            return listOf(ForgeBlockPosNativeDifficultyPass(runtimePin, requireNotNull(options.routeRuleInputs),
+                ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENT_STACK))
+        }
+        require(runtimePin?.entry?.coordinate != ForgeNativeEventSlots.stackCoordinate) {
+            "The 2.1.0 native slot runtime requires its own explicit event and stack profile"
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeNativeEventSlots.profile) {
+            require(runtimePin?.entry?.coordinate == ForgeNativeEventSlots.coordinate) {
+                "Native event slots require the exact 2.0.0 runtime catalog"
+            }
+            return listOf(ForgeBlockPosNativeDifficultyPass(runtimePin, requireNotNull(options.routeRuleInputs),
+                ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENTS))
+        }
+        require(runtimePin?.entry?.coordinate != ForgeNativeEventSlots.coordinate) {
+            "The 2.0.0 native event runtime does not supply legacy 1.x capabilities"
+        }
         if (options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.eventPreviewProfile) {
             return listOf(ForgeTypedPartialMathCohortPass(requireNotNull(options.routeRuleInputs),
                 eventPreview = true, previewRuntime = runtimePin))
         }
 
-        if (options.validatedRouteRuleInputProfile in setOf(ForgeTypedPartialMathCohortPass.profile, ForgeTypedPartialMathCohortPass.slotProfile, ForgeTypedPartialMathCohortPass.worldProfile, ForgeTypedPartialMathCohortPass.buttonProfile, ForgeTypedPartialMathCohortPass.experienceProfile, ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile)) {
-            require(runtimePin == null) { "The primitive math cohort cannot be mixed with a shared runtime" }
-            return listOf(ForgeTypedPartialMathCohortPass(requireNotNull(options.routeRuleInputs),
-                slots = options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.slotProfile,
-                worlds = options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.worldProfile,
-                buttons = options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.buttonProfile,
-                experience = options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.experienceProfile,
-                registry = options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.registryProfile,
-                screenFont = options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.screenFontProfile,
-                armorIndex = options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.armorIndexProfile)) +
-                sourceOnly.filterNot {
-                    it is ForgeMathHelperSignaturePass ||
-                        options.validatedRouteRuleInputProfile in setOf(ForgeTypedPartialMathCohortPass.worldProfile, ForgeTypedPartialMathCohortPass.buttonProfile, ForgeTypedPartialMathCohortPass.experienceProfile, ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile) &&
+        val providerSlot = decoration || options.validatedRouteRuleInputProfile == ForgeTypedProviderSlot.profile
+        val biomeNames = providerSlot || options.validatedRouteRuleInputProfile == ForgeTypedBiomeNames.profile
+        val coordinateCarrier = biomeNames || options.validatedRouteRuleInputProfile == ForgeTypedCoordinateCarrier.profile
+        val doorReads = options.validatedRouteRuleInputProfile == ForgeTypedDoorReads.profile
+        val expandedBlocks = coordinateCarrier || doorReads || options.validatedRouteRuleInputProfile == ForgeTypedPartialMathCohortPass.stockBlocksProfile
+        // Reuse the complete inherited input contract and suppress the same lexical fallbacks.
+        val incrementalScope = if (expandedBlocks) ForgeTypedPartialMathCohortPass.armorIndexProfile
+            else options.validatedRouteRuleInputProfile
+        if (incrementalScope in setOf(ForgeTypedPartialMathCohortPass.profile, ForgeTypedPartialMathCohortPass.slotProfile, ForgeTypedPartialMathCohortPass.worldProfile, ForgeTypedPartialMathCohortPass.buttonProfile, ForgeTypedPartialMathCohortPass.experienceProfile, ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile)) {
+            require(runtimePin == null || decoration) { "The primitive math cohort cannot be mixed with a shared runtime" }
+            val chain = listOf(ForgeTypedPartialMathCohortPass(requireNotNull(options.routeRuleInputs),
+                slots = incrementalScope == ForgeTypedPartialMathCohortPass.slotProfile,
+                worlds = incrementalScope == ForgeTypedPartialMathCohortPass.worldProfile,
+                buttons = incrementalScope == ForgeTypedPartialMathCohortPass.buttonProfile,
+                experience = incrementalScope == ForgeTypedPartialMathCohortPass.experienceProfile,
+                registry = incrementalScope == ForgeTypedPartialMathCohortPass.registryProfile,
+                screenFont = incrementalScope == ForgeTypedPartialMathCohortPass.screenFontProfile,
+                armorIndex = incrementalScope == ForgeTypedPartialMathCohortPass.armorIndexProfile,
+                stockBlocks = expandedBlocks, coordinateCarrier = coordinateCarrier, doorReads = doorReads, biomeNames = biomeNames,
+                providerSlot = providerSlot, decoration = if (decoration) requireNotNull(runtimePin) else null,
+                blockRead = blockRead, blockKeys = blockKeys, stateViews = stateViews, biomeMembership = biomeMembership,
+                blockLabels = labels, freshBlocks = registrations)) +
+                // This is a closed data ABI. After a refusal no unrelated gameplay spelling
+                // pass may still change a file. All gameplay profiles keep their existing passes.
+                if (stateViews) emptyList() else sourceOnly.filterNot {
+                    it is ForgeMathHelperSignaturePass || providerSlot && it is ForgeWorldProviderDimensionPass ||
+                        incrementalScope in setOf(ForgeTypedPartialMathCohortPass.worldProfile, ForgeTypedPartialMathCohortPass.buttonProfile, ForgeTypedPartialMathCohortPass.experienceProfile, ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile) &&
                         it is ForgeEntityWorldFieldPass ||
-                        options.validatedRouteRuleInputProfile in setOf(ForgeTypedPartialMathCohortPass.experienceProfile, ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile) &&
+                        incrementalScope in setOf(ForgeTypedPartialMathCohortPass.experienceProfile, ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile) &&
                         it is ForgeServerHandlerPlayerFieldPass ||
-                        options.validatedRouteRuleInputProfile in setOf(ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile) &&
+                        incrementalScope in setOf(ForgeTypedPartialMathCohortPass.registryProfile, ForgeTypedPartialMathCohortPass.screenFontProfile, ForgeTypedPartialMathCohortPass.armorIndexProfile) &&
                         (it is ForgeItemsStaticFieldPass || it is ForgeBlocksStaticFieldPass)
                 }
+            return if (biomeMembership) ForgeTypedBiomeMembership.guarded(chain,
+                requireNotNull(options.validatedRouteRuleInputProfile)) else chain
         }
         if (options.validatedRouteRuleInputProfile == ForgeTypedFreshEntityItemPayloadPass.profile) {
             require(runtimePin == null) { "Fresh EntityItem payload cannot use a shared runtime candidate" }
@@ -200,6 +264,11 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
         require(runtimePin?.entry?.coordinate != Forge189LegacyRuntimePin.nbtCoordinate) {
             "Select the explicit typed legacy NBT source profile before using the 1.5.0 runtime"
         }
+        if (options.validatedRouteRuleInputProfile == ForgeLegacyIeepInstancePass.directProfile) {
+            require(runtimePin == null) { "Select the direct entity ABI without another runtime profile" }
+            return listOf(ForgeLegacyIeepInstancePass(requireNotNull(options.routeRuleInputs),
+                ForgeLegacyIeepInstancePlanner.Abi.DIRECT))
+        }
         if (options.validatedRouteRuleInputProfile == ForgeLegacyIeepInstancePass.profile) {
             require(runtimePin == null) { "The IEEP instance profile is not qualified together with another shared runtime profile" }
             return listOf(ForgeLegacyIeepInstancePass(requireNotNull(options.routeRuleInputs))) + sourceOnly
@@ -267,6 +336,10 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
         if (options.validatedRouteRuleInputProfile == ForgeTypedTerrainMaterialFieldsPass.profile) {
             require(runtimePin == null) { "The typed terrain material fields cannot be mixed with a shared runtime" }
             return listOf(ForgeTypedTerrainMaterialFieldsPass(requireNotNull(options.routeRuleInputs)))
+        }
+        if (options.validatedRouteRuleInputProfile == ForgeTypedStockBlocksCohortPass.profile) {
+            require(runtimePin == null) { "The stock block field cohort cannot be mixed with a shared runtime" }
+            return listOf(ForgeTypedStockBlocksCohortPass(requireNotNull(options.routeRuleInputs)))
         }
         if (options.validatedRouteRuleInputProfile == ForgeTypedItemsBlocksWorldFieldUnionPass.profile) {
             require(runtimePin == null) { "The Items, Blocks and Entity world union cannot be mixed with a shared runtime" }

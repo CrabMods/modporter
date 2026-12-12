@@ -125,7 +125,17 @@ internal object Forge189LegacyRuntimeBootstrap {
             "${ForgeTypedLegacyStackItemTagRuntime.runtime}.requireStackItemTagComparison(\"${ForgeTypedLegacyStackItemTagRuntime.abi}\"); " +
             "} catch (java.lang.LinkageError modporterStackItemTagLinkage) { " +
             "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: legacy stack item/tag comparison failed\", modporterStackItemTagLinkage); }"
+        val nativeEventCheck = "$newline$braceIndent\ttry { " +
+            "${ForgeNativeEventSlots.runtime}.requireNativeEventSlots(\"${ForgeNativeEventSlots.token}\"); " +
+            "} catch (java.lang.LinkageError modporterEventSlotLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: required native event fields unavailable\", modporterEventSlotLinkage); }"
+        val nativeStackCheck = "$newline$braceIndent\ttry { " +
+            "${ForgeNativeEventSlots.stackRuntime}.requireStackItemTagComparison(\"${ForgeNativeEventSlots.stackToken}\"); " +
+            "} catch (java.lang.LinkageError modporterStackSlotLinkage) { " +
+            "throw new java.lang.LinkageError(\"MODPORTER_ABI_MISMATCH: required native event and stack fields unavailable\", modporterStackSlotLinkage); }"
         val checks = when {
+            profile == Forge189LegacyRuntimePin.nativeEventStackSlots -> nativeStackCheck
+            profile == Forge189LegacyRuntimePin.nativeEventSlots -> nativeEventCheck
             profile.stackItemTagComparison -> stackItemTagCheck
             profile.stackTagEquality -> stackTagsCheck
             profile.enchantmentLevel -> enchantmentLevelCheck

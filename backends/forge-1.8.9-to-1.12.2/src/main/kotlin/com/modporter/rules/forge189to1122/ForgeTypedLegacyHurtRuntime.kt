@@ -32,7 +32,7 @@ internal object ForgeTypedLegacyHurtRuntime {
         return ForgeTypedLegacyNbtRuntime.Planned(edits,inputs,artifact,capability)
     }
 
-    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope,text: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
+    internal fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope,text: String): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
         require("\\u" !in text) { "Unicode escape outside exact legacy hurt slot scope" }
         val edits=mutableListOf<ForgeTypedLegacyNbtRuntime.Edit>()
         val written=Collections.newSetFromMap(IdentityHashMap<Tree,Boolean>())

@@ -1,0 +1,7 @@
+    @Mod.EventHandler public void middle(net.minecraftforge.fml.common.event.FMLInitializationEvent event) {
+        check.entry.LoaderEntry.phase("INITIALIZATION");
+    }
+    @Mod.EventHandler public void late(net.minecraftforge.fml.common.event.FMLPostInitializationEvent event) {
+        check.entry.LoaderEntry.phase("POSTINITIALIZATION");
+    }
+}

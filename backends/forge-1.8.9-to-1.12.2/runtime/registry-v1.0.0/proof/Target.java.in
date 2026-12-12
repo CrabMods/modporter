@@ -1,0 +1,104 @@
+package check.entry;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.*;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.LoaderState;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.server.FMLServerHandler;
+
+
+@SuppressWarnings("deprecation")
+public final class LoaderEntry {
+    private static int setup;
+    private static final String[] PATHS = {null,"","stone","STONE","stoNe","minecraft:stone","air","AIR","water",
+        "grass","concrete","end_rod","purpur_block","not_a_vanilla_block","order_a","order_b","UserBlock","userblock","virtual_alias","Alias","unknown","1","0","-1"," 1",
+        "1:stone","x:stone",":stone","x:y:z","a:b:c","I","ı","ß","İ","\u0000"};
+    private static final String[] DOMAINS = {null,"","minecraft","Minecraft","MINECRAFT","x","notreal","lookupfixture"};
+    private static final class Orphan extends Block {
+        Orphan() { super(Material.ROCK); }
+    }
+    public static void observed() {
+        if (!"lookupfixture".equals(Loader.instance().activeModContainer().getModId()) || setup++ != 0)
+            throw new AssertionError("incorrect lifecycle");
+        phase("PREINITIALIZATION");
+    }
+    private static int phases;
+    public static void phase(String label) {
+        String[] expected = {"PREINITIALIZATION", "INITIALIZATION", "POSTINITIALIZATION", "AVAILABLE"};
+        if (!expected[phases++].equals(label) || !label.equals(Loader.instance().getLoaderState().name()))
+            throw new AssertionError("lifecycle: " + label + ":" + Loader.instance().getLoaderState());
+        try {
+            NO_CAPTURE
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            try (PrintStream o = new PrintStream(output,true,"UTF-8")) {
+                o.println(label);
+                for (String domain : new String[]{null,"minecraft","lookupfixture"})
+                    for (String path : new String[]{"stone","STONE","end_rod","concrete","order_a","order_b","UserBlock","userblock","Alias","virtual_alias"})
+                        o.println(domain + "/" + path + "=" + key(domain,path));
+                for (String n : new String[]{"1","197","198","199","200","253","254","255","256","lookupfixture:order_a","lookupfixture:Alias"})
+                    o.println(n+"="+text(n));
+            }
+            Files.write(Paths.get(label+".obs"),output.toByteArray(),StandardOpenOption.CREATE_NEW);
+        } catch (java.io.IOException problem) {
+            throw new AssertionError(problem);
+        }
+    }
+    private static Block find(String namespace, String path) { return com.modporter.runtime.forge1122.registry.NativeBlockKeys.find("forge1122-native-block-keys/1","PHASE_PAIR",namespace,path); }
+    private static String reverse(Block b) { return com.modporter.runtime.forge1122.registry.NativeBlockKeys.name("forge1122-native-block-keys/1","PHASE_PAIR",b); }
+    private static Block parse(String s) { return com.modporter.runtime.forge1122.registry.NativeBlockKeys.parse("forge1122-native-block-keys/1","PHASE_PAIR",s); }
+    private static String identify(Block b) {
+        if (b == null) return "null";
+        return String.valueOf(reverse(b));
+    }
+    private static String key(String domain, String path) {
+        try { return identify(find(domain,path)); }
+        catch (NullPointerException e) { return "NPE:" + e.getMessage(); }
+    }
+    private static String text(String s) {
+        try { return identify(parse(s)); }
+        catch (NullPointerException e) { return "NPE:" + e.getMessage(); }
+    }
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side()!=Side.SERVER) throw new AssertionError();
+        PrintStream out = System.out;
+        Bootstrap.register();
+        FMLServerHandler.instance().beginServerLoading(null);
+        if (!net.minecraftforge.common.ForgeModContainer.disableVersionCheck) throw new AssertionError("offline");
+        FMLServerHandler.instance().finishServerLoading();
+        if (!Loader.instance().isInState(LoaderState.AVAILABLE) || setup != 1) throw new AssertionError("not available");
+        if (FMLLaunchHandler.isDeobfuscatedEnvironment()) throw new AssertionError();
+        Loader fml = Loader.instance();
+        if (fml.getModState(fml.getIndexedModList().get("modporter_block_keys_1122")) != LoaderState.ModState.AVAILABLE)
+            throw new AssertionError("not installed");
+        phase("AVAILABLE");
+        if (phases != 4) throw new AssertionError("stage count");
+        out.println("LOOKUP_STAGES:" + phases);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        Locale prior = Locale.getDefault();
+        try (PrintStream o = new PrintStream(bytes,true,"UTF-8")) {
+            o.println("orphan="+reverse(new Orphan()));
+            o.println("null="+reverse(null));
+            for (String locale : new String[]{"en-US","tr-TR"}) {
+                Locale.setDefault(Locale.forLanguageTag(locale));
+                for (String domain : DOMAINS) for (String path : PATHS) o.println("find/"+locale+"/"+domain+"/"+path+"="+key(domain,path));
+                for (String value : PATHS) o.println("one/"+locale+"/"+value+"="+text(value));
+                for (String value : new String[]{"MINECRAFT:stone","Minecraft:STONE","lookupfixture:order_a","lookupfixture:ORDER_A","lookupfixture:UserBlock","lookupfixture:userblock","lookupfixture:virtual_alias","lookupfixture:Alias",
+                    "+1","-0","9999999999","2147483647","-2147483648","\t1","01","-01"})
+                    o.println("one/"+locale+"/"+value+"="+text(value));
+            }
+            for (int n = -2; n <= 4150; n++) o.println("numeric/"+n+"="+text(Integer.toString(n)));
+        } finally { Locale.setDefault(prior); }
+        Files.write(Paths.get("lookup.obs"),bytes.toByteArray(),StandardOpenOption.CREATE_NEW);
+        out.println("LOOKUP_SNAPSHOT:" + setup + ":" + bytes.size());
+    }
+}

@@ -68,7 +68,14 @@ internal object ForgeTypedLegacyNbtRuntime {
         HURT_ON_V18("forge1122-typed-shared-legacy-hurt-on-v18-v1",ForgeTypedLegacyHurtRuntime.abi,"1.8.0",
             ForgeTypedLegacyHurtRuntime.runtime,ForgeTypedLegacyHurtRuntime.stock,"requireHurtAmount"),
         WORLD_EVENT_ON_V18("forge1122-typed-shared-legacy-world-event-on-v18-v1",ForgeTypedLegacyWorldEventRuntime.abi,"1.8.0",
-            ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot");
+            ForgeTypedLegacyWorldEventRuntime.runtime,ForgeTypedLegacyWorldEventRuntime.stock,"requireWorldEventSlot"),
+        NATIVE_EVENTS(ForgeNativeEventSlots.profile, ForgeNativeEventSlots.token, ForgeNativeEventSlots.version,
+            ForgeNativeEventSlots.runtime, ForgeTypedLegacyHurtRuntime.stock, "requireNativeEventSlots"),
+        NATIVE_EVENT_STACK(ForgeNativeEventSlots.stackProfile, ForgeNativeEventSlots.stackToken,
+            ForgeNativeEventSlots.stackVersion, ForgeNativeEventSlots.stackRuntime,
+            ForgeTypedLegacyStackItemTagRuntime.stack, "requireStackItemTagComparison");
+
+        val nativeSlots: Boolean get() = this == NATIVE_EVENTS || this == NATIVE_EVENT_STACK
 
         val requiresV112Cohabitation: Boolean
             get() = this == PLAYER_CLONE_ON_V112 || this == LIVING_ATTACK_ON_V112
@@ -77,9 +84,10 @@ internal object ForgeTypedLegacyNbtRuntime {
             get() = this == NBT_ON_V18 || this == HURT_ON_V18 || this == WORLD_EVENT_ON_V18
 
         fun descriptor(method: String): Pair<List<String>,String>? = when(this) {
+            NATIVE_EVENTS -> null // helper signatures are bound by the selected event role
             NBT, NBT_ON_HURT, NBT_ON_V18, NBT_ON_V115 -> if(method=="matches") listOf("java.lang.String",base,base,"boolean") to "boolean" else null
             WORLD_EVENT, WORLD_EVENT_ON_V18 -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyWorldEventRuntime.world else null
-            STACK_ITEM_TAG_COMPARISON -> if(method in setOf("sameItem","sameTags")) listOf("java.lang.String",slot,slot) to "boolean" else null
+            STACK_ITEM_TAG_COMPARISON, NATIVE_EVENT_STACK -> if(method in setOf("sameItem","sameTags")) listOf("java.lang.String",slot,slot) to "boolean" else null
             STACK_TAG_EQUALITY, STACK_TAG_EQUALITY_ON_V115 -> if(method=="same") listOf("java.lang.String",slot,slot) to "boolean" else null
             ENCHANTMENT_LEVEL, ENCHANTMENT_LEVEL_ON_V115 -> if(method=="read") listOf("java.lang.String","int",slot) to "int" else null
             LIVING_DROPS -> if(method=="read") listOf("java.lang.String",slot) to ForgeTypedLegacyLivingDropsRuntime.listType else null
@@ -141,7 +149,8 @@ internal object ForgeTypedLegacyNbtRuntime {
         }
         fun verify() {
             require(readSelector()==rows) { "Legacy NBT route selection changed" }
-            for((path,hash) in listOf(old to oldPin,target to targetPin)) {
+            val sdk = if (capability.nativeSlots) ForgeNativeEventSlots.clientSdk else targetPin
+            for((path,hash) in listOf(old to oldPin,target to sdk)) {
                 physical(path)
                 val d=MessageDigest.getInstance("SHA-256")
                 Files.newInputStream(path,READ,NOFOLLOW_LINKS).use {
@@ -245,6 +254,13 @@ internal object ForgeTypedLegacyNbtRuntime {
         plan.inputs.verify()
         plan.artifact.verify()
         val cap=plan.capability
+        val eventSlots = cap.nativeSlots
+        val expectedSlots = if (eventSlots) {
+            ForgeNativeEventSlots.verify(plan.artifact, cap)
+            plan.edits.flatMap { (file, edits) -> edits.filter { it.counts }.map {
+                file to it.change.after.substringBefore('(')
+            } }.toMutableList()
+        } else null
         val expected=plan.edits.values.sumOf { edits -> edits.count(Edit::counts) }
         var calls=0
         var bootstrap=0
@@ -255,12 +271,16 @@ internal object ForgeTypedLegacyNbtRuntime {
                         val e=scope.trees.getElement(currentPath) as? ExecutableElement
                         val type=e?.enclosingElement as? TypeElement
                         val method=e?.simpleName?.toString()
-                        val expectedSignature=method?.let(cap::descriptor)
-                        if(type?.qualifiedName?.contentEquals(cap.namespace)==true && expectedSignature!=null) {
+                        val owner = type?.qualifiedName?.toString()
+                        val role = if (eventSlots) ForgeNativeEventSlots.role(owner, cap)
+                                   else cap.takeIf { owner == it.namespace }
+                        val expectedSignature = if (role != null && method != null) role.descriptor(method) else null
+                        if (type != null && role != null && expectedSignature != null) {
                             require(scope.trees.getPath(type)==null && e.modifiers==setOf(Modifier.PUBLIC,Modifier.STATIC) &&
                                 e.parameters.map { it.asType().toString() }==expectedSignature.first &&
                                 e.returnType.toString()==expectedSignature.second &&
-                                (t.arguments.firstOrNull() as? LiteralTree)?.value==cap.token) {
+                                (t.arguments.firstOrNull() as? LiteralTree)?.value==role.token &&
+                                (expectedSlots == null || expectedSlots.remove(scope.file to "$owner.$method"))) {
                                 "Staged NBT runtime call is not the audited version capability and descriptor"
                             }
                             calls++
@@ -305,6 +325,7 @@ internal object ForgeTypedLegacyNbtRuntime {
                 }.scan(scope.unit,null)
             }
         }
+        require(expectedSlots.isNullOrEmpty()) { "Native slot calls were not rebound to their exact helpers" }
         require(bootstrap==1) { "Expected a single exact native NBT capability bootstrap" }
         require(calls==expected) { "Runtime source contains missing or unexpected NBT capability calls" }
     }

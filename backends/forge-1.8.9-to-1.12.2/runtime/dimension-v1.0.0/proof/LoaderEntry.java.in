@@ -1,0 +1,57 @@
+package check.entry;
+import external.Ext;
+import java.io.PrintStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import net.minecraft.world.WorldProvider;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+public final class LoaderEntry {
+    private static int probe(WorldProvider p) { return CALL; }
+    private static String observation(WorldProvider p, int which) {
+        Ext.oldCalls = Ext.newCalls = 0;
+        try {
+            int value;
+            if (which == 1) value = Ext.raw(p);
+            else if (which == 2) value = NAIVE;
+            else value = probe(p);
+            return Integer.toString(value) + ":" + Ext.oldCalls + ":" + Ext.newCalls;
+        } catch (NullPointerException expected) {
+            return "null:" + Ext.oldCalls + ":" + Ext.newCalls;
+        } catch (ArithmeticException expected) {
+            return "exception:" + Ext.oldCalls + ":" + Ext.newCalls;
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side() != net.minecraftforge.fml.relauncher.Side.SIDE) throw new AssertionError();
+        CHECK
+        WorldProvider[] providers = Ext.instances();
+        ByteArrayOutputStream raw = new ByteArrayOutputStream();
+        int wrong = 0;
+        int count = 0;
+        String nullValue = observation(null,0);
+        if (!"null:0:0".equals(nullValue)) throw new AssertionError();
+        int[] edge = {0,-1,1,42,256,Integer.MIN_VALUE,Integer.MAX_VALUE,0x7fff0000};
+        int x = 0x12fe1323;
+        try (PrintStream log = new PrintStream(raw, true, "UTF-8")) {
+            log.println("N:" + nullValue);
+            for (int step = 0; step < 2056; step++) {
+                x = x * 1664525 + 1013904223;
+                int id = step < edge.length ? edge[step] : x;
+                for (int j = 0; j < providers.length; j++) {
+                    WorldProvider provider = providers[j];
+                    provider.setDimension(id);
+                    String legacy = observation(provider,0);
+                    String unrecompiled = observation(provider,1);
+                    if (!legacy.equals(unrecompiled)) throw new AssertionError("dispatch " + j + ":" + id);
+                    if (!legacy.equals(observation(provider,2))) wrong++;
+                    log.println(count + ":" + id + ":" + j + ":" + legacy);
+                    count++;
+                }
+            }
+        }
+        Files.write(Paths.get("provider.obs"), raw.toByteArray(), StandardOpenOption.CREATE_NEW);
+        System.out.println("PROVIDER_MATRIX:" + FMLLaunchHandler.side() + ":" + (count+1) + ":naive=" + wrong);
+    }
+}

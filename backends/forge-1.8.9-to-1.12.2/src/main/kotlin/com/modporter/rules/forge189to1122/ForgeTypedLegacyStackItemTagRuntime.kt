@@ -26,12 +26,17 @@ internal object ForgeTypedLegacyStackItemTagRuntime {
         val inputs=ForgeTypedLegacyNbtRuntime.Inputs(selector.toAbsolutePath().normalize(),cap)
         inputs.verify()
         val edits=planner.analyze(sources,listOf(inputs.old),"old"){ graph ->
-            graph.associate{ it.file to inspect(it,sources.getValue(it.file)) }
+            graph.associate{ it.file to inspect(it,sources.getValue(it.file),cap) }
         }.filterValues{ it.isNotEmpty() }
         return ForgeTypedLegacyNbtRuntime.Planned(edits,inputs,pin,cap)
     }
 
-    private fun inspect(scope:ForgeTypedRegistryFieldPlanner.Scope,text:String):List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope){
+    fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String,
+                capability: ForgeTypedLegacyNbtRuntime.Capability): List<ForgeTypedLegacyNbtRuntime.Edit> = with(scope) {
+        require(capability == ForgeTypedLegacyNbtRuntime.Capability.STACK_ITEM_TAG_COMPARISON ||
+            capability == ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENT_STACK)
+        val selectedRuntime = capability.namespace
+        val selectedToken = capability.token
         require("\\u" !in text) { "Escaped Java is outside the exact joint ItemStack comparison" }
         fun start(t:Tree)=trees.sourcePositions.getStartPosition(unit,t).toInt()
         fun end(t:Tree)=trees.sourcePositions.getEndPosition(unit,t).toInt()
@@ -75,7 +80,7 @@ internal object ForgeTypedLegacyStackItemTagRuntime {
                 hold(c.call,"Cannot preserve the exact original selector and argument boundary")
             return ForgeTypedLegacyNbtRuntime.Edit(a,Change(file,line(c.call),
                 "Preserve one existing operand of the old raw-item and tag comparison",text.substring(a,first),
-                replacement,Confidence.HIGH,profile))
+                replacement,Confidence.HIGH,capability.selector))
         }
         val seen=Collections.newSetFromMap(IdentityHashMap<Tree,Boolean>())
         val edits=mutableListOf<ForgeTypedLegacyNbtRuntime.Edit>()
@@ -113,8 +118,8 @@ internal object ForgeTypedLegacyStackItemTagRuntime {
                         if(method?.kind!=ElementKind.METHOD || Modifier.STATIC in method.modifiers)
                             hold(tree,"Expected an ordinary instance method, outside constructor, lambda and static setup")
                         val identifier=rawLeft.simpleName.toString()
-                        edits+=prefix(raw,"$runtime.sameItem(\"$abi\", $identifier, ",setOf("$identifier.$item"))
-                        edits+=prefix(tag,"$runtime.sameTags(\"$abi\", ",setOf("ItemStack.$tags","$stack.$tags"))
+                        edits+=prefix(raw,"$selectedRuntime.sameItem(\"$selectedToken\", $identifier, ",setOf("$identifier.$item"))
+                        edits+=prefix(tag,"$selectedRuntime.sameTags(\"$selectedToken\", ",setOf("ItemStack.$tags","$stack.$tags"))
                         seen.add(raw.call)
                         seen.add(tag.call)
                     }

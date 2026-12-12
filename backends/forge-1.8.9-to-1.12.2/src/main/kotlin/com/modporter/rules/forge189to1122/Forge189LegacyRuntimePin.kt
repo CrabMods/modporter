@@ -253,6 +253,9 @@ internal object Forge189LegacyRuntimePin {
                        val ray: Boolean = false, val nbt: Boolean = false, val hurt: Boolean = false, val worldEvent: Boolean = false, val entityEvent: Boolean = false, val playerEvent: Boolean = false, val playerClone: Boolean = false, val livingAttack: Boolean = false, val livingDrops: Boolean = false, val enchantmentLevel: Boolean = false, val stackTagEquality: Boolean = false, val stackItemTagComparison: Boolean = false) {
         val artifactName: String get() = "forge1122-legacy-runtime-$version.jar"
     }
+    val nativeEventSlots = Profile(ForgeNativeEventSlots.version, false)
+    val nativeEventStackSlots = Profile(ForgeNativeEventSlots.stackVersion, false)
+    val nativeDecorationSlots = Profile(ForgeTypedDecorationSlots.version, false)
     val difficultyOnly = Profile("1.0.0", false)
     val difficultyAndRanged = Profile("1.1.0", true)
 
@@ -285,6 +288,9 @@ internal object Forge189LegacyRuntimePin {
     val legacyPlayerClone = Profile("1.10.0",false,playerClone=true)
 
     fun profileFor(gav: String): Profile? = when (gav) {
+        ForgeNativeEventSlots.coordinate -> nativeEventSlots
+        ForgeNativeEventSlots.stackCoordinate -> nativeEventStackSlots
+        ForgeTypedDecorationSlots.coordinate -> nativeDecorationSlots
         coordinate -> difficultyOnly
         rangedCoordinate -> difficultyAndRanged
         meleeCoordinate -> difficultyRangedAndMelee
@@ -309,6 +315,16 @@ internal object Forge189LegacyRuntimePin {
         val profile = profileFor(pin.entry.coordinate)
         require(target.toString() == "forge@1.12.2" && profile != null) {
             "Incompatible Forge legacy runtime coordinate: ${pin.entry.coordinate}"
+        }
+        if (profile == nativeDecorationSlots) {
+            ForgeNativeEventSlots.verifyDecoration(pin)
+            return pin
+        }
+        if (profile == nativeEventSlots || profile == nativeEventStackSlots) {
+            val capability = if (profile == nativeEventSlots) ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENTS
+                else ForgeTypedLegacyNbtRuntime.Capability.NATIVE_EVENT_STACK
+            ForgeNativeEventSlots.verify(pin, capability)
+            return pin
         }
         require(pin.entry.packagePrefixes == listOf(pkg.replace('/', '.'))) {
             "Forge legacy runtime pin has ambiguous source package ownership"

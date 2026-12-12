@@ -1,0 +1,23 @@
+private static void hold(int check, String reason) {
+        try {
+            if (check == 0) NativeBiomeTags.id(ABI, Biome.getBiomeForId(127));
+            else if (check == 1) NativeBiomeTags.id("abi/foreign", Biome.getBiomeForId(1));
+            else if (check == 2) NativeBiomeTags.types(ABI, "", Biome.getBiomeForId(1));
+            else if (check == 3) NativeBiomeTags.types(ABI, BAD_HASH, Biome.getBiomeForId(1));
+            else NativeBiomeTags.types(ABI, PHASES, Biome.getBiomeForId(check));
+            throw new AssertionError("unexpected success: " + reason);
+        } catch (LinkageError failure) {
+            if (!failure.getMessage().contains(reason)) throw failure;
+            System.out.println("BIOME_HELD:" + check + ":" + reason);
+        }
+    }
+
+    private static void verify(String label) {
+        hold(0,"not a source stock id/key pair");
+        hold(1,"MODPORTER_ABI_MISMATCH");
+        hold(2,"bad phase pins");
+        hold(3,BAD_REASON);
+        if (label.equals("PREINITIALIZATION") || label.equals("INITIALIZATION"))
+            for (int i = 128; i < 256; i++)
+                if (Biome.getBiomeForId(i) != null) hold(i,"automatic dictionary registration");
+    }

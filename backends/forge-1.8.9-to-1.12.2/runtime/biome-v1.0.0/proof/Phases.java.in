@@ -1,0 +1,61 @@
+package check.entry;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.*;
+import net.minecraft.init.Bootstrap;
+import net.minecraftforge.common.BiomeDictionary;
+import net.minecraftforge.common.BiomeDictionary.Type;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.LoaderState;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.server.FMLServerHandler;
+ADDITIONS
+
+@SuppressWarnings("deprecation")
+public final class LoaderEntry {
+    private static int phases;
+    public static void observed() {
+        if (!"lookupfixture".equals(Loader.instance().activeModContainer().getModId()))
+            throw new AssertionError("wrong listener");
+        phase("PREINITIALIZATION");
+        LATE_REGISTER
+    }
+    public static void phase(String label) {
+        String[] expected = {"PREINITIALIZATION", "INITIALIZATION", "POSTINITIALIZATION", "AVAILABLE"};
+        if (!expected[phases++].equals(label) || !label.equals(Loader.instance().getLoaderState().name()))
+            throw new AssertionError("lifecycle: " + label + ":" + Loader.instance().getLoaderState());
+        try {
+            byte[] snapshot = CAPTURE;
+            Files.write(Paths.get(label+".tsv"), snapshot, StandardOpenOption.CREATE_NEW);
+            ByteArrayOutputStream data = new ByteArrayOutputStream();
+            try (PrintStream out = new PrintStream(data,true,"UTF-8")) {
+                out.println(label);
+                OBSERVE
+            }
+            Files.write(Paths.get(label+".obs"),data.toByteArray(),StandardOpenOption.CREATE_NEW);
+        } catch (java.io.IOException problem) {
+            throw new AssertionError(problem);
+        }
+    }
+    FUNCTIONS
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side()!=Side.SERVER) throw new AssertionError();
+        PrintStream out = System.out;
+        Bootstrap.register();
+        FMLServerHandler.instance().beginServerLoading(null);
+        if (!net.minecraftforge.common.ForgeModContainer.disableVersionCheck)
+            throw new AssertionError("offline");
+        FMLServerHandler.instance().finishServerLoading();
+        if (!Loader.instance().isInState(LoaderState.AVAILABLE)) throw new AssertionError("not available");
+        EXTRA_CHECK
+        phase("AVAILABLE");
+        if (phases != 4) throw new AssertionError("stage count");
+        out.println("BIOME_STAGES:" + phases);
+    }
+}

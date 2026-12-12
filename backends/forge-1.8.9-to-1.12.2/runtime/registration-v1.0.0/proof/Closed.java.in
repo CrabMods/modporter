@@ -1,0 +1,92 @@
+private static final class SampleBlock extends Block {
+        SampleBlock() { super(Material.ROCK_SLOT); }
+        @Override public String toString() { return "fresh"; }
+    }
+    public static final class OwnItem extends ItemBlock {
+        static int constructions;
+        static boolean early;
+        public OwnItem(Block block) {
+            super(block);
+            constructions++;
+            early = blockKey(block) == null;
+            this.setMaxDamage(0);
+            this.setHasSubtypes(true);
+        }
+        @Override public int getMetadata(int raw) { return raw & 15; }
+    }
+    private static Block rejected;
+    private static String failure;
+    private static final String DOMAIN = "lookupfixture";
+    private static final Map<String,Block> values = new LinkedHashMap<>();
+    private static String blockKey(Block b) {
+        Object name = KEY_BLOCK;
+        return name == null ? null : name.toString();
+    }
+    private static String itemKey(Item item) {
+        Object name = KEY_ITEM;
+        return name == null ? null : name.toString();
+    }
+    private static void record(String raw, Class<? extends ItemBlock> kind, boolean defaultOnly) {
+        Block b = new SampleBlock();
+        Block result = REGISTER;
+        if (result != b) throw new AssertionError("block return");
+        values.put(raw,b);
+    }
+    private static void initialise() {
+        rejected = new SampleBlock();
+        failure = "";
+        for (String invalid : new String[]{null, ""}) {
+            try {
+                INVALID_OPERATION;
+                throw new AssertionError("invalid name accepted");
+            } catch (IllegalArgumentException ex) {
+                failure += ex.toString() + "|";
+            }
+        }
+        if (OwnItem.constructions != 0) throw new AssertionError("name check must precede construction");
+        record("tile.default",ItemBlock.class,true);
+        record("no_item",null,false);
+        record("plain",ItemBlock.class,false);
+        record("anvil",ItemAnvilBlock.class,false);
+        record("lily",ItemLilyPad.class,false);
+        record("cloth",ItemCloth.class,false);
+        record("piston",ItemPiston.class,false);
+        record("snow",ItemSnow.class,false);
+        record("custom",OwnItem.class,false);
+        record("tile.MixedCase",null,false);
+        record("alt:foreign",ItemBlock.class,false);
+        COLLISION_CONTROL
+    }
+    private static void measure(PrintStream out) {
+        for (String key : new String[]{"rejected", "no_item"}) {
+            ResourceLocation location = new ResourceLocation(DOMAIN,key);
+            Block candidate = "rejected".equals(key) ? rejected : values.get(key);
+            boolean inBlocks = BLOCKS_MAP.containsKey(location);
+            boolean inItems = ITEMS_MAP.containsKey(location);
+            boolean inReverse = GameData.getBlockItemMap().containsKey(candidate);
+            if (inBlocks != "no_item".equals(key) || inItems || inReverse)
+                throw new AssertionError("unexpected partial registration: " + key);
+            out.println("CLOSED|" + key + "|" + inBlocks + "|" + inItems + "|" + inReverse);
+        }
+        out.println("ERROR|" + failure);
+        out.println("OWNER|" + OwnItem.constructions + "|" + OwnItem.early);
+        for (Map.Entry<String,Block> pair : values.entrySet()) {
+            String key = pair.getKey();
+            Block b = pair.getValue();
+            String namespace = key.indexOf(':') < 0 ? DOMAIN : key.substring(0,key.indexOf(':'));
+            String path = key.substring(key.lastIndexOf(':')+1);
+            Item i = ASSOCIATION;
+            Item registered = LOOKUP_ITEM;
+            String id = key + "|" + blockKey(b) + "|" + (LOOKUP_BLOCK == b);
+            out.println("BLOCK|" + id + "|" + (registered == null ? "-" : itemKey(registered)));
+            if (i == null) {
+                out.println("MAP|" + key + "|null");
+                continue;
+            }
+            out.println("MAP|" + key + "|" + itemKey(i) + "|" + (i == registered) + "|" +
+                (i instanceof ItemBlock && ((ItemBlock)i).getBlock() == b));
+            out.println("VALUE|" + key + "|" + i.getHasSubtypes() + "|" + i.getMaxDamage() + "|" +
+                i.getMetadata(Integer.MIN_VALUE) + "|" + i.getMetadata(-1) + "|" + i.getMetadata(0) + "|" +
+                i.getMetadata(5) + "|" + i.getMetadata(Integer.MAX_VALUE));
+        }
+    }

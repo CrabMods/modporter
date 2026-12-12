@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "candidates": [
+    {
+      "sourceModule": "com.modporter:forge1122-legacy-runtime",
+      "targetPlatform": "forge@1.12.2",
+      "coordinate": "com.modporter:forge1122-legacy-runtime:2.1.0",
+      "repository": "m2",
+      "sha256": "674d4e17dc3a54e730352a139b0dfced45c124a1d8a613ffab78ae142785a669",
+      "upstreamUrl": "https://github.com/CrabMods/modporter",
+      "sourceRevision": "3379030a7f3f903b411ec70dcc70671ab7a01ce7",
+      "license": "Apache-2.0",
+      "packagePrefixes": [
+        "com.modporter.runtime.forge1122.legacy.nativeevents."
+      ],
+      "validationReceipt": "receipt.properties",
+      "validationReceiptSha256": "2aada677390f59cac824f250af764339807fa49e1ee44a34797aa22650c5a3bf"
+    }
+  ]
+}
