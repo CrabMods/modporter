@@ -7,7 +7,7 @@ isolated versioned AST rules, Gradle toolchain rewrites, and resource/datagen
 transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
-**[Download v0.5.4](https://github.com/CrabMods/modporter/releases/tag/v0.5.4)** ·
+**[Download v0.5.5](https://github.com/CrabMods/modporter/releases/tag/v0.5.5)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
@@ -31,13 +31,13 @@ ConstructionWand.*
 
 ## Quick Start
 
-### 1. Download & Verify `v0.5.4`
+### 1. Download & Verify `v0.5.5`
 
 *(Running the ModPorter CLI requires Java 17+.)*
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.4/modporter-0.5.4-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.4/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.5/modporter-0.5.5-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.5/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
@@ -52,9 +52,9 @@ used to launch the CLI. Keep any additional Java toolchains required by the
 input project's build available to Gradle.
 
 ```sh
-java -jar modporter-0.5.4-all.jar inspect --src ./my-forge-mod
-java -jar modporter-0.5.4-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar modporter-0.5.4-all.jar port \
+java -jar modporter-0.5.5-all.jar inspect --src ./my-forge-mod
+java -jar modporter-0.5.5-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar modporter-0.5.5-all.jar port \
   --src ./my-forge-mod \
   --out ./my-neoforge-1.21.1 \
   --from forge@1.20.1 \
@@ -66,7 +66,7 @@ java -jar modporter-0.5.4-all.jar port \
 
 ```sh
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
-java -jar modporter-0.5.4-all.jar port \
+java -jar modporter-0.5.5-all.jar port \
   --src ./my-neoforge-1.21.1 \
   --out ./my-neoforge-26.1.2 \
   --from neoforge@1.21.1 \
