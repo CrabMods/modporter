@@ -235,6 +235,24 @@ class Neo2612TargetCompileGateTest {
         assertEquals(listOf("-source", "21", "-target", "21"), legacy.take(4))
     }
 
+    @Test fun `only whole in-build Java trees from the selected compile task join migration`() {
+        val root = temp.resolve("multi").createDirectories()
+        val mod = root.resolve("loader").createDirectories()
+        val main = mod.resolve("src/main/java").createDirectories()
+        val shared = root.resolve("common/src/main/java").createDirectories()
+        val other = root.resolve("sibling/src/main/java").createDirectories()
+        other.resolve("Ignored.java").writeText("class Ignored {}")
+        val first = shared.resolve("A.java").also { it.writeText("class A {}") }
+        val second = shared.resolve("B.java").also { it.writeText("class B {}") }
+        val external = temp.resolve("outside/src/main/java").createDirectories()
+            .resolve("Foreign.java").also { it.writeText("class Foreign {}") }
+        fun roots(vararg files: Path) = com.modporter.platforms.neoforge.sharedCompileRoots(root, mod, listOf(main), files.toList())
+        assertEquals(listOf(shared), roots(second, first))
+        assertEquals(emptyList(), roots())
+        assertFailsWith<IllegalArgumentException> { roots(first) }
+        assertFailsWith<IllegalArgumentException> { roots(external) }
+    }
+
     @Test fun `compile inputs resolve from the build root for the mod module and only this run's record is accepted`() {
         val root = temp.resolve("worldedit").createDirectories()
         root.resolve("settings.gradle.kts").writeText("include(\"worldedit-core\", \"worldedit-forge\")\n")

@@ -109,6 +109,10 @@ allprojects { sourceProject ->
                     loaderVersion: loaderVersion,
                     classpath: paths,
                     sourceRoots: sourceSets.main.java.srcDirs.collect { it.absolutePath },
+                    // A shared loader convention can add Java directly to compileJava.
+                    // Probe the actual task without assuming every sibling belongs to this mod.
+                    mainCompileSources: tasks.named(sourceSets.main.compileJavaTaskName, JavaCompile).get().source.files
+                            .findAll { it.name.endsWith('.java') }.collect { it.absolutePath }.sort(),
                     sourceSets: extraSourceSets,
                     modules: modules
                 ]))

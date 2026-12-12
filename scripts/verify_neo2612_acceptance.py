@@ -2141,6 +2141,14 @@ def main():
     require(inventory.get("module", ":") == gradle_path(args.source_module), "Source inventory names another module")
     for source in inventory["sourceFiles"]:
         require(sha(input_module / source["path"]) == source["sha256"], "Original Java input changed")
+    shared_sources = inventory.get("sharedCompileSources", [])
+    for source in shared_sources:
+        relative = Path(source["path"])
+        shared_input = (args.input / relative).resolve(strict=True)
+        require(not relative.is_absolute() and ".." not in relative.parts
+                and shared_input.is_relative_to(args.input.resolve(strict=True))
+                and shared_input.suffix == ".java" and sha(shared_input) == source["sha256"],
+                "Shared Java input changed or escaped its source build")
     datagen = read(args.datagen_evidence)
     require(Path(datagen["candidate"]).resolve() == project, "Datagen identity drift")
     not_applicable = None
@@ -2207,7 +2215,7 @@ def main():
                   postDatagenBuild=artifact(jar), directData=direct_data,
                   baselineArchiveComparison=baseline_comparison,
                   inputLicenses=licenses, rootLicenseFiles=root_licenses, licenseCarryOver=license_carry_over,
-                  producer=artifact(args.producer), upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]),
+                  producer=artifact(args.producer), upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]) + len(shared_sources),
                   compiledClassEntries=len(classes), packagedResourceEntries=len(resources),
                   generatedJsonCount=datagen["generatedJsonCount"],
                   excludedGeneratedJsonCount=len(excluded_generated),
