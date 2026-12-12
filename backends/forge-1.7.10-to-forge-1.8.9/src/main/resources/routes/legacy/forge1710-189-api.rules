@@ -2372,6 +2372,7 @@ public boolean canRenderInPass(int pass) {
 @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
 @Override
 public net.minecraft.util.EnumWorldBlockLayer getBlockLayer() {
+    if (net.minecraftforge.fluids.BlockFluidBase.class.isInstance(this)) return super.getBlockLayer();
     return this.getRenderBlockPass() == 1 ? net.minecraft.util.EnumWorldBlockLayer.TRANSLUCENT : net.minecraft.util.EnumWorldBlockLayer.CUTOUT;
 }
 

@@ -56,6 +56,13 @@ public final class LegacyBlocks {
      * their world and position; the model bridge reads them back on the same thread (getModelFromBlockState).
      */
     public static IBlockState renderSite(IBlockState state, IBlockAccess world, BlockPos pos) {
+        if (state.getBlock() instanceof net.minecraftforge.fluids.BlockFluidBase) {
+            net.minecraftforge.fluids.Fluid fluid = ((net.minecraftforge.fluids.BlockFluidBase) state.getBlock()).getFluid();
+            if (fluid != null && fluid.getStill() != null && fluid.getFlowing() != null) {
+                RENDER_SITE.remove();
+                return state;
+            }
+        }
         RENDER_SITE.set(new Object[] {state, world, pos});
         return state;
     }

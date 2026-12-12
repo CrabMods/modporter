@@ -31,7 +31,7 @@
       "forge1710-forge189"
     ],
     "validationProfile": "forge-1.8.9-legacy-strict7",
-    "status": "PLANNED",
-    "note": "Shared Forge migration rules are under development. Generalized strict acceptance is pending."
+    "status": "EXPERIMENTAL",
+    "note": "Requires --experimental and --sdk-lock with both Forge SDKs and the source and target classpaths. Full Strict acceptance is pending."
   }
 ]

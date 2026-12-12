@@ -11,7 +11,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 
 /** Explicitly fail for custom/unproved build layouts; never silently invent dependencies. */
-internal class Forge1710To189GradleBuildPass : ProjectScopedPass {
+internal class Forge1710To189GradleBuildPass(private val sdkPair: com.modporter.registry.SdkPair? = null) : ProjectScopedPass {
     override val name = "Legacy ForgeGradle 2.1 SDK migration"
     override val order = 110
 
@@ -164,8 +164,8 @@ internal class Forge1710To189GradleBuildPass : ProjectScopedPass {
                 "", scalaStep, Confidence.HIGH, "forge1710-189-scala-classes")
         }
         val bindings = try {
-            LegacyGradleLibraries.plan(after, libraries("modporter.legacy.sourceClasspath"),
-                libraries("modporter.legacy.targetClasspath"))
+            LegacyGradleLibraries.plan(after, sdkPair?.sourceClasspath ?: libraries("modporter.legacy.sourceClasspath"),
+                sdkPair?.targetClasspath ?: libraries("modporter.legacy.targetClasspath"))
         } catch (e: IllegalArgumentException) {
             return PassResult(name, emptyList(), listOf("$relative: ${e.message}"))
         }

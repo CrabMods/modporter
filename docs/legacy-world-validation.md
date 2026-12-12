@@ -2,6 +2,23 @@
 
 A full result requires separate evidence from an isolated dedicated server and a native client with an integrated server. A build, a successful login, an inventory screenshot or a previously saved result without both world contracts cannot earn a full pass.
 
+## Running the migration from the packaged CLI
+
+The experimental route uses a pair of named Forge development SDKs and ordered library lists. Prepare the original project's ForgeGradle workspace with its original mappings, and a target Forge 1.8.9 workspace with Forge 11.15.1.2318 and stable mappings 22. Use their deobfuscated development JARs. A universal Forge installer does not contain the named game classes. Keep the two JARs and all classpath files below the lock file's parent. Use verified upstream archives and retain their hashes before generating a lock.
+
+The following commands use Python 3.11 or newer and a JDK 17 or newer for the migration. Use Java 8 for the resulting legacy Gradle project. Repeat the classpath flags for each dependency in resolution order. Omit them when the project needs no external libraries.
+
+~~~sh
+python scripts/prepare_legacy_sdk.py --output "$SDK/sdk.json" \
+  --source "$SDK/source/forgeBin.jar" --target "$SDK/target/forgeBin.jar" \
+  --source-classpath "$SDK/source/library.jar" --target-classpath "$SDK/target/library.jar"
+java -jar "$MODPORTER" port --experimental --offline \
+  --from forge@1.7.10 --to forge@1.8.9 --sdk-lock "$SDK/sdk.json" \
+  --src "$ORIGINAL" --out "$OUTPUT" --rule-report "$REPORT"
+~~~
+
+Use the same lock for `analyze` and `port --dry-run`. The CLI checks the selected route, relative paths, duplicate entries and SHA-256 before copying the project. The lock binds files already available to the caller. It does not grant distribution rights or prove the original provenance of those files. Publish the preparation recipe and hashes with each benchmark.
+
 ## Choosing a migration rule
 
 Check the source contract first. Preserve the player-visible result, save data, network format, item identity and integration callbacks. Where the target exposes the same behavior through its native API, prefer that API. For example, a registry that no longer exposes named custom stacks may still publish their names and factories on its variant enum. Use those factories to retain the original metadata.
@@ -46,3 +63,11 @@ java -Djava.awt.headless=true scripts/VerifyLegacyClientImage.java "$CLIENT_RUN/
 ```
 
 Use JDK 17 for the image check. The client run must include the actual installed JARs, captured logs, inventory screenshot, level data and parent process result. The optional `--reference-manifest` is supplied by the runner. Its `sourceDropTrials` maps each affected item ID to the pinned original SHA-256 and file/digest records for the original JAR, source archive, source probe, process result, console and game logs. The source archive’s Java inventory must match the unconverted input. Every additional proof must be consumed. World readback alone does not authorize release.
+
+## Native diagnostics and short-lived placements
+
+When the original item places a temporary block that immediately performs a second placement, record the original state on both peers, the real Forge placement event, the replacement block, its synchronized tile type and the final state after additional server ticks. A missing original client observation, a bare replacement or an unobserved event fails validation. Legacy registry paths that contain unsupported punctuation are encoded as UTF-8 hex with the reserved prefix `legacyhex_` in test reports only.
+
+For inherited load errors, `--diagnostic-controls` supplies the pinned dependency-only client, original server, both target server logs and corresponding artifact digests. Compare occurrences individually, including repeated messages. Only the runtime root, clock prefixes and ordering within a model's block-state list are normalized. An error during an interaction still fails the world contract. Record optional network update settings as part of the test environment.
+
+An armor item with an explicitly empty icon method, no sprite and no inventory renderer may use the native inventory model of its exact vanilla armor material and slot. This preserves the equipment model and ticking logic but can change the icon shown in inventory. A missing authored texture is a separate error.

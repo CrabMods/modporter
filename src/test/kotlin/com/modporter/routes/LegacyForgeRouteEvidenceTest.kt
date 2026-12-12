@@ -78,11 +78,45 @@ class LegacyForgeRouteEvidenceTest {
         assertEquals(targetCoordinate, ProjectInspector.inspect(source).resolve())
     }
 
-    @Test fun plannedLegacyRouteNeverProducesAnOutputUntilImplemented() {
+    @Test fun sdkPairRejectsTamperingWrongRoutesAndEscapingPaths() {
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(sourceCoordinate, targetCoordinate), allowExperimental = true)
+        fun artifact(name: String): String {
+            val path = temp.resolve(name)
+            java.util.jar.JarOutputStream(java.nio.file.Files.newOutputStream(path)).use {
+                it.putNextEntry(java.util.jar.JarEntry("test"))
+                it.write(name.toByteArray())
+                it.closeEntry()
+            }
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(path))
+            val hash = java.util.HexFormat.of().formatHex(digest)
+            return """{"path":"$name","sha256":"$hash"}"""
+        }
+        val old = artifact("old.jar")
+        val target = artifact("new.jar")
+        val library = artifact("library.jar")
+        val route = context.route.id
+        val json = """{"schema":"modporter.sdk-pair.v1","route":"$route","source":$old,"target":$target,
+            "sourceClasspath":[],"targetClasspath":[$library]}"""
+        val lock = temp.resolve("sdk.json")
+        fun load(text: String): com.modporter.registry.SdkPair {
+            lock.writeText(text)
+            return requireNotNull(com.modporter.registry.SdkPair.resolve(lock, context))
+        }
+        assertEquals(temp.resolve("library.jar").toRealPath(), load(json).targetClasspath.single())
+        for (invalid in listOf(json.replace(route, "another-route"), json.replace(target, old),
+            json.replace("library.jar", "../library.jar"), json.replace(library, "$library,$library"),
+            json.replace("library.jar", "missing.jar"))) {
+            assertFailsWith<IllegalArgumentException> { load(invalid) }
+        }
+        temp.resolve("library.jar").writeText("modified")
+        assertFailsWith<IllegalArgumentException> { load(json) }
+    }
+
+    @Test fun experimentalRouteRejectsMissingSdkLockBeforeCreatingOutput() {
         val source = temp.resolve("legacy").createDirectories()
         source.resolve("build.gradle").writeText("apply plugin: 'forge'\nminecraft { version = '1.7.10-10.13.4.1614' }\n")
         val plan = MigrationRoutes.planner.plan(sourceCoordinate, targetCoordinate)
-        assertEquals(RouteStatus.PLANNED, plan.steps.single().status)
+        assertEquals(RouteStatus.EXPERIMENTAL, plan.steps.single().status)
         assertEquals(8, PlatformProfiles.get(targetCoordinate).javaRelease)
         val out = temp.resolve("must-not-exist")
         assertFailsWith<UsageError> {

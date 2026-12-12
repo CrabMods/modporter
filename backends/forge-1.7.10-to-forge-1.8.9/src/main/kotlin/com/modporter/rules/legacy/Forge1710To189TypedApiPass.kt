@@ -21,7 +21,7 @@ import javax.tools.ToolProvider
  * `modporter.legacy.sourceClasspath` adds the source-version libraries the mod compiles against, and
  * `modporter.legacy.targetClasspath` the target releases of them: an API both lists carry is ported like the SDK.
  */
-internal class Forge1710To189TypedApiPass : Pass {
+internal class Forge1710To189TypedApiPass(private val sdkPair: com.modporter.registry.SdkPair? = null) : Pass {
     override val name = "Legacy Forge typed API migration"
     override val order = 117
 
@@ -137,15 +137,15 @@ internal class Forge1710To189TypedApiPass : Pass {
     override fun apply(projectDir: Path) = run(projectDir, true)
 
     private fun run(project: Path, apply: Boolean): PassResult {
-        val sourceSdk = System.getProperty("modporter.legacy.sourceSdk")?.let { Path.of(it) }
-        val targetSdk = System.getProperty("modporter.legacy.targetSdk")?.let { Path.of(it) }
+        val sourceSdk = sdkPair?.source ?: System.getProperty("modporter.legacy.sourceSdk")?.let { Path.of(it) }
+        val targetSdk = sdkPair?.target ?: System.getProperty("modporter.legacy.targetSdk")?.let { Path.of(it) }
         if (sourceSdk == null || targetSdk == null || !Files.isRegularFile(sourceSdk) || !Files.isRegularFile(targetSdk)) {
             return PassResult(name, emptyList(), listOf(
                 "The typed legacy migration needs the deobfuscated source and target Forge SDK jars " +
                     "(modporter.legacy.sourceSdk and modporter.legacy.targetSdk)"))
         }
-        val libraries = classpath("modporter.legacy.sourceClasspath")
-        val targetLibraries = classpath("modporter.legacy.targetClasspath")
+        val libraries = sdkPair?.sourceClasspath ?: classpath("modporter.legacy.sourceClasspath")
+        val targetLibraries = sdkPair?.targetClasspath ?: classpath("modporter.legacy.targetClasspath")
         val renamed = { name: String ->
             table.packages.firstOrNull { name.startsWith(it.first) }?.let { it.second + name.removePrefix(it.first) } ?: name
         }
@@ -222,7 +222,7 @@ internal class Forge1710To189TypedApiPass : Pass {
                 Files.writeString(file, text)
             }
         }
-        val forced = apply && System.getProperty("modporter.legacy.writeWithErrors") == "true" && result.errors.isNotEmpty()
+        val forced = sdkPair == null && apply && System.getProperty("modporter.legacy.writeWithErrors") == "true" && result.errors.isNotEmpty()
         if (forced) {
             bundled.forEach { Files.deleteIfExists(it) }
             result.sources.forEach { (file, text) -> Files.writeString(file, text) }

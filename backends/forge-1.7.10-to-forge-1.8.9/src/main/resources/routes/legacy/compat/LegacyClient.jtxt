@@ -413,7 +413,16 @@ public final class LegacyClient implements ICustomModelLoader {
 
     @Override
     public IModel loadModel(ResourceLocation location) {
-        return new Model(target(location), meta(location));
+        Object resolved = target(location);
+        if (resolved instanceof net.minecraftforge.fluids.BlockFluidBase) {
+            // Forge owns flowing heights, gas orientation, tint and the two atlas sprites.
+            // Source-only fluids can assign their icons later in the stitch event.
+            net.minecraftforge.fluids.Fluid fluid = ((net.minecraftforge.fluids.BlockFluidBase) resolved).getFluid();
+            if (fluid != null && fluid.getStill() != null && fluid.getFlowing() != null) {
+                return new net.minecraftforge.client.model.ModelFluid(fluid);
+            }
+        }
+        return new Model(resolved, meta(location));
     }
 
     @Override

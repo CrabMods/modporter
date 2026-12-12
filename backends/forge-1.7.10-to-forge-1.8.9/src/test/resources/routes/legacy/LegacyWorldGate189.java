@@ -377,6 +377,9 @@ public final class LegacyWorldGate189 {
         EntityPlayerMP p=player();
         verifyGround();
         reset(sample,true);
+        // The client may predict a break that the server declined (e.g. no energy).
+        // Resend the authoritative support even when the server still has the same block.
+        world.markBlockForUpdate(target.down());
         equip(p);
         aimEntity=null;
         if(INPUTS[actions.size()].endsWith("ENTITY")) {
@@ -553,6 +556,7 @@ public final class LegacyWorldGate189 {
                     if(mc.currentScreen!=null) {mc.displayGuiScreen(null);return;}
                     if(!hand() || mc.thePlayer.isUsingItem()) return;
                     String input=INPUTS[actions.size()];
+                    if (input.endsWith("BLOCK") && mc.theWorld.getBlockState(target.down()).getBlock()!=Blocks.stone) return;
                     aim(input);
                     if(++visible<3 || !matches(input)) return;
                     observed=false;

@@ -32,7 +32,8 @@
   },
   {
     "id": "forge1710-forge189",
-    "revision": 10,
+    "revision": 11,
+    "requiresSdkPair": true,
     "from": "forge@1.7.10",
     "to": "forge@1.8.9",
     "previewOnProjectCopy": true,
