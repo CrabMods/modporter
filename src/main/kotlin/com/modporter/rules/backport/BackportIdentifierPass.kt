@@ -16,6 +16,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
@@ -146,6 +147,7 @@ internal class BackportIdentifierPass : Pass {
 
     private fun run(project: Path, apply: Boolean): PassResult {
         val edits = mutableListOf<Projection>()
+        val notes = mutableListOf<ReportNote>()
         val errors = mutableListOf<String>()
         // Inspect cross-file ownership only when this narrow client callback actually occurs.
         // A wrapped call/reference elsewhere cannot silently be left using the removed signature.
@@ -171,13 +173,14 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveCustomRecipe = "CustomRecipe" in before && "net.minecraft.world.item.crafting." in before
                     val mayMoveToolDurability = "ToolMaterial" in before && "durability" in before
                     val mayMoveArgb = "net.minecraft.util.ARGB" in before && "colorFromFloat" in before
+                    val mayMoveOverlay = "sendOverlayMessage" in before && "Player" in before
                     val mayMoveInventory = "getNonEquipmentItems" in before
                     val mayMoveCompound = "getStringOr" in before && ("CompoundTag" in before || "net.minecraft.nbt." in before)
                     val mayMoveCompoundChild = "getCompoundOrEmpty" in before &&
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
                     if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayMoveLight && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
+                        !mayMoveLight && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -247,6 +250,8 @@ internal class BackportIdentifierPass : Pass {
                             if (planned.isNotEmpty()) certifyScreenDispatch(file, unit, screenUnits, planned, lineStarts)
                         }
                     } else emptyList()
+                    val overlay = if (mayMoveOverlay && NeoBackportPlayerOverlay.candidate(unit))
+                        NeoBackportPlayerOverlay.edits(before, unit, lineStarts, screenUnits.values) else emptyList()
                     val inventory = if (mayMoveInventory) NeoBackportMainInventoryList.edits(before, unit) else emptyList()
                     val compound = if (mayMoveCompound) NeoBackportCompoundString.edits(before, unit) else emptyList()
                     val compoundChild = if (mayMoveCompoundChild) NeoBackportCompoundChild.edits(before, unit) else emptyList()
@@ -260,7 +265,7 @@ internal class BackportIdentifierPass : Pass {
                     val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + special + customRecipe + modelLight + toolDurability + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + special + customRecipe + modelLight + toolDurability + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -285,6 +290,7 @@ internal class BackportIdentifierPass : Pass {
                             "Use the equivalent native 1.21.1 Direction vector operation".takeIf { direction.isNotEmpty() },
                             "Use the original native 1.21.1 local key query argument carriers".takeIf { keyQuery.isNotEmpty() },
                             "Restore the native 1.21.1 Screen keyPressed argument carriers".takeIf { screenKey.isNotEmpty() },
+                            "Route native Player overlays through the 1.21.1 action bar".takeIf { overlay.isNotEmpty() },
                             "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
                             "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() },
                             "Preserve the native 1.21.1 CompoundTag child read and existing CustomData ownership".takeIf { compoundChild.isNotEmpty() },
@@ -294,6 +300,8 @@ internal class BackportIdentifierPass : Pass {
                             "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() },
                             "Pack native 26.1.2 float ARGB channels with equivalent Java 21 scalar arithmetic".takeIf { argb.isNotEmpty() }
                         ).joinToString("; ")
+                        if (overlay.isNotEmpty()) notes += ReportNote(NeoBackportPlayerOverlay.SECTION,
+                            project.relativize(file).toString() + ": " + NeoBackportPlayerOverlay.POLICY)
                         edits += Projection(file, before, after, description)
                     }
                 } catch (err: RuntimeException) { errors += "${project.relativize(file)}: ${err.message}" }
@@ -302,6 +310,6 @@ internal class BackportIdentifierPass : Pass {
         if (apply && errors.isEmpty()) edits.forEach { it.file.writeText(it.after) }
         // Keep the existing canonical Java-token rule id consumed by the H1 source transaction.
         return PassResult(name, edits.map { Change(it.file, 1, it.description, it.before, it.after,
-            Confidence.HIGH, "backport-identifier") }, errors)
+            Confidence.HIGH, "backport-identifier") }, errors, notes = notes)
     }
 }
