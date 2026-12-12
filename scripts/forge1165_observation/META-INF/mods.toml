@@ -1,0 +1,20 @@
+modLoader="javafml"
+loaderVersion="[36,37)"
+license="All Rights Reserved"
+[[mods]]
+modId="modporter1165observation"
+version="1.0.0"
+displayName="ModPorter 1.16.5 integrated placement observation"
+description="Test-only observer. No production game content."
+[[dependencies.modporter1165observation]]
+modId="forge"
+mandatory=true
+versionRange="[36.2.34]"
+ordering="NONE"
+side="CLIENT"
+[[dependencies.modporter1165observation]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.16.5]"
+ordering="NONE"
+side="CLIENT"
