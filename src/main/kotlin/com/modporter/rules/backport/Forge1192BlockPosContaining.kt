@@ -6,12 +6,15 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
@@ -29,6 +32,8 @@ internal object Forge1192BlockPosContaining : Pass {
     private const val position = "net.minecraft.core.Position"
     private const val textureParticle = "net.minecraft.client.particle.TextureSheetParticle"
 
+    private const val entity = "net.minecraft.world.entity.Entity"
+    private const val helper = "modporterFloorCoordinates"
     private const val id = "forge1192-blockpos-containing"
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
@@ -67,6 +72,53 @@ internal object Forge1192BlockPosContaining : Pass {
         return true
     }
 
+    // An exact outer type is not enough. The unqualified this must still name
+    // that entity; nested declarations and anonymous receivers do not inherit
+    // this proof. Both horizontal reads are final native ()D methods.
+    private fun directEntity(
+        unit: CompilationUnit, names: Set<String>, source: String,
+    ): ClassOrInterfaceDeclaration? {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (type.isInterface || type.implementedTypes.isNotEmpty() || type.typeParameters.isNotEmpty() ||
+            type.extendedTypes.singleOrNull()?.asString() != "Entity" ||
+            !exactlyImported(unit, entity) || "Entity" in names || helper in source ||
+            unit.imports.any { it.isAsterisk } ||
+            unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" } ||
+            type.methods.any { it.nameAsString in setOf("getX", "getZ") && it.parameters.isEmpty() }
+        ) return null
+        return type
+    }
+
+    private fun entityAxes(call: MethodCallExpr, entityType: ClassOrInterfaceDeclaration): Boolean {
+        if (call.arguments.size != 3) return false
+        fun axis(i: Int, method: String): Boolean {
+            val read = call.getArgument(i) as? MethodCallExpr ?: return false
+            val thiz = read.scope.orElse(null) as? ThisExpr ?: return false
+            return !thiz.typeName.isPresent && read.nameAsString == method &&
+                read.arguments.isEmpty() && !read.typeArguments.isPresent
+        }
+        if (!axis(0, "getX") || !axis(2, "getZ")) return false
+        var enclosing = call.parentNode.orElse(null)
+        while (enclosing != null) {
+            when (enclosing) {
+                is MethodDeclaration -> return !enclosing.isStatic && enclosing.parentNode.orElse(null) === entityType
+                is TypeDeclaration<*>, is EnumConstantDeclaration -> return false
+                is ObjectCreationExpr -> if (enclosing.anonymousClassBody.isPresent) return false
+            }
+            enclosing = enclosing.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    // Calling the native constructor in place of a factory can initialize the
+    // class before argument evaluation. Keep the (DDD) call boundary, including
+    // the middle argument's conversion, exceptions and writes before getZ().
+    private val entityBridge = """
+        |    private static BlockPos $helper(double x, double y, double z) {
+        |        return new BlockPos(x, y, z);
+        |    }
+    """.trimMargin()
+
     private data class Edit(val start: Int, val end: Int, val replacement: String)
 
     private fun run(projectDir: Path, write: Boolean): PassResult {
@@ -88,6 +140,11 @@ internal object Forge1192BlockPosContaining : Pass {
         val blockConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(blockPos)) }
         val positionConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(position)) }
         val particleConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(textureParticle)) }
+        val entityConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(
+            entity, "net.minecraftforge.common.capabilities.CapabilityProvider",
+            "net.minecraftforge.common.extensions.IForgeEntity", "net.minecraft.world.Nameable",
+            "net.minecraft.world.level.entity.EntityAccess", "net.minecraft.commands.CommandSource",
+        )) }
         val changes = mutableListOf<Change>()
         val outputs = linkedMapOf<Path, String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
@@ -117,13 +174,16 @@ internal object Forge1192BlockPosContaining : Pass {
                     return start to end
                 }
 
+                val type = directEntity(unit, names, before)
+                var bridge = false
                 val edits = mutableListOf<Edit>()
                 for (call in unit.findAll(MethodCallExpr::class.java)) {
                     if (call.nameAsString != "containing" || call.typeArguments.isPresent ||
                         call.arguments.size !in setOf(1, 3)) continue
                     val owner = call.scope.orElse(null) as? NameExpr ?: continue
                     if (owner.nameAsString != "BlockPos") continue
-                    if (!clearContainingScopes(call, unit, names) { particleConflict == null }) continue
+                    val onEntity = type != null && entityAxes(call, type)
+                    if (!onEntity && !clearContainingScopes(call, unit, names) { particleConflict == null }) continue
                     val start = offsets(owner)?.first ?: return fail()
                     val end = offsets(call.name)?.second ?: return fail()
                     // Unknown spelling or intervening trivia is left intact.
@@ -138,13 +198,26 @@ internal object Forge1192BlockPosContaining : Pass {
                         edits += Edit(argStart, argStart, "($position) (")
                         edits += Edit(argEnd, argEnd, ")")
                     }
-                    edits += Edit(start, end, "new BlockPos")
+                    if (onEntity) {
+                        entityConflict?.let { return hold(file, it) }
+                        bridge = true
+                    }
+                    edits += Edit(start, end, if (onEntity) helper else "new BlockPos")
                     changes += Change(file, line, "Preserve native floor and coordinate reads",
                         if (call.arguments.size == 1) "BlockPos.containing(Position)" else "BlockPos.containing(x, y, z)",
-                        if (call.arguments.size == 1) "new BlockPos((Position) value)" else "new BlockPos(x, y, z)",
-                        Confidence.HIGH, id)
+                        when {
+                            onEntity -> "$helper(x, y, z)"
+                            call.arguments.size == 1 -> "new BlockPos((Position) value)"
+                            else -> "new BlockPos(x, y, z)"
+                        }, Confidence.HIGH, id)
                 }
                 if (edits.isEmpty()) continue
+                if (bridge) {
+                    val end = offsets(type ?: return fail())?.second ?: return fail()
+                    if (end < 1 || before[end - 1] != '}') return fail()
+                    val eol = if ("\r\n" in before) "\r\n" else "\n"
+                    edits += Edit(end - 1, end - 1, eol + entityBridge.replace("\n", eol) + eol)
+                }
                 val out = StringBuilder(before)
                 var previous = before.length
                 for (edit in edits.sortedWith(compareByDescending<Edit> { it.start }.thenByDescending { it.end })) {

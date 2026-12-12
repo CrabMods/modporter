@@ -138,6 +138,40 @@ class Forge1192BlockPosContainingTest {
         assertContains(caller.readText(), "new BlockPos(1.1, 2.2, 3.3)")
     }
 
+    private val entityCaller = """
+        package example;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.world.entity.Entity;
+        import java.util.function.IntSupplier;
+        abstract class Cursor extends Entity {
+            BlockPos read(IntSupplier cap) {
+                BlockPos p = BlockPos.containing(this.getX(), this.getY() + 1.0, this.getZ());
+                if (p.getY() >= cap.getAsInt()) {
+                    p = BlockPos.containing(this.getX(), cap.getAsInt() /* cap */ - 1, this.getZ());
+                }
+                return p;
+            }
+        }
+    """.trimIndent()
+
+    @Test fun keepNativeEntityReadsAndConversionAtTheCallBoundary() {
+        val path = add("Cursor", entityCaller)
+        val prior = entityCaller.replace("\n", "\r\n")
+        path.writeText(prior)
+        assertTrue("\r\n" in path.readText())
+        val dry = rule.analyze(project)
+        assertEquals(2, dry.changes.size)
+        assertEquals(prior, path.readText())
+        assertEquals(dry, rule.apply(project))
+        val next = path.readText()
+        assertTrue(next.replace("\r\n", "").contains('\n').not())
+        assertEquals(2, next.split("modporterFloorCoordinates(this.getX(),").size - 1)
+        assertEquals(1, next.split("private static BlockPos modporterFloorCoordinates(").size - 1)
+        assertContains(next, "cap.getAsInt() /* cap */ - 1, this.getZ()")
+        assertContains(next, "return new BlockPos(x, y, z);")
+        assertTrue(rule.apply(project).changes.isEmpty())
+    }
+
     private fun extra(source: String) = project.resolve("src/extension/java/foreign/Other.java").also {
         it.parent.createDirectories()
         it.writeText(source)
@@ -149,6 +183,7 @@ class Forge1192BlockPosContainingTest {
             import net.minecraft.core.BlockPos;
             class Invoke { int f() { return BlockPos.containing(1.25, -4.0, 0.75); } }
         """)
+        val g = add("Cursor", entityCaller)
         val a = f.readText()
         val foreign = extra("package net.minecraft.core; class BlockPos {}")
         for (owner in listOf(
@@ -162,7 +197,54 @@ class Forge1192BlockPosContainingTest {
             assertTrue(rule.apply(project).changes.isEmpty())
             assertEquals(owner, foreign.readText())
             assertEquals(a, f.readText())
+            assertEquals(entityCaller, g.readText())
         }
+    }
+
+    @Test fun anAuthoredBaseClassCannotProveAnEntityRead() {
+        val f = add("Cursor", entityCaller)
+        val foreign = extra("package net.minecraft.world.entity; class Entity {}")
+        for (owner in listOf(
+            "package net.minecraft.world.entity; class Entity {}",
+            "package net.minecraftforge.common.extensions; interface IForgeEntity {}",
+            "package net.minecraftforge.common.capabilities; class CapabilityProvider<T> {}",
+        )) {
+            foreign.writeText(owner)
+            assertTrue(rule.apply(project).changes.isEmpty())
+            assertEquals(entityCaller, f.readText())
+        }
+    }
+
+    @Test fun anEntityImportDoesNotProveTheReceiver() {
+        val f = add("Cursor", entityCaller)
+        val variants = listOf(
+            entityCaller.replace("extends Entity", "extends External"),
+            entityCaller.replace("extends Entity", "extends Entity implements Extra"),
+            entityCaller.replace("world.entity.Entity", "other.Entity"),
+            entityCaller.replace("this.getX()", "other.getX()"),
+            entityCaller.replace("this.getZ()", "super.getZ()"),
+            entityCaller.replace("abstract class", "@Mixin(Entity.class) abstract class"),
+            entityCaller.replace("BlockPos read", "Object BlockPos; BlockPos read"),
+            entityCaller.replace("BlockPos read", "double getX(){return 0;} BlockPos read"),
+            entityCaller.replace("BlockPos read", "int modporterFloorCoordinates; BlockPos read"),
+            entityCaller.replace("BlockPos read", "static BlockPos read"),
+            entityCaller.replace("BlockPos read", "class Inner { BlockPos read") + "\n}",
+            entityCaller.replace("BlockPos read", "Object attr = new Object(){ BlockPos read").dropLast(1) + "}; }",
+            entityCaller.replace("import java.util.function.IntSupplier;", "import java.util.function.*;"),
+        )
+        for (variant in variants) {
+            f.writeText(variant)
+            assertTrue(rule.apply(project).changes.isEmpty(), variant)
+            assertEquals(variant, f.readText())
+        }
+    }
+
+    @Test fun rejectOpenAndEncodedGraphsWithoutPublishingEarlierUnits() {
+        val f = add("Cursor", entityCaller)
+        val sibling = extra("package ok; class Plain {}")
+        sibling.resolveSibling("Foreign.kt").writeText("package net.minecraft.core\nclass BlockPos")
+        assertTrue(rule.apply(project).changes.isEmpty())
+        assertEquals(entityCaller, f.readText())
     }
 
     @Test fun keepPeerUnchangedAndHoldUnknownWriters() {
