@@ -16,7 +16,7 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
         ForgeTypedDecorationSlots.profile + ForgeTypedWorldRead.profile + ForgeTypedBlockKeys.profile + ForgeTypedStateViews.profile +
         ForgeTypedBiomeMembership.profile + ForgeTypedBlockLabels.profile + ForgeTypedBlockLabels.gameplay +
         ForgeTypedBlockRegistration.profile + ForgeTypedBlockRegistration.gameplay + ForgeTypedItemFactory.profile +
-        ForgeTypedClientModelBoundary.profile + ForgeTypedItemTooltipPass.profile +
+        ForgeTypedClientModelBoundary.profile + ForgeTypedItemTooltipPass.profile + ForgeTypedStackCountPass.profile +
         ForgeTypedLegacyNbtRuntime.Capability.entries.filter { it.requiresV18Cohabitation || it.requiresV112Cohabitation }.map { it.selector }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
@@ -32,6 +32,13 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
         val decoration = blockRead || options.validatedRouteRuleInputProfile == ForgeTypedDecorationSlots.profile
         require(decoration == (runtimePin?.entry?.coordinate == ForgeTypedDecorationSlots.coordinate)) {
             "The native 2.2.0 decoration runtime and its specific typed profile must be selected together"
+        }
+        val signedCount = options.validatedRouteRuleInputProfile == ForgeTypedStackCountPass.profile
+        require(signedCount == (runtimePin?.entry?.coordinate == ForgeTypedStackCountPass.coordinate)) {
+            "Signed stack reads and the exact 2.3.0 native runtime must be selected together"
+        }
+        if (signedCount) {
+            return listOf(ForgeTypedStackCountPass(requireNotNull(options.routeRuleInputs), requireNotNull(runtimePin)))
         }
         if (options.validatedRouteRuleInputProfile == ForgeTypedItemTooltipPass.profile) {
             require(runtimePin == null) { "The typed tooltip callback profile has no runtime dependency" }

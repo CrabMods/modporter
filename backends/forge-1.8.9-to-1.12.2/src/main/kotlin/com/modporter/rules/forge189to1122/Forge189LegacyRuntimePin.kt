@@ -255,6 +255,7 @@ internal object Forge189LegacyRuntimePin {
     }
     val nativeEventSlots = Profile(ForgeNativeEventSlots.version, false)
     val nativeEventStackSlots = Profile(ForgeNativeEventSlots.stackVersion, false)
+    val nativeCountSlot = Profile(ForgeTypedStackCountPass.version, false)
     val nativeDecorationSlots = Profile(ForgeTypedDecorationSlots.version, false)
     val difficultyOnly = Profile("1.0.0", false)
     val difficultyAndRanged = Profile("1.1.0", true)
@@ -290,6 +291,7 @@ internal object Forge189LegacyRuntimePin {
     fun profileFor(gav: String): Profile? = when (gav) {
         ForgeNativeEventSlots.coordinate -> nativeEventSlots
         ForgeNativeEventSlots.stackCoordinate -> nativeEventStackSlots
+        ForgeTypedStackCountPass.coordinate -> nativeCountSlot
         ForgeTypedDecorationSlots.coordinate -> nativeDecorationSlots
         coordinate -> difficultyOnly
         rangedCoordinate -> difficultyAndRanged
@@ -315,6 +317,10 @@ internal object Forge189LegacyRuntimePin {
         val profile = profileFor(pin.entry.coordinate)
         require(target.toString() == "forge@1.12.2" && profile != null) {
             "Incompatible Forge legacy runtime coordinate: ${pin.entry.coordinate}"
+        }
+        if (profile == nativeCountSlot) {
+            ForgeNativeEventSlots.verifyCount(pin)
+            return pin
         }
         if (profile == nativeDecorationSlots) {
             ForgeNativeEventSlots.verifyDecoration(pin)

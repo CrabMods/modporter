@@ -51,6 +51,14 @@ internal object ForgeNativeEventSlots {
         "0ed4ac9ce7b28d86353ee2c2683cece2b270c54a4493f6af3d6f80e9afec9abf",
         "modporter_slots_at.cfg", listOf(stackRuntime, ForgeTypedDecorationSlots.helper))
 
+    private val count = Release(ForgeTypedStackCountPass.coordinate,
+        "faaf4c0e2cb6778c0fac828f992bd276dc1f1af9a71ff1fc4894c56ae347f58e",
+        "51b5da05f1d961f4df539842174b72acb43fadc1",
+        "1a510e100a93fa538848cc2dd573d49b75f4556cb8ed104ecc5c1845a3927917",
+        "modporter_slots_at.cfg", listOf(stackRuntime, ForgeTypedDecorationSlots.helper, ForgeTypedStackCountPass.helper))
+
+    fun verifyCount(pin: PinnedPortCandidate) = verifyRelease(pin, count)
+
     fun verifyDecoration(pin: PinnedPortCandidate) = verifyRelease(pin, decoration)
 
     fun verify(pin: PinnedPortCandidate, capability: Capability) {
