@@ -181,7 +181,7 @@ final class TypedCommittedBlockRoundTrip {
         return t instanceof BinaryTree b&&b.getKind()==Tree.Kind.PLUS&&inertPrefix(b.getLeftOperand())&&inertPrefix(b.getRightOperand());
     }
 
-    private static boolean nativeLookup(HistoricJavaAttribution.Unit u,MethodInvocationTree from){
+    static boolean nativeLookup(HistoricJavaAttribution.Unit u,MethodInvocationTree from){
         if(!member(u,from,REGISTRY,"getValue",1)||!exact(u,type(u,from),BLOCK)||
            !exact(u,type(u,from.getArguments().get(0)),LOCATION)||
            !(from.getMethodSelect() instanceof MemberSelectTree select))return false;
@@ -231,4 +231,3 @@ final class TypedCommittedBlockRoundTrip {
         return (int)(end?source.getEndPosition(u.tree(),t):source.getStartPosition(u.tree(),t));
     }
 }
-

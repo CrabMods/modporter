@@ -9,3 +9,32 @@ Use only for reads **after** registry freeze with active, stable entries and no 
 The target uses the stock identity-indexed block holder table, rejects unbound references before unwrapping their key, and maps the resource key to its location. A native missing forward key that returned air projects to the air key. This is distinct from defaulting an unknown arbitrary object to air or taking the inverse registry map, which may call a block's custom hashCode/equals. A direct built-in holder getter is virtual. These alternatives are not used.
 
 The staged target is attributed beside the original using the target SDK. It must remove exactly one absent legacy getter diagnostic per approved site, recover all expected stock target selections at their adjusted offsets and preserve enclosing method/consumer signatures. Existing errors are permitted only outside protected methods, with identical original position, diagnostic code and text. They and unrelated unproved block positions remain visible as skips, so partial progress is not reported as a clean port. Contradictory target evidence, overlapping edits or graph drift refuse the transaction. Native observation of one registered custom block and ordinary built-ins says nothing about custom world-generation, registry mutation phases or complete game acceptance.
+
+## Private static block arguments
+
+`modporter.forge1182.committedBlockArgumentsEvidence` selects a separate,
+exclusive profile with the same three pinned compiler roles. It includes the
+adjacent local proof above. Do **not** supply both properties. Select this
+profile only for a complete Java source unit with source-closed calls: no
+external entry into private methods, access widening, bytecode injection
+into the selected methods, or registry mutations during the call chain.
+
+The additional shape reads the path or namespace through the existing stock
+`Objects.requireNonNull(parameter.getRegistryName())` check. The parameter
+must be a Block on a private static method in a top-level class. Every call
+in its compilation unit must resolve directly and receive either the immediate
+checked native block lookup or a proven Block parameter on another private
+static method. All paths must terminate at the checked native lookup. Argument
+slots are tracked by their attributed symbols, not by local names or positions
+shared between different methods. A same-spelled method bound to a different
+owner (for example a JDK formatter) is not an incoming edge.
+
+No proof is issued for an open argument source, a cycle, an uncalled method,
+a rebound parameter, a deferred or nestmate call, a method reference, a
+value-qualified static call, a generic, overloaded, annotated or varargs
+forwarder, or a receiver obtained from a state, field or arbitrary supplier.
+Graphs are bounded. A complete graph is rederived on the staged target:
+caller signatures, argument slots, edge sequence and checked origins must
+agree. Diagnostics inside any selected caller, including an originating
+lookup's method, cannot remain. The proof does not migrate an event API,
+a registry lifetime or a world-generation algorithm.

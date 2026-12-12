@@ -87,7 +87,9 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         val holders = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
-            System.getProperty(ForgeBlockHolderLookup.property)?.let { ForgeBlockHolderLookup(it) } else null
+            System.getProperty(ForgeBlockHolderLookup.property)?.let { ForgeBlockHolderLookup(it) }
+                ?: System.getProperty(ForgeBlockHolderLookup.flowProperty)?.let { ForgeBlockHolderLookup(it, true) }
+        else null
         if (holders?.conflictingProfile == true) return listOf(holders)
         if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2") {
@@ -662,5 +664,3 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
 
     private fun skipped(reason: String) = PassResult(name, emptyList(), skipped = listOf(reason))
 }
-
-

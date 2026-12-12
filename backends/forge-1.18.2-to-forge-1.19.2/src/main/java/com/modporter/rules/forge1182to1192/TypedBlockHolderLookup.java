@@ -22,12 +22,16 @@ final class TypedBlockHolderLookup {
     private static final String KEY = "net.minecraft.resources.ResourceKey";
     private static final String OPTIONAL = "java.util.Optional";
 
-    record Read(String file, int start, int end, int line, String receiver, String method, int first, int last) {
+    record Read(String file, int start, int end, int line, String receiver, String method, int first, int last,
+                TypedPrivateBlockFlow.Proof flow) {
         String replacement() {
             return REGISTRIES + ".BLOCKS.getHolder(" + receiver + ").filter(" + HOLDER + "::isBound)" +
                 ".flatMap(" + HOLDER + "::unwrapKey).map(" + KEY + "::location).orElse(null)";
         }
-        boolean protects(String path, long position) { return file.equals(path) && first <= position && position < last; }
+        boolean protects(String path, long position) {
+            return file.equals(path) && (first <= position && position < last ||
+                flow != null && flow.protectedMethods().stream().anyMatch(range -> range.contains(position)));
+        }
     }
     record Hold(String file, int line, String reason) {}
     record Plan(Map<String,String> sources, List<Read> reads, List<Hold> holds) {
@@ -74,6 +78,10 @@ final class TypedBlockHolderLookup {
     }
 
     static Plan inspect(List<HistoricJavaAttribution.Unit> units) {
+        return inspect(units,false);
+    }
+
+    static Plan inspect(List<HistoricJavaAttribution.Unit> units, boolean privateArguments) {
         var sources = new TreeMap<String,String>();
         var reads = new ArrayList<Read>();
         var holds = new ArrayList<Hold>();
@@ -93,6 +101,11 @@ final class TypedBlockHolderLookup {
                         check(start >= 0 && until > start && end > until && end <= u.source().length(),
                             "Unproved block getter coordinates");
                         String reason = holderReason(u,getCurrentPath(),receiver);
+                        TypedPrivateBlockFlow.Proof flow = null;
+                        if (privateArguments && reason != null) {
+                            flow = TypedPrivateBlockFlow.inspect(u,getCurrentPath(),receiver);
+                            if (flow != null) reason = null;
+                        }
                         var method = scope(getCurrentPath());
                         if (!u.source().substring(until,end).equals(".getRegistryName()"))
                             reason = "Getter contains type arguments, comments or noncanonical tokens";
@@ -101,7 +114,7 @@ final class TypedBlockHolderLookup {
                         else {
                             var host = (MethodTree)method.getLeaf();
                             reads.add(new Read(u.relativePath(),start,end,line,u.source().substring(start,until),
-                                context(u, getCurrentPath(), method), position(u,host,false),position(u,host,true)));
+                                context(u, getCurrentPath(), method), position(u,host,false),position(u,host,true),flow));
                         }
                     }
                     return super.visitMethodInvocation(c,unused);
@@ -152,7 +165,14 @@ final class TypedBlockHolderLookup {
         check(member(u,lookup,REGISTRY,"getHolder",1) && lookup.getMethodSelect() instanceof MemberSelectTree select &&
             nativeRegistry(u,select.getExpression()), "Not the native block holder registry");
         var block = lookup.getArguments().get(0);
-        check(exact(u,type(u,block),BLOCK) && holderReason(u,path,block)==null &&
+        if (r.flow == null) {
+            check(holderReason(u,path,block)==null, "Unproven target block local");
+        } else {
+            var after = TypedPrivateBlockFlow.inspect(u,path,block);
+            check(after != null && r.flow.edges().equals(after.edges()),
+                "Changed block argument graph or target method signatures");
+        }
+        check(exact(u,type(u,block),BLOCK) &&
             u.source().substring(position(u,block,false),position(u,block,true)).equals(r.receiver) &&
             context(u,path,scope(path)).equals(r.method), "Changed block origin, null guard or consuming overload");
     }

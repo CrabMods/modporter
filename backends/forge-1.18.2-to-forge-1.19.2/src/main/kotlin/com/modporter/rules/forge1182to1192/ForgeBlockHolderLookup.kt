@@ -11,16 +11,23 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Identity-only read after a native lookup; never assumes the block is an exact Block.class. */
-internal class ForgeBlockHolderLookup(private val evidence: String) : ProjectScopedPass {
+internal class ForgeBlockHolderLookup(
+    private val evidence: String, private val privateArguments: Boolean
+) : ProjectScopedPass {
+    constructor(evidence: String) : this(evidence, false)
     companion object {
         const val property = "modporter.forge1182.committedBlockHolderEvidence"
         const val rule = "forge-typed-committed-block-holder-location"
+        const val flowProperty = "modporter.forge1182.committedBlockArgumentsEvidence"
+        const val flowRule = "forge-typed-registered-block-arguments"
     }
-    override val name = "Committed block holder identity"
+    private val selectedRule = if (privateArguments) flowRule else rule
+    private val activeProperty = if (privateArguments) flowProperty else property
+    override val name = if (privateArguments) "Closed block argument graph" else "Committed block holder identity"
     override val order = -5
-    override val registeredRuleIds = setOf(rule)
+    override val registeredRuleIds = setOf(selectedRule)
     internal val conflictingProfile get() = System.getProperties().stringPropertyNames().any {
-        it.startsWith("modporter.forge1182.") && it != property
+        it.startsWith("modporter.forge1182.") && it != activeProperty
     }
     override fun finishProject(projectDir: Path) = Unit
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -42,37 +49,39 @@ internal class ForgeBlockHolderLookup(private val evidence: String) : ProjectSco
             val graph = freezeNamedJavaGraph(root)
             fun inspect(cp: List<Path>) = HistoricJavaAttribution.compile(
                 root, cp, graph, true, "Historical block source graph did not compile"
-            ) { TypedBlockHolderLookup.inspect(it) }
+            ) { TypedBlockHolderLookup.inspect(it, privateArguments) }
             val plan = inspect(roles.first)
             require(plan == inspect(roles.second.old())) { "Distinct historical block member graphs" }
             if (plan.reads().isEmpty()) return PassResult(name, emptyList(), refusals = plan.holds().map {
-                RuleRefusal(rule, root.resolve(it.file()), it.line(), it.reason())
+                RuleRefusal(selectedRule, root.resolve(it.file()), it.line(), it.reason())
             })
             val remaining = NamedJeiTargetBindings.verifyBlockHolders(roles.second.target(), plan)
             val proposed = plan.staged()
             val changes = plan.reads().groupBy { it.file() }.map { (path, sites) ->
                 Change(root.resolve(path), sites.minOf { it.line() },
-                    "Read the adjacent registered block's holder key by identity",
-                    plan.sources().getValue(path), proposed.getValue(path), Confidence.HIGH, rule)
+                    if (privateArguments) "Read identity-indexed block keys for checked local or closed private arguments"
+                    else "Read the adjacent registered block's holder key by identity",
+                    plan.sources().getValue(path), proposed.getValue(path), Confidence.HIGH, selectedRule)
             }
             val skipped = plan.holds().map { it.file() + ":" + it.line() + ": " + it.reason() }.toMutableList()
             if (remaining != 0) skipped += "$remaining unchanged target errors outside selected block methods."
             val notes = listOf(ReportNote(name, "Only non-null active entries obtained after registry freeze. " +
-                "Unbound values, replacement, concurrent changes, arbitrary producers and wider target behavior are not certified."))
+                "Unbound values, replacement, concurrent changes, arbitrary producers and wider target behavior are not certified." +
+                if (privateArguments) " Requires source-closed calls, no external invocations or access changes." else ""))
             require(!conflictingProfile && roles == admit() && graph == freezeNamedJavaGraph(root)) {
                 "Stale block graph, classpath or evidence profile"
             }
             if (!write) return PassResult(name, changes, skipped = skipped, notes = notes,
-                acceptedMatches = plan.reads().map { rule })
+                acceptedMatches = plan.reads().map { selectedRule })
             val result = AtomicOldSourceWrites.commit(root, changes.map {
                 AtomicOldSourceWrites.Pending(root.relativize(it.file), it.before, it.after)
             }, graph, true)
             val installed = result.installed().toSet()
             return PassResult(name, changes.filter { root.relativize(it.file) in installed },
                 errors = result.failures(), skipped = skipped, notes = notes,
-                acceptedMatches = plan.reads().filter { Path.of(it.file()) in installed }.map { rule })
+                acceptedMatches = plan.reads().filter { Path.of(it.file()) in installed }.map { selectedRule })
         } catch (e: Exception) {
-            PassResult(name, emptyList(), refusals = listOf(RuleRefusal(rule, root, 1,
+            PassResult(name, emptyList(), refusals = listOf(RuleRefusal(selectedRule, root, 1,
                 e.message?.takeIf { it.isNotBlank() } ?: "Block identity evidence not proved")))
         }
     }
