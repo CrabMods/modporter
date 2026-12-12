@@ -12,6 +12,30 @@
   },
   "dependencyPorts": [
     {
+      "id": "museumcurator",
+      "name": "Museum Curator",
+      "route": [
+        "neoforge@1.21.1 -> neoforge@26.1.2"
+      ],
+      "baselineArtifact": {
+        "coordinate": "maven.modrinth:dtzDCJjl:9kudo0jl",
+        "release": "https://modrinth.com/mod/museum-curator/version/9kudo0jl",
+        "sha256": "081968871754ac114aa03e21e87e244d345fa47dbd0af308af5d128a3f1dde4b"
+      },
+      "source": {
+        "repository": "https://github.com/immortius/museumcurator",
+        "commit": "5af9526eed7393156cf052c902d7e6511a5dd17b",
+        "tree": "9afd17d66b58e1e037c8761256c89d55770f1839",
+        "module": "neoforge",
+        "commonModule": "common",
+        "version": "1.21.1"
+      },
+      "requiredEvidence": [
+        "Load and render The Twilight Forest exhibits on 26.1.2, including ordered insert groups and filtered stacks",
+        "Preserve the shared module and confirm checklist state updates with the migrated dependency installed"
+      ]
+    },
+    {
       "id": "libx",
       "name": "LibX dynamic pack metadata",
       "kind": "runtime-dependency-repair",
@@ -550,6 +574,9 @@
       "testProfiles": [
         {
           "id": "base",
+          "dependencyPorts": [
+            "museumcurator"
+          ],
           "installedMods": []
         },
         {
