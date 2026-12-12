@@ -117,6 +117,11 @@ internal object Neo2612ExternalCreateInterop {
         }
         if (Neo2612LibraryApiSurfaces.isExternalLibraryType(CREATE_FLUID_INGREDIENT, projectDeclaredTypes)) {
             for (decl in unit.findAll(VariableDeclarator::class.java)) {
+                // Only a declaration containing this type can be rewritten below. Avoid
+                // resolving arbitrary initializers, especially large unrelated static fields.
+                val candidates = decl.type.findAll(ClassOrInterfaceType::class.java)
+                    .filter { it.nameAsString == SIZED_FLUID_INGREDIENT.substringAfterLast('.') }
+                if (candidates.isEmpty()) continue
                 val loop = enclosingForEachHeader(decl)
                 val fromCreate = if (loop != null) {
                     isCreateFluidIngredientCollection(loop.iterable, types, projectDeclaredTypes, mutableSetOf())
@@ -126,7 +131,7 @@ internal object Neo2612ExternalCreateInterop {
                         isCreateFluidIngredientCollection(init, types, projectDeclaredTypes, mutableSetOf())
                 }
                 if (!fromCreate) continue
-                for (typeNode in decl.type.findAll(ClassOrInterfaceType::class.java)) {
+                for (typeNode in candidates) {
                     val fqn = runCatching { typeNode.resolve().describe() }.getOrNull()
                     if (fqn == SIZED_FLUID_INGREDIENT) {
                         rewroteFluidType = true

@@ -3881,6 +3881,17 @@ internal fun StructuralRefactorPass.migrateBasePacketPayloads(projectDir: Path, 
         }
     }
 
+    if (payloads.isNotEmpty()) {
+        val directions = relayDirections(javaFiles, payloads.values)
+        payloads.replaceAll { _, payload ->
+            val sends = directions["${payload.packageName}.${payload.referenceName}"].orEmpty()
+            when {
+                sends.size > 1 -> payload.copy(direction = "playBidirectional")
+                sends.size == 1 -> payload.copy(direction = sends.single())
+                else -> payload
+            }
+        }
+    }
     changes.addAll(rewriteBasePacketHandlers(projectDir, srcDir, modId, payloads, dryRun))
     changes.addAll(rewritePacketRelayCalls(srcDir, dryRun))
     return changes
@@ -3980,6 +3991,46 @@ internal fun StructuralRefactorPass.findTypeDeclarationStart(source: String, sim
         .find(source)
         ?.range
         ?.first
+
+/** A packet's Java package is only a fallback. Bind direct relay sends to the exact nested declaration. */
+private fun StructuralRefactorPass.relayDirections(
+    files: List<Path>,
+    packets: Collection<BasePacketPayloadInfo>
+): Map<String, Set<String>> {
+    val result = mutableMapOf<String, MutableSet<String>>()
+    val declared = packets.map { "${it.packageName}.${it.referenceName}" }.toSet()
+    val parser = com.github.javaparser.JavaParser(com.github.javaparser.ParserConfiguration()
+        .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_21))
+    for (file in files) {
+        val source = file.readText()
+        if ("PacketRelay" !in source || !hasNitrogenPacketRelayApiReference(source)) continue
+        val unit = parser.parse(source).result.orElse(null) ?: continue
+        val imports = unit.imports.filterNot { it.isStatic }
+        val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+        for (send in unit.findAll(MethodCallExpr::class.java)) {
+            if (send.scope.orElse(null)?.toString() !in setOf("PacketRelay", "com.aetherteam.nitrogen.network.PacketRelay")) continue
+            val argc = when (send.nameAsString) {
+                "sendToServer", "sendToAll" -> 2
+                "sendToPlayer" -> 3
+                "sendToNear" -> 7
+                else -> continue
+            }
+            if (send.arguments.size != argc) continue
+            val creation = send.getArgument(1) as? ObjectCreationExpr ?: continue
+            val ref = creation.type.nameWithScope
+            val root = ref.substringBefore('.')
+            val explicit = imports.singleOrNull { !it.isAsterisk && it.name.identifier == root }
+            val possibilities = when {
+                ref in declared -> setOf(ref)
+                explicit != null -> setOf(explicit.nameAsString + ref.removePrefix(root))
+                else -> imports.filter { it.isAsterisk }.map { "${it.nameAsString}.$ref" }.toSet() + "$pkg.$ref"
+            }
+            val bound = possibilities.intersect(declared).singleOrNull() ?: continue
+            result.getOrPut(bound) { mutableSetOf() } += if (send.nameAsString == "sendToServer") "playToServer" else "playToClient"
+        }
+    }
+    return result
+}
 
 internal fun StructuralRefactorPass.packetDirectionFromPackage(packageName: String): String = when {
     packageName.contains(".clientbound") -> "playToClient"
@@ -5016,6 +5067,9 @@ internal fun StructuralRefactorPass.detectLazyOptionalUsage(
 }
 
 internal val modBusEventTypeOwners = setOf(
+    "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent",
+    "net.neoforged.neoforge.client.event.RegisterEntitySpectatorShadersEvent",
+    "net.minecraftforge.client.event.RegisterEntitySpectatorShadersEvent",
     "net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent",
     "net.minecraftforge.event.entity.EntityAttributeCreationEvent",
     "net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent",
@@ -5057,6 +5111,9 @@ internal val modBusEventTypeOwners = setOf(
 )
 
 internal val clientOnlyModBusEventTypeOwners = setOf(
+    "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent",
+    "net.neoforged.neoforge.client.event.RegisterEntitySpectatorShadersEvent",
+    "net.minecraftforge.client.event.RegisterEntitySpectatorShadersEvent",
     "net.neoforged.neoforge.client.event.EntityRenderersEvent",
     "net.minecraftforge.client.event.EntityRenderersEvent",
     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent",

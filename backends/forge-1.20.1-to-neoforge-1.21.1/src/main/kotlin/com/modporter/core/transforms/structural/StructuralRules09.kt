@@ -5,13 +5,16 @@ import com.modporter.mapping.TargetMembers
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.TypeParameter
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 import mu.KotlinLogging
@@ -5916,6 +5919,8 @@ internal fun StructuralRefactorPass.addBaseEntityBlockCodec(projectDir: Path, dr
             rel.startsWith("build/") || rel.contains("/build/")
         }}
         .toList()
+    val holderSources by lazy { javaFiles.map { it.readText() } }
+    val holderDeclarations by lazy { ProjectSourceDeclarations.of(holderSources) }
     data class JavaClassInfo(val parent: String, val isAbstract: Boolean)
     data class BlockCodecSignature(val bound: String, val visibility: String, val exactReturn: Boolean = false)
     val classParents = javaFiles.mapNotNull { candidate ->
@@ -6000,8 +6005,9 @@ internal fun StructuralRefactorPass.addBaseEntityBlockCodec(projectDir: Path, dr
             """(?s)(?:public|protected|private)?\s*${Regex.escape(className)}\s*\(\s*\)\s*\{\s*super\((.*?)\);\s*\}"""
         ).find(content)
         val registryConstructor = if (!hasSimpleCodecConstructor && noArgSuperConstructor == null) {
-            findBlockRegistryHolderExpression(projectDir, className)
-                ?: findBlockConstructorExpression(projectDir, className)
+            val holder = findBlockRegistryHolderExpression(holderSources, holderDeclarations, content, className)
+            if (holder.blocked) continue
+            holder.expression ?: findBlockConstructorExpression(projectDir, className)
                     ?.takeIf { isSelfContainedUnitBlockConstructor(it, className) }
         } else {
             null
@@ -6243,30 +6249,200 @@ internal fun StructuralRefactorPass.isJavaLiteralConstructorArg(arg: String): Bo
         Regex("""'(?:\\.|[^'\\])'""").matches(trimmed)
 }
 
-internal fun StructuralRefactorPass.findBlockRegistryHolderExpression(projectDir: Path, className: String): String? {
+internal data class BlockRegistryHolderLookup(val expression: String?, val blocked: Boolean = false)
+
+internal fun StructuralRefactorPass.findBlockRegistryHolderExpression(
+    sources: List<String>, declarations: ProjectSourceDeclarations, targetSource: String, className: String
+): BlockRegistryHolderLookup {
     val registrationPattern = Regex(
         """(?s)public\s+static\s+final\s+[^;=]*<[^;=]*\b${Regex.escape(className)}\b[^;=]*>\s+([A-Z0-9_]+)\s*=\s*[^;]*new\s+${Regex.escape(className)}\s*\("""
     )
-    val javaFiles = Files.walk(projectDir)
-        .filter { it.extension == "java" }
-        .filter { !projectDir.relativize(it).toString().replace('\\', '/').let { rel ->
-            rel.startsWith("build/") || rel.contains("/build/")
-        }}
-        .toList()
+    val parser = JavaParser(ParserConfiguration()
+        .setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)
+        .setTabSize(1))
+    fun parse(source: String): CompilationUnit? =
+        parser.parse(source).let { parsed -> parsed.result.orElse(null)?.takeIf { parsed.isSuccessful } }
 
-    for (file in javaFiles) {
-        val source = file.readText()
+    val targetUnit by lazy { parse(targetSource) }
+    var legacyFirst: String? = null
+    var nestedClaim = false
+    val nested = mutableListOf<String>()
+    var registrations = 0
+    for (source in sources) {
         val executableCode = maskJavaCommentsAndLiterals(source)
-        val match = registrationPattern.find(executableCode) ?: continue
-        val holderName = match.groupValues[1]
+        val matches = registrationPattern.findAll(executableCode).toList()
+        if (matches.isEmpty()) continue
         val packageName = packageNameOf(source)
         val typeBlocks = javaTypeBlocks(source, executableCode)
-        val registryClassName = javaTypeBlockContainingOffset(match.range.first, typeBlocks)?.name ?: continue
-        return listOf(packageName, registryClassName, holderName)
-            .filter { it.isNotBlank() }
-            .joinToString(".") + ".get()"
+        val unit = parse(source)
+        val starts = mutableListOf(0)
+        source.forEachIndexed { offset, ch ->
+            if (ch == '\n' || (ch == '\r' && source.getOrNull(offset + 1) != '\n')) starts += offset + 1
+        }
+        val fieldsByNameOffset = unit?.findAll(FieldDeclaration::class.java).orEmpty()
+            .flatMap { field -> field.variables.map { it to field } }
+            .groupBy { (variable, _) ->
+                variable.name.begin.map { pos -> starts.getOrNull(pos.line - 1)?.plus(pos.column - 1) }.orElse(null)
+            }
+        for (match in matches) {
+            val holder = match.groups[1] ?: continue
+            val owner = javaTypeBlockContainingOffset(match.range.first, typeBlocks) ?: continue
+            registrations++
+            val (variable, field) = fieldsByNameOffset[holder.range.first]?.singleOrNull()
+                ?: (null to null)
+            val declaringType = field?.parentNode?.orElse(null) as? TypeDeclaration<*>
+            // The old top-level path is deliberately retained. Only nested registration enters
+            // the stronger owned-holder proof; a parse failure cannot flatten a known nested owner.
+            if (!owner.referenceName.contains('.') && (declaringType?.isTopLevelType != false) &&
+                (field == null || declaringType != null)) {
+                if (legacyFirst == null) {
+                    legacyFirst = listOf(packageName, owner.name, holder.value)
+                        .filter { it.isNotBlank() }.joinToString(".") + ".get()"
+                }
+                continue
+            }
+
+            nestedClaim = true
+            if (declaringType == null || field == null || variable == null || unit == null) continue
+            val target = targetUnit ?: continue
+            qualifiedNestedBlockHolder(declarations, target, unit, declaringType, field, variable, className)
+                ?.let(nested::add)
+        }
     }
-    return null
+    if (!nestedClaim) return BlockRegistryHolderLookup(legacyFirst)
+    // Do not replace unproven/ambiguous nested registered identity by constructing a new Block.
+    return if (registrations == 1 && nested.size == 1) BlockRegistryHolderLookup(nested.single())
+        else BlockRegistryHolderLookup(null, blocked = true)
+}
+
+internal fun StructuralRefactorPass.qualifiedNestedBlockHolder(
+    declarations: ProjectSourceDeclarations,
+    targetUnit: CompilationUnit,
+    unit: CompilationUnit,
+    owner: TypeDeclaration<*>,
+    field: FieldDeclaration,
+    holder: VariableDeclarator,
+    className: String
+): String? {
+    val target = targetUnit.types.filterIsInstance<ClassOrInterfaceDeclaration>()
+        .singleOrNull { it.nameAsString == className } ?: return null
+    val targetName = target.fullyQualifiedName.orElse(null) ?: return null
+    if (!declarations.declares(targetName) || !field.isPublic || !field.isStatic || !field.isFinal ||
+        field.variables.size != 1 || unit.imports.any { it.isAsterisk }) return null
+
+    val targetPackage = targetUnit.packageDeclaration.map { it.nameAsString }.orElse("")
+    val sourcePackage = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+    val enclosing = mutableListOf<ClassOrInterfaceDeclaration>()
+    var current: Node = owner
+    while (current is ClassOrInterfaceDeclaration) {
+        val level = current
+        if (level.isPrivate || (targetPackage != sourcePackage && !level.isPublic) ||
+            (level !== owner && level.members.count {
+                it is TypeDeclaration<*> && it.nameAsString == enclosing.last().nameAsString
+            } != 1)) return null
+        enclosing += level
+        current = level.parentNode.orElse(null) ?: return null
+    }
+    if (current !== unit || enclosing.size < 2 || enclosing.dropLast(1).any { !it.isStatic }) return null
+    if (enclosing.map { it.nameAsString }.distinct().size != enclosing.size ||
+        enclosing.indices.any { i ->
+            enclosing[i].members.filterIsInstance<TypeDeclaration<*>>().any { member ->
+                enclosing.drop(i).any { it.nameAsString == member.nameAsString }
+            }
+        }) return null
+    val ownerName = owner.fullyQualifiedName.orElse(null) ?: return null
+    if (!declarations.declares(ownerName) || owner.fields.flatMap { it.variables }.count {
+            it.nameAsString == holder.nameAsString
+        } != 1) return null
+
+    fun resolve(type: com.github.javaparser.ast.type.Type, site: Node): String? {
+        val written = type as? ClassOrInterfaceType ?: return null
+        val head = written.nameWithScope.substringBefore('.')
+        if (unit.types.count { it.nameAsString == head } > 1 ||
+            (written.scope.isPresent && unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == head })) return null
+        // A visible type variable is never a platform import.
+        if (!written.scope.isPresent) {
+            var node: Node? = site
+            while (node != null) {
+                if (node is ClassOrInterfaceDeclaration && node.typeParameters.any { it.nameAsString == head }) return null
+                node = node.parentNode.orElse(null)
+            }
+        }
+        return (declarations.resolve(type, site) as? ProjectSourceDeclarations.TypeRef.Named)?.name
+    }
+    val block = "net.minecraft.world.level.block.Block"
+    val holderType = holder.type as? ClassOrInterfaceType ?: return null
+    val args = holderType.typeArguments.orElse(null) ?: return null
+    val holderOwner = resolve(holderType, holder) ?: return null
+    val forge = "net.minecraftforge.registries"
+    val neo = "net.neoforged.neoforge.registries"
+    when (holderOwner) {
+        "$forge.RegistryObject", "$neo.DeferredBlock" -> if (args.size != 1) return null
+        "$neo.DeferredHolder" -> if (args.size != 2 || resolve(args.first(), holder) != block) return null
+        else -> return null
+    }
+    if (resolve(args.last(), holder) != targetName) return null
+    val registration = holder.initializer.orElse(null) as? MethodCallExpr ?: return null
+    if (registration.nameAsString != "register" || registration.arguments.size != 2 ||
+        registration.arguments.first() !is StringLiteralExpr) return null
+    val receiver = registration.scope.orElse(null) as? NameExpr ?: return null
+    // Resolve a simple static registry field in the physical declaring chain; do not infer one
+    // from variable capitalization, a registration elsewhere, or an inherited field.
+    var registerField: Pair<FieldDeclaration, VariableDeclarator>? = null
+    for (level in enclosing) {
+        if (level.extendedTypes.isNotEmpty() || level.implementedTypes.isNotEmpty()) return null
+        val named = level.fields.flatMap { decl -> decl.variables
+            .filter { it.nameAsString == receiver.nameAsString }.map { decl to it } }
+        if (named.size > 1) return null
+        if (named.size == 1) {
+            registerField = named.single()
+            break
+        }
+    }
+    val (registerDecl, registerVariable) = registerField ?: return null
+    if (!registerDecl.isStatic || !registerDecl.isFinal) return null
+    val registerType = registerVariable.type as? ClassOrInterfaceType ?: return null
+    val registerOwner = resolve(registerType, registerVariable) ?: return null
+    val registerArg = registerType.typeArguments.orElse(null)?.singleOrNull()
+    when (holderOwner) {
+        "$forge.RegistryObject" ->
+            if (registerOwner != "$forge.DeferredRegister" || registerArg == null || resolve(registerArg, registerVariable) != block) return null
+        "$neo.DeferredBlock" ->
+            if (registerOwner != "$neo.DeferredRegister.Blocks" || registerArg != null) return null
+        else ->
+            if (registerOwner != "$neo.DeferredRegister" || registerArg == null || resolve(registerArg, registerVariable) != block) return null
+    }
+    val supplier = registration.arguments[1] as? LambdaExpr ?: return null
+    if (supplier.parameters.isNotEmpty()) return null
+    val construction = supplier.expressionBody.orElse(null) as? ObjectCreationExpr ?: return null
+    if (construction.anonymousClassBody.isPresent || construction.scope.isPresent ||
+        resolve(construction.type, construction) != targetName) return null
+
+    // In a static initializer, a visible field/type can win over a package prefix. No import,
+    // alias or fallback is inserted to gamble on that Java resolution.
+    if (sourcePackage.isEmpty()) return null
+    val prefix = ownerName.substringBefore('.')
+    if (targetUnit.imports.any { it.isAsterisk || it.name.identifier == prefix } ||
+        targetUnit.findAll(TypeDeclaration::class.java).any { it.nameAsString == prefix } ||
+        targetUnit.findAll(TypeParameter::class.java).any { it.nameAsString == prefix } ||
+        targetUnit.findAll(VariableDeclarator::class.java).any { it.nameAsString == prefix } ||
+        declarations.declares(if (targetPackage.isEmpty()) prefix else "$targetPackage.$prefix")
+    ) return null
+    val visited = mutableSetOf<String>()
+    fun shadows(name: String): Boolean {
+        if (!visited.add(name) || name == "java.lang.Object") return false
+        val own = declarations.type(name)
+        if (own != null) {
+            if (own.fields.any { fieldDecl -> fieldDecl.variables.any { it.nameAsString == prefix } } ||
+                own.members.filterIsInstance<TypeDeclaration<*>>().any { it.nameAsString == prefix }) return true
+            return (declarations.supertypes(own) ?: return true).any(::shadows)
+        }
+        val binary = ProjectSourceDeclarations.platformBinary(name) ?: return true
+        return TargetMembers.hasField(binary, prefix) || TargetMembers.hasClass("$binary\$$prefix") ||
+            TargetMembers.supertypesOf(binary).any(::shadows)
+    }
+    if (shadows(targetName)) return null
+    return "$ownerName.${holder.nameAsString}.get()"
 }
 
 internal fun StructuralRefactorPass.findBlockConstructorExpression(projectDir: Path, className: String): String? {

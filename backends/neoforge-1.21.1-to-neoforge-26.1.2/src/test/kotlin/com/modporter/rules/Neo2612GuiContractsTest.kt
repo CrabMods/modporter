@@ -10,10 +10,13 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins
 import com.modporter.rules.neoforge1211to2612.Neo2612LegacyScreenInput
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.net.URLClassLoader
 import java.nio.file.Path
+import javax.tools.ToolProvider
 import kotlin.io.path.*
 import kotlin.test.*
 
@@ -61,6 +64,7 @@ class Neo2612GuiContractsTest {
             package net.minecraft.client.gui;
             public class GuiGraphics {
                 public com.mojang.blaze3d.vertex.PoseStack pose() { return null; }
+                public void renderOutline(int x, int y, int width, int height, int color) {}
                 public void fill(int a, int b, int c, int d, int color) {}
                 public void fill(int a, int b, int c, int d, int z, int color) {}
                 public int guiWidth() { return 0; }
@@ -120,6 +124,285 @@ class Neo2612GuiContractsTest {
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
     }
 
+    @Test fun `legacy character shortcut guards receive a snapshot and synthetic events keep their flags`() {
+        val source = project("character-modifiers", mapOf("Editor.java" to """
+            package example;
+            import net.minecraft.client.gui.components.events.GuiEventListener;
+            import org.lwjgl.glfw.GLFW;
+            public class Editor implements GuiEventListener {
+                @Override public boolean charTyped(char value, int modifiers) {
+                    if ((modifiers & (GLFW.GLFW_MOD_CONTROL | GLFW.GLFW_MOD_SUPER | GLFW.GLFW_MOD_ALT)) != 0) return false;
+                    return ("input:" + value).equals("input:a");
+                }
+                boolean send(char value, int flags) { return this.charTyped(value, flags); }
+            }
+        """))
+        val stubs = temp.resolve("character-api")
+        put(stubs, "net/minecraft/client/gui/components/events/GuiEventListener.java", """
+            package net.minecraft.client.gui.components.events;
+            public interface GuiEventListener { default boolean charTyped(char c, int flags) { return false; } }
+        """)
+        put(stubs, "org/lwjgl/glfw/GLFW.java", """
+            package org.lwjgl.glfw;
+            public class GLFW { public static final int GLFW_MOD_CONTROL = 2, GLFW_MOD_ALT = 4, GLFW_MOD_SUPER = 8; }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(stubs, config))
+        solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config))
+        solver.add(ReflectionTypeSolver())
+        val parser = JavaParser(config)
+        val unit = parser.parse(source.resolve("src/main/java/example/Editor.java")).result.orElseThrow()
+        LexicalPreservingPrinter.setup(unit)
+        val mixins = Neo2612GeneratedMixins()
+        val migration = Neo2612LegacyScreenInput(true, source, mixins)
+        val matches = mutableListOf<Int>()
+        migration.plan(unit, solver) { matches += it.range.orElseThrow().begin.line }.actions.forEach { it() }
+        assertEquals(2, matches.size)
+        val output = LexicalPreservingPrinter.print(unit)
+        assertContains(output, "LegacyCharacterModifiers.modifiers(modporterInput)")
+        assertContains(output, "LegacyCharacterModifiers.event(value, flags)")
+        assertContains(output, "char value = (char) modporterInput.codepoint();")
+        assertContains(output, "\"input:\" + value")
+        val hook = mixins.registered(source).single()
+        assertEquals(Neo2612GeneratedMixins.Side.CLIENT, hook.side)
+        assertContains(hook.source, "LegacyCharacterModifiers.captureNativeEvent(constructor.call(codepoint))")
+        assertContains(hook.source, "@WrapOperation")
+        val bridge = migration.generated().values.single()
+        assertContains(migration.notes().single().text, "zero modifier mask")
+
+        val helper = put(stubs, "LegacyCharacterModifiers.java", bridge)
+        val event = put(stubs, "CharacterEvent.java", """
+            package net.minecraft.client.input;
+            public record CharacterEvent(int codepoint) {}
+        """)
+        val callback = put(stubs, "GLFWCharCallbackI.java", """
+            package org.lwjgl.glfw;
+            public interface GLFWCharCallbackI { void invoke(long window, int codepoint); }
+        """)
+        val modsCallback = put(stubs, "GLFWCharModsCallback.java", """
+            package org.lwjgl.glfw;
+            public interface GLFWCharModsCallback { void invoke(long window, int codepoint, int modifiers); }
+        """)
+        val glfw = put(stubs, "org/lwjgl/glfw/GLFW.java", """
+            package org.lwjgl.glfw;
+            public class GLFW {
+                public static GLFWCharModsCallback modifiers;
+                public static GLFWCharModsCallback glfwSetCharModsCallback(long window, GLFWCharModsCallback callback) {
+                    modifiers = callback;
+                    return null;
+                }
+            }
+        """)
+        val probe = put(stubs, "CharacterProbe.java", """
+            import com.modporter.generated.example.v2612.client.input.LegacyCharacterModifiers;
+            import net.minecraft.client.input.CharacterEvent;
+            import org.lwjgl.glfw.GLFW;
+            public class CharacterProbe {
+                public static String run() {
+                    int[] received = {-1};
+                    var handler = LegacyCharacterModifiers.observe(1, (window, codepoint) -> received[0] =
+                        LegacyCharacterModifiers.modifiers(LegacyCharacterModifiers.captureNativeEvent(new CharacterEvent(codepoint))));
+                    handler.invoke(1, 'a');
+                    int missing = received[0];
+                    GLFW.modifiers.invoke(1, 'a', 4);
+                    handler.invoke(1, 'a');
+                    int explicit = LegacyCharacterModifiers.modifiers(LegacyCharacterModifiers.event('a', 8));
+                    return missing + ":" + received[0] + ":" + explicit;
+                }
+            }
+        """)
+        val classes = temp.resolve("character-classes").createDirectories()
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+        val args = listOf("-d", classes.toString()) + listOf(helper, event, callback, modsCallback, glfw, probe).map(Path::toString)
+        assertEquals(0, compiler.run(null, null, null, *args.toTypedArray()))
+        URLClassLoader(arrayOf(classes.toUri().toURL())).use { loader ->
+            assertEquals("0:4:8", loader.loadClass("CharacterProbe").getMethod("run").invoke(null))
+        }
+    }
+
+    private val selectionListApi = mapOf(
+        "net/minecraft/client/gui/components/AbstractSelectionList.java" to """
+            package net.minecraft.client.gui.components;
+            public class AbstractSelectionList {
+                protected int getScrollbarPosition() { return 0; }
+                public int getRight() { return 50; }
+            }
+        """,
+        "net/minecraft/client/gui/components/ObjectSelectionList.java" to """
+            package net.minecraft.client.gui.components;
+            public class ObjectSelectionList extends AbstractSelectionList {}
+        """
+    )
+
+    @Test fun selectionListScrollbarMigratesVirtualSlotAndKeepsLookalikes() {
+        val input = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            import java.util.function.IntSupplier;
+            public class Panel extends ObjectSelectionList {
+                @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                int paint() { return this.getScrollbarPosition(); }
+                int base() { return super.getScrollbarPosition(); }
+                IntSupplier bound() { return this::getScrollbarPosition; }
+                int getScrollbarPosition(int x) { return x; }
+                int other(Foreign foreign) { return getScrollbarPosition(2) + foreign.getScrollbarPosition(); }
+                IntSupplier foreignRef(Foreign foreign) { return foreign::getScrollbarPosition; }
+            }
+            class Sibling extends ObjectSelectionList {
+                protected int scrollBarX(int x) { return x; }
+            }
+            class Foreign {
+                int getScrollbarPosition() { return 17; }
+                int scrollBarX() { return 42; }
+            }
+        """.trimIndent()
+        val root = project("scrollbar", mapOf("Panel.java" to input))
+        val result = pass(root, selectionListApi)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertEquals(input
+            .replace("protected int getScrollbarPosition()", "protected int scrollBarX()")
+            .replace("this.getScrollbarPosition()", "this.scrollBarX()")
+            .replace("super.getScrollbarPosition()", "super.scrollBarX()")
+            .replace("this::getScrollbarPosition", "this::scrollBarX"),
+            root.resolve("src/main/java/example/Panel.java").readText())
+    }
+
+    @Test fun selectionListScrollbarRefusesSameOwnerDoubleSlotBeforeWrite() {
+        val input = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            public class Panel extends ObjectSelectionList {
+                @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                protected int scrollBarX() { return 17; }
+            }
+        """.trimIndent()
+        val root = project("scrollbar-collision", mapOf("Panel.java" to input))
+        val result = pass(root, selectionListApi)
+        assertContains(result.errors.joinToString(), "existing example.Panel.scrollBarX()")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(input, root.resolve("src/main/java/example/Panel.java").readText())
+    }
+
+    @Test fun selectionListScrollbarDetectsOverridingSlotAcrossFilesButKeepsTargetOnlyTwin() {
+        val panel = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            public class Panel extends ObjectSelectionList {
+                int paint() { return this.getScrollbarPosition(); }
+            }
+        """.trimIndent()
+        val child = """
+            package example;
+            public class Child extends Panel {
+                protected int scrollBarX() { return 17; }
+            }
+        """.trimIndent()
+        val root = project("scrollbar-cross-file", mapOf("Panel.java" to panel, "Child.java" to child))
+        val result = pass(root, selectionListApi)
+        assertContains(result.errors.joinToString(), "existing example.Child.scrollBarX()")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(panel, root.resolve("src/main/java/example/Panel.java").readText())
+        assertEquals(child, root.resolve("src/main/java/example/Child.java").readText())
+
+        val targetOnly = """
+            package example;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            public class TargetOnly extends ObjectSelectionList {
+                protected int scrollBarX() { return 17; }
+            }
+        """.trimIndent()
+        val twin = project("scrollbar-modern", mapOf("TargetOnly.java" to targetOnly))
+        val keep = pass(twin, selectionListApi)
+        assertTrue(keep.errors.isEmpty(), keep.errors.joinToString())
+        assertEquals(targetOnly, twin.resolve("src/main/java/example/TargetOnly.java").readText())
+    }
+
+    @Test fun selectionListScrollbarRefusesInterfaceAnonymousAndZeroArityVarargs() {
+        val prefix = "package example; import net.minecraft.client.gui.components.ObjectSelectionList; "
+        val cases = listOf(
+            "interface" to """
+                interface BaseSlot { default int scrollBarX() { return 17; } }
+                interface DerivedSlot extends BaseSlot {}
+                public class Panel extends ObjectSelectionList implements DerivedSlot {
+                    @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                }
+            """,
+            "anonymous" to """
+                public class Panel {
+                    ObjectSelectionList list = new ObjectSelectionList() {
+                        @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                        protected int scrollBarX() { return 17; }
+                    };
+                }
+            """,
+            "varargs-0" to """
+                public class Panel extends ObjectSelectionList {
+                    @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                    int scrollBarX(int... args) { return 17; }
+                    int draw() { return scrollBarX(); }
+                }
+            """
+        )
+        for ((label, chunk) in cases) {
+            val source = prefix + chunk.trimIndent()
+            val root = project("scrollbar-$label", mapOf("Panel.java" to source))
+            val result = pass(root, selectionListApi)
+            assertContains(result.errors.joinToString(), "Cannot preserve scrollbar hook dispatch", message = label)
+            assertTrue(result.changes.isEmpty(), label)
+            assertEquals(source, root.resolve("src/main/java/example/Panel.java").readText(), label)
+        }
+
+        val source = prefix + """
+            interface ForeignSlot { default int scrollBarX() { return 17; } }
+            public class Panel extends ObjectSelectionList {
+                @Override protected int getScrollbarPosition() { return this.getRight() - 6; }
+                int scrollBarX(int... args) { return 17; }
+                int draw() { return scrollBarX(1); }
+            }
+        """.trimIndent()
+        val root = project("scrollbar-varargs-with-argument", mapOf("Panel.java" to source))
+        val keep = pass(root, selectionListApi)
+        assertTrue(keep.errors.isEmpty(), keep.errors.joinToString())
+        assertEquals(source.replace("getScrollbarPosition()", "scrollBarX()"),
+            root.resolve("src/main/java/example/Panel.java").readText())
+    }
+
+    @Test fun guiOutlineKeepsNativeOwnerAndEvaluationOrder() {
+        val root = project("outline", mapOf("Panel.java" to """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            public class Panel {
+                interface Outline { void draw(int x, int y, int w, int h, int color); }
+                GuiGraphics receiver(GuiGraphics graphics) { return graphics; }
+                int next(int n) { return n; }
+                void draw(GuiGraphics graphics, Other foreign) {
+                    graphics.fill(1, 2, 31, 42, 0x12345678);
+                    receiver(graphics).renderOutline(next(1), next(2), next(3), next(4), next(5));
+                    Outline bound = graphics::renderOutline;
+                    foreign.renderOutline(next(1), next(2), next(3), next(4), next(5));
+                    Outline foreignBound = foreign::renderOutline;
+                    renderOutline(next(1), next(2), next(3), next(4), next(5));
+                }
+                void renderOutline(int x, int y, int width, int height, int color) {}
+            }
+            class Other {
+                void renderOutline(int x, int y, int width, int height, int color) {}
+            }
+        """))
+        val result = pass(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val code = root.resolve("src/main/java/example/Panel.java").readText()
+        assertContains(code, "import net.minecraft.client.gui.GuiGraphicsExtractor;")
+        assertContains(code, "receiver(graphics).outline(next(1), next(2), next(3), next(4), next(5));")
+        assertContains(code, "Outline bound = graphics::outline;")
+        assertContains(code, "foreign.renderOutline(next(1), next(2), next(3), next(4), next(5));")
+        assertContains(code, "Outline foreignBound = foreign::renderOutline;")
+        assertContains(code, "\n        renderOutline(next(1), next(2), next(3), next(4), next(5));")
+        assertTrue(code.indexOf("graphics.fill") < code.indexOf("receiver(graphics).outline"), code)
+    }
+
     @Test fun `Create input forwarding retains physical events and keeps a synthetic click neutral`() {
         val source = project("input", mapOf("TestScreen.java" to """
             package example;
@@ -156,7 +439,7 @@ class Neo2612GuiContractsTest {
         val parser = JavaParser(config)
         val unit = parser.parse(source.resolve("src/main/java/example/TestScreen.java")).result.orElseThrow()
         LexicalPreservingPrinter.setup(unit)
-        val plan = Neo2612LegacyScreenInput(true).plan(unit, solver)
+        val plan = Neo2612LegacyScreenInput(true, source).plan(unit, solver)
         assertEquals(2, plan.handlers.size)
         assertEquals(3, plan.calls.size)
         plan.actions.forEach { it() }
@@ -171,7 +454,7 @@ class Neo2612GuiContractsTest {
         assertEquals(listOf("0", "0"), button.arguments.map { it.toString() })
         assertEquals("false", synthetic.getArgument(1).toString())
         val character = screen.getMethodsByName("charTyped").single()
-        assertEquals("int value = modporterInput.codepoint();", character.body.orElseThrow().getStatement(0).toString())
+        assertContains(character.body.orElseThrow().toString(), "char value = (char) modporterInput.codepoint();")
         assertTrue(character.body.orElseThrow().toString().contains("super.charTyped(modporterInput)"))
         assertTrue(character.body.orElseThrow().toString().contains("Character.toString(value)"))
     }

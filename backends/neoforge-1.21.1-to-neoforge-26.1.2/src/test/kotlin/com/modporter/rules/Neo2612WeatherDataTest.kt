@@ -83,6 +83,32 @@ class Neo2612WeatherDataTest {
             claimedCall = { claimExistingWeather && existing.ownsWeatherCall(it, solver) }))
     }
 
+    @Test fun `a generic entity view in an enum constructor lambda binds Level weather through the relevant upper bound`() {
+        val project = fixture("bounded-weather", mapOf(
+            "example/Owner.java" to """
+                package example;
+                public interface Owner { <T extends Base & Owner> T view(); }
+            """,
+            "example/Base.java" to """
+                package example;
+                public class Base { public net.minecraft.world.level.Level level() { return null; } }
+            """,
+            "example/Weather.java" to """
+                package example;
+                import java.util.function.Predicate;
+                enum Weather {
+                    STORM("storm", value -> value.view().level().isThundering());
+                    Weather(String name, Predicate<Owner> test) {}
+                }
+            """
+        ), apiExtra = mapOf("net/minecraft/world/level/Level.java" to """
+            package net.minecraft.world.level;
+            public class Level { public boolean isThundering() { return false; } }
+        """))
+        assertTrue(project.units.all { project.rule.plan(it).isEmpty() })
+        assertTrue(project.rule.generated().isEmpty())
+    }
+
     @Test fun `existing server level weather plans retain sole ownership`() {
         val fixture = fixture("existing-server-owner", mapOf("example/Use.java" to """
             package example;

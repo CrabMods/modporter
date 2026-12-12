@@ -1,0 +1,189 @@
+    private fun benchmarkGradleOfflineArgs(): List<String> =
+        if (System.getenv("MODPORTER_BENCHMARK_OFFLINE").equals("true", ignoreCase = true)) listOf("--offline")
+        else emptyList()
+
+    private fun runGradleTask(
+        projectDir: Path,
+        reportsDir: Path,
+        caseId: String,
+        task: String,
+        timeoutSeconds: Long,
+        additionalArguments: List<String> = emptyList()
+    ): CheckResult {
+        val command = gradleCommand(projectDir)
+            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
+        val logFile = reportsDir.resolve("$caseId-$task.log")
+
+        return runProcess(
+            command + listOf(task) + additionalArguments + listOf("--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs(),
+            projectDir,
+            logFile,
+            timeoutSeconds,
+            scopedProcessDir = projectDir
+        )
+    }
+
+    private fun runLeasedGradleTask(
+        projectDir: Path,
+        reportsDir: Path,
+        caseId: String,
+        task: String,
+        timeoutSeconds: Long,
+        runtimeDirectory: Path,
+        sessionReceipt: Path
+    ): CheckResult {
+        val command = gradleCommand(projectDir)
+            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
+        val logFile = reportsDir.resolve("$caseId-$task.log")
+        if (Files.exists(sessionReceipt, LinkOption.NOFOLLOW_LINKS)) {
+            return CheckResult(
+                CheckStatus.FAIL,
+                "Refusing to overwrite runtime lease receipt: $sessionReceipt"
+            )
+        }
+        val normalizedRuntimeDirectory = runtimeDirectory.toAbsolutePath().normalize()
+        val guarded = MinecraftRuntimeLease.guard(
+            projectDir,
+            command + listOf(
+                task,
+                "--no-daemon",
+                "--stacktrace",
+                "--console=plain",
+                "-PminecraftModTestingRuntimeDirectory=$normalizedRuntimeDirectory"
+            ) + benchmarkGradleOfflineArgs(),
+            MinecraftRuntimeLease.kindForTask(task),
+            sessionReceipt = MinecraftRuntimeLease.SessionReceiptContract(
+                runtimeDirectory = normalizedRuntimeDirectory,
+                receiptPath = sessionReceipt
+            )
+        )
+        return runProcess(
+            guarded,
+            projectDir,
+            logFile,
+            timeoutSeconds,
+            scopedProcessDir = projectDir
+        )
+    }
+
+    private fun runRuntimeGradleTask(
+        projectDir: Path,
+        reportsDir: Path,
+        caseId: String,
+        task: String,
+        timeoutSeconds: Long,
+        runtimeLogPolicy: RuntimeLogPolicy,
+        inputSourceDir: Path? = null,
+        strictReviewRequest: StrictReviewRuntimeRequest? = null
+    ): CheckResult {
+        val command = gradleCommand(projectDir)
+            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
+        val logFile = reportsDir.resolve("$caseId-$task.log")
+        val gameTestWorld = if (task == "runGameTestServer") {
+            try {
+                GameTestWorldIsolation.prepare(projectDir, reportsDir, caseId)
+            } catch (failure: Exception) {
+                return CheckResult(CheckStatus.FAIL, "GameTest world isolation failed: ${failure.message}")
+            }
+        } else null
+        val harnessReceipt = strictReviewRequest?.let { request ->
+            MinecraftRuntimeLease.HarnessReceiptContract(
+                runtimeDirectory = request.runtimeDirectory,
+                receiptPath = request.wrapperReceiptPath,
+                harnessReceiptPath = if (request.stationMapRequired) {
+                    request.coordinatorReceiptPath
+                } else {
+                    request.receiptPath
+                },
+                expectedScenarioCount = if (request.stationMapRequired) {
+                    StrictSpawnValidationContract.scenarioIds.size + 1
+                } else {
+                    StrictSpawnValidationContract.scenarioIds.size
+                }
+            )
+        }
+        val result = runRuntimeProcess(
+            MinecraftRuntimeLease.guard(
+                projectDir,
+                command + listOf(task, "--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs() + gameTestWorld?.gradleArguments.orEmpty(),
+                MinecraftRuntimeLease.kindForTask(task),
+                harnessReceipt
+            ),
+            projectDir,
+            logFile,
+            timeoutSeconds,
+            runtimeLogPolicy,
+            inputSourceDir
+        )
+        if (task == "runClientWorld" && result.status == CheckStatus.PASS) {
+            val repository = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize()
+            val verifier = LegacyDimensionVisits.verifier(repository)
+            val python = System.getenv("PYTHON")?.takeIf { it.isNotBlank() } ?: if (isWindows()) "python" else "python3"
+            val arguments = mutableListOf(python, "-B", verifier.toString(), "--log", logFile.toString(),
+                "--input", GradleModLayout.modModule(projectDir).toString(),
+                "--namespace", detectBenchmarkModId(GradleModLayout.modModule(projectDir)) ?: caseId)
+            if (inputSourceDir != null) arguments += listOf("--input", GradleModLayout.modModule(inputSourceDir).toString())
+            val proof = runProcess(arguments, repository, reportsDir.resolve("$caseId-dimension-visits.log"), 60)
+            if (proof.status != CheckStatus.PASS) return proof.copy(note = "Dimension gate failed: ${proof.note}")
+        }
+        return if (gameTestWorld == null) result else result.copy(note = "${result.note}; ${gameTestWorld.note}")
+    }
+
+    private fun runProcess(
+        command: List<String>,
+        workingDir: Path,
+        logFile: Path,
+        timeoutSeconds: Long,
+        scopedProcessDir: Path? = null
+    ): CheckResult {
+        logFile.parent?.createDirectories()
+        val processBuilder = ProcessBuilder(command)
+            .directory(workingDir.toFile())
+            .redirectErrorStream(true)
+            .redirectOutput(logFile.toFile())
+        configureJavaHome(processBuilder)
+
+        return BenchmarkOwnedProcesses.use(processBuilder) { process ->
+            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (!finished) {
+                terminateProcessTree(process, forcibly = true)
+                val terminated = scopedProcessDir?.let(::terminateScopedJavaProcesses).orEmpty()
+                settleRuntimeProcess(process, logFile)
+                CheckResult(CheckStatus.FAIL,
+                    "Timed out after ${timeoutSeconds}s; log=$logFile${scopedCleanupNote(terminated)}")
+            } else {
+                settleRuntimeProcess(process, logFile)
+                val terminated = scopedProcessDir?.let(::terminateScopedJavaProcesses).orEmpty()
+                val exitCode = process.exitValue()
+                if (exitCode == 0) {
+                    CheckResult(CheckStatus.PASS, "Passed; log=$logFile${scopedCleanupNote(terminated)}")
+                } else {
+                    CheckResult(CheckStatus.FAIL,
+                        "Exited $exitCode; log=$logFile${scopedCleanupNote(terminated)}; tail=${logTail(logFile)}")
+                }
+            }
+        }
+    }
+
+    private fun runRuntimeProcess(
+        command: List<String>,
+        workingDir: Path,
+        logFile: Path,
+        timeoutSeconds: Long,
+        runtimeLogPolicy: RuntimeLogPolicy,
+        inputSourceDir: Path? = null,
+        requiresScopedJavaCleanup: Boolean = true
+    ): CheckResult {
+        logFile.parent?.createDirectories()
+        Files.deleteIfExists(logFile)
+        val processBuilder = ProcessBuilder(command)
+            .directory(workingDir.toFile())
+            .redirectErrorStream(true)
+            .redirectOutput(logFile.toFile())
+        configureJavaHome(processBuilder)
+
+        return BenchmarkOwnedProcesses.use(processBuilder) { process ->
+            runStartedRuntimeProcess(process, workingDir, logFile, timeoutSeconds, runtimeLogPolicy,
+                inputSourceDir, requiresScopedJavaCleanup)
+        }
+    }

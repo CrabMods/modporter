@@ -279,11 +279,13 @@ If the client reaches startup readiness but the integrated-server/world-load mar
 `MODPORTER_BENCHMARK_PROGRESS_GRACE_SECONDS` bounds the wait, terminates the process tree, and reports
 the missing world-load markers as a failure.
 
-With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, runtime gates fail on unclassified
-`WARN` lines and on identified functional warnings. Provenance from the
-original mod or a loaded dependency is attached to those findings. Proven
-platform and load-time notices can pass with the existing evidence checks.
-New strict receipts require a log audit produced under this policy.
+With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, new or unverified diagnostics fail
+strict acceptance. The `verified-upstream-and-vanilla.v2` audit records pre-existing
+diagnostics separately. Evidence must match the exact occurrence and its source,
+such as the original resources, a matching baseline log with identical content,
+or the pinned game assets. A namespace or a matching substring alone cannot
+establish origin. Crashes, incomplete interactions, missing registrations and
+failed assertions remain failures regardless of origin.
 The strict gates judge the converted mod's logic, not the host's speed: vanilla's server overload
 notice (`Can't keep up! Is the server overloaded? Running Nms or N ticks behind`, logged by
 `MinecraftServer` on the server thread) is recorded in the audit's allowed issues as a host scheduling
@@ -294,6 +296,30 @@ active build dependency); the converted mod's own notice still needs matching in
 `enqueueWork` fingerprints.
 `strictRealModBenchmark` enables all of those gates. A mod should only be called successfully ported
 when that strict runtime benchmark passes.
+
+### Required in-world checks for every strict route
+
+Every loader and direction must provide both native world checks before a full strict pass.
+New runtime adapters must supply the same evidence to `scripts/verify_dimension_gate.py`.
+An unsupported adapter or an old receipt missing either check cannot count as a pass.
+
+* Visit every non-vanilla server dimension with the client player. Wait for active chunks
+  and server ticks, satisfy the encounters in `strict-dimensions.json`, and return to the
+  overworld. A warning or error during the visit fails the run unless its
+  exact occurrence has verified upstream or vanilla evidence. A host scheduling
+  notice alone does not establish that a warning is present in vanilla.
+* Enumerate the target namespace at runtime, including entries absent from creative tabs.
+  Place each block item through native use and check its state on both sides. For each
+  remaining item, verify a grounded drop and the actual main-hand stack. Dispatch attack
+  and use against air, a block and a living target. Verify the key event and crosshair
+  hit for each input. A normal refusal by the item is valid. A missing event, crash or
+  logged error fails the run.
+* Spawn each registered creature, match its identity on the client and server, and
+  observe it alive across ticks. Restore the isolated test area and player inventory.
+  A registry with zero entries still requires a live inventory and completion record.
+
+This checks safe execution of default stacks. Recipes, equipment variants, and interactions
+that need specific targets or game state still need their own functional scenarios.
 
 ## Website acceptance records
 
@@ -310,3 +336,68 @@ commit containing the catalog alone. Add `-AddPublicWebsiteEntry` for a
 job with publicly listed inputs to register a new mod from its publicly
 readable upstream commit. Each mod keeps the latest result for each route
 and input kind. Identical inputs and artifacts leave the catalog unchanged.
+
+## Second strict batch
+
+The [second strict batch](strict-batch2.json) requires all 17 named cases. Each
+case records its migration route, prerequisite ports, and runtime profiles.
+The Forge-to-NeoForge result for Urushi supplies the 1.21.1 input for its
+26.1.2 migration once the first hop passes strict acceptance.
+
+When a required integration lacks a verified target-version artifact, add the
+dependency to the batch's dependency port list and reference it from each
+affected profile. Pin the original release artifact and the source revision
+when available. Port and validate the dependency before running those profiles.
+Keep the original integration enabled and verify its behavior in the consumer.
+Record a missing source input on the dependency and continue with independent
+profiles. These prerequisite ports support the 17 cases and 51 required
+profiles listed in the batch.
+
+Use the same hashed ModPorter package for the batch. Record the input revision,
+candidate hash, and three-lane runtime receipt for each run. For a profile with
+an integration dependency, pass its mod ID to `Invoke-RouteCandidate.ps1
+-IntegrationRuntimeMods` and supply its verified artifact in the dependency or
+port catalog. Test the feature the dependency enables as well as the base run.
+Loading the dependency alone establishes the runtime setup for the feature test.
+Use `-SkipWebsiteCatalog` for local batch runs.
+
+The 26.1.2 route runner checks the receipt cache by default for server candidates,
+headless checkpoints, full strict mods, and library gates. The cache binds the
+exact JARs, runtime classpaths and assets, source inputs, validation policy, and
+integration profile. A hit references the original sealed evidence and skips
+Minecraft launches. Full mod and headless hits also skip datagen. The library
+gate builds its library and test mod before checking for a hit. The ledger
+records the reused receipt and both producer identities. Use `-Fresh` when
+investigating a flaky run. Cache entries live under
+`validation/build/strict-case-cache` in the 26.1.2 backend.
+Standalone `Invoke-Validation.ps1` runs also reuse exact receipts for their
+requested lane under `validation/build/strict-lane-cache`, with the same
+`-Fresh` override. Route calls use that same lane cache on a route-cache miss.
+A later profile can reuse an existing direct archive and canonical build in the same
+converted project. The runner checks the source inventory, producer, Java binaries,
+archive set and recorded build steps. If native datagen changed staged resources,
+the direct archive must reproduce the earlier source digest. Every integration
+profile still requires its own matching runtime evidence and final verification.
+
+The Construction Wand Botania profile includes Masterful Botany, which registers
+the Alfsteel spreader referenced by Botania's axe tag. This also requires Curios and
+LibX. The local LibX prerequisite in `strict-batch2.json` changes the dynamic pack
+metadata to the running game's version. Use `scripts/prepare_libx_benchmark.py` with
+`--source` (the pinned DatapackHelper.java), `--jar` (upstream LibX), `--runtime`
+(the original profile's strict-runtime-classpaths.json), `--output` and `--receipt`.
+Pin the resulting JAR by its digest in the runtime catalog. Record the modified
+dependency in the result. The original archive remains unchanged.
+
+Each passing lane can be reused if a later lane fails or a different gate
+requests the same runtime inputs. Runtime recycling happens on a lane-cache
+miss, immediately before launch.
+
+The 1.21.1 benchmark defaults to reusing passing native suites for the same
+source, compiled outputs, resolved launch inputs, fixture world, and requested
+lanes. When no run ID is supplied, native runs receive a unique one to retain
+their original logs. With work retention enabled, the final strict verifier
+can audit the original GameTest isolation evidence via the reused receipt.
+Private benchmark receipts stay next to their private manifest. A
+vanilla fixture generated by the benchmark can also be reused after its original
+server log and frozen world are checked. Set `MODPORTER_BENCHMARK_FRESH=true`
+or pass `-Fresh` to `scripts/run_strict_benchmarks.ps1` to request a new run.

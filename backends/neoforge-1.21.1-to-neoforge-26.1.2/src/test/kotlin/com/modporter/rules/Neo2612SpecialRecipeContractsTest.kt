@@ -130,6 +130,52 @@ class Neo2612SpecialRecipeContractsTest {
     }
     private fun snapshot(root: Path) = Files.walk(root).use { it.filter { p -> p.isRegularFile() }.toList().associate { p -> root.relativize(p).toString() to p.readText() } }
 
+    @Test fun `a source registered machine recipe keeps its item result outside grid placement`() {
+        val (root, api) = fixture("station-policy", "package example;", """
+            package example;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.*;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import net.neoforged.neoforge.registries.DeferredHolder;
+
+            class SampleRecipe implements Recipe<Input> {
+                private static final DeferredRegister<RecipeType<?>> TYPES = DeferredRegister.create(Registries.RECIPE_TYPE, "example");
+                private static final DeferredHolder<RecipeType<?>, RecipeType<SampleRecipe>> PRESS =
+                    TYPES.register("press", () -> new RecipeType<SampleRecipe>() {});
+                public boolean matches(Input input, net.minecraft.world.level.Level world) { return input.size() == 1; }
+                public boolean canCraftInDimensions(int width, int height) { return true; }
+                public ItemStack getResultItem(HolderLookup.Provider registries) { return new ItemStack(3); }
+                public ItemStack assemble(Input input, HolderLookup.Provider registries) { return getResultItem(registries); }
+                public RecipeSerializer<?> getSerializer() { return null; }
+                public RecipeType<?> getType() { return PRESS.get(); }
+            }
+        """)
+        put(api, "net/minecraft/core/registries/Registries.java", """
+            package net.minecraft.core.registries;
+            public class Registries { public static final Object RECIPE_TYPE = new Object(); }
+        """)
+        put(api, "net/neoforged/neoforge/registries/DeferredHolder.java", """
+            package net.neoforged.neoforge.registries;
+            public class DeferredHolder<R, T extends R> { public T get() { return null; } }
+        """)
+        put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
+            package net.neoforged.neoforge.registries;
+            public class DeferredRegister<T> {
+                public static <T> DeferredRegister<T> create(Object type, String namespace) { return null; }
+                public <V extends T> DeferredHolder<T,V> register(String name, java.util.function.Supplier<V> value) { return null; }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/SampleRecipe.java").readText()
+        assertContains(output, "boolean isSpecial()")
+        assertContains(output, "return true;")
+        assertContains(output, "new ItemStack(3)")
+        assertFalse(output.contains("PlacementInfo placementInfo()"), output)
+    }
+
     @Test fun `emitted special recipes retain SDK ABI old helpers group dispatch and both assembly entry points`() {
         val (root, api) = fixture("accepted")
         val result = run(root, api)

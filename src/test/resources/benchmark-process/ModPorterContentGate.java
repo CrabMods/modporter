@@ -1,0 +1,727 @@
+package com.modporter.validation;
+
+import com.google.gson.Gson;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.PlaceOnWaterBlockItem;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** One owned integrated world, one live registry entry at a time. No synthetic item or entity implementations. */
+abstract class ModPorterContentGate {
+    private static final Logger LOG = LoggerFactory.getLogger("ModPorterContent");
+    private static final Gson JSON = new Gson();
+    private enum Kind { MOB, BLOCK, ITEM }
+    private record Subject(Kind kind, String id, Item item, EntityType<?> type) {}
+    private record Live(Subject subject, int networkId, UUID uuid, BlockPos pos, String placed, int startTick) {}
+    private final String namespace;
+    private record Companion(String id, int networkId, UUID uuid) {}
+    private Companion companion;
+    private boolean holdingTicks;
+    private boolean activated;
+    private CompletableFuture<List<Companion>> outcome;
+    private List<Companion> spawnedByPlacement = List.of();
+    private Set<UUID> beforeActivation = Set.of();
+    private final com.google.gson.JsonObject policy = com.google.gson.JsonParser.parseString(new String(
+        java.util.Base64.getDecoder().decode(System.getProperty("modporter.dimensionPolicy")),
+        java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+    private final com.google.gson.JsonObject placements = policy.getAsJsonObject("consumedPlacements");
+    private final com.google.gson.JsonObject summonItems = policy.getAsJsonObject("summonItems");
+    private final com.google.gson.JsonObject companionMobs = policy.getAsJsonObject("companionMobs");
+    private final List<Subject> subjects = new ArrayList<>();
+    private final Map<String, List<String>> inventory = new LinkedHashMap<>();
+    private final Map<String, Object> completed = new LinkedHashMap<>();
+    private final List<ItemStack> savedSlots = new ArrayList<>();
+    private final Set<UUID> originalEntities = new HashSet<>();
+    private MinecraftServer server;
+    private UUID playerId;
+    private BlockPos center;
+    private double x, y, z;
+    private float yaw, pitch;
+    private boolean flying;
+    private int index;
+    private CompletableFuture<Live> pending;
+    private Live current;
+    private int waiting;
+    private int confirmed;
+    private enum Input {
+        ATTACK_AIR, ATTACK_BLOCK, ATTACK_ENTITY, USE_AIR, USE_ENTITY, USE_BLOCK;
+        boolean attack() { return name().startsWith("ATTACK_"); }
+    }
+    private final List<String> dispatched = new ArrayList<>();
+    private Input issued;
+    private boolean observed;
+    private CompletableFuture<UUID> target;
+    private UUID targetId;
+    private record GroundProof(UUID uuid, Item item, int ticks) {}
+    private GroundProof groundProof;
+    private int aimTicks;
+    private boolean restoring;
+    private CompletableFuture<Boolean> serverRestored;
+    private int lastNetworkId = -1;
+    private int settle;
+    private boolean done;
+
+    ModPorterContentGate(String namespace) {
+        this.namespace = namespace;
+    }
+
+    abstract Entity spawn(EntityType<?> type, ServerLevel level, BlockPos pos);
+
+    abstract void resetCooldown(ServerPlayer player, ItemStack stack);
+
+    final int size() {
+        return subjects.size();
+    }
+
+    final Map<String, Object> evidence() {
+        if (!done) throw new IllegalStateException("Incomplete in-world coverage");
+        return Map.of("schema", "modporter.world-content.v1", "namespace", namespace,
+            "inventory", inventory, "observations", completed, "player", playerId.toString(), "restored", true);
+    }
+
+    /** Called by the native interaction event, after Minecraft has dispatched the matching key binding. */
+    final void interaction(InteractionHand hand, boolean attack, boolean use) {
+        if (current == null || hand != InteractionHand.MAIN_HAND || issued == null || observed) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.player.getMainHandItem().getItem() != current.subject().item()) return;
+        if ((issued.attack() ? attack : use) && matchesTarget(mc, issued)) {
+            dispatched.add(issued.name());
+            observed = true;
+        }
+    }
+
+    final boolean tick(Minecraft mc) {
+        try {
+            return tickContent(mc);
+        } catch (RuntimeException | Error failure) {
+            if (server != null) server.execute(this::releaseTicks);
+            throw failure;
+        }
+    }
+
+    private boolean tickContent(Minecraft mc) {
+        if (done) return true;
+        if (server == null) {
+            server = mc.getSingleplayerServer();
+            if (server == null || mc.player == null || mc.level == null || !mc.level.dimension().equals(Level.OVERWORLD)) {
+                throw new IllegalStateException("Content gate requires an isolated singleplayer overworld");
+            }
+            playerId = mc.player.getUUID();
+            pending = server.submit(this::start);
+            return false;
+        }
+        if (mc.getSingleplayerServer() != server || mc.player == null || !playerId.equals(mc.player.getUUID())
+                || mc.level == null || !mc.level.dimension().equals(Level.OVERWORLD) || !mc.player.isAlive()) {
+            throw new IllegalStateException("Lost client player during content check " + current);
+        }
+        if (pending != null) {
+            if (!pending.isDone()) return false;
+            current = pending.join();
+            pending = null;
+            waiting = confirmed = settle = aimTicks = 0;
+            dispatched.clear();
+            issued = null;
+            observed = false;
+            restoring = current == null;
+            if (restoring) serverRestored = server.submit(this::verifyRestoration);
+        }
+        if (++waiting > 240) {
+            throw new IllegalStateException("Timed out verifying " + current + " inputs=" + dispatched
+                + " expected=" + issued + " hit=" + mc.hitResult + " restoring=" + restoring);
+        }
+        if (restoring) {
+            if (!serverRestored.isDone() || !serverRestored.join() || !restored(mc.player)) return false;
+            if (center != null && (!clear(mc.level) || (lastNetworkId != -1 && mc.level.getEntity(lastNetworkId) != null))) return false;
+            if (++settle < 2) return false;
+            done = true;
+            LOG.info("[ModPorterContent] RESTORED {} {}", namespace, playerId);
+            LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
+            return true;
+        }
+        if (current.subject().kind() == Kind.BLOCK && current.networkId() == -2) {
+            if (!mc.level.tickRateManager().isFrozen() || ++settle < 2) return false;
+            Live live = current;
+            pending = server.submit(() -> {
+                if (!holdingTicks || server.tickRateManager().runsNormally()) {
+                    throw new IllegalStateException("Could not hold the first tick for " + live.subject().id());
+                }
+                return placeBlock(player(), server.overworld(), live.subject(), live.pos());
+            });
+            return false;
+        }
+        if (current.subject().kind() == Kind.MOB && current.networkId() == -1) {
+            // Some creatures check their substrate on the first tick on both sides.
+            // Do not spawn until the client sees the same ground and fluid as the server.
+            BlockPos pos = current.pos();
+            if (!mc.level.isLoaded(pos) || !current.placed().equals(habitat(mc.level, pos))) return false;
+            if (companion != null && !companionPresent(mc.level)) return false;
+            Live prepared = current;
+            pending = server.submit(() -> spawnPrepared(prepared));
+            return false;
+        }
+        if (activated) {
+            if (!observeActivation(mc)) return false;
+            activated = false;
+            outcome = null;
+        } else if (current.subject().kind() == Kind.ITEM && (target != null || issued != null)) {
+            if (!exerciseInput(mc)) return false;
+        } else {
+            if (!visible(mc)) return false;
+            // Sign-like blocks can open an editor as part of placement. Close it while its
+            // block entity still exists so the native update reaches the original target.
+            if (current.subject().kind() == Kind.BLOCK && mc.screen != null) {
+                mc.screen.onClose();
+                confirmed = 0;
+                return false;
+            }
+            if (++confirmed < (current.subject().kind() == Kind.MOB ? 8 : 2)) return false;
+            if (current.subject().kind() == Kind.BLOCK && placements.has(current.subject().id())) {
+                // Placement was observed on both sides. Now run the normal world ticks and
+                // demand the declared replacement entities, never a surviving placeholder.
+                activated = true;
+                Live live = current;
+                outcome = server.submit(() -> {
+                    if (!holdingTicks || !blockId(server.overworld().getBlockState(live.pos()).getBlock()).equals(live.placed())) {
+                        throw new IllegalStateException("Placement vanished before activation: " + live.subject().id());
+                    }
+                    releaseTicks();
+                    return List.of();
+                });
+                return false;
+            }
+            if (current.subject().kind() == Kind.ITEM) {
+                nextInput();
+                return false;
+            }
+        }
+        Live subject = current;
+        current = null;
+        pending = server.submit(() -> finish(subject));
+        return false;
+    }
+
+    private void nextInput() {
+        Input input = Input.values()[dispatched.size()];
+        Live live = current;
+        target = server.submit(() -> prepareTarget(live, input));
+        issued = null;
+        observed = false;
+        aimTicks = settle = 0;
+    }
+
+    private UUID prepareTarget(Live live, Input input) {
+        ServerPlayer player = player();
+        ServerLevel level = server.overworld();
+        if (input == Input.ATTACK_AIR) {
+            // visible() has already witnessed both the held item and this grounded entity
+            // on the client. Seal the same live drop on the server, then remove it before
+            // testing actions that can move or destroy nearby item entities.
+            Entity ground = level.getEntity(live.networkId());
+            if (!(ground instanceof ItemEntity drop) || !live.uuid().equals(drop.getUUID()) || !drop.isAlive()
+                    || !drop.onGround() || drop.getItem().getItem() != live.subject().item()
+                    || player.getMainHandItem().getItem() != live.subject().item() || drop.tickCount <= live.startTick()) {
+                throw new IllegalStateException("Missing ground or held stack for " + live.subject().id());
+            }
+            groundProof = new GroundProof(drop.getUUID(), drop.getItem().getItem(), drop.tickCount - live.startTick());
+            drop.discard();
+        }
+        if (player.containerMenu != player.inventoryMenu) player.closeContainer();
+        player.stopUsingItem();
+        clearProducts(level);
+        resetArea(level, true);
+        ItemStack stack = live.subject().item().getDefaultInstance();
+        resetCooldown(player, stack);
+        player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+        player.inventoryMenu.broadcastChanges();
+        if (input == Input.ATTACK_ENTITY || input == Input.USE_ENTITY) {
+            Entity entity = spawn(EntityType.COW, level, live.pos());
+            if (!(entity instanceof Mob mob)) throw new IllegalStateException("Cannot spawn interaction target");
+            mob.setNoAi(true);
+            return mob.getUUID();
+        }
+        return null;
+    }
+
+    private boolean matchesTarget(Minecraft mc, Input input) {
+        if (mc.hitResult == null) return false;
+        return switch (input) {
+            case ATTACK_AIR, USE_AIR -> mc.hitResult.getType() == HitResult.Type.MISS;
+            case ATTACK_BLOCK, USE_BLOCK -> mc.hitResult instanceof BlockHitResult hit
+                && hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(current.pos().below())
+                && hit.getDirection() == Direction.UP;
+            case ATTACK_ENTITY, USE_ENTITY -> mc.hitResult instanceof EntityHitResult hit
+                && hit.getEntity().isAlive() && hit.getEntity().getUUID().equals(targetId);
+        };
+    }
+
+    private boolean exerciseInput(Minecraft mc) {
+        if (!target.isDone()) return false;
+        targetId = target.join();
+        if (issued == null) {
+            if (mc.screen != null || mc.player.isUsingItem()
+                    || mc.player.getMainHandItem().getItem() != current.subject().item()) return false;
+            Input input = Input.values()[dispatched.size()];
+            Vec3 aim = switch (input) {
+                case ATTACK_AIR, USE_AIR -> mc.player.getEyePosition().add(0, 5, 1);
+                case ATTACK_BLOCK, USE_BLOCK -> Vec3.atBottomCenterOf(current.pos());
+                case ATTACK_ENTITY, USE_ENTITY -> Vec3.atBottomCenterOf(current.pos()).add(0, 0.8, 0);
+            };
+            // Let Minecraft ray trace the actual view; never inject a hit result or invoke the handler directly.
+            mc.player.lookAt(EntityAnchorArgument.Anchor.EYES, aim);
+            if (++aimTicks < 2 || !matchesTarget(mc, input)) return false;
+            issued = input;
+            KeyMapping.click((input.attack() ? mc.options.keyAttack : mc.options.keyUse).getKey());
+            return false;
+        }
+        if (!observed || ++settle < (issued.attack() ? 2 : 4)) return false;
+        if (mc.gameMode.isDestroying()) mc.gameMode.stopDestroyBlock();
+        if (mc.player.isUsingItem()) mc.gameMode.releaseUsingItem(mc.player);
+        if (mc.player.containerMenu != mc.player.inventoryMenu) mc.player.closeContainer();
+        if (mc.screen != null) mc.screen.onClose();
+        if (dispatched.size() < Input.values().length) {
+            nextInput();
+            return false;
+        }
+        target = null;
+        return true;
+    }
+
+    private boolean visible(Minecraft mc) {
+        if (!mc.level.isLoaded(current.pos())) return false;
+        Subject subject = current.subject();
+        if (subject.kind() == Kind.BLOCK) {
+            return blockId(mc.level.getBlockState(current.pos()).getBlock()).equals(current.placed());
+        }
+        Entity entity = mc.level.getEntity(current.networkId());
+        if (entity == null || !entity.isAlive() || !entity.getUUID().equals(current.uuid())) return false;
+        if (subject.kind() == Kind.MOB) return entity.getType() == subject.type() && entity.tickCount >= 2;
+        return entity instanceof ItemEntity drop && drop.getItem().getItem() == subject.item() &&
+            drop.onGround() && mc.player.getMainHandItem().getItem() == subject.item();
+    }
+
+    private ServerPlayer player() {
+        ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+        if (player == null || !player.isAlive() || player.level() != server.overworld() || !player.isCreative()) {
+            throw new IllegalStateException("Lost server player while exercising the mod registry");
+        }
+        return player;
+    }
+
+    private Live start() {
+        ServerPlayer player = player();
+        for (Kind kind : Kind.values()) inventory.put(kind.name(), new ArrayList<>());
+        for (Item item : BuiltInRegistries.ITEM) {
+            var id = BuiltInRegistries.ITEM.getKey(item);
+            if (id == null || !id.getNamespace().equals(namespace)) continue;
+            subjects.add(new Subject(item instanceof BlockItem ? Kind.BLOCK : Kind.ITEM, id.toString(), item, null));
+        }
+        for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+            var id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+            if (id == null || !id.getNamespace().equals(namespace)) continue;
+            if (type.getCategory() != MobCategory.MISC || DefaultAttributes.hasSupplier(type)) {
+                subjects.add(new Subject(Kind.MOB, id.toString(), null, type));
+            }
+        }
+        subjects.sort(java.util.Comparator.comparing(Subject::kind).thenComparing(Subject::id));
+        for (Subject subject : subjects) inventory.get(subject.kind().name()).add(subject.id());
+        LOG.info("[ModPorterContent] BEGIN {} {}", namespace, JSON.toJson(inventory));
+        if (subjects.isEmpty()) return null;
+        x = player.getX();
+        y = player.getY();
+        z = player.getZ();
+        yaw = player.getYRot();
+        pitch = player.getXRot();
+        flying = player.getAbilities().flying;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            savedSlots.add(player.getInventory().getItem(i).copy());
+        }
+        ServerLevel level = server.overworld();
+        for (Entity entity : level.getAllEntities()) originalEntities.add(entity.getUUID());
+        center = findAir(level, player.blockPosition());
+        player.getAbilities().flying = true;
+        player.onUpdateAbilities();
+        resetArea(level, true);
+        player.teleportTo(center.getX() + 0.5, center.getY(), center.getZ() + 0.5);
+        return prepare(player);
+    }
+
+    private static BlockPos findAir(ServerLevel level, BlockPos origin) {
+        for (int dy = 8; dy < 160; dy += 8) {
+            BlockPos candidate = origin.above(dy);
+            if (level.isOutsideBuildHeight(candidate.above(5))) break;
+            boolean clear = true;
+            for (BlockPos pos : BlockPos.betweenClosed(candidate.offset(-3, -1, -3), candidate.offset(3, 5, 5))) {
+                if (!level.getBlockState(pos).isAir()) { clear = false; break; }
+            }
+            if (clear) return candidate;
+        }
+        throw new IllegalStateException("Cannot locate an empty region of the benchmark fixture");
+    }
+
+    private void resetArea(ServerLevel level, boolean floor) {
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-3, -1, -3), center.offset(3, 5, 5))) {
+            Block block = floor && pos.getY() < center.getY() ? Blocks.STONE : Blocks.AIR;
+            if (level.getBlockEntity(pos) != null) level.removeBlockEntity(pos);
+            if (!level.getBlockState(pos).is(block)) level.setBlock(pos, block.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+    }
+
+    private Live prepare(ServerPlayer player) {
+        Subject subject = subjects.get(index);
+        ServerLevel level = server.overworld();
+        BlockPos pos = center.offset(0, 0, 2);
+        LOG.info("[ModPorterContent] CHECK {} {}", subject.kind(), subject.id());
+        if (subject.kind() == Kind.MOB) {
+            var ground = spawnGround(subject);
+            level.setBlock(pos.below(), ground.defaultBlockState(), Block.UPDATE_CLIENTS);
+            MobCategory category = subject.type().getCategory();
+            if (category == MobCategory.WATER_CREATURE || category == MobCategory.UNDERGROUND_WATER_CREATURE ||
+                    category == MobCategory.WATER_AMBIENT || category == MobCategory.AXOLOTLS) {
+                // Keep the pool inside the owned area and the player outside the water.
+                for (var cell : BlockPos.betweenClosed(pos.offset(-2, 0, -1), pos.offset(2, 2, 2))) {
+                    level.setBlock(cell, Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
+                }
+            }
+            if (companionMobs.has(subject.id())) {
+                String id = companionMobs.get(subject.id()).getAsString();
+                EntityType<?> type = subjects.stream().filter(entry -> entry.kind() == Kind.MOB && entry.id().equals(id))
+                    .map(Subject::type).findFirst().orElseThrow(() -> new IllegalStateException("Missing companion " + id));
+                Entity owner = spawn(type, level, pos.offset(2, 0, 1));
+                if (!(owner instanceof LivingEntity) || owner.getType() != type || !owner.isAlive()) {
+                    throw new IllegalStateException("Failed to spawn companion " + id);
+                }
+                companion = new Companion(id, owner.getId(), owner.getUUID());
+            }
+            return new Live(subject, -1, null, pos, habitat(level, pos), server.getTickCount());
+        }
+        ItemStack stack = subject.item().getDefaultInstance();
+        if (stack.isEmpty() || stack.getItem() != subject.item()) {
+            throw new IllegalStateException("Missing default item stack: " + subject.id());
+        }
+        player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+        player.inventoryMenu.broadcastChanges();
+        if (player.getMainHandItem().getItem() != subject.item()) {
+            throw new IllegalStateException("Server did not equip " + subject.id());
+        }
+        if (subject.kind() == Kind.BLOCK) {
+            if (placements.has(subject.id())) {
+                if (server.tickRateManager().isFrozen()) throw new IllegalStateException("Unexpected frozen test world");
+                holdingTicks = true;
+                server.tickRateManager().setFrozen(true);
+                return new Live(subject, -2, null, pos, "", server.getTickCount());
+            }
+            return placeBlock(player, level, subject, pos);
+        }
+        // Keep the drop away from the block being mined and the native entity hit box.
+        ItemEntity drop = new ItemEntity(level, pos.getX() - 1.5, pos.getY() + 0.05, pos.getZ() + 0.5, stack.copy());
+        drop.setDeltaMovement(0, 0, 0);
+        drop.setNeverPickUp();
+        if (!level.addFreshEntity(drop)) throw new IllegalStateException("Could not drop " + subject.id());
+        return new Live(subject, drop.getId(), drop.getUUID(), pos, "", drop.tickCount);
+    }
+
+    private Live placeBlock(ServerPlayer player, ServerLevel level, Subject subject, BlockPos pos) {
+        if (holdingTicks) {
+            beforeActivation = new HashSet<>();
+            for (Entity entity : level.getAllEntities()) beforeActivation.add(entity.getUUID());
+        }
+        String placed = place(player, level, pos, (BlockItem) subject.item());
+        return new Live(subject, -1, null, pos, placed, server.getTickCount());
+    }
+
+    private void releaseTicks() {
+        if (holdingTicks) {
+            server.tickRateManager().setFrozen(false);
+            holdingTicks = false;
+        }
+    }
+
+    private List<Companion> placementEntities(Live live) {
+        ServerLevel level = server.overworld();
+        if (!level.getBlockState(live.pos()).isAir() || server.tickRateManager().isFrozen()) return List.of();
+        var expected = placements.getAsJsonObject(live.subject().id());
+        String id = expected.get("entity").getAsString();
+        var found = new ArrayList<Companion>();
+        for (Entity entity : level.getAllEntities()) {
+            if (entity instanceof LivingEntity && entity.isAlive() && entity.tickCount > 1 &&
+                    !beforeActivation.contains(entity.getUUID()) && entity.blockPosition().closerThan(live.pos(), 8) &&
+                    BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString().equals(id)) {
+                found.add(new Companion(id, entity.getId(), entity.getUUID()));
+            }
+        }
+        return found.size() == expected.get("count").getAsInt() ? List.copyOf(found) : List.of();
+    }
+
+    private boolean observeActivation(Minecraft mc) {
+        if (!outcome.isDone()) return false;
+        var result = outcome.join();
+        if (result.isEmpty()) {
+            Live live = current;
+            outcome = server.submit(() -> placementEntities(live));
+            return false;
+        }
+        if (mc.level.tickRateManager().isFrozen() || !mc.level.getBlockState(current.pos()).isAir()) return false;
+        for (var mob : result) {
+            Entity entity = mc.level.getEntity(mob.networkId());
+            if (!(entity instanceof LivingEntity) || !entity.isAlive() || entity.tickCount < 2 ||
+                    !entity.getUUID().equals(mob.uuid()) ||
+                    !BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString().equals(mob.id())) return false;
+        }
+        spawnedByPlacement = result;
+        return true;
+    }
+
+    private static Block spawnGround(Subject subject) {
+        String tagId = subject.id() + "_spawnable_on";
+        for (Block block : BuiltInRegistries.BLOCK) {
+            if (block.builtInRegistryHolder().tags().anyMatch(tag -> tag.location().toString().equals(tagId))) {
+                return block;
+            }
+        }
+        return Blocks.GRASS_BLOCK;
+    }
+
+    private static String habitat(Level level, BlockPos pos) {
+        return blockId(level.getBlockState(pos.below()).getBlock()) + "/" + blockId(level.getBlockState(pos).getBlock());
+    }
+
+    private boolean companionPresent(Level level) {
+        Entity owner = level.getEntity(companion.networkId());
+        return owner != null && owner.isAlive() && owner.getUUID().equals(companion.uuid())
+            && BuiltInRegistries.ENTITY_TYPE.getKey(owner.getType()).toString().equals(companion.id());
+    }
+
+    private Live spawnPrepared(Live live) {
+        ServerLevel level = server.overworld();
+        Subject subject = live.subject();
+        if (!habitat(level, live.pos()).equals(live.placed())) {
+            throw new IllegalStateException("Spawn environment changed before spawning " + subject.id());
+        }
+        Entity mob = summonItems.has(subject.id())
+            ? summon(level, subject, summonItems.get(subject.id()).getAsString())
+            : spawn(subject.type(), level, live.pos());
+        if (!(mob instanceof LivingEntity) || mob.getType() != subject.type() || level.getEntity(mob.getId()) != mob) {
+            throw new IllegalStateException("Registered creature did not spawn: " + subject.id());
+        }
+        return new Live(subject, mob.getId(), mob.getUUID(), live.pos(), live.placed(), mob.tickCount);
+    }
+
+    // A summon-only creature needs its real owner, lifetime and attachment data. Let the
+    // registered item initialize them and require a newly admitted entity of the exact type.
+    private Entity summon(ServerLevel level, Subject subject, String itemId) {
+        Item item = subjects.stream().filter(entry -> entry.item() != null && entry.id().equals(itemId))
+            .map(Subject::item).findFirst().orElseThrow(() -> new IllegalStateException("Missing summon item " + itemId));
+        ServerPlayer player = player();
+        var stack = item.getDefaultInstance();
+        player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+        player.inventoryMenu.broadcastChanges();
+        Set<UUID> before = new HashSet<>();
+        for (Entity entity : level.getAllEntities()) if (entity.getType() == subject.type()) before.add(entity.getUUID());
+        player.gameMode.useItem(player, level, stack, InteractionHand.MAIN_HAND);
+        for (Entity entity : level.getAllEntities()) {
+            if (entity.getType() == subject.type() && !before.contains(entity.getUUID()) && entity.isAlive()) return entity;
+        }
+        throw new IllegalStateException(itemId + " did not summon " + subject.id());
+    }
+
+    private static String blockId(Block block) {
+        return BuiltInRegistries.BLOCK.getKey(block).toString();
+    }
+
+    private String place(ServerPlayer player, ServerLevel level, BlockPos pos, BlockItem item) {
+        // Try real support and substrate combinations. Only the item use may install the target block.
+        BlockPos below = pos.below();
+        if (item instanceof PlaceOnWaterBlockItem) {
+            // These items deliberately return PASS from useOn. Their use method traces a water source
+            // from the player's eyes. Allow space for multi-block lily pads as well as single tiles.
+            for (var cell : BlockPos.betweenClosed(below.offset(-1, 0, -1), below.offset(2, 0, 2))) {
+                level.setBlock(cell, Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+            player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atBottomCenterOf(pos));
+            player.gameMode.useItem(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND);
+            Block placed = level.getBlockState(pos).getBlock();
+            if (!level.getBlockState(pos).isAir() && (placed == item.getBlock() || placed.asItem() == item)) {
+                return blockId(placed);
+            }
+            throw new IllegalStateException("Water placement failed for " + BuiltInRegistries.ITEM.getKey(item));
+        }
+        // Bound both gravity directions for the first attempt. A floating block can leave
+        // the placement cell before the first client update. Retry with headroom for tall blocks.
+        if (!holdingTicks) {
+            level.setBlock(pos.above(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            if (useOn(player, level, below, Direction.UP, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+            level.setBlock(pos.above(), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        for (Block support : List.of(Blocks.STONE, Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.FARMLAND,
+                Blocks.SAND, Blocks.SOUL_SAND, Blocks.END_STONE, Blocks.WATER)) {
+            level.setBlock(below, support.defaultBlockState(), Block.UPDATE_CLIENTS);
+            if (useOn(player, level, below, Direction.UP, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+        }
+        // Submerged plants check the fluid at both halves before placement.
+        level.setBlock(below, Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+        for (int dy = 0; dy < 2; dy++) level.setBlock(pos.above(dy), Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
+        if (useOn(player, level, below, Direction.UP, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+        level.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        level.setBlock(pos.above(), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        for (Direction face : List.of(Direction.NORTH, Direction.DOWN)) {
+            BlockPos support = pos.relative(face.getOpposite());
+            level.setBlock(support, Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            if (useOn(player, level, support, face, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+            level.setBlock(support, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+        }
+        throw new IllegalStateException("No verified placement of " + BuiltInRegistries.ITEM.getKey(item));
+    }
+
+    private static boolean useOn(ServerPlayer player, ServerLevel level, BlockPos support, Direction face,
+                                 BlockPos target, BlockItem item) {
+        Vec3 point = Vec3.atCenterOf(support).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+        BlockHitResult hit = new BlockHitResult(point, face, support, false);
+        player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+        Block block = level.getBlockState(target).getBlock();
+        return !level.getBlockState(target).isAir() && (block == item.getBlock() || block.asItem() == item);
+    }
+
+    private void clearProducts(ServerLevel level) {
+        List<Entity> spawned = new ArrayList<>();
+        for (Entity entity : level.getAllEntities()) {
+            if (!originalEntities.contains(entity.getUUID())
+                    && entity.blockPosition().closerThan(center, 8)) spawned.add(entity);
+        }
+        spawned.forEach(Entity::discard);
+    }
+
+    private boolean clear(Level level) {
+        for (BlockPos pos : BlockPos.betweenClosed(center.offset(-3, -1, -3), center.offset(3, 5, 5))) {
+            if (!level.getBlockState(pos).isAir() || level.getBlockEntity(pos) != null) return false;
+        }
+        return true;
+    }
+
+    private boolean restored(net.minecraft.world.entity.player.Player player) {
+        if (center == null) return true;
+        if (player.distanceToSqr(x, y, z) > 0.01 || player.getAbilities().flying != flying ||
+                player.containerMenu != player.inventoryMenu || player.isUsingItem()) return false;
+        for (int slot = 0; slot < savedSlots.size(); slot++) {
+            if (!ItemStack.matches(player.getInventory().getItem(slot), savedSlots.get(slot))) return false;
+        }
+        return true;
+    }
+
+    private boolean verifyRestoration() {
+        if (center == null) return true;
+        if (!restored(player()) || !clear(server.overworld())) throw new IllegalStateException("Server state not restored");
+        for (Entity entity : server.overworld().getAllEntities()) {
+            if (!entity.isRemoved() && !originalEntities.contains(entity.getUUID())
+                    && entity.blockPosition().closerThan(center, 8)) {
+                throw new IllegalStateException("Residual entity after content probe: " + entity);
+            }
+        }
+        return true;
+    }
+
+    private Live finish(Live live) {
+        ServerPlayer player = player();
+        ServerLevel level = server.overworld();
+        Subject subject = live.subject();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("clientLoaded", true);
+        if (subject.kind() == Kind.BLOCK) {
+            if (placements.has(subject.id())) {
+                if (spawnedByPlacement.isEmpty() || !placementEntities(live).equals(spawnedByPlacement)) {
+                    throw new IllegalStateException("Unconfirmed activation " + subject.id());
+                }
+                result.put("spawnedType", spawnedByPlacement.get(0).id());
+                result.put("spawnedUuids", spawnedByPlacement.stream().map(e -> e.uuid().toString()).toList());
+                result.put("ticksResumed", true);
+                for (var entity : spawnedByPlacement) level.getEntity(entity.networkId()).discard();
+                beforeActivation = Set.of();
+                spawnedByPlacement = List.of();
+            } else if (!blockId(level.getBlockState(live.pos()).getBlock()).equals(live.placed())
+                    || server.getTickCount() <= live.startTick()) {
+                throw new IllegalStateException("Placed block did not persist " + subject.id());
+            }
+            result.put("placed", live.placed());
+        } else if (subject.kind() == Kind.ITEM) {
+            if (groundProof == null || !groundProof.uuid().equals(live.uuid()) || groundProof.item() != subject.item()
+                    || dispatched.size() != Input.values().length) {
+                throw new IllegalStateException("Incomplete drop or input evidence for " + subject.id());
+            }
+            result.put("uuid", live.uuid().toString());
+            result.put("serverTicks", groundProof.ticks());
+            result.put("onGround", true);
+            result.put("held", true);
+            result.put("inputs", List.copyOf(dispatched));
+            groundProof = null;
+        } else {
+            Entity entity = level.getEntity(live.networkId());
+            if (entity == null || !live.uuid().equals(entity.getUUID()) || entity.tickCount <= live.startTick()
+                    || entity.getType() != subject.type() || !entity.isAlive()) {
+                throw new IllegalStateException("Creature did not stay alive across server ticks: " + subject.id());
+            }
+            result.put("uuid", live.uuid().toString());
+            result.put("serverTicks", entity.tickCount - live.startTick());
+            result.put("spawnHabitat", live.placed());
+            if (companion != null) {
+                if (!companionPresent(level)) throw new IllegalStateException("Missing live companion " + companion);
+                result.put("companion", companion.id());
+                result.put("companionUuid", companion.uuid().toString());
+                companion = null;
+            }
+            if (summonItems.has(subject.id())) result.put("spawnItem", summonItems.get(subject.id()).getAsString());
+            entity.discard();
+        }
+        if (player.containerMenu != player.inventoryMenu) player.closeContainer();
+        player.stopUsingItem();
+        player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+        clearProducts(level);
+        boolean last = ++index == subjects.size();
+        resetArea(level, !last);
+        String key = subject.kind() + "/" + subject.id();
+        completed.put(key, result);
+        LOG.info("[ModPorterContent] OK {} {}", key, JSON.toJson(result));
+        if (!last) return prepare(player);
+        lastNetworkId = live.networkId();
+        for (int slot = 0; slot < savedSlots.size(); slot++) player.getInventory().setItem(slot, savedSlots.get(slot).copy());
+        player.inventoryMenu.broadcastChanges();
+        player.getAbilities().flying = flying;
+        player.onUpdateAbilities();
+        player.setYRot(yaw);
+        player.setXRot(pitch);
+        player.teleportTo(x, y, z);
+        return null;
+    }
+}

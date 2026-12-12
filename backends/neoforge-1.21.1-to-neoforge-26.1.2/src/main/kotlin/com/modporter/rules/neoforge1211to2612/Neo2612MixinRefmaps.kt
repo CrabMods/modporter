@@ -1,5 +1,6 @@
 package com.modporter.rules.neoforge1211to2612
 
+import com.modporter.platforms.neoforge.neoForgeGradleProcess
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.stmt.ReturnStmt
@@ -200,14 +201,12 @@ object Neo2612MixinRefmaps {
         init.writeBytes(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/mixin-refmap-build.init.gradle")).use { it.readBytes() })
         val output = stage.resolve("refmap-build.json")
         if (output.exists()) output.deleteExisting()
-        val command = Neo2612TargetRuntime.gradleCommand(root)
-        command += listOf("--init-script", init.toAbsolutePath().toString(), ":modporterMixinRefmapBuild",
+        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), ":modporterMixinRefmapBuild",
             "-Dmodporter.refmapOutput=${output.toAbsolutePath()}", "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon")
-        if (offline) command += "--offline"
+        if (offline) arguments += "--offline"
         val log = stage.resolve("refmap-build.log")
-        val builder = ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile())
-        builder.environment()["JAVA_HOME"] = javaHome.toString()
-        builder.environment()["PATH"] = javaHome.resolve("bin").toString() + java.io.File.pathSeparator + System.getenv("PATH").orEmpty()
+        val builder = neoForgeGradleProcess(root, arguments, javaHome)
+            .redirectErrorStream(true).redirectOutput(log.toFile())
         val process = builder.start()
         if (!process.waitFor(1200, TimeUnit.SECONDS)) {
             process.descendants().forEach { it.destroy() }

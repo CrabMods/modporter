@@ -10,6 +10,7 @@ sys.path.insert(0, str(SCRIPTS))
 spec = importlib.util.spec_from_file_location("neo2612_acceptance", SCRIPTS / "verify_neo2612_acceptance.py")
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
+from dimension_fixtures import attach
 
 
 class InheritedLogConditionTests(unittest.TestCase):
@@ -501,6 +502,25 @@ class GameTestReportTests(unittest.TestCase):
 
 
 class PinnedDependencyTests(unittest.TestCase):
+    def test_botania_provider_requires_observed_dependencies_and_real_mana_consumption(self):
+        mods = [dict(modIds=[mid], observedInModList=True) for mid in ("botania", "patchouli")]
+        evidence = dict(passed=True, provider="botania:dirt_rod", manaBefore=150,
+                        availableBefore=2, stoneRemaining=1, manaAfterStone=150,
+                        dirtRemaining=0, manaAfterDirt=75, availableAfter=0,
+                        boundary={"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 1})
+        harness = dict(botaniaBlockProvider=evidence)
+        self.assertEqual(evidence, audit.verify_botania_block_provider(harness, mods))
+        with self.assertRaises(ValueError):
+            audit.verify_botania_block_provider({}, mods)
+        for mod in mods:
+            with self.assertRaises(ValueError):
+                audit.verify_botania_block_provider(harness, [mod])
+        for bad in (dict(manaAfterDirt=150), dict(manaAfterStone=75), dict(stoneRemaining=True),
+                    dict(dirtRemaining=1), dict(availableBefore=0), dict(availableAfter=1), dict(boundary={}),
+                    dict(boundary={"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 0})):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                audit.verify_botania_block_provider(dict(botaniaBlockProvider={**evidence, **bad}), mods)
+
     """Every mod of a pinned file: runtime dependency must be loaded by FML from exactly that JAR."""
 
     def setUp(self):
@@ -1198,7 +1218,7 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
             expectedContentManifest=dict(noItemRegistrations=False)
         )), encoding="utf-8")
         (client / "log-audit.json").write_text(json.dumps(dict(
-            passed=True, findingCount=0, runtimeWarningPolicy="functional-warnings-block.v1"
+            passed=True, findingCount=0, runtimeWarningPolicy="verified-upstream-and-vanilla.v2"
         )), encoding="utf-8")
         harness = dict(
             sessionId="s1", allScenariosPassed=True, failedCount=0, cleanupFailureCount=0,
@@ -1216,13 +1236,15 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
             targetSlotCount=2, targetSlotIconEvidenceCount=2, targetSlotIconExceptionCount=0,
             screenshotCount=1,
         )
-        (client / "harness.json").write_text(json.dumps(harness), encoding="utf-8")
+        artifacts = {"harnessReceipt": {"path": str(client / "harness.json")}}
+        attach(client, client / "candidate.jar", artifacts, harness)
+        jar_sha = harness["target"]["jarSha256"]
         (client / "runtime-session.json").write_text(json.dumps(dict(
             passed=True, runtimeExitValidated=True, harnessValidated=True, exitCode=0,
             sessionId="s1", harnessReceiptSha256=audit.sha(client / "harness.json")
         )), encoding="utf-8")
         (client / "validation-run.json").write_text(json.dumps(dict(
-            passed=True, lane="client", noItemRegistrations=False, exitResults=dict(gradle=0),
+            passed=True, lane="client", noItemRegistrations=False, exitResults=dict(gradle=0), artifacts=artifacts,
             harnessSource=dict(unchanged=True, beforeRootSha256=hashlib.sha256(snap.encode()).hexdigest(),
                                afterRootSha256=hashlib.sha256(snap.encode()).hexdigest()),
             targetConfig=audit.artifact(client / "pristine-world-post-run.json"),

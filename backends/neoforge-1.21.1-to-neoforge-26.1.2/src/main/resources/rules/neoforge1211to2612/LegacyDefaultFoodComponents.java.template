@@ -1,0 +1,30 @@
+package @PACKAGE@;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.item.component.Consumable;
+import net.minecraft.world.item.component.Consumables;
+import net.minecraft.world.item.component.UseRemainder;
+import net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect;
+
+/** Transfers the three components carried by the old food value, retaining the item's other use behavior. */
+public final class LegacyDefaultFoodComponents {
+    private LegacyDefaultFoodComponents() {}
+
+    public static void set(DataComponentMap.Builder builder, FoodProperties food, Consumable source,
+                           boolean fast, UseRemainder remainder) {
+        var current = builder.get(DataComponents.CONSUMABLE);
+        if (current == null) current = Consumables.DEFAULT_FOOD;
+        var effects = new ArrayList<>(current.onConsumeEffects());
+        effects.removeIf(ApplyStatusEffectsConsumeEffect.class::isInstance);
+        effects.addAll(source.onConsumeEffects());
+        builder.set(DataComponents.FOOD, food);
+        builder.set(DataComponents.CONSUMABLE, new Consumable(
+            fast ? source.consumeSeconds() : current.consumeSeconds(), current.animation(), current.sound(),
+            current.hasConsumeParticles(), List.copyOf(effects)));
+        builder.set(DataComponents.USE_REMAINDER, remainder);
+    }
+}

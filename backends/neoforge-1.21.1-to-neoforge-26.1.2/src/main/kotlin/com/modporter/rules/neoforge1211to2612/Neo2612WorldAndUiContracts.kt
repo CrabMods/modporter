@@ -28,8 +28,10 @@ import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
+import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import java.nio.file.Path
 
 /** General 1.21.1 -> 26.1.2 contracts across reload listeners, chat events, tooltips, fluids, and entity/block hooks. */
@@ -135,7 +137,7 @@ internal object Neo2612WorldAndUiContracts {
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
         reloadListeners(project, unit, types, actions)
-        chatEvents(unit, actions)
+        chatEvents(unit, types, actions)
         clientTooltipComponents(unit, actions)
         fluidTypes(unit, actions)
         flowingFluids(unit, actions)
@@ -372,7 +374,20 @@ internal object Neo2612WorldAndUiContracts {
         return snake.ifEmpty { "listener_$ordinal" }
     }
 
-    private fun chatEvents(unit: CompilationUnit, actions: MutableList<Pair<Node, () -> Unit>>) {
+    private fun runCommandTypeQualifier(qualifier: Expression, types: TypeSolver): Boolean {
+        // Through a value, a static enum access still evaluates the receiver. Only a proven
+        // type qualifier can be removed without losing evaluation or exception behavior.
+        if (qualifier !is NameExpr && qualifier !is FieldAccessExpr) return false
+        val first = generateSequence(qualifier) { (it as? FieldAccessExpr)?.scope }.last() as? NameExpr ?: return false
+        return runCatching {
+            val context = JavaParserFactory.getContext(qualifier, types)
+            if (context.solveSymbol(first.nameAsString).isSolved) return@runCatching false
+            val resolved = context.solveType(qualifier.toString())
+            resolved.isSolved && resolved.correspondingDeclaration.qualifiedName == "$CLICK_EVENT.Action"
+        }.getOrDefault(false)
+    }
+
+    private fun chatEvents(unit: CompilationUnit, types: TypeSolver, actions: MutableList<Pair<Node, () -> Unit>>) {
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
             if (creation.arguments.size != 2 || creation.anonymousClassBody.isPresent) continue
             val simple = creation.type.nameAsString
@@ -399,6 +414,30 @@ internal object Neo2612WorldAndUiContracts {
                 else -> continue
             }
             val payload = creation.getArgument(1)
+            if (recordName == "$CLICK_EVENT.RunCommand") {
+                if (!runCommandTypeQualifier(action.scope, types) || !decl.isEnumConstant ||
+                    creation.scope.isPresent || creation.typeArguments.isPresent || creation.type.typeArguments.isPresent ||
+                    creation.comment.isPresent || creation.tokenRange.orElse(null)?.any { it.category.isComment } != false) continue
+                val ctor = runCatching { creation.resolve() }.getOrNull() ?: continue
+                if (ctor.declaringType().qualifiedName != CLICK_EVENT || ctor.numberOfParams != 2 ||
+                    ctor.getParam(0).type.describe() != "$CLICK_EVENT.Action" ||
+                    ctor.getParam(1).type.describe() != "java.lang.String") continue
+                val context = JavaParserFactory.getContext(creation, types)
+                if (context.solveSymbol("net").isSolved || context.solveType("net").isSolved) continue
+                actions += creation to {
+                    check(creation.arguments.size == 2 && creation.getArgument(0) === action &&
+                        creation.getArgument(1) === payload && creation.findCompilationUnit().orElse(null) === unit) {
+                        "The legacy RunCommand constructor changed before migration: $creation"
+                    }
+                    // Keep the live payload AST so other planned edits can still reach it. Replacing the
+                    // entire construction avoids the lexical printer's stale original constructor type.
+                    val target = StaticJavaParser.parseExpression<ObjectCreationExpr>("new $recordName(null)")
+                    LexicalPreservingPrinter.setup(target)
+                    target.setArgument(0, payload)
+                    check(creation.replace(target)) { "Cannot replace the legacy RunCommand constructor" }
+                }
+                continue
+            }
             val stackInfo = if (recordName == "$HOVER_EVENT.ShowItem") {
                 val info = payload as? ObjectCreationExpr ?: continue
                 val infoResolved = runCatching { info.resolve() }.getOrNull() ?: continue
@@ -946,6 +985,7 @@ internal object Neo2612WorldAndUiContracts {
         for (access in unit.findAll(FieldAccessExpr::class.java)) {
             if (access in skipped) continue
             val name = access.nameAsString
+            if (name !in dispatchers && name !in methodFields) continue
             val resolved = runCatching { access.resolve() }.getOrNull() ?: continue
             if (!resolved.isField || resolved.asField().declaringType().qualifiedName != CAULDRON_INTERACTION) continue
             when {

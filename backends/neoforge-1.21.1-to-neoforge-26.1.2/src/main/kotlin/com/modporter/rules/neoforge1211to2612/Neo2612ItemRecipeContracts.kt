@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.nodeTypes.NodeWithArguments
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.ast.type.UnknownType
@@ -81,6 +82,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     private val consumableSounds = sortedMapOf<String, Array<String?>>()
     /** Food builder steps moved into a Consumable (direct `food(...)` arguments and food constants). */
     private val handledFoodSteps: MutableSet<MethodCallExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
+    private val handledFoodConstructors: MutableSet<ObjectCreationExpr> = java.util.Collections.newSetFromMap(IdentityHashMap())
     /** The `usingConvertsTo` step of a food builder chain, by its `build()` call. */
     private val conversion = IdentityHashMap<Expression, MethodCallExpr?>()
     /** Native target axes lost AXE_DIG; a source axis callback can veto it and must not take the helper's native fallback. */
@@ -126,12 +128,13 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     /** 1.21.1 TieredItem tests and tier reads, answered by the generated LegacyTieredItems. */
     private val tiers = Neo2612TieredQueries(project, units, helperPackage, sourceTypes, materials)
 
-    init { lootModifiers(units); foodFields(units) }
+    init { lootModifiers(units); foodFields(units); foodEffectMaps(units) }
 
     fun plan(unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         Neo2612CookingAndIngredientTemplates.plan(unit, types).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
         itemNameBlockItems(unit)
+        customModelData(unit, actions)
         craftingRemainders(unit, actions)
         craftNotifications(unit, actions)
         recipeKeys(unit, actions)
@@ -180,7 +183,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         for (creation in unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == "FoodProperties" }) {
             if (replacedCodec?.isAncestorOf(creation) == true) continue
             if (runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() != FOOD_PROPERTIES) continue
-            if (creation.arguments.size == 3) continue
+            if (creation.arguments.size == 3 || creation in handledFoodConstructors) continue
             val food = componentFood(creation)
             require(food != null) {
                 "1.21.1 FoodProperties(nutrition, saturation, canAlwaysEat, eatSeconds, usingConvertsTo, effects) has no 26.1.2 record; " +
@@ -188,12 +191,8 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             }
             actions += {
                 val eatSeconds = creation.getArgument(3)
-                creation.arguments.removeAt(5)
-                creation.arguments.removeAt(4)
-                creation.arguments.removeAt(3)
-                val consumable = MethodCallExpr(StaticJavaParser.parseExpression("net.minecraft.world.item.component.Consumables.defaultFood()"),
-                    "consumeSeconds", NodeList(eatSeconds))
-                food!!.addArgument(MethodCallExpr(consumable, "build"))
+                repeat(3) { creation.arguments.removeAt(creation.arguments.lastIndex) }
+                food!!.addArgument(foodWithDuration(eatSeconds))
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in setOf("fast", "effect", "usingConvertsTo") }) {
@@ -446,16 +445,25 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
      * GENERIC_EAT); the arguments are still evaluated once, left to right. Returns the `food` call, or null for other shapes.
      */
     private fun componentFood(creation: ObjectCreationExpr): MethodCallExpr? {
-        if (creation.arguments.size != 6 || creation.anonymousClassBody.isPresent) return null
+        if (!hasEmptyFoodConversionAndEffects(creation)) return null
         val food = (creation.parentNode.orElse(null) as? MethodCallExpr)
             ?.takeIf { it.nameAsString == "food" && it.arguments.size == 1 && it.getArgument(0) === creation } ?: return null
-        if (!isFoodPropertiesCall(food)) return null
+        return food.takeIf(::isFoodPropertiesCall)
+    }
+
+    private fun hasEmptyFoodConversionAndEffects(creation: ObjectCreationExpr): Boolean {
+        if (creation.arguments.size != 6 || creation.anonymousClassBody.isPresent) return false
         fun empty(argument: Expression, name: String, owner: String): Boolean {
             val call = strip(argument) as? MethodCallExpr ?: return false
             return call.nameAsString == name && call.arguments.isEmpty() && call.typeArguments.map { it.isEmpty() }.orElse(true) &&
                 runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == owner
         }
-        return food.takeIf { empty(creation.getArgument(4), "empty", "java.util.Optional") && empty(creation.getArgument(5), "of", "java.util.List") }
+        return empty(creation.getArgument(4), "empty", "java.util.Optional") && empty(creation.getArgument(5), "of", "java.util.List")
+    }
+
+    private fun foodWithDuration(seconds: Expression): MethodCallExpr {
+        val builder = StaticJavaParser.parseExpression<Expression>("net.minecraft.world.item.component.Consumables.defaultFood()")
+        return MethodCallExpr(MethodCallExpr(builder, "consumeSeconds").addArgument(seconds), "build")
     }
 
     /**
@@ -664,7 +672,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
     }
 
     /** The consumable steps of a builder chain `new FoodProperties.Builder()...build()`, or null when it has none. */
-    private fun foodChain(value: Expression): Pair<List<MethodCallExpr>, Map<MethodCallExpr, ObjectCreationExpr>>? {
+    private fun foodChain(value: Expression): Pair<List<MethodCallExpr>, Map<MethodCallExpr, Expression>>? {
         val build = strip(value) as? MethodCallExpr ?: return null
         if (build.nameAsString != "build" || build.arguments.isNotEmpty()) return null
         val steps = mutableListOf<MethodCallExpr>()
@@ -683,31 +691,54 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         }
         conversion[build] = conversions.singleOrNull()
         handledFoodSteps += conversions
-        val effects = IdentityHashMap<MethodCallExpr, ObjectCreationExpr>()
+        val effects = IdentityHashMap<MethodCallExpr, Expression>()
         for (step in consumable.filter { it.nameAsString == "effect" }) {
             require(step.arguments.size == 2 && constant(step.getArgument(1))) { "Food effect probability needs a constant: $step" }
             val supplied = strip(step.getArgument(0))
-            val instance = if (supplied is LambdaExpr) {
+            val effect = if (supplied is LambdaExpr) {
                 require(supplied.parameters.isEmpty()) { "Food effect supplier has parameters: $step" }
                 val returned = when (val body = supplied.body) {
                     is ExpressionStmt -> body.expression
                     is BlockStmt -> (body.statements.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
                     else -> null
                 }
-                returned?.let(::strip) as? ObjectCreationExpr
-            } else supplied as? ObjectCreationExpr
-            require(instance != null && runCatching { instance.type.resolve().asReferenceType().qualifiedName }.getOrNull() ==
-                "net.minecraft.world.effect.MobEffectInstance" && instance.anonymousClassBody.isEmpty && instance.arguments.all(::constant)) {
-                "Food effect needs a MobEffectInstance built from constants on every call: $step"
+                returned?.let(::strip)
+            } else supplied
+            val proven = when (effect) {
+                is ObjectCreationExpr -> isEffectConstructor(effect) && effect.arguments.all(::constant)
+                is MethodCallExpr -> isConstantEffectFactory(effect)
+                else -> false
             }
-            effects[step] = instance!!
+            require(proven) { "Food effect needs a MobEffectInstance built from constants on every call: $step" }
+            effects[step] = requireNotNull(effect)
         }
         handledFoodSteps += consumable
         return consumable to effects
     }
 
+    private fun isEffectConstructor(creation: ObjectCreationExpr): Boolean =
+        creation.anonymousClassBody.isEmpty &&
+            runCatching { creation.type.resolve().asReferenceType().qualifiedName }.getOrNull() ==
+            "net.minecraft.world.effect.MobEffectInstance"
+
+    /** A local constant factory can run during component construction. The target effect copies its instance on use. */
+    private fun isConstantEffectFactory(call: MethodCallExpr): Boolean {
+        if (call.scope.isPresent || !call.arguments.all(::constant)) return false
+        val resolved = runCatching { call.resolve() }.getOrNull() ?: return false
+        if (!resolved.isStatic || resolved.declaringType().qualifiedName !in sourceTypes) return false
+        val factory = resolved.toAst().orElse(null) as? MethodDeclaration ?: return false
+        val statement = factory.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return false
+        val creation = statement.expression.orElse(null)?.let(::strip) as? ObjectCreationExpr ?: return false
+        if (!isEffectConstructor(creation)) return false
+        val parameters = factory.parameters.map { it.nameAsString }.toSet()
+        return creation.arguments.all { argument ->
+            val value = strip(argument)
+            constant(value) || (value is NameExpr && value.nameAsString in parameters)
+        }
+    }
+
     /** Remove the consumable steps from their chain and return the equivalent 26.1.2 Consumable expression. */
-    private fun consumable(steps: List<MethodCallExpr>, effects: Map<MethodCallExpr, ObjectCreationExpr>): Expression {
+    private fun consumable(steps: List<MethodCallExpr>, effects: Map<MethodCallExpr, Expression>): Expression {
         var chain = StaticJavaParser.parseExpression<Expression>("net.minecraft.world.item.component.Consumables.defaultFood()")
         for (step in steps) {
             chain = if (step.nameAsString == "fast") MethodCallExpr(chain, "consumeSeconds").addArgument(StaticJavaParser.parseExpression("0.8F"))
@@ -729,40 +760,275 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
      * `food(F, F_MODPORTER_CONSUMABLE)`. Bound across units before planning.
      */
     private fun foodFields(units: List<CompilationUnit>) {
+        val helperVariants = IdentityHashMap<MethodDeclaration, String>()
+        val owners = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }
+            .mapNotNull { owner -> owner.fullyQualifiedName.orElse(null)?.let { it to owner } }.toMap()
         for (unit in units) for (field in unit.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java)) {
             if (!field.isStatic || !field.isFinal || field.variables.size != 1) continue
             val variable = field.variables.single()
             val initializer = variable.initializer.orElse(null) ?: continue
             if (runCatching { variable.type.resolve().describe() }.getOrNull() != FOOD_PROPERTIES) continue
-            val (steps, effects) = foodChain(initializer) ?: continue
-            require(conversion[strip(initializer)] == null) { "Food properties constant with a conversion has no single Item.Properties to carry it: $variable" }
+            val sourceConstructor = (strip(initializer) as? ObjectCreationExpr)?.takeIf(::hasEmptyFoodConversionAndEffects)
+            val explicitDuration = sourceConstructor?.getArgument(3)?.takeIf {
+                strip(it) is DoubleLiteralExpr || strip(it) is IntegerLiteralExpr
+            }
+            val (steps, effects) = if (explicitDuration != null) {
+                handledFoodConstructors += requireNotNull(sourceConstructor)
+                emptyList<MethodCallExpr>() to emptyMap<MethodCallExpr, Expression>()
+            } else foodChain(initializer) ?: continue
+            val conversionStep = conversion[strip(initializer)]
             val owner = field.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
             val qualified = owner.fullyQualifiedName.orElseThrow()
             val sibling = "${variable.nameAsString}_MODPORTER_CONSUMABLE"
+            val remainder = "${variable.nameAsString}_MODPORTER_REMAINDER"
             require(owner.getFieldByName(sibling).isEmpty) { "Food consumable constant collides with a source field: $qualified.$sibling" }
-            val uses = units.flatMap { other ->
-                (other.findAll(NameExpr::class.java).filter { it.nameAsString == variable.nameAsString } +
-                    other.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == variable.nameAsString }).map { other to (it as Expression) }
-            }.filter { (_, use) ->
-                val resolved = runCatching { if (use is NameExpr) use.resolve() else (use as FieldAccessExpr).resolve() }.getOrNull()
-                resolved != null && resolved.isField && resolved.asField().declaringType().qualifiedName == qualified
+            require(conversionStep == null || owner.getFieldByName(remainder).isEmpty) {
+                "Food remainder constant collides with a source field: $qualified.$remainder"
             }
-            val calls = uses.map { (other, use) ->
-                val call = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.nameAsString == "food" && it.arguments.size == 1 && it.getArgument(0) === use }
-                require(call != null && isFoodPropertiesCall(call)) {
+            val uses = foodFieldUses(qualified, variable.nameAsString)
+            require(conversionStep == null || uses.isNotEmpty()) { "Food remainder has no bound receiver: $variable" }
+            for ((other, use) in uses) {
+                val patch = defaultFoodComponentPatch(use)
+                if (patch != null) {
+                    helpers += "LegacyDefaultFoodComponents"
+                    val builder = patch.scope.orElseThrow()
+                    val replaceDuration = explicitDuration != null || steps.any { it.nameAsString == "fast" }
+                    val useRemainder = if (conversionStep == null) "null" else "$qualified.$remainder"
+                    add(other) {
+                        val install = MethodCallExpr(StaticJavaParser.parseExpression("$helperPackage.LegacyDefaultFoodComponents"), "set")
+                        install.addArgument(builder.clone())
+                        install.addArgument(use.clone())
+                        install.addArgument(StaticJavaParser.parseExpression("$qualified.$sibling"))
+                        install.addArgument(BooleanLiteralExpr(replaceDuration))
+                        install.addArgument(StaticJavaParser.parseExpression(useRemainder))
+                        check(patch.replace(install))
+                    }
+                    continue
+                }
+                require(conversionStep == null) {
+                    "Food properties constant with a conversion has no proven default-component patch: ${use.parentNode.orElse(use)}"
+                }
+                val call = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.arguments.size == 1 && it.getArgument(0) === use }
+                val direct = call != null && call.nameAsString == "food" && isFoodPropertiesCall(call)
+                val helper = if (direct || call == null) null else planFoodPropertiesHelper(call, owners, helperVariants)
+                require(call != null && (direct || helper != null)) {
                     "Food properties field with consumable steps is read outside Item.Properties#food: ${use.parentNode.orElse(use)}"
                 }
-                other to call!!
+                add(other) {
+                    if (helper != null) {
+                        val (helperOwner, targetName) = helper
+                        if (call.scope.isEmpty) call.setScope(StaticJavaParser.parseExpression(helperOwner))
+                        call.setName(targetName)
+                    }
+                    call.addArgument(StaticJavaParser.parseExpression("$qualified.$sibling"))
+                }
             }
+            val mods = field.modifiers.joinToString(" ") { it.keyword.asString() }
+            val remainderItem = conversionStep?.getArgument(0)
+            val remainderType = remainderItem?.let { runCatching { it.calculateResolvedType() }.getOrNull() }
+            val needsAsItem = remainderType?.let { type ->
+                type.isReferenceType && type.asReferenceType().qualifiedName != ITEM &&
+                    type.asReferenceType().allAncestors.none { it.qualifiedName == ITEM }
+            } == true
             add(unit) {
                 val declaration = StaticJavaParser.parseBodyDeclaration(
-                    "${field.modifiers.joinToString(" ") { it.keyword.asString() }} net.minecraft.world.item.component.Consumable $sibling = null;")
+                    "$mods net.minecraft.world.item.component.Consumable $sibling = null;")
                     .asFieldDeclaration()
-                declaration.variables.single().setInitializer(consumable(steps, effects))
+                val consumableValue = if (explicitDuration == null) consumable(steps, effects) else {
+                    val duration = explicitDuration.clone()
+                    val arguments = requireNotNull(sourceConstructor).arguments
+                    repeat(3) { arguments.removeAt(arguments.lastIndex) }
+                    foodWithDuration(duration)
+                }
+                declaration.variables.single().setInitializer(consumableValue)
+                owner.members.addAfter(declaration, field)
+                if (conversionStep != null && remainderItem != null) {
+                    val item = remainderItem.clone()
+                    check(conversionStep.replace(conversionStep.scope.orElseThrow()))
+                    val template = ObjectCreationExpr(null,
+                        StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.item.ItemStackTemplate"), NodeList())
+                    template.addArgument(if (needsAsItem) MethodCallExpr(item, "asItem") else item)
+                    val value = ObjectCreationExpr(null,
+                        StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.item.component.UseRemainder"), NodeList(template))
+                    val member = StaticJavaParser.parseBodyDeclaration(
+                        "$mods net.minecraft.world.item.component.UseRemainder $remainder = null;").asFieldDeclaration()
+                    member.variables.single().setInitializer(value)
+                    owner.members.addAfter(member, declaration)
+                }
+            }
+        }
+    }
+
+    private fun foodFieldUses(qualified: String, name: String): List<Pair<CompilationUnit, Expression>> =
+        units.flatMap { unit ->
+            val names = unit.findAll(NameExpr::class.java).filter { it.nameAsString == name }
+            val fields = unit.findAll(FieldAccessExpr::class.java).filter { it.nameAsString == name }
+            (names + fields).filter { use ->
+                val field = runCatching { if (use is NameExpr) use.resolve() else (use as FieldAccessExpr).resolve() }.getOrNull()
+                field != null && field.isField && field.asField().declaringType().qualifiedName == qualified
+            }.map { unit to it }
+        }
+
+    /** Preserve separately queried effects and their suppliers when an immutable food map is used by event callbacks. */
+    private fun foodEffectMaps(units: List<CompilationUnit>) {
+        // The shaded CLI relocates its own Guava. Resolve and emit the source project's Guava type.
+        val immutableMapBuilder = listOf("com", "google", "common", "collect", "ImmutableMap", "Builder").joinToString(".")
+        for (unit in units) for (field in unit.findAll(com.github.javaparser.ast.body.FieldDeclaration::class.java)) {
+            if (!field.isStatic || !field.isFinal || field.variables.size != 1) continue
+            val variable = field.variables.single()
+            val type = runCatching { variable.type.resolve().asReferenceType() }.getOrNull() ?: continue
+            if (type.qualifiedName != "java.util.Map" || type.typeParametersValues().map { it.describe() } !=
+                listOf(ITEM, FOOD_PROPERTIES)) continue
+            val build = variable.initializer.orElse(null)?.let(::strip) as? MethodCallExpr ?: continue
+            if (build.nameAsString != "build" || build.arguments.isNotEmpty()) continue
+            val puts = mutableListOf<MethodCallExpr>()
+            var root = build.scope.orElse(null)?.let(::strip)
+            while (root is MethodCallExpr && root.nameAsString == "put" && root.arguments.size == 2) {
+                puts.add(root)
+                root = root.scope.orElse(null)?.let(::strip)
+            }
+            val builder = root as? ObjectCreationExpr ?: continue
+            if (puts.isEmpty() || builder.arguments.isNotEmpty() ||
+                runCatching { builder.type.resolve().asReferenceType().qualifiedName }.getOrNull() !=
+                immutableMapBuilder) continue
+            val entries = puts.asReversed().map { put -> put to foodChain(put.getArgument(1))?.first.orEmpty() }
+            if (entries.all { (_, effects) -> effects.isEmpty() }) continue
+            require(entries.all { (put, effects) ->
+                constant(put.getArgument(0)) && conversion[strip(put.getArgument(1))] == null &&
+                    effects.isNotEmpty() && effects.all { it.nameAsString == "effect" }
+            }) { "A food-effect map needs constant item keys and status-effect-only entries: $variable" }
+            val owner = field.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+            val qualified = owner.fullyQualifiedName.orElseThrow()
+            val sibling = "${variable.nameAsString}_MODPORTER_EFFECTS"
+            require(owner.getFieldByName(sibling).isEmpty) { "Food-effect map collides with a source field: $qualified.$sibling" }
+            val uses = foodFieldUses(qualified, variable.nameAsString)
+            require(uses.isNotEmpty()) { "A food-effect map needs proven project readers: $variable" }
+            val possibleEffect = "$helperPackage.LegacyPossibleFoodEffect"
+            for ((other, use) in uses) planFoodEffectMapReader(other, use, "$qualified.$sibling", possibleEffect)
+            helpers += "LegacyPossibleFoodEffect"
+            add(unit) {
+                val effectList = "java.util.List<$possibleEffect>"
+                var map: Expression = StaticJavaParser.parseExpression(
+                    "new $immutableMapBuilder<$ITEM, $effectList>()")
+                for ((put, effects) in entries) {
+                    val values = MethodCallExpr(StaticJavaParser.parseExpression("java.util.List"), "of")
+                    for (step in effects) {
+                        val entry = ObjectCreationExpr(null, StaticJavaParser.parseClassOrInterfaceType(possibleEffect),
+                            NodeList(step.getArgument(0).clone(), step.getArgument(1).clone()))
+                        values.addArgument(entry)
+                        check(step.replace(step.scope.orElseThrow()))
+                    }
+                    map = MethodCallExpr(map, "put").addArgument(put.getArgument(0).clone()).addArgument(values)
+                }
+                val mods = field.modifiers.joinToString(" ") { it.keyword.asString() }
+                val declaration = StaticJavaParser.parseBodyDeclaration(
+                    "$mods java.util.Map<$ITEM, $effectList> $sibling = null;").asFieldDeclaration()
+                declaration.variables.single().setInitializer(MethodCallExpr(map, "build"))
                 owner.members.addAfter(declaration, field)
             }
-            for ((other, call) in calls) add(other) { call.addArgument(StaticJavaParser.parseExpression("$qualified.$sibling")) }
         }
+    }
+
+    private fun planFoodEffectMapReader(unit: CompilationUnit, use: Expression, effectsMap: String, possibleEffect: String) {
+        val get = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf {
+            it.scope.orElse(null) === use && it.nameAsString == "get" && it.arguments.size == 1
+        }
+        val local = get?.parentNode?.orElse(null) as? VariableDeclarator
+        val enclosing = local?.findAncestor(MethodDeclaration::class.java)?.orElse(null)
+        require(get != null && local != null && enclosing != null &&
+            runCatching { local.type.resolve().describe() }.getOrNull() == FOOD_PROPERTIES) {
+            "A food-effect map read needs a local food value with known consumers: ${use.parentNode.orElse(use)}"
+        }
+        val name = local.nameAsString
+        require(enclosing.findAll(VariableDeclarator::class.java).count { it.nameAsString == name } == 1) {
+            "Food-effect map local has multiple bindings: $name"
+        }
+        val loops = mutableListOf<Pair<MethodCallExpr, ForEachStmt>>()
+        for (read in enclosing.findAll(NameExpr::class.java).filter { it.nameAsString == name }) {
+            val parent = read.parentNode.orElse(null)
+            if (parent is BinaryExpr && parent.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS) &&
+                (parent.left.isNullLiteralExpr || parent.right.isNullLiteralExpr)) continue
+            val effects = (parent as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === read && it.nameAsString == "effects" && it.arguments.isEmpty() }
+            val loop = effects?.parentNode?.orElse(null) as? ForEachStmt
+            require(effects != null && loop != null && loop.iterable === effects && loop.variable.variables.size == 1 &&
+                runCatching { loop.variable.variables.single().type.resolve().describe() }.getOrNull() == "$FOOD_PROPERTIES.PossibleEffect") {
+                "Food-effect map value is used outside its effect iteration: $parent"
+            }
+            loops += effects to loop
+        }
+        require(loops.isNotEmpty()) { "Food-effect map local has no bound effect iteration: $name" }
+        add(unit) {
+            get.setScope(StaticJavaParser.parseExpression(effectsMap))
+            local.setType("java.util.List<$possibleEffect>")
+            for ((effects, loop) in loops) {
+                loop.variable.variables.single().setType(possibleEffect)
+                check(effects.replace(NameExpr(name)))
+            }
+        }
+    }
+
+    private fun defaultFoodComponentPatch(use: Expression): MethodCallExpr? {
+        val set = use.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (set.nameAsString != "set" || set.arguments.size != 2 || set.getArgument(1) !== use) return null
+        val component = set.getArgument(0)
+        val resolved = runCatching {
+            when (component) {
+                is NameExpr -> component.resolve()
+                is FieldAccessExpr -> component.resolve()
+                else -> null
+            }
+        }.getOrNull() ?: return null
+        if (!resolved.isField || resolved.name != "FOOD" ||
+            resolved.asField().declaringType().qualifiedName != "net.minecraft.core.component.DataComponents") return null
+        val statement = set.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val lambda = statement.parentNode.orElse(null) as? LambdaExpr ?: return null
+        val receiver = set.scope.orElse(null) as? NameExpr ?: return null
+        if (lambda.parameters.singleOrNull()?.nameAsString != receiver.nameAsString) return null
+        val modify = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (modify.nameAsString != "modify" || modify.arguments.size != 2 || modify.getArgument(1) !== lambda) return null
+        val native = runCatching { modify.resolve() }.getOrNull()
+            ?: types?.let { Neo2612Resolution.methodOnErasure(modify, it) } ?: return null
+        return set.takeIf { native.declaringType().qualifiedName == "net.neoforged.neoforge.event.ModifyDefaultComponentsEvent" }
+    }
+
+    /** Retain the original factory for plain foods and give bound consumable fields a separate typed call. */
+    private fun planFoodPropertiesHelper(
+        call: MethodCallExpr,
+        owners: Map<String, ClassOrInterfaceDeclaration>,
+        variants: MutableMap<MethodDeclaration, String>
+    ): Pair<String, String>? {
+        val method = runCatching { call.resolve() }.getOrNull()
+            ?: types?.let { Neo2612Resolution.methodOnErasure(call, it) } ?: return null
+        if (!method.isStatic || method.numberOfParams != 1 || method.getParam(0).type.describe() != FOOD_PROPERTIES ||
+            method.returnType.describe() != ITEM_PROPERTIES) return null
+        val qualified = method.declaringType().qualifiedName
+        val owner = owners[qualified] ?: return null
+        val helper = owner.getMethodsByName(method.name).singleOrNull() ?: return null
+        val parameter = helper.parameters.singleOrNull()?.takeUnless { it.isVarArgs } ?: return null
+        val parameterName = parameter.nameAsString
+        val returned = (helper.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null) ?: return null
+        val read = returned.findAll(NameExpr::class.java).singleOrNull { it.nameAsString == parameterName } ?: return null
+        val food = read.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (food.nameAsString != "food" || food.arguments.singleOrNull() !== read || !isFoodPropertiesCall(food)) return null
+
+        val target = variants.getOrPut(helper) {
+            val targetName = "${helper.nameAsString}ModporterConsumable"
+            require(owner.getMethodsByName(targetName).isEmpty()) { "Food factory variant collides with a source method: $qualified.$targetName" }
+            val unit = owner.findCompilationUnit().orElseThrow()
+            late.getOrPut(unit) { mutableListOf() } += {
+                val variant = StaticJavaParser.parseBodyDeclaration(helper.toString()).asMethodDeclaration()
+                val parameterUse = variant.findAll(NameExpr::class.java).single { it.nameAsString == parameterName }
+                val variantFood = parameterUse.parentNode.orElseThrow() as MethodCallExpr
+                val component = generateSequence("modporterConsumable") { it + "_" }
+                    .first { name -> variant.findAll(SimpleName::class.java).none { it.asString() == name } }
+                variant.setName(targetName)
+                variant.addParameter("net.minecraft.world.item.component.Consumable", component)
+                variantFood.addArgument(NameExpr(component))
+                owner.members.addAfter(variant, helper)
+            }
+            targetName
+        }
+        return qualified to target
     }
 
     /**
@@ -846,9 +1112,42 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             require(creation.anonymousClassBody.map { body -> body.none { it is MethodDeclaration && it.nameAsString == "getDescriptionId" } }.orElse(true)) {
                 "Anonymous BlockItem needs explicit description transport: $creation"
             }
-            require(idempotent(creation.getArgument(0))) { "BlockItem description would evaluate its block operand twice: $creation" }
-            actions += {
-                creation.setArgument(1, described(creation.getArgument(1), MethodCallExpr(creation.getArgument(0).clone(), "getDescriptionId")))
+            if (!idempotent(creation.getArgument(0))) {
+                val lateActions = late.getOrPut(unit) { mutableListOf() }
+                if (creation.anonymousClassBody.isPresent) {
+                    val body = creation.parentNode.orElse(null) as? ExpressionStmt
+                    val lambda = body?.parentNode?.orElse(null) as? LambdaExpr
+                    require(lambda != null && lambda.body === body) {
+                        "Anonymous BlockItem description would evaluate its block operand twice: $creation"
+                    }
+                    val name = fresh(unit, "modporterBlock")
+                    lateActions += {
+                        check(lambda.expressionBody.orElse(null) === creation) {
+                            "Anonymous BlockItem construction left its source lambda: $creation"
+                        }
+                        val block = VariableDeclarationExpr(
+                            VariableDeclarator(StaticJavaParser.parseType(BLOCK), name, creation.getArgument(0).clone())
+                        ).setFinal(true)
+                        val item = creation.clone()
+                        item.setArgument(0, NameExpr(name))
+                        item.setArgument(1, described(item.getArgument(1), MethodCallExpr(NameExpr(name), "getDescriptionId")))
+                        lambda.setBody(BlockStmt().addStatement(ExpressionStmt(block)).addStatement(ReturnStmt(item)))
+                    }
+                } else {
+                    helpers += "LegacyBlockItemDescriptions"
+                    lateActions += {
+                        // The constructor identity must be installed on the original properties operand first.
+                        val factory = MethodCallExpr(
+                            StaticJavaParser.parseExpression("$helperPackage.LegacyBlockItemDescriptions"), "create"
+                        )
+                        creation.arguments.forEach { factory.addArgument(it.clone()) }
+                        check(creation.replace(factory)) { "BlockItem construction left its source site: $creation" }
+                    }
+                }
+            } else {
+                actions += {
+                    creation.setArgument(1, described(creation.getArgument(1), MethodCallExpr(creation.getArgument(0).clone(), "getDescriptionId")))
+                }
             }
         }
         for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { !it.isInterface }) {
@@ -883,8 +1182,23 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                     continue
                 }
                 val description: () -> Expression = if (dynamic != null) ({ dynamic.initial(invocation, index) }) else if (returned != null) ({ returned.clone() }) else {
-                    require(target.declaringType().qualifiedName == BLOCK_ITEM && parameters == listOf(BLOCK, ITEM_PROPERTIES) &&
-                        idempotent(invocation.getArgument(0))) { "BlockItem description would evaluate its block operand twice: $invocation" }
+                    require(target.declaringType().qualifiedName == BLOCK_ITEM && parameters == listOf(BLOCK, ITEM_PROPERTIES)) {
+                        "BlockItem description needs the vanilla block and properties operands: $invocation"
+                    }
+                    if (!idempotent(invocation.getArgument(0))) {
+                        val name = fresh(unit, "modporterBlock")
+                        actions += {
+                            // Java 25 allows argument preparation before super without touching the new instance.
+                            // The source evaluates the block before the properties, including any exceptions.
+                            val declaration = VariableDeclarationExpr(
+                                VariableDeclarator(StaticJavaParser.parseType(BLOCK), name, invocation.getArgument(0).clone())
+                            ).setFinal(true)
+                            val position = constructor.body.statements.indexOf(invocation)
+                            check(position >= 0) { "BlockItem super call left its constructor" }
+                            constructor.body.addStatement(position, com.github.javaparser.ast.stmt.ExpressionStmt(declaration))
+                            invocation.setArgument(0, NameExpr(name))
+                        }
+                    }
                     ({ MethodCallExpr(invocation.getArgument(0).clone(), "getDescriptionId") })
                 }
                 actions += { invocation.setArgument(index, described(invocation.getArgument(index), description())) }
@@ -938,6 +1252,24 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         var suffix = 0
         while (name in used) name = base + ++suffix
         return name
+    }
+
+    /** Use the same one-float representation as vanilla CustomModelDataExpandFix. */
+    private fun customModelData(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
+            if (creation.type.nameAsString != "CustomModelData" || creation.arguments.size != 1) continue
+            val source = runCatching { creation.resolve() }.getOrNull() ?: continue
+            if (source.declaringType().qualifiedName != "net.minecraft.world.item.component.CustomModelData" ||
+                source.numberOfParams != 1 || source.getParam(0).type.describe() != "int"
+            ) continue
+            require(creation.anonymousClassBody.isEmpty) { "Legacy CustomModelData must use its native constructor: $creation" }
+            actions += {
+                val value = CastExpr(com.github.javaparser.ast.type.PrimitiveType.floatType(), creation.getArgument(0).clone())
+                fun list() = MethodCallExpr(StaticJavaParser.parseExpression("java.util.List"), "of")
+                creation.setArgument(0, list().addArgument(value))
+                repeat(3) { creation.addArgument(list()) }
+            }
+        }
     }
 
     /**

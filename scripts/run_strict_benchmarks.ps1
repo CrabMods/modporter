@@ -2,7 +2,8 @@ param(
     [string]$Cases = '',
     [string]$RunId = ('strict-' + (Get-Date -Format 'yyyyMMdd-HHmmss')),
     [string]$CreateSource = '',
-    [switch]$KeepWork
+    [switch]$KeepWork,
+    [switch]$Fresh
 )
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
@@ -34,5 +35,12 @@ $env:MODPORTER_BENCHMARK_CASES = $taskSelected -join ','
 $env:MODPORTER_BENCHMARK_STRICT_RUNTIME = 'true'
 $env:MODPORTER_BENCHMARK_KEEP_WORK = $KeepWork.IsPresent.ToString().ToLowerInvariant()
 $env:MODPORTER_BENCHMARK_UPDATE_README = 'false'
-& (Join-Path $taskRoot 'mod-build.ps1') gradle strictRealModBenchmark --no-daemon
-exit $LASTEXITCODE
+$previousFresh = $env:MODPORTER_BENCHMARK_FRESH
+try {
+    if ($Fresh) { $env:MODPORTER_BENCHMARK_FRESH = 'true' }
+    & (Join-Path $taskRoot 'mod-build.ps1') gradle strictRealModBenchmark --no-daemon
+    $result = $LASTEXITCODE
+} finally {
+    $env:MODPORTER_BENCHMARK_FRESH = $previousFresh
+}
+exit $result

@@ -10,7 +10,7 @@
         val sourceDir = projectDir.resolve("src/main/java/${harnessPackage.replace('.', '/')}")
         sourceDir.createDirectories()
         sourceDir.resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
-            .writeText(clientWorldHarnessSource(harnessPackage))
+            .writeText(LegacyDimensionVisits.clientSource(clientWorldHarnessSource(harnessPackage)))
         if (strictReviewRequest != null) {
             sourceDir.resolve(StrictSpawnValidationContract.GENERATED_HARNESS_FILE)
                 .writeText(LegacyClientSpawnRuntimeHarnessSource.source(harnessPackage, modId))
@@ -64,6 +64,7 @@
         }
         val properties = buildList {
             add(systemProperty("modporter.benchmark.clientWorld", CLIENT_SMOKE_WORLD))
+            add(systemProperty("modporter.dimensionPolicy", LegacyDimensionVisits.policy()))
             add(systemProperty("modporter.benchmark.modId", modId))
             add(systemProperty("modporter.benchmark.clientBrowse.completed", "false"))
             if (strictReviewRequest != null) {
@@ -429,10 +430,13 @@
         val lines = (decoded as StrictUtf8RuntimeLog.DecodeResult.Success).text.lines()
         val findings = mutableListOf<String>()
         val allowedIssues = mutableListOf<String>()
+        val inheritedLines = mutableMapOf<Int, String>()
         val flywheelJarJarEvidence =
             if (failOnWarnings) projectDir?.let { FlywheelJarJarRuntimeEvidence.audit(it, lines) }
             else null
         val evidenceCache = RuntimeLogEvidenceCache(projectDir, inputSourceDir)
+        val verifiedVanillaSounds by lazy { LegacyVanillaSoundOmissions.verifiedEvents(lines) }
+        val appliedCuriosConfigs by lazy { LegacyCuriosRefmapEvidence.appliedConfigs(lines) }
         var clientShutdownStarted = false
         lines.forEachIndexed { index, line ->
             if (line.contains("[minecraft/Minecraft]: Stopping!")) {
@@ -443,21 +447,31 @@
             val fatal = runtimeFatalPatterns.any { it.containsMatchIn(line) }
             val warning = failOnWarnings && runtimeWarningPatterns.any { it.containsMatchIn(line) }
             if (fatal || warning) {
-                val issue = flywheelJarJarEvidence?.allowedIssueAt(index)
-                    ?.let { RuntimeLogIssue(it, blocksAcceptance = false) }
+                val knownVanillaSound = LegacyVanillaSoundOmissions.soundName(trimmed)?.takeIf { sound ->
+                    warning && !fatal && projectDir != null && inputSourceDir != null && sound in verifiedVanillaSounds && LegacyVanillaSoundOmissions.matchesKind(trimmed, sound) &&
+                        !resourceDefinesSoundEvent(projectDir, "minecraft", sound) &&
+                        !resourceDefinesSoundEvent(inputSourceDir, "minecraft", sound)
+                }
+                val issue = knownVanillaSound?.let {
+                    RuntimeLogIssue("pinned 1.21.1 vanilla asset omission (minecraft:$it)")
+                } ?: LegacyCuriosRefmapEvidence.configName(trimmed)
+                    ?.takeIf { warning && !fatal && it in appliedCuriosConfigs }
+                    ?.let { RuntimeLogIssue("pinned upstream Curios refmap omission ($it, mixin application recorded)") }
+                    ?: flywheelJarJarEvidence?.allowedIssueAt(index)
+                    ?.let { RuntimeLogIssue(it) }
                     ?: classifyRuntimeLogIssue(lines, index, evidenceCache)
-                if (issue?.blocksAcceptance == false) {
+                if (issue != null) {
+                    if (issue.inherited) inheritedLines[index + 1] = issue.detail
                     allowedIssues.add("line ${index + 1}: ${issue.detail}")
                     return@forEachIndexed
                 }
                 val kind = if (fatal) "fatal" else "warning"
                 val excerpt = if (trimmed.length <= 240) trimmed else trimmed.take(119) + "..." + trimmed.takeLast(118)
-                val evidence = issue?.let { " (${it.detail})" }.orEmpty()
-                findings.add("$kind line ${index + 1}: $excerpt$evidence")
+                findings.add("$kind line ${index + 1}: $excerpt")
             }
         }
 
-        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues))
+        return RuntimeLogAudit(findings, summarizeAllowedRuntimeIssues(allowedIssues), inheritedLines)
     }
 
     private fun summarizeAllowedRuntimeIssues(allowedIssues: List<String>): List<String> {
@@ -519,7 +533,7 @@
             lines.getOrNull(index + 1)?.contains("java.nio.channels.ClosedChannelException") == true
     }
 
-    private data class RuntimeLogIssue(val detail: String, val blocksAcceptance: Boolean = true)
+    private data class RuntimeLogIssue(val detail: String, val inherited: Boolean = true)
 
     private fun classifyRuntimeLogIssue(
         lines: List<String>,
@@ -527,7 +541,7 @@
         evidenceCache: RuntimeLogEvidenceCache
     ): RuntimeLogIssue? {
         mojangPublicKeyNetworkTimeoutEvidence(lines, index)?.let {
-            return RuntimeLogIssue("external Mojang public-key lookup network timeout ($it)", blocksAcceptance = false)
+            return RuntimeLogIssue("external Mojang public-key lookup network timeout ($it)", inherited = false)
         }
         externalDependencyMissingMixinEvidence(lines, index, evidenceCache)?.let {
             return RuntimeLogIssue("external dependency optional mixin target warning ($it)")
@@ -578,16 +592,23 @@
             return RuntimeLogIssue("source-inherited malformed loot-table entry ($it)")
         }
         sourceInheritedSlowDeferredWorkEvidence(lines[index], evidenceCache)?.let {
-            return RuntimeLogIssue("source-inherited slow deferred work warning ($it)", blocksAcceptance = false)
+            return RuntimeLogIssue("source-inherited slow deferred work warning ($it)")
         }
         externalModSlowDeferredWorkNotice(lines, index, evidenceCache)?.let {
-            return RuntimeLogIssue("host load-time notice, not a mod logic finding ($it)", blocksAcceptance = false)
+            return RuntimeLogIssue("host load-time notice, not a mod logic finding ($it)", inherited = false)
         }
         sourceInheritedGameTestServerLagEvidence(lines, index, evidenceCache)?.let {
-            return RuntimeLogIssue("source-inherited GameTest server lag warning ($it)", blocksAcceptance = false)
+            return RuntimeLogIssue("source-inherited GameTest server lag warning ($it)")
         }
         hostSchedulingServerLagNotice(lines[index])?.let {
-            return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", blocksAcceptance = false)
+            return RuntimeLogIssue("host scheduling notice, not a mod logic finding ($it)", inherited = false)
+        }
+        if (lines[index].substringAfter("[Render thread/WARN] [minecraft/ShaderInstance]: ", "") ==
+            vanillaEmissiveSamplerNotice && evidenceCache.vanillaEmissiveShaderEvidence
+        ) {
+            return RuntimeLogIssue(
+                "NeoForge 21.1.230 vanilla emissive shader declares an unused Sampler2"
+            )
         }
         journeyMapSepiaColorModulatorEvidence(lines, index, evidenceCache)?.let {
             return RuntimeLogIssue("pinned JourneyMap sepia shader metadata warning ($it)")

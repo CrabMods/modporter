@@ -249,9 +249,12 @@ class Tree:
             return bytes(expression[1:-1], 'utf-8').decode('unicode_escape')
         if expression in ('true', 'false'):
             return expression == 'true'
-        number = re.fullmatch(r'([-+]?)(\d+)[lL]?', expression)
+        # JLS 3.10.1 decimal literals: ASCII digits, separators only between
+        # digits, and no leading zero except the decimal literal zero itself.
+        # Keep undecoded radix forms outside the supported constant subset.
+        number = re.fullmatch(r'([-+]?)(0|[1-9](?:[0-9_]*[0-9])?)[lL]?', expression)
         if number:
-            return int(number.group(1) + number.group(2))
+            return int(number.group(1) + number.group(2).replace('_', ''))
         reference = re.fullmatch(r'(?:([\w.]+)\.)?([A-Za-z_$][\w$]*)', expression)
         if not reference:
             raise Refusal(f'unsupported constant expression {expression!r}')

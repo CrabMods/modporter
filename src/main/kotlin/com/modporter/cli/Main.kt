@@ -74,6 +74,7 @@ class PortCommand : CliktCommand(
 
     private val report by option("--report", help = "Write detailed report to file")
         .path()
+    private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     @Suppress("unused")
     private val verbose by option("--verbose", help = "Show detailed transformation log")
@@ -96,7 +97,8 @@ class PortCommand : CliktCommand(
         val context = request.context
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
-        val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
+        val sourceRoot = request.sourceRoot
+        val projectDir = out ?: sourceRoot.resolveSibling("${sourceRoot.fileName}-$suffix")
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
 
@@ -108,15 +110,17 @@ class PortCommand : CliktCommand(
             )
         }
 
-        if (!dryRun && projectDir != src) {
-            val sourcePath = src.toRealPath()
+        val inPlace = projectDir.toAbsolutePath().normalize() == sourceRoot &&
+            src.toAbsolutePath().normalize() == sourceRoot
+        if (!dryRun && !inPlace) {
+            val sourcePath = sourceRoot.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
             if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
             echo("Copying project to $projectDir ...")
-            copyProject(src, projectDir)
+            copyProject(sourceRoot, projectDir)
         }
 
-        val targetDir = if (dryRun) src else projectDir
+        val targetDir = if (dryRun) sourceRoot else projectDir
         val options = PipelineOptions(
             offline = offline,
             resolveDeps = resolveDeps,
@@ -139,12 +143,7 @@ class PortCommand : CliktCommand(
         val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
         echo(result.summary())
 
-        val reportPath = report
-        if (reportPath != null) {
-            reportPath.parent?.createDirectories()
-            ReportGenerator().generate(result, reportPath)
-            echo("Report written to: $reportPath")
-        }
+        writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
     }
@@ -178,22 +177,18 @@ class AnalyzeCommand : CliktCommand(
 
     private val report by option("--report", help = "Write report to file")
         .path()
+    private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
-        echo("Analyzing mod at: $src (route: ${context.route.id})")
-        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates), dryRun = true)
+        echo("Analyzing mod at: ${request.sourceRoot} (route: ${context.route.id})")
+        val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates), dryRun = true)
         echo(result.summary())
 
-        val reportPath = report
-        if (reportPath != null) {
-            reportPath.parent?.createDirectories()
-            ReportGenerator().generate(result, reportPath)
-            echo("Report written to: $reportPath")
-        }
+        writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
     }
@@ -219,7 +214,7 @@ class ValidateCommand : CliktCommand(
             val source = com.modporter.platforms.PlatformCoordinate.parse(from!!)
             val target = com.modporter.platforms.PlatformCoordinate.parse(to!!)
             val context = MigrationEngine.context(com.modporter.routes.MigrationRoutes.planner.plan(source, target))
-            com.modporter.platforms.ProjectInspector.inspect(src).resolve(target)
+            com.modporter.platforms.ProjectInspector.inspectMigrationSource(src).resolve(target)
             echo("Validating residual references at: $src (route: ${context.route.id})")
             context.route.rulePacks.flatMap { com.modporter.rules.RulePacks.descriptor(it).validationPatterns }.distinct()
         } else {
@@ -275,6 +270,20 @@ private fun resolvePipeline(pipelineId: String, projectDir: Path) =
         PipelineRegistry.get(pipelineId)
             ?: throw UsageError("Unknown pipeline: $pipelineId. Use 'modporter routes' to see available routes.")
     }
+
+private fun CliktCommand.writeMigrationReports(result: PipelineResult, report: Path?, ruleReport: Path?) {
+    val generator = ReportGenerator()
+    report?.let {
+        it.parent?.createDirectories()
+        generator.generate(result, it)
+        echo("Report written to: $it")
+    }
+    ruleReport?.let {
+        it.parent?.createDirectories()
+        generator.generateRuleReport(result, it)
+        echo("Rule report written to: $it")
+    }
+}
 
 private fun failOnBlockingMigrationResult(result: PipelineResult) {
     if (result.totalErrors == 0 && result.totalSkipped == 0) return

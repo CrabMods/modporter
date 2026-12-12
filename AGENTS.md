@@ -21,6 +21,15 @@
 - For a real source or generated mod project, pass its exact `gradle/wrapper/gradle-wrapper.properties` as `--wrapper` to the shared bootstrap. Keep the project's Gradle and Java versions and record any unresolved coordinate or URL.
 - This branch uses the [dependency profile for this branch](https://github.com/CrabMods/modporter-dependencies/tree/af2d66687f3e85954f3c1cd21dd70cd788c8ab35/pipelines/forge-1.7.10-to-1.8.9). Add `--pipeline forge-1.7.10-to-1.8.9` when preparing the wrapper. Use the same profile with `fetch` to obtain its pinned archives.
 
+## Strict integration dependencies
+
+- When a required integration has no verified target-version artifact, add the
+  dependency as a prerequisite port and continue the intake and verification
+  under the current strict batch. See [the batch procedure](docs/BENCHMARKING.md#second-strict-batch).
+- Preserve the original integration and the required runtime scenario. Record
+  unavailable inputs and proceed with independent scenarios while the dependency
+  is pending.
+
 ## Task artifact cleanup
 
 - On Windows, send authorized obsolete task artifacts to the Recycle Bin by

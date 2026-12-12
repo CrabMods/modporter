@@ -1931,6 +1931,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateLegacyOptionalValueCalls(result)
     result = migrateNeoForgeFluidTypeValueContexts(result)
     result = migrateLegacyBiomeSourceCodecReturnSource(result)
+    result = migrateGenerationBiomeReads(result)
     result = migrateAttributeModifierResourceLocationIds(
         result,
         attributeModifierIdReferences,
@@ -2104,6 +2105,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateSupplierCurioProviders(result)
     result = migrateRandomizableContainerLootTableKeys(result)
     result = migrateSynchedDataBuilderDefines(result)
+    result = deferEntityDataInitialization(result, javaInheritanceIndex)
     result = migrateGameTestMockPlayers(result)
     result = migrateModelBakingResultLocations(result)
     result = migrateRegistryDependentSaveCalls(result, javaInheritanceIndex)

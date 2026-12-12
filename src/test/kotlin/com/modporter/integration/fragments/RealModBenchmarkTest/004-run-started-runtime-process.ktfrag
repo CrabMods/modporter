@@ -9,7 +9,8 @@
         requiresScopedJavaCleanup: Boolean,
         initialOwnedDescendants: List<OwnedProcessIdentity> = emptyList()
     ): CheckResult {
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        val worldProgress = LegacyDimensionVisits.Progress()
         var ready = false
         var stopSent = false
         var progressReachedAt: Long? = null
@@ -53,6 +54,13 @@
                 terminateRequestedAt = now
             }
 
+            if (!ready && progressReachedAt != null && runtimeLogPolicy.progressGraceSeconds != null && logFile.exists()) {
+                val additionalSeconds = worldProgress.additionalSeconds(logFile)
+                if (additionalSeconds > 0) {
+                    deadline += TimeUnit.SECONDS.toNanos(additionalSeconds)
+                    progressReachedAt = now
+                }
+            }
             val progressAt = progressReachedAt
             val progressGrace = runtimeLogPolicy.progressGraceSeconds
             if (!ready && !progressTimeoutTriggered && progressAt != null && progressGrace != null &&
@@ -115,6 +123,9 @@
             )
         }
 
+        if (logFile.fileName.toString().endsWith("-runClientWorld.log") && audit.inheritedLines.isNotEmpty()) {
+            LegacyDimensionVisits.recordOrigins(logFile, audit.inheritedLines)
+        }
         val missingReady = runtimeLogPolicy.missingReadyChecks(logFile)
         if (missingReady.isNotEmpty()) {
             val progressNote = if (progressTimeoutTriggered) {
@@ -880,6 +891,7 @@
     }
 
     private fun prepareClientSmokeWorldFixture(
+        repoRoot: Path,
         tempRoot: Path,
         reportsDir: Path,
         options: BenchmarkOptions
@@ -905,12 +917,7 @@
                 )
             )
 
-        val fixtureRoot = tempRoot.resolve("client-smoke-world")
-        val serverDir = fixtureRoot.resolve("server")
-        resetDirectory(serverDir, tempRoot)
-        serverDir.resolve("eula.txt").writeText("eula=true\n")
-        serverDir.resolve("server.properties").writeText(
-            """
+        val properties = """
             online-mode=false
             server-ip=127.0.0.1
             server-port=0
@@ -923,26 +930,52 @@
             simulation-distance=2
             spawn-protection=0
             """.trimIndent() + "\n"
-        )
-
-        val result = runRuntimeProcess(
-            listOf(java21Executable(), "-jar", serverJar.toString(), "--nogui"),
-            serverDir,
-            reportsDir.resolve("client-smoke-world-vanilla-server.log"),
-            options.timeoutSeconds,
-            RuntimeLogPolicy.standaloneServerStop(failOnWarnings = false)
-        )
-        if (result.status != CheckStatus.PASS) {
-            return ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, "Vanilla smoke world generation failed: ${result.note}"))
+        val log = reportsDir.resolve("client-smoke-world-vanilla-server.log")
+        val java = Path.of(java21Executable())
+        var failure = ""
+        var generatedWorld: Path? = null
+        fun generate(): Path? {
+            val fixtureRoot = tempRoot.resolve("client-smoke-world")
+            val serverDir = fixtureRoot.resolve("server")
+            resetDirectory(serverDir, tempRoot)
+            serverDir.resolve("eula.txt").writeText("eula=true\n")
+            serverDir.resolve("server.properties").writeText(properties)
+            val result = runRuntimeProcess(
+                listOf(java.toString(), "-jar", serverJar.toString(), "--nogui"),
+                serverDir, log, options.timeoutSeconds,
+                RuntimeLogPolicy.standaloneServerStop(failOnWarnings = false)
+            )
+            if (result.status != CheckStatus.PASS) {
+                failure = "Vanilla smoke world generation failed: ${result.note}"
+                return null
+            }
+            val world = serverDir.resolve(CLIENT_SMOKE_WORLD)
+            val issues = validateSmokeWorld(world)
+            if (issues.isNotEmpty()) {
+                failure = issues.joinToString("; ")
+                return null
+            }
+            generatedWorld = world
+            return world
         }
-
-        val world = serverDir.resolve(CLIENT_SMOKE_WORLD)
+        val world = if (System.getenv("MODPORTER_BENCHMARK_FRESH") == "true") generate() else {
+            try {
+                val key = LegacyBenchmarkReceiptCache.digest(listOf(
+                    "1.21.1-client-smoke-world-v1", properties,
+                    LegacyBenchmarkReceiptCache.hash(serverJar), LegacyBenchmarkReceiptCache.hash(java),
+                    LegacyBenchmarkReceiptCache.hash(java.parent.parent.resolve("lib/modules"))
+                ))
+                LegacyBenchmarkReceiptCache.worldFixture(repoRoot.resolve("build/strict-case-cache/legacy-worlds"),
+                    key, log, ::generate, ::copyDirectoryForRuntimeWorld)
+            } catch (error: Exception) {
+                println("Smoke world reuse unavailable: ${error.message}")
+                generatedWorld ?: if (!Files.exists(log)) generate() else null
+            }
+        }
+        if (world == null) return ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, failure))
         val issues = validateSmokeWorld(world)
-        return if (issues.isEmpty()) {
-            ClientSmokeWorldFixture(world, CheckResult(CheckStatus.PASS, "Generated vanilla client smoke world at $world"))
-        } else {
-            ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
-        }
+        return if (issues.isEmpty()) ClientSmokeWorldFixture(world, CheckResult(CheckStatus.PASS, "Verified vanilla client smoke world at $world"))
+        else ClientSmokeWorldFixture(null, CheckResult(CheckStatus.FAIL, issues.joinToString("; ")))
     }
 
     private fun stageClientSmokeWorld(projectDir: Path, fixtureWorld: Path): List<String> {

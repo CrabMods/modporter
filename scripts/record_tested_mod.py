@@ -13,6 +13,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+import verify_dimension_gate as world_gates
+
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "docs/tested-mods.json"
@@ -59,7 +61,7 @@ def collect(ledger_path):
     ledger_path = ledger_path.resolve(strict=True)
     ledger = json.loads(read(ledger_path))
     require(ledger["schema"] == LEDGER_SCHEMA and ledger["passed"] is True and
-            ledger.get("scope", "full") == "full" and ledger.get("libraryGate") is False,
+            ledger.get("scope", "full") in {"full", "strict"} and ledger.get("libraryGate") is False,
             "A full mod acceptance is required")
     steps = ledger["steps"]
     acceptance_step = steps["acceptance"]
@@ -75,6 +77,13 @@ def collect(ledger_path):
             set(receipt["lanes"]) == STRICT_LANES and receipt["directData"]["native"] and
             all(lane["passed"] is True and lane["unknownLogFindingCount"] == 0 for lane in receipt["lanes"].values()),
             "Strict presentation requires native data and three passing lanes")
+    client = receipt["lanes"]["client"]
+    proof = client.get("dimensionVisits", {})
+    require(proof.get("passed") is True and proof.get("contract") == world_gates.live_contract()
+            and proof.get("runtime", {}).get("schema") == "modporter.dimension-visits.v1"
+            and proof.get("worldContent", {}).get("schema") == "modporter.world-content.v1"
+            and proof["worldContent"].get("namespace") == slug,
+            "Strict presentation requires current dimension, item and creature evidence")
     producer = digest(receipt["producer"]["sha256"])
     require(producer == ledger["producer"]["sha256"], "Acceptance producer differs from the route run")
     provenance = json.loads(read(Path(ledger["moduleRoot"]) / "MODPORTER-PROVENANCE.json"))

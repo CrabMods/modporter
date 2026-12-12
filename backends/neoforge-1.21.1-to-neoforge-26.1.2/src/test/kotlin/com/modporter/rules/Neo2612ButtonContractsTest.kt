@@ -23,7 +23,7 @@ class Neo2612ButtonContractsTest {
         if (!api.exists()) mapOf(
             "com/mojang/blaze3d/platform/Window.java" to "package com.mojang.blaze3d.platform; public class Window { public void setGuiScale(double scale) {} }",
             "net/minecraft/client/gui/GuiGraphics.java" to "package net.minecraft.client.gui; public class GuiGraphics {}",
-            "net/minecraft/client/gui/components/AbstractButton.java" to "package net.minecraft.client.gui.components; public abstract class AbstractButton { public abstract void onPress(); protected void renderWidget(net.minecraft.client.gui.GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {} }",
+            "net/minecraft/client/gui/components/AbstractButton.java" to "package net.minecraft.client.gui.components; public abstract class AbstractButton { public final void render(net.minecraft.client.gui.GuiGraphics g, int x, int y, float p) { renderWidget(g, x, y, p); } public abstract void onPress(); protected void renderWidget(net.minecraft.client.gui.GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {} }",
             "net/minecraft/client/gui/components/Button.java" to "package net.minecraft.client.gui.components; public class Button extends AbstractButton { public void onPress() {} @Override protected void renderWidget(net.minecraft.client.gui.GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {} }",
             "net/minecraft/client/gui/components/CycleButton.java" to "package net.minecraft.client.gui.components; public class CycleButton extends AbstractButton { public void onPress() {} }"
         ).forEach { (path, code) -> put(api, path, code) }
@@ -87,6 +87,30 @@ class Neo2612ButtonContractsTest {
             assertTrue(result.errors.any { error -> expected.all { it in error } }, result.errors.joinToString())
             assertEquals(before, root.resolve("src/main/java/example/Gate.java").readText(), name)
         }
+    }
+
+    @Test fun `an old super render call cannot recursively dispatch through the final widget hook`() {
+        val root = project("parent-dispatch", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.components.Button;
+            public class Gate extends Button {
+                @Override public void renderWidget(GuiGraphics g, int x, int y, float partial) {
+                    if (x > 0) {
+                        super.render(g, x, y, partial);
+                    }
+                }
+            }
+        """)
+        val result = pass(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/Gate.java").readText()
+        val body = com.github.javaparser.StaticJavaParser.parse(output).getClassByName("Gate").get()
+            .getMethodsByName("extractContents").single().body.get().toString()
+        assertContains(body, "if (x > 0)")
+        assertContains(body, "this.extractDefaultSprite(g)")
+        assertContains(body, "this.extractDefaultLabel(")
+        assertFalse(body.contains("super."), body)
     }
 
     @Test fun `AbstractButton renderWidget migrates to extractContents and Window setGuiScale rounds to int`() {

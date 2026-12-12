@@ -588,4 +588,57 @@ class Neo2612BlockEntityRendererContractsTest {
         assertTrue(def.contains("\"base\":\"example:item/shield_blocking\",\"custom_renderer_required\":true"), def)
         assertTrue(def.contains("\"fallback\":{\"type\":\"example:modporter_legacy_item_renderer\",\"base\":\"example:item/shield\"}"), def)
     }
+
+    @Test fun `block entity renderer subclass overriding render with super call migrates cleanly while direct call refuses`() {
+        val (root, api) = fixture("ber-subclass-super", """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+            import net.minecraft.world.item.ItemDisplayContext;
+            public class BoardRenderer implements BlockEntityRenderer<Board> {
+                public BoardRenderer(BlockEntityRendererProvider.Context context) {}
+                @Override
+                public void render(Board board, float partialTicks, PoseStack poseStack, MultiBufferSource buffer, int light, int overlay) {}
+            }
+            class ChildRenderer extends BoardRenderer {
+                public ChildRenderer(BlockEntityRendererProvider.Context context) { super(context); }
+                @Override
+                public void render(Board board, float partialTicks, PoseStack poseStack, MultiBufferSource buffer, int light, int overlay) {
+                    super.render(board, partialTicks, poseStack, buffer, light, overlay);
+                    Minecraft.getInstance().getItemRenderer().renderStatic(board.stack(), ItemDisplayContext.FIXED, light, overlay, poseStack, buffer, board.getLevel(), 0);
+                }
+            }
+        """)
+        val accepted = run(root, api)
+        assertTrue(accepted.errors.isEmpty(), accepted.errors.joinToString())
+        val output = root.resolve("src/main/java/example/BoardRenderer.java").readText()
+        assertTrue(output.contains("super.render(board, partialTicks, poseStack, buffer, light, overlay);"), output)
+        assertTrue(output.contains("LegacyItemRenderer.instance().renderStatic(board.stack(), ItemDisplayContext.FIXED, light, overlay, poseStack, buffer, board.getLevel(), 0);"), output)
+
+        val (badRoot, badApi) = fixture("ber-direct-call-refused", """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
+            public class BoardRenderer implements BlockEntityRenderer<Board> {
+                public BoardRenderer(BlockEntityRendererProvider.Context context) {}
+                @Override
+                public void render(Board board, float partialTicks, PoseStack poseStack, MultiBufferSource buffer, int light, int overlay) {}
+            }
+            class ChildRenderer extends BoardRenderer {
+                private BoardRenderer sibling;
+                public ChildRenderer(BlockEntityRendererProvider.Context context) { super(context); }
+                @Override
+                public void render(Board board, float partialTicks, PoseStack poseStack, MultiBufferSource buffer, int light, int overlay) {
+                    sibling.render(board, partialTicks, poseStack, buffer, light, overlay);
+                }
+            }
+        """)
+        val refused = run(badRoot, badApi)
+        assertTrue(refused.errors.any { it.contains("Direct legacy block entity rendering needs a target submission contract") }, refused.errors.joinToString())
+    }
 }

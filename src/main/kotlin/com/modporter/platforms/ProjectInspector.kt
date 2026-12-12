@@ -1,5 +1,6 @@
 package com.modporter.platforms
 
+import com.modporter.core.pipeline.GradleModLayout
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
@@ -15,7 +16,9 @@ data class ProjectInspection(val root: Path, val modules: List<ModuleFacts>) {
         val active = (sourceModules.ifEmpty { modules }).filter { it.loaders.isNotEmpty() }
         require(active.size <= 1) { "Multiple loader modules detected; select one module with --src before migrating" }
         active.singleOrNull()?.let { module ->
-            require(com.modporter.core.pipeline.GradleModLayout.modModule(root) == module.directory) {
+            val hasBuildRoot = module.directory == root ||
+                listOf("settings.gradle", "settings.gradle.kts").any { root.resolve(it).isRegularFile() }
+            require(hasBuildRoot && GradleModLayout.modModule(root) == module.directory) {
                 "Build root and detected loader module disagree; select ${module.directory} with --src"
             }
         }
@@ -48,7 +51,28 @@ object ProjectInspector {
         // A nested standalone validation build is not a second module of the source mod.
         // When the root already owns mod sources, only explicitly included projects join it.
         val rootOwnsSources = project.resolve("src/main/java").isDirectory() && inspectModule(project, project).loaders.isNotEmpty()
-        val included = listOf("settings.gradle", "settings.gradle.kts").map { project.resolve(it) }
+        val included = includedModules(project)
+        val directories = listOf(project) + if (rootOwnsSources) included else discovered
+        val modules = directories.filter { dir ->
+            dir.resolve("src/main").isDirectory() || listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() }
+        }.map { inspectModule(project, it) }
+        return ProjectInspection(project, modules.ifEmpty { listOf(inspectModule(project, project)) })
+    }
+
+    /** An explicitly selected loader module still needs its declared Gradle root, siblings, and wrapper. */
+    fun inspectMigrationSource(source: Path): ProjectInspection {
+        val leaf = source.toAbsolutePath().normalize()
+        if (!leaf.resolve("settings.gradle").isRegularFile() && !leaf.resolve("settings.gradle.kts").isRegularFile()) {
+            val parent = generateSequence(leaf.parent) { it.parent }.take(2).firstOrNull { root ->
+                leaf in includedModules(root) && GradleModLayout.modModule(root) == leaf
+            }
+            if (parent != null) return ProjectInspection(parent, listOf(inspectModule(parent, leaf)))
+        }
+        return inspect(leaf)
+    }
+
+    private fun includedModules(project: Path): List<Path> {
+        return listOf("settings.gradle", "settings.gradle.kts").map { project.resolve(it) }
             .filter { it.isRegularFile() }.flatMap { settings ->
                 val text = SourceMask.mask(settings.readText(), literals = false)
                 val identifiers = SourceMask.mask(settings.readText())
@@ -57,17 +81,13 @@ object ProjectInspector {
                     .flatMap { include -> Regex("""["']([A-Za-z0-9_:-]+)["']""").findAll(include.value) }
                     .map { project.resolve(it.groupValues[1].trimStart(':').replace(':', '/')).normalize() }.toList()
             }
-        val directories = listOf(project) + if (rootOwnsSources) included else discovered
-        val modules = directories.filter { dir ->
-            dir.resolve("src/main").isDirectory() || listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() }
-        }.map { inspectModule(project, it) }
-        return ProjectInspection(project, modules.ifEmpty { listOf(inspectModule(project, project)) })
     }
 
     private fun inspectModule(root: Path, dir: Path): ModuleFacts {
         val loaders = linkedSetOf<String>()
         val versions = linkedSetOf<String>()
         val evidence = mutableListOf<String>()
+        var libraryManifest: Path? = null
         fun loader(value: String, file: Path) {
             loaders += value
             evidence += "${root.relativize(file)}: loader=$value"
@@ -90,11 +110,14 @@ object ProjectInspector {
         }
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
             val raw = file.readText()
-            val active = SourceMask.mask(raw, literals = false)
             val legacyForge = LegacyForgeGradleEvidence.inspect(raw, gradleProperties) { name -> dir.resolve(name).takeIf { it.isRegularFile() }?.readText() }
             if (legacyForge.sdk != null) legacySdkVersions += legacyForge.sdk.minecraft
             if (legacyForge.isLegacyForgeBuild) loader("forge", file)
             legacyForge.minecraftVersions.forEach { version(it, file) }
+            val active = SourceMask.appliedBuildCode(raw)
+            if (Regex("""(?m)^\s*["']FMLModType["']\s*:\s*["']LIBRARY["']\s*,?\s*$""").containsMatchIn(active)) {
+                libraryManifest = file
+            }
             Regex("""net\.(?:minecraftforge|neoforged):forge:([0-9.]+)-[0-9]""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""com\.mojang:minecraft:([0-9][A-Za-z0-9.+_-]*)""").findAll(active).forEach { version(it.groupValues[1], file) }
             Regex("""(?:minecraft_version|minecraftVersion|mc_version)\s*=\s*["']([0-9][A-Za-z0-9.+_-]*)["']""")
@@ -112,6 +135,16 @@ object ProjectInspector {
             // build still conflicts with a Forge/NeoForge build in this module.
             if (active.contains("fabric-loom") ||
                 (loaders.isEmpty() && active.contains("net.fabricmc:fabric-loader:"))) loader("fabric", file)
+        }
+        // An archive declared as an FML library may import loader or Gradle APIs without being a second mod.
+        val modDescriptors = listOf("resources", "templates").flatMap { sourceSet ->
+            listOf("META-INF/mods.toml", "META-INF/neoforge.mods.toml", "fabric.mod.json").map { descriptor ->
+                dir.resolve("src/main/$sourceSet/$descriptor")
+            }
+        }
+        if (libraryManifest != null && modDescriptors.none { it.isRegularFile() }) {
+            return ModuleFacts(dir, emptySet(), versions, evidence.filterNot { ": loader=" in it } +
+                "${root.relativize(libraryManifest)}: FML library archive")
         }
         val java = dir.resolve("src/main/java")
         val buildLoaders = loaders.toSet()

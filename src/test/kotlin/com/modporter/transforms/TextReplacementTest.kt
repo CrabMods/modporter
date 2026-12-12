@@ -1750,12 +1750,12 @@ class TextReplacementTest {
         assertTrue(result.changes.any { it.ruleId == "text-custom-enchantment-data" })
         assertTrue(result.changes.any { it.ruleId == "text-custom-enchantment-item-tag" })
         assertTrue(fireReact.contains(""""supported_items": "#minecraft:enchantable/armor""""))
-        assertTrue(fireReact.contains(""""type": "minecraft:ignite""""))
+        assertTrue(fireReact.contains(""""example:modporter/post_hurt/fire_react""""))
         assertTrue(fireReact.contains(""""example:chill_aura""""))
         assertTrue(fireReact.contains(""""minecraft:thorns""""))
-        assertTrue(chillAura.contains(""""type": "minecraft:apply_mob_effect""""))
-        assertTrue(chillAura.contains(""""to_apply": "example:frosty""""))
-        assertTrue(chillAura.contains(""""min_duration": 10.0"""))
+        assertTrue(chillAura.contains(""""example:modporter/post_hurt/chill_aura""""))
+        assertTrue(srcDir.resolve("FireReactEnchantment.java").readText().contains("random.nextInt(level) * 3"))
+        assertTrue(srcDir.resolve("ChillAuraEnchantment.java").readText().contains("doChillAuraEffect(entity, 200, level - 1"))
         assertTrue(destruction.contains(""""supported_items": "#example:enchantable/block_and_chain""""))
         assertTrue(destruction.contains(""""slots": [
     "hand"
@@ -2399,6 +2399,7 @@ class TextReplacementTest {
             }
         """.trimIndent())
 
+        splitEnchantmentFixture(projectDir, "ChillAuraEnchantment")
         val result = TextReplacementPass(MappingDatabase.loadDefault()).apply(projectDir)
 
         assertTrue(
@@ -2468,17 +2469,33 @@ class TextReplacementTest {
             }
         """.trimIndent())
 
+        val callback = splitEnchantmentFixture(projectDir, "ChillAuraEnchantment")
         val result = TextReplacementPass(MappingDatabase.loadDefault()).apply(projectDir)
 
-        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertEquals(0, result.errorCount, (result.errors + result.refusals).joinToString("\n"))
         val chillAura = tempDir.resolve("src/generated/resources/data/example/enchantment/chill_aura.json").readText()
-        assertTrue(chillAura.contains(""""type": "minecraft:ignite""""), chillAura)
-        assertFalse(chillAura.contains(""""type": "minecraft:apply_mob_effect""""), chillAura)
-        assertFalse(chillAura.contains(""""to_apply": "example:frosty""""), chillAura)
+        assertTrue("example:modporter/post_hurt/chill_aura" in chillAura, chillAura)
+        val parser = com.github.javaparser.JavaParser(com.github.javaparser.ParserConfiguration()
+            .setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_17))
+        val parsed = parser.parse(callback.readText()).result.orElseThrow()
+        val playable = parsed.getClassByName("ChillAuraEnchantment").orElseThrow()
+            .getMethodsByName("doPostHurt").single()
+        val executableCalls = playable.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java)
+        assertTrue(executableCalls.any { it.nameAsString in setOf("setSecondsOnFire", "igniteForSeconds") })
+        assertFalse(executableCalls.any { it.nameAsString == "doChillAuraEffect" })
+    }
+
+    private fun splitEnchantmentFixture(projectDir: Path, name: String): Path {
+        val file = projectDir.resolve("src/main/java/com/example/TestMod.java")
+        val source = file.readText()
+        val split = source.indexOf("class $name extends")
+        val imports = source.substringBefore("final class ExampleMod")
+        file.writeText(source.substring(0, split))
+        return file.resolveSibling("$name.java").also { it.writeText(imports + source.substring(split)) }
     }
 
     @Test
-    fun `custom enchantment data requires executable random chance evidence`() {
+    fun `custom enchantment callback refuses an unbound owner even when a text block resembles a chance rule`() {
         val projectDir = createTestFile("""
             package com.example;
 
@@ -2519,8 +2536,8 @@ class TextReplacementTest {
         val result = TextReplacementPass(MappingDatabase.loadDefault()).apply(projectDir)
 
         assertTrue(
-            result.errors.any { it.contains("doPostHurt body has no supported effect shape") },
-            result.errors.joinToString("\n")
+            result.refusals.any { it.ruleId == "legacy-enchantment-post-hurt" },
+            result.refusals.joinToString("\n")
         )
         assertFalse(tempDir.resolve("src/generated/resources/data/example/enchantment/fire_react.json").exists())
     }

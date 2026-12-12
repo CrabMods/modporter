@@ -173,7 +173,10 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                 } == true) {
                 Proof(Mode.LEGACY, "Section reads the same Recipes entry that its paired writer saves by section index")
             } else {
-                merge(trace(compound, types, emptySet()).map { root(it, implied, shape, types, 0) }, read)
+                val direct = if (shape == Shape.ITEM && implied == null) {
+                    freshItemCompound(compound, read, types) ?: pairedItemKey(compound, read, types)
+                } else null
+                direct ?: merge(trace(compound, types, emptySet()).map { root(it, implied, shape, types, 0) }, read)
             }
         } catch (failure: Unproven) {
             if (shape == Shape.FLUID) throw IllegalArgumentException("$FLUID_CHANGED: ${site(project, unit, read)} has no proven fluid data provenance: ${failure.message}")
@@ -1717,6 +1720,111 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         }
         if (hasOwnerEntry) provenBlockWriters += method
         return hasOwnerEntry
+    }
+
+    /** A freshly built id/count pair already fits the target item codec when the id comes from its item registry. */
+    private fun freshItemCompound(compound: Expression, read: Node, types: TypeSolver): Proof? {
+        val local = (compound as? NameExpr)?.let(::declaration) as? VariableDeclarator ?: return null
+        val localDeclaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        if (localDeclaration.variables.size != 1) return null
+        val fresh = local.initializer.orElse(null) as? ObjectCreationExpr ?: return null
+        if (!fresh.arguments.isEmpty() || fresh.anonymousClassBody.isPresent ||
+            runCatching { fresh.resolve().declaringType().qualifiedName }.getOrNull() != COMPOUND) return null
+        val initial = localDeclaration.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val block = initial.parentNode.orElse(null) as? BlockStmt ?: return null
+        val statement = read.findAncestor(com.github.javaparser.ast.stmt.Statement::class.java).orElse(null) ?: return null
+        val index = block.statements.indexOfFirst { it === initial }
+        if (index < 0 || block.statements.getOrNull(index + 3) !== statement) return null
+        val writes = block.statements.subList(index + 1, index + 3).map {
+            val call = (it as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
+            val scope = call.scope.orElse(null) as? NameExpr ?: return null
+            if (declaration(scope) !== local || call.arguments.size != 2) return null
+            call
+        }
+        val putId = writes.singleOrNull {
+            boundMethod(it, "putString", 2, COMPOUND, types) && (it.getArgument(0) as? StringLiteralExpr)?.asString() == "id"
+        } ?: return null
+        val putCount = writes.singleOrNull {
+            boundMethod(it, "putInt", 2, COMPOUND, types) && (it.getArgument(0) as? StringLiteralExpr)?.asString() == "count"
+        } ?: return null
+        val count = putCount.getArgument(1) as? IntegerLiteralExpr ?: return null
+        if (runCatching { count.asNumber().toLong() }.getOrNull() != 1L) return null
+        val asText = putId.getArgument(1) as? MethodCallExpr ?: return null
+        if (asText.nameAsString != "toString" || asText.arguments.isNotEmpty()) return null
+        val key = asText.scope.orElse(null) as? MethodCallExpr ?: return null
+        val registry = key.scope.orElse(null) ?: return null
+        if (key.nameAsString != "getKey" || key.arguments.size != 1 ||
+            constantField(registry) != "net.minecraft.core.registries.BuiltInRegistries.ITEM" ||
+            sourceCall(key, types)?.returnType?.describe() != "net.minecraft.resources.ResourceLocation") return null
+        if ((writes.flatMap { it.arguments } + statement).any { node ->
+                node.findAll(NameExpr::class.java).any { it !== compound && declaration(it) === local }
+            }) return null
+        return Proof(Mode.CURRENT, "a new compound has only the native item registry id and a literal unit count")
+    }
+
+    /** Every source override supplies a literal key used by both sides of the same block-entity save contract. */
+    private fun pairedItemKey(compound: Expression, read: Node, types: TypeSolver): Proof? {
+        val load = read.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        if (load.nameAsString != "loadAdditional" || load.parameters.size != 2 || load.isStatic) return null
+        val holder = load.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+        val holderType = holder.fullyQualifiedName.orElse(null) ?: return null
+        if (runCatching { isA(holder.resolve(), BLOCK_ENTITY) }.getOrDefault(false).not()) return null
+        val get = compound as? MethodCallExpr ?: return null
+        if (!boundMethod(get, "getCompound", 1, COMPOUND, types) ||
+            (get.scope.orElse(null) as? NameExpr)?.let(::declaration) !== load.getParameter(0)) return null
+        val key = get.getArgument(0) as? MethodCallExpr ?: return null
+        if (!key.arguments.isEmpty() || !usesThis(key.scope.orElse(null)) || key.scope.orElse(null) is SuperExpr) return null
+        val method = sourceCall(key, types) ?: return null
+        if (method.declaringType().qualifiedName != holderType || method.isStatic ||
+            method.returnType.describe() != "java.lang.String") return null
+
+        val descendants = classesByName.values.filter { it !== holder &&
+            runCatching { isA(it.resolve(), holderType) }.getOrDefault(false) }
+        val variants = (listOf(holder) + descendants).flatMap { it.getMethodsByName(method.name) }
+            .filter { it.parameters.isEmpty() }
+        val keys = variants.mapTo(mutableSetOf()) { variant ->
+            if (variant.isStatic) return null
+            val statement = variant.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+            (statement.expression.orElse(null) as? StringLiteralExpr)?.asString() ?: return null
+        }
+        if (keys.isEmpty() || (listOf(holder) + descendants).any { type ->
+                val (platform, _) = platformSuperclass(type)
+                val existing = VANILLA_ITEM_KEYS[platform] ?: return null
+                keys.any { it in existing }
+            }) return null
+
+        fun validWriter(writer: MethodDeclaration, base: Boolean): Boolean {
+            if (writer.parameters.size != 2 || writer.isStatic) return false
+            if (writer.parameters.map { runCatching { it.type.resolve().describe() }.getOrNull() } != listOf(COMPOUND, PROVIDER)) return false
+            val tag = writer.getParameter(0)
+            val refs = writer.findAll(NameExpr::class.java).filter { declaration(it) === tag }
+            var delegations = 0
+            var paired = false
+            for (ref in refs) {
+                val call = ref.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                if (call.scope.orElse(null) is SuperExpr && call.nameAsString == "saveAdditional" &&
+                    call.arguments.size == 2 && call.getArgument(0) === ref) {
+                    val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+                    if (writer.body.orElseThrow().statements.none { it === statement }) return false
+                    delegations++
+                    continue
+                }
+                if (call.scope.orElse(null) !== ref || call.arguments.size != 2 ||
+                    !call.nameAsString.startsWith("put") || sourceCall(call, types)?.declaringType()?.qualifiedName != COMPOUND) return false
+                val selector = call.getArgument(0)
+                if (base && call.nameAsString == "put" && selector is MethodCallExpr && usesThis(selector.scope.orElse(null)) &&
+                    sourceCall(selector, types)?.qualifiedSignature == method.qualifiedSignature &&
+                    item(call.getArgument(1), types)) {
+                    paired = true
+                } else if (constant(selector)?.let { it !in keys } != true) return false
+            }
+            return delegations == 1 && (!base || paired)
+        }
+        val writer = writerMethod(holder, "saveAdditional") ?: return null
+        if (!validWriter(writer, true) || descendants.any { type ->
+                type.getMethodsByName("saveAdditional").any { !validWriter(it, false) }
+            }) return null
+        return Proof(Mode.LEGACY, "the same source key selector pairs the item read and save at ${keys.sorted().joinToString()}")
     }
 
     private fun manuallyInvokedSaveWriter(target: ResolvedMethodDeclaration, types: TypeSolver): Boolean =

@@ -19,6 +19,10 @@ on:
         description: SHA-256 of the CI JAR used for strict acceptance
         type: string
         required: false
+      managed-port-bundle-sha256:
+        description: SHA-256 of the prebuilt port commits staged on the draft release
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -33,12 +37,15 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.release-tag }}
           persist-credentials: false
       - name: Verify the accepted CI run
+        id: verify
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,6 +63,7 @@ jobs:
               $run.head_sha -cne $commit -or $run.event -ne 'workflow_dispatch' -or $run.conclusion -ne 'success') {
             throw "The accepted CI run must pass on the exact tagged commit"
           }
+          "commit=$commit" >> $env:GITHUB_OUTPUT
 
   inputs:
     name: Prepare verified public archives
@@ -368,6 +376,26 @@ jobs:
           "jar_path=$jarPath" >> $env:GITHUB_OUTPUT
           "checksum_path=$checksumPath" >> $env:GITHUB_OUTPUT
 
+      - name: Intake the verified port commits from the release draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
+        run: |
+          [[ "$MODPORTER_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$BUNDLE_SHA" =~ ^[0-9a-f]{64}$ ]]
+          test "$(gh release view "$MODPORTER_RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+          gh release download "$MODPORTER_RELEASE_TAG" --pattern managed-port-commits.zip --dir "$RUNNER_TEMP"
+          printf '%s  %s\n' "$BUNDLE_SHA" "$RUNNER_TEMP/managed-port-commits.zip" | sha256sum --check
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: managed-port-commits
+          path: ${{ runner.temp }}/managed-port-commits.zip
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
       - name: Publish prerelease
         shell: pwsh
         env:
@@ -376,10 +404,105 @@ jobs:
           RELEASE_NOTES: ${{ steps.release.outputs.notes_path }}
         run: |
           $ErrorActionPreference = "Stop"
-          gh release create $env:MODPORTER_RELEASE_TAG `
-            $env:RELEASE_JAR `
-            $env:RELEASE_CHECKSUMS `
-            --verify-tag `
-            --prerelease `
-            --title "ModPorter $env:MODPORTER_RELEASE_TAG Developer Preview" `
-            --notes-file $env:RELEASE_NOTES
+          $tag = $env:MODPORTER_RELEASE_TAG
+          $draft = gh release view $tag --json isDraft,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$draft.isDraft) { throw 'Expected the verified release draft' }
+          gh release upload $tag $env:RELEASE_JAR $env:RELEASE_CHECKSUMS --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Could not upload the verified release assets' }
+          if ('managed-port-commits.zip' -cin @($draft.assets.name)) {
+            gh release delete-asset $tag managed-port-commits.zip --yes
+            if ($LASTEXITCODE -ne 0) { throw 'Could not remove the draft staging asset' }
+          }
+          $assets = gh release view $tag --json assets --jq '.assets[].name'
+          $expected = @((Split-Path -Leaf $env:RELEASE_JAR), (Split-Path -Leaf $env:RELEASE_CHECKSUMS))
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object ($assets | Sort-Object) ($expected | Sort-Object))) {
+            throw 'Release draft asset inventory differs from the public package'
+          }
+          gh release edit $tag --verify-tag --draft=false --prerelease `
+            --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified draft' }
+
+  sync-readme:
+    name: Update the README for the published release
+    needs: [candidate, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: modporter-release-readme
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Update the current release links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_COMMIT: ${{ needs.candidate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$MODPORTER_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          jar="modporter-${MODPORTER_RELEASE_TAG#v}-all.jar"
+          gh release view "$MODPORTER_RELEASE_TAG" --json isDraft,assets --jq \
+            ".isDraft == false and ([.assets[].name] | contains([\"$jar\",\"SHA256SUMS\"]))" | grep -qx true
+          python -B scripts/update_release_readme.py "$MODPORTER_RELEASE_TAG"
+          if git diff --quiet -- README.md; then exit 0; fi
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags origin "$RELEASE_COMMIT"
+          author_name=$(git show -s --format=%an "$RELEASE_COMMIT")
+          author_email=$(git show -s --format=%ae "$RELEASE_COMMIT")
+          git add -- README.md
+          git -c user.name="$author_name" -c user.email="$author_email" \
+            commit -m "Update README for $MODPORTER_RELEASE_TAG"
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+
+  sync-ports:
+    name: Update the six managed source branches
+    needs: [candidate, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    concurrency:
+      group: modporter-managed-ports
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.candidate.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: managed-port-commits
+          path: ${{ runner.temp }}/managed-ports
+      - id: ports-app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.PORT_SYNC_APP_ID }}
+          private-key: ${{ secrets.PORT_SYNC_APP_PRIVATE_KEY }}
+          owner: CrabMods
+          repositories: |
+            construction-wand-modporter-port
+            sakura-modporter-port
+            worldedit-modporter-port
+          permission-contents: write
+      - name: Verify the published release and fast-forward the accepted branches
+        env:
+          GH_TOKEN: ${{ steps.ports-app.outputs.token }}
+          MODPORTER_RELEASE_READ_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ needs.candidate.outputs.commit }}
+          PRODUCER_SHA: ${{ inputs.accepted-producer-sha256 }}
+          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
+        run: |
+          gh auth setup-git
+          python -B scripts/sync_managed_ports.py sync --tag "$MODPORTER_RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" --producer-sha256 "$PRODUCER_SHA" \
+            --bundle "$RUNNER_TEMP/managed-ports/managed-port-commits.zip" --bundle-sha256 "$BUNDLE_SHA" --push

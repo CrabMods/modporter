@@ -77,10 +77,34 @@ internal object Neo2612Resolution {
                 val method = lambdaChainCandidates(expression, receiver, types).singleOrNull() ?: return null
                 val result = receiver.asReferenceType().useThisTypeParametersOnTheGivenType(method.returnType)
                 val bound = inferMethodTypeVariables(method, receiver, expression, result, types) ?: result
-                bound.takeIf { it.isReferenceType }
+                bound.takeIf { it.isReferenceType } ?: uniqueMemberBound(expression, bound)
             }
             else -> null
         }
+    }
+
+    /**
+     * For a callback chain on an intersection return type, do not erase a type variable
+     * to its first bound. Only follow an immediately invoked zero-argument method when
+     * all contributing upper bounds agree on one declaration and one projected result.
+     */
+    private fun uniqueMemberBound(expression: MethodCallExpr, result: ResolvedType): ResolvedType? {
+        if (!result.isTypeVariable) return null
+        val next = expression.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (next.scope.orElse(null) !== expression || next.arguments.isNotEmpty()) return null
+        val matches = linkedMapOf<Pair<String, String>, ResolvedType>()
+        for (bound in result.asTypeParameter().bounds) {
+            if (!bound.isExtends || !bound.type.isReferenceType) return null
+            val parent = bound.type.asReferenceType()
+            val declaration = parent.typeDeclaration.orElse(null) ?: return null
+            if (declaration.allMethods.any { it.name == next.nameAsString && it.declaration.hasVariadicParameter() }) return null
+            for (member in candidates(next, parent, emptyList())) {
+                if (member.isStatic) return null
+                val projected = parent.useThisTypeParametersOnTheGivenType(member.returnType)
+                matches[member.qualifiedSignature to projected.describe()] = parent
+            }
+        }
+        return matches.values.singleOrNull()
     }
 
     /**
@@ -147,6 +171,64 @@ internal object Neo2612Resolution {
             return type
         }
         val arguments = invocation.arguments.map(::known)
+        return fixed.filter { constructor ->
+            arguments.withIndex().all { (index, argument) ->
+                argument == null || runCatching {
+                    targetType.useThisTypeParametersOnTheGivenType(constructor.getParam(index).type).isAssignableBy(argument)
+                }.getOrDefault(false)
+            }
+        }.singleOrNull()
+    }
+
+    /**
+     * An object creation (`new X(...)`) with the same JLS 6.4.1 member-type fallback as [constructor] on
+     * `ExplicitConstructorInvocationStmt`: JavaSymbolSolver fails when an argument is typed with an inherited member
+     * type such as `Block.Properties` (which names `BlockBehaviour.Properties`). When `creation.resolve()` throws,
+     * accessible constructors of `creation.type` are narrowed by fixed arity and any argument whose type resolves cleanly.
+     */
+    fun constructor(creation: ObjectCreationExpr, types: TypeSolver? = null):
+        com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration = try {
+        creation.resolve()
+    } catch (failure: RuntimeException) {
+        runCatching { solveCreation(creation, types) }.getOrNull() ?: throw failure
+    }
+
+    private fun solveCreation(creation: ObjectCreationExpr, types: TypeSolver?):
+        com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration? {
+        if (creation.scope.isPresent) return null
+        val caller = creation.findAncestor(TypeDeclaration::class.java).orElse(null)?.resolve() ?: return null
+        val targetType = creation.type.resolve().asReferenceType()
+        val target = targetType.typeDeclaration.orElse(null) ?: return null
+        val samePackage = target.packageName == caller.packageName
+        val callerExtends = caller.qualifiedName == target.qualifiedName ||
+            caller.allAncestors.any { it.qualifiedName == target.qualifiedName }
+        val accessible = target.constructors.filter { constructor ->
+            when (constructor.accessSpecifier()) {
+                com.github.javaparser.ast.AccessSpecifier.PUBLIC -> true
+                com.github.javaparser.ast.AccessSpecifier.PROTECTED ->
+                    samePackage || callerExtends || creation.anonymousClassBody.isPresent
+                com.github.javaparser.ast.AccessSpecifier.NONE -> samePackage
+                com.github.javaparser.ast.AccessSpecifier.PRIVATE ->
+                    caller.qualifiedName == target.qualifiedName ||
+                        caller.qualifiedName.substringBeforeLast('$') == target.qualifiedName.substringBeforeLast('$')
+            }
+        }
+        val arity = creation.arguments.size
+        val fixed = accessible.filter { !it.hasVariadicParameter() && it.numberOfParams == arity }
+        val variadic = accessible.any { it.hasVariadicParameter() && it.numberOfParams - 1 <= arity }
+        if (!variadic && fixed.size == 1) return fixed.single()
+        if (variadic) return null
+        val memberTypes = (listOf(caller) + caller.allAncestors.mapNotNull { it.typeDeclaration.orElse(null) })
+            .flatMap { declaration -> runCatching { declaration.internalTypes() }.getOrDefault(emptySet()) }
+        fun known(argument: Expression): ResolvedType? {
+            val type = (if (types != null) typeOf(argument, types) else runCatching { argument.calculateResolvedType() }.getOrNull()) ?: return null
+            if (type.isReferenceType) {
+                val name = type.asReferenceType().qualifiedName
+                if (memberTypes.any { it.name == name.substringAfterLast('.') && it.qualifiedName != name }) return null
+            }
+            return type
+        }
+        val arguments = creation.arguments.map(::known)
         return fixed.filter { constructor ->
             arguments.withIndex().all { (index, argument) ->
                 argument == null || runCatching {
@@ -268,6 +350,7 @@ internal object Neo2612Resolution {
     } catch (failure: RuntimeException) {
         runCatching {
             val scope = typeOf(access.scope, types)?.takeIf { it.isReferenceType && !mentionsTypeVariable(it) }
+                ?: lambdaReceiver(access.scope, types)?.takeIf { it.isReferenceType && !mentionsTypeVariable(it) }
             scope?.asReferenceType()?.typeDeclaration?.orElse(null)?.getField(access.nameAsString)
         }.getOrNull() ?: throw failure
     }
@@ -469,25 +552,49 @@ internal object Neo2612Resolution {
         else -> runCatching { expression.calculateResolvedType() }.getOrNull() ?: staticReceiver(expression, types)
     }
 
-    /** JLS 6.3.2.2 puts a negated type pattern in scope after the guard when its failing branch cannot complete. */
+    /** JLS 6.3.1/6.3.2.2 puts a type pattern in scope in matching positive branches and after negated early-exit guards. */
     private fun guardedPatternType(name: NameExpr, types: TypeSolver): ResolvedType? {
         fun unwrap(expression: Expression): Expression = if (expression is EnclosedExpr) unwrap(expression.inner) else expression
+        fun positivePattern(condition: Expression): TypePatternExpr? = when (val expr = unwrap(condition)) {
+            is InstanceOfExpr -> expr.pattern.orElse(null)?.let { it as? TypePatternExpr }?.takeIf { it.nameAsString == name.nameAsString }
+            is BinaryExpr -> if (expr.operator == BinaryExpr.Operator.AND) {
+                positivePattern(expr.left) ?: positivePattern(expr.right)
+            } else null
+            else -> null
+        }
         var site: Node = name
         for (parent in generateSequence(name.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
             if (parent is CallableDeclaration<*> || parent is LambdaExpr || parent is TypeDeclaration<*>) break
-            if (parent is BlockStmt) {
-                val index = parent.statements.indexOfFirst { it === site }
-                for (previous in index - 1 downTo 0) {
-                    val guard = parent.statements[previous] as? IfStmt ?: continue
-                    val negation = unwrap(guard.condition) as? UnaryExpr ?: continue
-                    if (negation.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) continue
-                    val check = unwrap(negation.expression) as? InstanceOfExpr ?: continue
-                    val pattern = check.pattern.orElse(null) as? TypePatternExpr ?: continue
-                    if (pattern.nameAsString != name.nameAsString) continue
-                    val then = guard.thenStmt
-                    val exit = if (then is BlockStmt) then.statements.singleOrNull() else then
-                    if (exit is ReturnStmt || exit is ThrowStmt || exit is ContinueStmt || exit is BreakStmt) {
-                        return JavaParserFacade.get(types).convertToUsage(pattern.type)
+            when {
+                parent is IfStmt && (parent.thenStmt === site || parent.thenStmt.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is IfStmt && parent.elseStmt.map { it === site || it.isAncestorOf(site) }.orElse(false) -> {
+                    val negation = unwrap(parent.condition) as? UnaryExpr
+                    if (negation != null && negation.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) {
+                        positivePattern(negation.expression)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                    }
+                }
+                parent is BinaryExpr && parent.operator == BinaryExpr.Operator.AND && (parent.right === site || parent.right.isAncestorOf(site)) -> {
+                    positivePattern(parent.left)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is ConditionalExpr && (parent.thenExpr === site || parent.thenExpr.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
+                parent is BlockStmt -> {
+                    val index = parent.statements.indexOfFirst { it === site }
+                    for (previous in index - 1 downTo 0) {
+                        val guard = parent.statements[previous] as? IfStmt ?: continue
+                        val negation = unwrap(guard.condition) as? UnaryExpr ?: continue
+                        if (negation.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) continue
+                        val check = unwrap(negation.expression) as? InstanceOfExpr ?: continue
+                        val pattern = check.pattern.orElse(null) as? TypePatternExpr ?: continue
+                        if (pattern.nameAsString != name.nameAsString) continue
+                        val then = guard.thenStmt
+                        val exit = if (then is BlockStmt) then.statements.singleOrNull() else then
+                        if (exit is ReturnStmt || exit is ThrowStmt || exit is ContinueStmt || exit is BreakStmt) {
+                            return JavaParserFacade.get(types).convertToUsage(pattern.type)
+                        }
                     }
                 }
             }
@@ -710,13 +817,82 @@ internal object Neo2612Resolution {
         substitute(declaration.returnType).takeIf { it.isReferenceType && !mentionsTypeVariable(it) }
     }.getOrNull()
 
+    internal fun solveStaticType(
+        context: com.github.javaparser.resolution.Context,
+        name: String
+    ): com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? {
+        runCatching { context.solveType(name) }.getOrNull()?.takeIf {
+            it.isSolved && it.correspondingDeclaration.isReferenceType
+        }?.correspondingDeclaration?.asReferenceType()?.let { return it }
+        val parts = name.split('.')
+        if (parts.size < 2) return null
+        fun findInternal(
+            owner: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration,
+            segment: String
+        ): com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration? {
+            val queue = ArrayDeque<com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration>()
+            val seen = mutableSetOf<String>()
+            queue.add(owner)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                if (!seen.add(cur.qualifiedName)) continue
+                cur.internalTypes().firstOrNull { it.name == segment && it.isReferenceType }?.asReferenceType()?.let { return it }
+                runCatching { cur.getAncestors(true) }.getOrDefault(emptyList())
+                    .mapNotNull { it.typeDeclaration.orElse(null) }
+                    .forEach { queue.addLast(it) }
+            }
+            return null
+        }
+        for (split in parts.size - 1 downTo 1) {
+            val prefix = parts.subList(0, split).joinToString(".")
+            val outer = runCatching { context.solveType(prefix) }.getOrNull()
+                ?.takeIf { it.isSolved && it.correspondingDeclaration.isReferenceType }
+                ?.correspondingDeclaration?.asReferenceType() ?: continue
+            var current: com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration = outer
+            var matched = true
+            for (segment in parts.subList(split, parts.size)) {
+                val next = findInternal(current, segment)
+                if (next == null) {
+                    matched = false
+                    break
+                }
+                current = next
+            }
+            if (matched) return current
+        }
+        return null
+    }
+
     private fun staticReceiver(expression: Expression, types: TypeSolver): ResolvedType? {
         if (expression !is NameExpr && expression !is FieldAccessExpr) return null
         val context = JavaParserFactory.getContext(expression, types)
         if (expression is NameExpr && context.solveSymbol(expression.nameAsString).isSolved) return null
-        val solved = context.solveType(expression.toString())
-        if (!solved.isSolved || !solved.correspondingDeclaration.isReferenceType) return null
-        return ReferenceTypeImpl(solved.correspondingDeclaration.asReferenceType())
+        if (expression is FieldAccessExpr) {
+            val head = generateSequence<Expression>(expression) { (it as? FieldAccessExpr)?.scope }.lastOrNull() as? NameExpr
+            if (head != null && context.solveSymbol(head.nameAsString).isSolved) return null
+        }
+        val solved = solveStaticType(context, expression.toString()) ?: return null
+        return ReferenceTypeImpl(solved)
+    }
+
+    private fun substituteOwnerTypeParameters(
+        receiver: com.github.javaparser.resolution.types.ResolvedReferenceType,
+        declaringTypeName: String,
+        type: ResolvedType
+    ): ResolvedType {
+        if (receiver.qualifiedName == declaringTypeName) return receiver.useThisTypeParametersOnTheGivenType(type)
+        runCatching { receiver.allAncestors.firstOrNull { it.qualifiedName == declaringTypeName } }.getOrNull()
+            ?.let { return it.useThisTypeParametersOnTheGivenType(type) }
+        val queue = ArrayDeque<com.github.javaparser.resolution.types.ResolvedReferenceType>()
+        val seen = mutableSetOf<String>()
+        queue.add(receiver)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (!seen.add(cur.qualifiedName)) continue
+            if (cur.qualifiedName == declaringTypeName) return cur.useThisTypeParametersOnTheGivenType(type)
+            runCatching { cur.directAncestors }.getOrDefault(emptyList()).forEach { queue.addLast(it) }
+        }
+        return receiver.useThisTypeParametersOnTheGivenType(type)
     }
 
     /**
@@ -736,7 +912,7 @@ internal object Neo2612Resolution {
             }.orEmpty()
         if (methods.isEmpty()) return null
         val candidates = methods.mapNotNull { method ->
-            var parameter = nonWildcard(receiver.asReferenceType().useThisTypeParametersOnTheGivenType(parameterAt(method, position)))
+            var parameter = nonWildcard(substituteOwnerTypeParameters(receiver.asReferenceType(), method.declaringType().qualifiedName, parameterAt(method, position)))
             if (parameter.isTypeVariable) {
                 val bindings = inferMethodTypeVariablesFromReturn(method, receiver.asReferenceType(), call, types)
                 if (bindings.isNotEmpty()) {
@@ -766,10 +942,12 @@ internal object Neo2612Resolution {
     private fun inferMethodTypeVariablesFromReturn(method: ResolvedMethodDeclaration,
                                                    receiver: com.github.javaparser.resolution.types.ResolvedReferenceType,
                                                    call: MethodCallExpr,
-                                                   types: TypeSolver): Map<ResolvedTypeParameterDeclaration, ResolvedType> {
-        if (method.typeParameters.isEmpty()) return emptyMap()
-        val expected = expectedExpressionType(call, types) ?: return emptyMap()
-        val returnType = nonWildcard(receiver.useThisTypeParametersOnTheGivenType(method.returnType))
+                                                   types: TypeSolver,
+                                                   allowEnclosingTypeVariables: Boolean = false,
+                                                   depth: Int = 0): Map<ResolvedTypeParameterDeclaration, ResolvedType> {
+        if (method.typeParameters.isEmpty() || depth > 8) return emptyMap()
+        val expected = expectedExpressionType(call, types, depth) ?: return emptyMap()
+        val returnType = nonWildcard(substituteOwnerTypeParameters(receiver, method.declaringType().qualifiedName, method.returnType))
         val variables = method.typeParameters.toList()
         val bindings = mutableMapOf<ResolvedTypeParameterDeclaration, ResolvedType>()
         fun sameVar(a: ResolvedTypeParameterDeclaration, b: ResolvedTypeParameterDeclaration) =
@@ -780,7 +958,7 @@ internal object Neo2612Resolution {
                 val match = variables.firstOrNull { sameVar(it, tp) } ?: return true
                 val existing = bindings[match]
                 if (existing == null) {
-                    if (!mentionsTypeVariable(actual)) bindings[match] = actual
+                    if (allowEnclosingTypeVariables || !mentionsTypeVariable(actual)) bindings[match] = actual
                     return true
                 }
                 return existing.describe() == actual.describe()
@@ -791,10 +969,16 @@ internal object Neo2612Resolution {
             if (formal.isReferenceType && actual.isReferenceType) {
                 val formalRef = formal.asReferenceType()
                 val actualRef = actual.asReferenceType()
-                val aligned = (listOf(actualRef) + actualRef.allAncestors).firstOrNull { it.qualifiedName == formalRef.qualifiedName }
+                val alignedActual = (listOf(actualRef) + actualRef.allAncestors).firstOrNull { it.qualifiedName == formalRef.qualifiedName }
+                if (alignedActual != null) {
+                    val fArgs = formalRef.typeParametersValues()
+                    val aArgs = alignedActual.typeParametersValues()
+                    return fArgs.size == aArgs.size && fArgs.zip(aArgs).all { (f, a) -> unify(f, a) }
+                }
+                val alignedFormal = (listOf(formalRef) + formalRef.allAncestors).firstOrNull { it.qualifiedName == actualRef.qualifiedName }
                     ?: return true
-                val fArgs = formalRef.typeParametersValues()
-                val aArgs = aligned.typeParametersValues()
+                val fArgs = alignedFormal.typeParametersValues()
+                val aArgs = actualRef.typeParametersValues()
                 return fArgs.size == aArgs.size && fArgs.zip(aArgs).all { (f, a) -> unify(f, a) }
             }
             return true
@@ -811,7 +995,8 @@ internal object Neo2612Resolution {
         return nonWildcard(current)
     }
 
-    private fun expectedExpressionType(expression: Expression, types: TypeSolver): ResolvedType? = runCatching {
+    private fun expectedExpressionType(expression: Expression, types: TypeSolver, depth: Int = 0): ResolvedType? = runCatching {
+        if (depth > 8) return@runCatching null
         val value = generateSequence<Expression>(expression) { expr ->
             (expr.parentNode.orElse(null) as? EnclosedExpr)?.takeIf { it.inner === expr }
         }.last()
@@ -819,6 +1004,23 @@ internal object Neo2612Resolution {
         when (parent) {
             is VariableDeclarator -> if (parent.initializer.orElse(null) === value) {
                 nonWildcard(JavaParserFacade.get(types).convertToUsage(parent.type))
+            } else null
+            is com.github.javaparser.ast.stmt.ReturnStmt -> if (parent.expression.orElse(null) === value) {
+                val owner = generateSequence(parent.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                    .firstOrNull { it is LambdaExpr || it is MethodDeclaration || it is com.github.javaparser.ast.body.ConstructorDeclaration }
+                when (owner) {
+                    is MethodDeclaration -> if (!owner.type.isVoidType) nonWildcard(JavaParserFacade.get(types).convertToUsage(owner.type)) else null
+                    is LambdaExpr -> {
+                        val returns = lambdaTargetErasures(owner, types, depth + 1).mapNotNull { outerType ->
+                            if (!outerType.isReferenceType) return@mapNotNull null
+                            val sam = FunctionalInterfaceLogic.getFunctionalMethod(outerType).orElse(null) ?: return@mapNotNull null
+                            if (sam.noParams != owner.parameters.size) return@mapNotNull null
+                            nonWildcard(outerType.asReferenceType().useThisTypeParametersOnTheGivenType(sam.returnType()))
+                        }
+                        returns.distinctBy { it.describe() }.singleOrNull()
+                    }
+                    else -> null
+                }
             } else null
             is com.github.javaparser.ast.body.EnumConstantDeclaration -> {
                 val pos = parent.arguments.indexOfFirst { it === value }.takeIf { it >= 0 } ?: return@runCatching null
@@ -850,8 +1052,8 @@ internal object Neo2612Resolution {
                 val methods = recv.typeDeclaration.orElse(null)?.getAllMethods().orEmpty().map { it.declaration }
                     .filter { it.name == parent.nameAsString && it.numberOfParams == parent.arguments.size }
                 if (methods.isEmpty() || methods.any { it.hasVariadicParameter() }) return@runCatching null
-                val candidates = methods.map { nonWildcard(recv.useThisTypeParametersOnTheGivenType(it.getParam(pos).type)) }
-                candidates.distinctBy { it.describe() }.singleOrNull()?.takeUnless { mentionsTypeVariable(it) }
+                val candidates = methods.map { nonWildcard(substituteOwnerTypeParameters(recv, it.declaringType().qualifiedName, it.getParam(pos).type)) }
+                candidates.distinctBy { it.describe() }.singleOrNull()
             }
             else -> null
         }
@@ -933,6 +1135,7 @@ internal object Neo2612Resolution {
                     .distinctBy { it.describe() }.singleOrNull()
                 if (bound != null) type = bound
             }
+            if (type.isTypeVariable) declaredTypeParameterErasure(type, lambda)?.let { type = it }
             if (type.isTypeVariable || leaksInference(type) && !type.isReferenceType) return@runCatching null
             names += type
         }
@@ -994,13 +1197,19 @@ internal object Neo2612Resolution {
         if (methods.isEmpty()) return emptyList()
         val resolved = mutableListOf<ResolvedType>()
         for (method in methods) {
-            var parameter = nonWildcard(receiver.useThisTypeParametersOnTheGivenType(method.getParam(position).type))
+            var parameter = nonWildcard(substituteOwnerTypeParameters(receiver, method.declaringType().qualifiedName, method.getParam(position).type))
             if (!parameter.isReferenceType) {
                 if (parameter.isTypeVariable) return emptyList()
                 continue
             }
             if (call is MethodCallExpr && method is ResolvedMethodDeclaration && mentionsTypeVariable(parameter)) {
+                val fromReturn = {
+                    val bindings = inferMethodTypeVariablesFromReturn(method, receiver, call, types, allowEnclosingTypeVariables = true, depth = depth + 1)
+                    if (bindings.isEmpty()) null
+                    else substituteMethodTypeVariables(parameter, bindings).takeIf { it.isReferenceType && it != parameter }
+                }
                 parameter = inferMethodTypeVariables(method, receiver, call, parameter, types, ignoredArgument = position)
+                    ?: fromReturn()
                     ?: lexicalClassTokenBound(parameter, method, call, receiver) ?: parameter
             }
             resolved += parameter
@@ -1087,10 +1296,16 @@ internal object Neo2612Resolution {
      * exact instantiation is unavailable. Method inference variables, unbounded/Object-only parameters, intersection
      * bounds and unresolved bounds stay unknown.
      */
-    private fun declaredTypeParameterErasure(type: ResolvedType): com.github.javaparser.resolution.types.ResolvedReferenceType? {
+    private fun declaredTypeParameterErasure(type: ResolvedType, site: com.github.javaparser.ast.Node? = null): com.github.javaparser.resolution.types.ResolvedReferenceType? {
         if (!type.isTypeVariable) return null
         val variable = type.asTypeParameter()
-        if (!variable.declaredOnType()) return null
+        val inEnclosingMethod = variable.declaredOnMethod() && site != null &&
+            generateSequence(site.findAncestor(MethodDeclaration::class.java).orElse(null)) {
+                it.findAncestor(MethodDeclaration::class.java).orElse(null)
+            }.any { m ->
+                runCatching { m.resolve().typeParameters.any { p -> p.name == variable.name && p.containerId == variable.containerId } }.getOrDefault(false)
+            }
+        if (!variable.declaredOnType() && !inEnclosingMethod) return null
         val bound = variable.bounds.singleOrNull()?.takeIf { it.isExtends }?.type ?: return null
         if (!bound.isReferenceType || leaksInference(bound)) return null
         val reference = bound.asReferenceType()
@@ -1573,6 +1788,7 @@ internal object Neo2612Resolution {
 
     private fun leaksInference(type: ResolvedType): Boolean = when {
         type.javaClass.simpleName == "InferenceVariableType" -> true
+        type.isConstraint && mentionsTypeVariable(type.asConstraintType().bound) -> true
         type.isReferenceType -> type.asReferenceType().typeParametersValues().any { leaksInference(it) }
         type.isWildcard -> type.asWildcard().isBounded && leaksInference(type.asWildcard().boundedType)
         type.isArray -> leaksInference(type.asArrayType().componentType)
