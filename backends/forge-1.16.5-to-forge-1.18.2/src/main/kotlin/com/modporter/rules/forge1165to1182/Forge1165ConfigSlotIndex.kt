@@ -54,18 +54,21 @@ internal object Forge1165ConfigSlotIndex {
     fun plan(java: Path, sources: Map<Path, String>, paths: List<Path>, loadout: Boolean = false,
              playerModel: Boolean = false, providerView: Boolean = false,
              equippedState: Boolean = false, descriptor: Forge1165ConfigPackage? = null,
-             marker: Path? = null, producer: Forge1165AnnotationOwner? = null): Map<Path, String> {
-        require(producer == null || descriptor != null)
+             marker: Path? = null, producer: Forge1165AnnotationOwner? = null,
+             soundId: String? = null): Map<Path, String> {
+        require(producer == null || descriptor != null || soundId != null)
+        require(soundId == null || producer != null && descriptor == null && !loadout && !playerModel)
+        val complete = descriptor != null || soundId != null
         require(descriptor == null || equippedState && marker != null)
         require((!providerView || playerModel) && (!equippedState || providerView))
-        val bus = if (descriptor != null) 3 else if (playerModel) Forge1165PlayerStateBindings.archiveSuffix.size else 0
-        require(paths.size == archives.size + bus && sources.size in (if (playerModel) 1 else 4)..80)
-        val old = listOf(paths[3]) + paths.subList(4, 9) + (if (playerModel) listOf(paths[15]) else emptyList())
-        val next = listOf(paths[2], paths[3]) + paths.subList(9, 15) + (if (descriptor != null) paths.subList(16, 18)
+        val bus = if (complete) 3 else if (playerModel) Forge1165PlayerStateBindings.archiveSuffix.size else 0
+        require(paths.size == archives.size + bus && sources.size in (if (playerModel || complete) 1 else 4)..80)
+        val old = listOf(paths[3]) + paths.subList(4, 9) + (if (playerModel || complete) listOf(paths[15]) else emptyList())
+        val next = listOf(paths[2], paths[3]) + paths.subList(9, 15) + (if (complete) paths.subList(16, 18)
             else if (playerModel) listOf(paths[16]) else emptyList())
-        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer)
+        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, soundId)
         if (client != null) {
-            require(client == bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer)) {
+            require(client == bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, soundId)) {
                 "Client/server config index bindings disagree"
             }
         }
@@ -73,7 +76,7 @@ internal object Forge1165ConfigSlotIndex {
             "Java roles and pack metadata must start in the same generation"
         }
         val generated = client?.output ?: sources
-        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer))
+        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, soundId))
         require(target.output == generated && (client == null || client.roles == target.roles)) {
             "Target does not preserve the complete typed configuration index contract"
         }
@@ -82,7 +85,8 @@ internal object Forge1165ConfigSlotIndex {
 
     private fun bind(java: Path, sources: Map<Path, String>, cp: List<Path>, old: Boolean, loadout: Boolean,
                      playerModel: Boolean, providerView: Boolean, equippedState: Boolean,
-                     descriptor: Forge1165ConfigPackage?, marker: Path?, producer: Forge1165AnnotationOwner?): Binding? {
+                     descriptor: Forge1165ConfigPackage?, marker: Path?, producer: Forge1165AnnotationOwner?,
+                     soundId: String?): Binding? {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
         val diagnostics = DiagnosticCollector<JavaFileObject>()
         compiler.getStandardFileManager(diagnostics, null, Charsets.UTF_8).use { fm ->
@@ -107,12 +111,14 @@ internal object Forge1165ConfigSlotIndex {
                 }
             }
             if (old && imports.values.any { names ->
-                    newStack in names || providerView && Forge1165CapabilityViews.newDirection in names ||
+                    soundId != null && Forge1165DeferredSound.sound in names ||
+                        newStack in names || providerView && Forge1165CapabilityViews.newDirection in names ||
                         playerModel && names.any { it in Forge1165PlayerStateBindings.aliases.values }
                 }) return null
             task.analyze()
             require(diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR }) {
-                "The entire configuration producer and index must bind against one physical API"
+                if (soundId != null) "The complete registrar set must bind against one physical sound API"
+                else "The entire configuration producer and index must bind against one physical API"
             }
             val trees = Trees.instance(task)
             val types = units.associateWith { u ->
@@ -124,6 +130,17 @@ internal object Forge1165ConfigSlotIndex {
                 trees.getElement(TreePath(TreePath(u), c)) as TypeElement
             }
             require(types.values.toSet().size == units.size)
+            if (soundId != null) {
+                val keys = mutableSetOf<String>()
+                val result = units.associate { u ->
+                    val key = file(u)
+                    val proof = Forge1165DeferredSound(task, trees, old, u, types.getValue(u),
+                        requireNotNull(producer), soundId, keys)
+                    key to proof.bind(sources.getValue(key))
+                }
+                require(result.keys == sources.keys && diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR })
+                return Binding(result.mapValues { it.value.first }, result.mapValues { it.value.second })
+            }
             val id = if (old) oldId else newId
             val stack = if (old) oldStack else newStack
             val entity = if (old) oldEntity else newEntity
