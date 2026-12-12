@@ -309,6 +309,11 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val chatFactories = if (nativeProfile?.notices == true)
             LegacyChatFactories(typed.filterIsInstance<ForgeNamedResourceContracts>().single())
         else LegacyChatFactories()
+        val workspace = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty("modporter.forge1182.officialGradle5Evidence")?.let {
+                ForgeGradle5Workspace(it, System.getProperty("modporter.forge1182.stockJeiItemLayoutEvidence") != null)
+            } else null
         val mixedPack = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.generatedBlockPackEvidence")?.let {
@@ -318,7 +323,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             } else null
         val interactionOwner = playerInteractions != null || nativeProfile?.interactions == true
         return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + typed + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, playerTransitions, playerInteractions, craftRemainder, blockPath, oreEntropy, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
-            listOfNotNull(mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
+            listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
         ), chatFactories, BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases,
