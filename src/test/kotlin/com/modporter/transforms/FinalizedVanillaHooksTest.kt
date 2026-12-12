@@ -104,6 +104,50 @@ class FinalizedVanillaHooksTest {
     }
 
     @Test
+    fun `entity initialization waits for assigned synced data and runs once for constructor delegation`() {
+        val src = directory.resolve("src/main/java/example")
+        src.createDirectories()
+        val part = src.resolve("Body.java")
+        part.writeText("""
+            package example;
+            import net.neoforged.neoforge.entity.PartEntity;
+            import net.minecraft.network.syncher.SynchedEntityData;
+            abstract class Parent<T> extends PartEntity<T> {
+                Parent(T root) { super(root); }
+            }
+            class Body extends Parent<Object> {
+                int initial = 1;
+                Body() { this(null); }
+                Body(Object root) { super(root); }
+                @Override
+                protected void defineSynchedData(SynchedEntityData.Builder b) {
+                    b.define(FLAG, false);
+                    this.hideSegment();
+                }
+                void hideSegment() { this.setInvisible(true); }
+                void tick() { this.hideSegment(); }
+            }
+            class Unrelated {
+                @Override
+                protected void defineSynchedData(SynchedEntityData.Builder b) { this.reset(); }
+                void reset() { this.getEntityData(); }
+            }
+        """.trimIndent())
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = part.readText()
+        val parsed = com.github.javaparser.StaticJavaParser.parse(text)
+        val body = parsed.getClassByName("Body").get()
+        val callback = body.getMethodsByName("defineSynchedData").single().toString()
+        assertTrue(callback.contains("b.define(FLAG, false)") && !callback.contains("hideSegment"), text)
+        assertTrue(body.members.first().asInitializerDeclaration().body.toString().contains("this.hideSegment()"), text)
+        assertTrue(body.getMethodsByName("tick").single().toString().contains("this.hideSegment()"), text)
+        assertTrue(Regex("""this\.hideSegment\(\)""").findAll(text).count() == 2, text)
+        assertTrue(parsed.getClassByName("Unrelated").get().getMethodsByName("defineSynchedData")
+            .single().toString().contains("this.reset()"), text)
+    }
+
+    @Test
     fun `entity eating and widget rendering retain their bodies in overridable target hooks`() {
         val file = directory.resolve("src/main/java/example/Hooks.java")
         file.parent.createDirectories()

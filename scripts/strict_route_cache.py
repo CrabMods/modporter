@@ -10,7 +10,35 @@ from strict_case_cache import (LANES, SOURCE_SCRATCH, check_artifact, digest, fi
                                fingerprint, lookup, read, remember, tree_sha)
 
 
+def registry_scope(scope):
+    """Bind the full item manifest and the receipt contents without its per-run location."""
+    if scope.get("mode") != "native":
+        return scope
+    role = "expectedContent" if scope["profile"].get("gate") in LANES else "contentManifest"
+    path = scope.get("files", {}).get(role)
+    if not path:
+        return scope
+    manifest = read(path)
+    proof = manifest.get("source", {}).get("runtimeReceipt")
+    if not proof or manifest.get("derivationRule") != "modporter.runtime-registry-receipt.v1":
+        return scope
+    from reuse_candidate_build import verified_manifest
+    actual = file_sha(path)
+    settings = scope["profile"].get("settings", {})
+    if settings.get("expectedContentManifestSha256", actual) != actual:
+        raise ValueError("Runtime configuration names a different item manifest")
+    normalized = verified_manifest({"manifest": {"path": path, "sha256": actual}, "runtimeReceipt": proof})
+    files = dict(scope["files"])
+    del files[role]
+    files["runtimeRegistry"] = str(Path(path).parent / Path(proof["path"]).name)
+    profile = dict(scope["profile"], registryManifest=digest(normalized))
+    if "expectedContentManifestSha256" in settings:
+        profile["settings"] = dict(settings, expectedContentManifestSha256=digest(normalized))
+    return dict(scope, files=files, profile=profile)
+
+
 def effective_scope(scope):
+    scope = registry_scope(scope)
     profile = scope["profile"]
     if (scope["mode"] == "native" and profile.get("gate") in LANES
             and "runtimeClasspaths" in scope and isinstance(profile.get("offline"), bool)):
@@ -123,8 +151,11 @@ def main():
         if args.receipt is not None or args.recheck:
             current = read(args.snapshot)
             # Earlier invocations can finish sealing their original immutable snapshot.
-            if "offline" not in current["profile"]:
+            if "runtimeRegistry" in current.get("files", {}):
                 scope = effective_scope(scope)
+            elif "offline" not in current["profile"]:
+                # An older lease already has the exact, unnormalized manifest key.
+                scope = {**scope, "profile": {k: v for k, v in scope["profile"].items() if k != "offline"}}
             if args.receipt is not None:
                 result = retain(scope, current, args.receipt, args.cache)
             else:

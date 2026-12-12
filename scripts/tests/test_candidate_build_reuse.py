@@ -89,6 +89,32 @@ class AssemblyReuseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "registry receipt changed"):
             reuse.verified_manifest(changed)
 
+    def test_profile_cache_binds_registry_contents_and_normalizes_only_the_local_path(self):
+        from strict_route_cache import effective_scope
+        from strict_case_cache import digest
+
+        def key(folder, items, lane):
+            folder.mkdir(exist_ok=True)
+            registry = folder / "registry.json"
+            registry.write_text(json.dumps(items), encoding="utf-8")
+            proof = dict(path=f"build/route-candidates/{folder.name}/registry.json", sha256=file_sha(registry))
+            content = folder / "content.json"
+            content.write_text(json.dumps(dict(derivationRule="modporter.runtime-registry-receipt.v1",
+                source=dict(runtimeReceipt=proof), expectedRegisteredItemIds=items)), encoding="utf-8")
+            files = {"expectedContent" if lane else "contentManifest": str(content)}
+            profile = dict(gate="server" if lane else "strict")
+            if lane:
+                profile["settings"] = {"expectedContentManifestSha256": file_sha(content)}
+            result = effective_scope(dict(mode="native", profile=profile, files=files))
+            bound = Path(result["files"]["runtimeRegistry"])
+            self.assertEqual(bound, registry)
+            return digest((result["profile"], file_sha(bound)))
+
+        for lane in (False, True):
+            first = key(self.old.parent, ["mod:item"], lane)
+            self.assertEqual(first, key(self.current.parent, ["mod:item"], lane))
+            self.assertNotEqual(first, key(self.current.parent, ["mod:other"], lane))
+
     def test_sealed_post_datagen_tree_supports_deleted_and_added_generated_files(self):
         previous = json.loads(self.old.read_text())
         added = self.generated.with_name("after.json")
