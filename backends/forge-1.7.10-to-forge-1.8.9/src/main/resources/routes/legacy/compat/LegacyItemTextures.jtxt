@@ -13,7 +13,12 @@ public final class LegacyItemTextures {
     }
 
     public static int defaultSpriteNumber(Item item) {
-        return Objects.requireNonNull(item) instanceof ItemBlock ? 0 : 1;
+        // The 1.7.10 ItemBlock uses the item atlas when its block explicitly
+        // names an item icon. Only a block without that override shares its block atlas.
+        if (Objects.requireNonNull(item) instanceof ItemBlock) {
+            return LegacyBlocks.itemIconName(((ItemBlock) item).getBlock()) == null ? 0 : 1;
+        }
+        return 1;
     }
 
     public static int spriteNumber(Item item) {

@@ -315,7 +315,7 @@ public final class LegacyClient implements ICustomModelLoader {
                 // target atlas their resource directories are still distinct.
                 legacyItem.registerIcons(legacyItem.getSpriteNumber() == 0 ? blocks : items);
             } else if (LegacyItemTextures.hasTexture(item)) {
-                LegacyItemTextures.stitch(item, item instanceof ItemBlock ? blocks : items);
+                LegacyItemTextures.stitch(item, LegacyItemTextures.defaultSpriteNumber(item) == 0 ? blocks : items);
             }
         }
     }

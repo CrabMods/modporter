@@ -503,6 +503,7 @@ internal class LegacyTypedEngine(
             planPrivateLifecycleAnnotation(unit, method)
             planPlayerArmorEvent(unit, method)
             planEmptyArmorIcons(unit, method)
+            planArmorDisplayDefault(unit, method)
             planOverride(unit, method)
         }
         for (local in unit.cu.findAll(VariableDeclarator::class.java)) {
@@ -582,6 +583,35 @@ internal class LegacyTypedEngine(
         if (mapType(old) == targetElement || old !in modTypes) return
         unit.declPlans += { local.setType(StaticJavaParser.parseClassOrInterfaceType("java.util.List<$targetElement>")) }
         edits += Edit(unit.file, line(element), "forge1710-189-config-children", old, targetElement)
+    }
+
+    // Rendering can observe a newly equipped stack before its first armor tick.
+    // Reuse a proven initial value in display expressions, without writing client state.
+    private fun planArmorDisplayDefault(unit: Unit, method: MethodDeclaration) {
+        if (method.typeAsString !in setOf("String", "java.lang.String") || method.parameters.size != 1 ||
+            method.isStatic || !method.body.isPresent) return
+        val type = modTypes[enclosingType(method)] ?: return
+        if ("net.minecraft.item.ItemArmor" !in type.sdkAncestors ||
+            runCatching { paramDesc(method.resolve()) }.getOrNull() != "(Lnet/minecraft/item/ItemStack;)") return
+        val owner = type.decl as? TypeDeclaration<*> ?: return
+        val tick = owner.methods.singleOrNull { it.nameAsString == "onArmorTick" && !it.isStatic &&
+            runCatching { paramDesc(it.resolve()) }.getOrNull() ==
+                "(Lnet/minecraft/world/World;Lnet/minecraft/entity/player/EntityPlayer;Lnet/minecraft/item/ItemStack;)" } ?: return
+        val first = (tick.body.orElse(null)?.statements?.firstOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr ?: return
+        if (first.scope.isPresent || first.arguments.singleOrNull()?.toString() != tick.getParameter(2).nameAsString) return
+        val initializer = owner.methods.singleOrNull { it.isPrivate && it.type.isVoidType && it.nameAsString == first.nameAsString &&
+            runCatching { paramDesc(it.resolve()) }.getOrNull() == "(Lnet/minecraft/item/ItemStack;)" } ?: return
+        val stack = method.getParameter(0).nameAsString
+        for (test in method.findAll(com.github.javaparser.ast.expr.ConditionalExpr::class.java)) {
+            val read = test.condition as? MethodCallExpr ?: continue
+            if (read.nameAsString != "getBoolean" || read.scope.orElse(null)?.toString() != "$stack.stackTagCompound") continue
+            val key = read.arguments.singleOrNull() as? StringLiteralExpr ?: continue
+            val value = initialStackBoolean(initializer, key) ?: continue
+            val guarded = "($stack.getTagCompound() == null || !$stack.getTagCompound().hasKey($key) ? " +
+                "$value : $stack.getTagCompound().getBoolean($key))"
+            unit.declPlans += { test.setCondition(StaticJavaParser.parseExpression(guarded)) }
+            edits += Edit(unit.file, line(test), "forge1710-189-initial-armor-display", read.toString(), guarded)
+        }
     }
 
     // Only a proven empty source icon callback opts into the target material/slot model.
@@ -3279,4 +3309,21 @@ internal class LegacyTypedEngine(
         }
         return out
     }
+}
+
+/** Match only the two guarded assignments that initialize a missing compound and a missing flag. */
+internal fun initialStackBoolean(initializer: MethodDeclaration, key: StringLiteralExpr): Boolean? {
+    val name = initializer.parameters.singleOrNull()?.nameAsString ?: return null
+    val body = initializer.body.orElse(null)?.statements ?: return null
+    if (body.size != 2 || body.any { !it.isIfStmt || it.asIfStmt().elseStmt.isPresent }) return null
+    val create = body[0].asIfStmt()
+    val set = body[1].asIfStmt()
+    val tag = "$name.stackTagCompound"
+    if (create.condition.toString() != "$tag == null" ||
+        create.thenStmt.toString() != "$tag = new NBTTagCompound();" ||
+        set.condition.toString() != "!$tag.hasKey($key)") return null
+    val assignment = (set.thenStmt as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
+    if (assignment.nameAsString != "setBoolean" || assignment.scope.orElse(null)?.toString() != tag ||
+        assignment.arguments.size != 2 || assignment.arguments[0] != key) return null
+    return assignment.arguments[1].takeIf { it.isBooleanLiteralExpr }?.asBooleanLiteralExpr()?.value
 }

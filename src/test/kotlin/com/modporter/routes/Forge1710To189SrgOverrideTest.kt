@@ -20,6 +20,24 @@ import kotlin.test.assertTrue
 class Forge1710To189SrgOverrideTest {
     @TempDir lateinit var directory: Path
 
+    @Test fun readsOnlyAProvenInitialStackFlag() {
+        val source = """
+            private void ensure(ItemStack held) {
+                if (held.stackTagCompound == null) held.stackTagCompound = new NBTTagCompound();
+                if (!held.stackTagCompound.hasKey("sample")) held.stackTagCompound.setBoolean("sample", true);
+            }
+        """.trimIndent()
+        fun initial(body: String) = com.modporter.rules.legacy.initialStackBoolean(
+            com.github.javaparser.StaticJavaParser.parseMethodDeclaration(body),
+            com.github.javaparser.ast.expr.StringLiteralExpr("sample"))
+        assertEquals(true, initial(source))
+        assertEquals(false, initial(source.replace("true", "false")))
+        assertEquals(null, initial(source.replace("true", "dynamicValue")))
+        assertEquals(null, initial(source.replace("!held", "held")))
+        assertEquals(null, initial(source.replace("sample", "unrelated")))
+        assertEquals(null, initial(source.replace("== null", "!= null")))
+    }
+
     @Test fun bridgesRegistryDomainsOnlyWhenTheMapTracksItemOwners() {
         val text = """
             import net.minecraftforge.fml.common.ModContainer;

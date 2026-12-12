@@ -57,6 +57,7 @@ def check(runtime, source, candidate, probe, namespace, gate, manifest=None, con
     audit = None
     if controls is not None:
         from verify_legacy_diagnostics import verify
+        require(controls["expected"].get("controlTarget"), "A separate zero-item native control is required")
         audit = verify(runtime, candidate, Path(controls["dependencyControl"]), Path(controls["sourceControl"]),
                        Path(controls["targetServer"]), controls["expected"], client["failures"])
     else:

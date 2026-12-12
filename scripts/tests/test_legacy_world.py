@@ -19,6 +19,10 @@ class TestDiagnosticOrigin(unittest.TestCase):
         origins = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(origins)
         model = origins.MODEL + 'sample:block#inventory for item "sample:block"'
+        self.assertTrue(origins.eligible(model, {"sample"}))
+        self.assertFalse(origins.eligible(model, {"unknown"}))
+        self.assertFalse(origins.eligible("[Client thread/ERROR]:   Unknown failure", {"sample"}))
+        self.assertFalse(origins.eligible("[Server thread/ERROR]:   textures/test.png", {"sample"}))
         observed = Counter([model, "[Client thread/ERROR]: duplicate recipe"])
         server = Counter(["[Server thread/ERROR] [Example]: duplicate recipe"])
         one = Counter([model])
