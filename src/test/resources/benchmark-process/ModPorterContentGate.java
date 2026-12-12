@@ -264,6 +264,7 @@ abstract class ModPorterContentGate {
         player.stopUsingItem();
         clearProducts(level);
         resetArea(level, true);
+        resetPosition(player);
         ItemStack stack = live.subject().item().getDefaultInstance();
         resetCooldown(player, stack);
         player.setItemInHand(InteractionHand.MAIN_HAND, stack);
@@ -376,7 +377,6 @@ abstract class ModPorterContentGate {
         player.getAbilities().flying = true;
         player.onUpdateAbilities();
         resetArea(level, true);
-        player.teleportTo(center.getX() + 0.5, center.getY(), center.getZ() + 0.5);
         return prepare(player);
     }
 
@@ -406,7 +406,18 @@ abstract class ModPorterContentGate {
         }
     }
 
+    // A boss can push a flying player and an item can move them. Restore the
+    // observation point before the next independent ray trace or interaction.
+    private void resetPosition(ServerPlayer player) {
+        Vec3 origin = Vec3.atBottomCenterOf(center);
+        player.setDeltaMovement(Vec3.ZERO);
+        if (player.position().distanceToSqr(origin) > 0.0001) {
+            player.teleportTo(origin.x, origin.y, origin.z);
+        }
+    }
+
     private Live prepare(ServerPlayer player) {
+        resetPosition(player);
         Subject subject = subjects.get(index);
         ServerLevel level = server.overworld();
         BlockPos pos = center.offset(0, 0, 2);
@@ -612,7 +623,8 @@ abstract class ModPorterContentGate {
             }
             level.setBlock(support, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         }
-        throw new IllegalStateException("No verified placement of " + BuiltInRegistries.ITEM.getKey(item));
+        throw new IllegalStateException("No verified placement of " + BuiltInRegistries.ITEM.getKey(item)
+            + " at " + pos + " player=" + player.position() + " expectedOrigin=" + center);
     }
 
     private static boolean useOn(ServerPlayer player, ServerLevel level, BlockPos support, Direction face,

@@ -105,6 +105,18 @@
       "targetSourceSha256": "4aceebf278fd4438109e427e3317dcdcce8872298f5a80a7765e57d0d9371a2c"
     },
     {
+      "from": "net.minecraft.ResourceLocationException",
+      "to": "net.minecraft.IdentifierException",
+      "targetSource": "net/minecraft/IdentifierException.java",
+      "targetSourceSha256": "f0edbfaf7734e9c8cf682406f26bb5929ca830ae9dcb2f249fc125e79693407e"
+    },
+    {
+      "from": "net.minecraft.commands.arguments.ResourceLocationArgument",
+      "to": "net.minecraft.commands.arguments.IdentifierArgument",
+      "targetSource": "net/minecraft/commands/arguments/IdentifierArgument.java",
+      "targetSourceSha256": "eaadb7e8d4f532cb2be49c976c49d032ae5c1d79cb687b1329e4eb06611dcafe"
+    },
+    {
       "from": "net.minecraft.resources.ResourceLocation",
       "to": "net.minecraft.resources.Identifier",
       "targetSource": "net/minecraft/resources/Identifier.java",

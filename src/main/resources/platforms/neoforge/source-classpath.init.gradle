@@ -25,6 +25,27 @@ allprojects { sourceProject ->
                 } else {
                     def resolved = classpathConfiguration.resolvedConfiguration.resolvedArtifacts*.moduleVersion*.id
                             .findAll { it.name == 'neoforge' && it.group in ['net.neoforged', 'ng_dummy_ng.net.neoforged'] }*.version.unique()
+                    // Architectury Loom consumes neoForge separately. Its main compile classpath
+                    // contains a remapped net.minecraft module rather than the original loader.
+                    // Require both the explicit coordinate and a matching named, resolved module.
+                    if (sourceProject.pluginManager.hasPlugin('dev.architectury.loom')) {
+                        def loomLoader = configurations.findByName('neoForge')
+                        def loomDeclared = loomLoader == null ? [] : loomLoader.allDependencies
+                                .findAll { it.group == 'net.neoforged' && it.name == 'neoforge' }*.version.unique()
+                        if (!loomDeclared.isEmpty()) {
+                            def named = classpathConfiguration.resolvedConfiguration.resolvedArtifacts.findAll {
+                                it.moduleVersion.id.group == 'net.minecraft' &&
+                                    it.moduleVersion.id.name ==~ /neoforge-.+-minecraft-(merged|client|server)(?:-[0-9a-f]{10})?/ &&
+                                    paths.contains(it.file.absolutePath)
+                            }
+                            if (loomDeclared.size() != 1 || named.size() != 1 ||
+                                    !named[0].moduleVersion.id.name.startsWith("neoforge-${loomDeclared[0]}-minecraft-") ||
+                                    !named[0].moduleVersion.id.version.endsWith("-neoforge-${loomDeclared[0]}")) {
+                                throw new GradleException("Mismatched Architectury Loom NeoForge loader: ${loomDeclared}, named modules ${named*.moduleVersion*.id}")
+                            }
+                            declared = (declared + loomDeclared).unique()
+                        }
+                    }
                     def versions = (declared + resolved).unique()
                     if (versions.size() != 1) throw new GradleException("Expected one net.neoforged:neoforge loader dependency, found declared ${declared}, resolved ${resolved}")
                     loaderVersion = versions[0]

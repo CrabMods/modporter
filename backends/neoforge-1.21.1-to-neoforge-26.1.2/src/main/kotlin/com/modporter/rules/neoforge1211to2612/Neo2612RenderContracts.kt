@@ -2375,7 +2375,13 @@ internal class Neo2612RenderContracts(
         if (lineUsed) result[root.resolve("LegacyLineStrips.java")] = template("LegacyLineStrips")
         if (colorUsed) result[root.resolve("LegacyRenderColors.java")] = template("LegacyRenderColors")
         if (cameraUsed) result[root.resolve("LegacyCameraPlane.java")] = template("LegacyCameraPlane")
-        if (vboUsed || skyCloudsUsed) result[root.resolve("LegacyVertexBuffer.java")] = template("LegacyVertexBuffer")
+        if (vboUsed || skyCloudsUsed) {
+            // The sky/cloud helper itself calls the legacy disc bridge even when no source
+            // file names a VertexBuffer. Keep the required access tied to the emitted class.
+            widenings.record(project, Neo2612AccessWidenings.Entry(
+                SKY_RENDERER_AT, "1.21.1 LevelRenderer.skyBuffer/darkBuffer draw via SkyRenderer"))
+            result[root.resolve("LegacyVertexBuffer.java")] = template("LegacyVertexBuffer")
+        }
         if (lightTextureUsed || customDimEffectsUsed) result[root.resolve("LegacyLightTexture.java")] = template("LegacyLightTexture")
         if (customDimEffectsUsed) result[root.resolve("LegacyCustomDimensionEffects.java")] = template("LegacyCustomDimensionEffects")
         if (skyCloudsUsed) result[root.resolve("LegacySkyCloudsCompat.java")] = template("LegacySkyCloudsCompat")

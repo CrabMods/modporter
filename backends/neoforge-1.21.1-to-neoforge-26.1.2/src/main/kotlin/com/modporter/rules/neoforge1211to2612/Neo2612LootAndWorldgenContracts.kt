@@ -307,6 +307,25 @@ internal class Neo2612LootAndWorldgenContracts {
         types: TypeSolver,
         actions: MutableList<Pair<Node, () -> Unit>>
     ) {
+        val codecOwners = mapOf(INT_PROVIDER to INT_PROVIDERS, FLOAT_PROVIDER to FLOAT_PROVIDERS)
+        fun isCodec(owner: String, name: String) = name == "CODEC" ||
+            owner == INT_PROVIDER && name in setOf("NON_NEGATIVE_CODEC", "POSITIVE_CODEC")
+        for (field in unit.findAll(FieldAccessExpr::class.java)) {
+            if (!field.nameAsString.endsWith("CODEC")) continue
+            val source = runCatching { field.resolve().asField() }.getOrNull() ?: continue
+            val owner = source.declaringType().qualifiedName
+            val destination = codecOwners[owner] ?: continue
+            if (!source.isStatic || !isCodec(owner, field.nameAsString)) continue
+            // Do not discard an expression which might itself have observable effects.
+            if (field.scope.toString() !in setOf(owner, owner.substringAfterLast('.'))) continue
+            actions += field to { field.setScope(StaticJavaParser.parseExpression(destination)) }
+        }
+        for (imp in unit.imports.filter { it.isStatic && !it.isAsterisk }) {
+            val owner = imp.nameAsString.substringBeforeLast('.')
+            val name = imp.nameAsString.substringAfterLast('.')
+            val destination = codecOwners[owner] ?: continue
+            if (isCodec(owner, name)) actions += imp to { imp.setName("$destination.$name") }
+        }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
             when (name) {
