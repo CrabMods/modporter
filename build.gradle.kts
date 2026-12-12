@@ -282,6 +282,10 @@ sourceSets.named("main") {
 tasks.processResources {
     from("scripts") {
         include(
+            "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",
+            "fabric/qualified/StateContract.java", "fabric/qualified/StatePropertyRules.java",
+            "fabric/qualified/LegacyIdentityStrategy.java", "fabric/qualified/RecordVariantRule.java",
+            "fabric/qualified/ImmutableReferenceView.java.template",
             "fabric_port.py", "fabric_yarn_classes.py", "fabric_yarn_route_preflight.py",
             "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/effective.py", "fabric/route.py"
         )

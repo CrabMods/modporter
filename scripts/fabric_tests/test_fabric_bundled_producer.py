@@ -18,16 +18,26 @@ class FabricBundledProducerTests(unittest.TestCase):
         shipped = gradle.split('from("scripts") {', 1)[1].split('into("modporter/fabric-source")', 1)[0]
         baseline = provider.split("private val payload = listOf(", 1)[1].split(")", 1)[0]
         optional = provider.split("private val mappingPayload = listOf(", 1)[1].split(")", 1)[0]
+        qualified = provider.split("private val projectionPayload = listOf(", 1)[1].split(")", 1)[0]
 
         def paths(block):
-            result = re.findall(r'"([A-Za-z_0-9./-]+\.py)"', block)
+            result = re.findall(r'"([A-Za-z_0-9./-]+\.(?:py|java|java\.template))"', block)
             self.assertTrue(result)
             self.assertEqual(len(result), len(set(result)))
             return set(result)
 
         core, yarn = paths(baseline), paths(optional)
         self.assertFalse(core & yarn)
-        self.assertEqual(paths(shipped), core | yarn)
+        projected = paths(qualified)
+        self.assertFalse((core | yarn) & projected)
+        self.assertEqual(paths(shipped), core | yarn | projected)
+        self.assertEqual(projected, {
+            "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",
+            "fabric/qualified/StateContract.java", "fabric/qualified/StatePropertyRules.java",
+            "fabric/qualified/LegacyIdentityStrategy.java", "fabric/qualified/RecordVariantRule.java",
+            "fabric/qualified/ImmutableReferenceView.java.template",
+        })
+        self.assertTrue(all((scripts / p).is_file() for p in projected))
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             for item in sorted(core):
@@ -45,3 +55,12 @@ class FabricBundledProducerTests(unittest.TestCase):
             self.assertEqual(launched.returncode, 0, launched.stderr)
             self.assertEqual(json.loads(launched.stdout)["kind"], "fabric-route-catalog")
             self.assertFalse((work / "fabric_tests").exists())
+            for item in projected:
+                path = work / item
+                path.parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(scripts / item, path)
+            command[-2] = command[-2].replace("fabric_port.py", "fabric_h1_projection.py")
+            command[-1] = "--help"
+            preview = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=15)
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertIn("--trusted-intent-sha256", preview.stdout)

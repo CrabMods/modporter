@@ -17,6 +17,7 @@ import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.ProjectBuildHandoff
 import com.modporter.routes.ProjectRouteInput
+import com.modporter.routes.ProjectSourceProjection
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 
@@ -69,6 +70,18 @@ class PortCommand : CliktCommand(
     private val fabricYarnClassPreflight by option(
         "--fabric-yarn-class-preflight", help = "Add reviewed Yarn class-only evidence to refused Fabric dry-runs"
     ).path(mustExist = true, canBeDir = false)
+    private val fabricH1Profile by option(
+        "--fabric-h1-profile", help = "Project a reviewed multi-module Fabric H1 source tree; no build or H2 admission"
+    ).path(mustExist = true, canBeDir = false)
+    private val fabricH1ProfileSha by option(
+        "--trusted-fabric-h1-profile-sha256", help = "Independently reviewed H1 input profile SHA-256"
+    )
+    private val fabricH1Intent by option(
+        "--fabric-h1-intent", help = "Separately reviewed project-specific constructor pooling choice"
+    ).path(mustExist = true, canBeDir = false)
+    private val fabricH1IntentSha by option(
+        "--trusted-fabric-h1-intent-sha256", help = "Independent SHA-256 of that exact project choice"
+    )
     private val original by option("--original", help = "Original 1.20.1 tree for replay on the second Fabric hop")
         .path(mustExist = true, canBeFile = false)
 
@@ -113,7 +126,21 @@ class PortCommand : CliktCommand(
         .flag(default = false)
 
     override fun run() {
-        val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
+        val projection = if (fabricH1Profile != null || fabricH1ProfileSha != null ||
+            fabricH1Intent != null || fabricH1IntentSha != null) {
+            val missing = "Provide --fabric-h1-profile and --trusted-fabric-h1-profile-sha256 together"
+            if ((fabricH1Intent == null) != (fabricH1IntentSha == null) || !dryRun && fabricH1Intent == null) {
+                throw UsageError("Source output requires --fabric-h1-intent and --trusted-fabric-h1-intent-sha256")
+            }
+            if (fabricYarnClassPreflight != null || original != null || requireH1Build ||
+                firstJar != null || firstBuildReceipt != null || trustedFirstBuildReceiptSha256 != null) {
+                throw UsageError("Fabric H1 projection cannot use Yarn preflight, replay or build handoff")
+            }
+            ProjectSourceProjection(fabricH1Profile ?: throw UsageError(missing),
+                fabricH1ProfileSha ?: throw UsageError(missing), fabricH1Intent, fabricH1IntentSha)
+        } else null
+        val request = if (projection == null) resolveMigrationRequest(src, from, to, pipelineId, experimental)
+            else resolveFabricH1Projection(from, to, pipelineId, experimental)
         val context = request.context
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
@@ -146,7 +173,7 @@ class PortCommand : CliktCommand(
             } else null
             val result = migrationUsage {
                 MigrationEngine.runProject(
-                    context, ProjectRouteInput(src, projectDir, lock, original, dryRun, fabricYarnClassPreflight, handoff)
+                    context, ProjectRouteInput(src, projectDir, lock, original, dryRun, fabricYarnClassPreflight, handoff, projection)
                 )
             }
             echo(result.trimEnd())

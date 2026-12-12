@@ -36,6 +36,24 @@ internal fun resolveMigrationRequest(src: Path, from: String?, to: String?, pipe
     }
 }
 
+/**
+ * This explicit operator choice selects a whole-project provider, never the
+ * single-loader inspector. The provider verifies the reviewed root digest,
+ * unique Fabric module, shared declarations, actual game APIs and intent
+ * before emitting any files. Ambiguous ordinary routes still fail closed.
+ */
+internal fun resolveFabricH1Projection(
+    from: String?, to: String?, pipeline: String?, experimental: Boolean
+): MigrationRequest = migrationUsage {
+    require(from == "fabric@1.20.1" && to == "fabric@1.21.1" && pipeline == null) {
+        "Qualified projection needs explicit --from fabric@1.20.1 --to fabric@1.21.1 and no pipeline alias"
+    }
+    val plan = MigrationRoutes.planner.plan(PlatformCoordinate.parse(requireNotNull(from)), PlatformCoordinate.parse(requireNotNull(to)))
+    val context = MigrationEngine.context(plan, allowExperimental = experimental)
+    require(context.route.projectProvider == "fabric-source") { "Expected the Fabric source provider" }
+    MigrationRequest(context, false)
+}
+
 internal fun loadPortCandidates(path: Path?, target: PlatformCoordinate): PortCandidateCatalog = migrationUsage {
     (path?.let(PortCandidateCatalog::load) ?: PortCandidateCatalog.EMPTY).also { it.verifyFor(target) }
 }

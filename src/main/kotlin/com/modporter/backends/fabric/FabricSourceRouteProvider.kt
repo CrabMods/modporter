@@ -19,6 +19,15 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         require(!Files.isSymbolicLink(input.source)) { "Fabric input must not be a symlink" }
         require(input.dryRun || input.output != null) { "Fabric port needs an output directory" }
         val mapping = input.yarnClassPreflight
+        val projection = input.qualifiedProjection
+        if (projection != null) {
+            require(context.source.coordinate.minecraft == "1.20.1" && context.target.coordinate.minecraft == "1.21.1"
+                && input.original == null && input.firstBuildHandoff == null && mapping == null) {
+                "Qualified H1 projection cannot run on a different route or admit a built handoff"
+            }
+            require((projection.intent == null) == (projection.trustedIntentSha256 == null)
+                && (input.dryRun || projection.intent != null)) { "A reviewed project intent and SHA-256 are required" }
+        }
         require(mapping == null || (input.dryRun && input.original == null && input.firstBuildHandoff == null)) {
             "Yarn class preflight is only for a first-hop Fabric dry-run without build evidence"
         }
@@ -28,7 +37,12 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
             throw IllegalArgumentException("Fabric source provider needs a writable Java temporary directory", e)
         }
         try {
-            for (name in if (mapping == null) payload else payload + mappingPayload) {
+            val (entry, extra) = when {
+                projection != null -> "fabric_h1_projection.py" to projectionPayload
+                mapping != null -> "fabric_yarn_route_preflight.py" to mappingPayload
+                else -> "fabric_port.py" to emptyList()
+            }
+            for (name in payload + extra) {
                 val resource = requireNotNull(javaClass.getResourceAsStream("/modporter/fabric-source/$name")) {
                     "Bundled Fabric source provider resource is missing: $name"
                 }
@@ -43,12 +57,20 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
                 "import sys,runpy; from pathlib import Path; " +
                     "assert sys.version_info >= (3,11), 'Fabric needs Python 3.11 or newer'; p=sys.argv.pop(1); " +
                     "sys.argv[0]=p; sys.path.insert(0,str(Path(p).parent)); runpy.run_path(p,run_name='__main__')",
-                work.resolve(if (mapping == null) "fabric_port.py" else "fabric_yarn_route_preflight.py").toString(),
+                work.resolve(entry).toString(),
                 if (input.dryRun) "plan" else "port",
                 "--src", input.source.toAbsolutePath().toString(),
                 "--to", context.target.coordinate.minecraft,
                 "--lock", input.sdkLock.toAbsolutePath().toString())
             mapping?.let { command += listOf("--mapping-input", it.toAbsolutePath().toString()) }
+            projection?.let {
+                command += listOf("--profile", it.profile.toAbsolutePath().toString(),
+                    "--trusted-profile-sha256", it.trustedProfileSha256)
+                if (it.intent != null) {
+                    command += listOf("--intent", it.intent.toAbsolutePath().toString(),
+                        "--trusted-intent-sha256", requireNotNull(it.trustedIntentSha256))
+                }
+            }
             input.original?.let { command += listOf("--original", it.toAbsolutePath().toString()) }
             input.firstBuildHandoff?.let {
                 command += listOf(
@@ -67,9 +89,12 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
             }
             process.outputStream.close()
             try {
-                require(process.waitFor(120, TimeUnit.SECONDS)) { "Fabric source provider timed out" }
+                require(process.waitFor(if (projection != null) 450 else 120, TimeUnit.SECONDS)) { "Fabric source provider timed out" }
             } finally {
                 if (process.isAlive) {
+                    if (projection != null) process.descendants().use { children ->
+                        children.forEach { it.destroyForcibly() }
+                    }
                     process.destroyForcibly()
                     process.waitFor(5, TimeUnit.SECONDS)
                 }
@@ -98,6 +123,12 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
     companion object {
         private val payload = listOf(
             "fabric_port.py", "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/effective.py", "fabric/route.py"
+        )
+        private val projectionPayload = listOf(
+            "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",
+            "fabric/qualified/StateContract.java", "fabric/qualified/StatePropertyRules.java",
+            "fabric/qualified/LegacyIdentityStrategy.java", "fabric/qualified/RecordVariantRule.java",
+            "fabric/qualified/ImmutableReferenceView.java.template"
         )
         private val mappingPayload = listOf("fabric_yarn_classes.py", "fabric_yarn_route_preflight.py")
     }

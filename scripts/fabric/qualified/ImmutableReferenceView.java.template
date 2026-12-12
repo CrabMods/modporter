@@ -1,0 +1,137 @@
+package testbridge;
+
+import com.google.common.collect.ImmutableMap;
+import it.unimi.dsi.fastutil.objects.*;
+import java.util.Collection;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+/**
+ * A target reference-key view over the original immutable, possibly lazy value map.
+ * No per-key arrays, no edits to game class descriptors or casts in transformed code.
+ * Installed only by the source's own setter; native maps are never modified.
+ */
+public final class ImmutableReferenceView<K,V> extends Reference2ObjectArrayMap<K,V> {
+    private static final long serialVersionUID = 1L;
+    private final ImmutableMap<K,V> source;
+
+    private ImmutableReferenceView(ImmutableMap<K,V> source) {
+        this.source = Objects.requireNonNull(source);
+    }
+
+    public static <K,V> Reference2ObjectArrayMap<K,V> wrap(ImmutableMap<K,V> source) {
+        return source == null ? null : new ImmutableReferenceView<>(source);
+    }
+
+    // Before the author's setter runs or while replacement is disabled, the
+    // target game still owns its ordinary reference map. Never replace that
+    // object just to serve the legacy immutable duck API. Weak identity keys
+    // distinguish equal maps; weak values retain no state beyond observers.
+    private static final java.util.concurrent.ConcurrentMap<Reference2ObjectArrayMap<?,?>, ImmutableMap<?,?>> RAW =
+            new com.google.common.collect.MapMaker().weakKeys().weakValues().makeMap();
+
+    private static boolean sameEntries(Reference2ObjectArrayMap<?,?> map, ImmutableMap<?,?> previous) {
+        if (previous == null || previous.size() != map.size()) return false;
+        var prior = previous.entrySet().iterator();
+        for (var actual : map.reference2ObjectEntrySet()) {
+            if (!prior.hasNext()) return false;
+            var expected = prior.next();
+            if (expected.getKey() != actual.getKey() || expected.getValue() != actual.getValue()) return false;
+        }
+        return !prior.hasNext();
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <K,V> ImmutableMap<K,V> unwrap(Reference2ObjectArrayMap<K,V> map) {
+        if (map == null) return null;
+        if (map instanceof ImmutableReferenceView<K,V> view) return view.source;
+        // A mutable native map can change between reads. Compare key/value
+        // references and order, not Map.equals, before reusing a snapshot.
+        return (ImmutableMap<K,V>) RAW.compute(map, (raw, prior) ->
+                sameEntries(raw, prior) ? prior : ImmutableMap.copyOf(raw));
+    }
+
+    @Override public int size() { return source.size(); }
+    @Override public boolean isEmpty() { return source.isEmpty(); }
+
+    @Override public boolean containsKey(Object candidate) {
+        // Explicit identity: equals-based ImmutableSet.contains would admit foreign properties.
+        for (K key : source.keySet()) if (key == candidate) return true;
+        return false;
+    }
+
+    @Override public V get(Object key) { return containsKey(key) ? source.get(key) : null; }
+    @Override public boolean containsValue(Object candidate) { return source.containsValue(candidate); }
+    @Override public V defaultReturnValue() { return null; }
+
+    @Override public ReferenceSet<K> keySet() {
+        return ReferenceSets.unmodifiable(new AbstractReferenceSet<K>() {
+            @Override public int size() { return source.size(); }
+            @Override public boolean contains(Object key) { return containsKey(key); }
+            @Override public ObjectIterator<K> iterator() {
+                return ObjectIterators.asObjectIterator(source.keySet().iterator());
+            }
+        });
+    }
+
+    @Override public ObjectCollection<V> values() {
+        return ObjectCollections.unmodifiable(new AbstractObjectCollection<V>() {
+            @Override public int size() { return source.size(); }
+            @Override public boolean contains(Object value) { return containsValue(value); }
+            @Override public ObjectIterator<V> iterator() {
+                return ObjectIterators.asObjectIterator(source.values().iterator());
+            }
+        });
+    }
+
+    @Override public Reference2ObjectMap.FastEntrySet<K,V> reference2ObjectEntrySet() {
+        return new ReadOnlyEntries<>(this);
+    }
+
+    private static final class ReadOnlyEntries<K,V> extends AbstractReference2ObjectMap.BasicEntrySet<K,V>
+            implements Reference2ObjectMap.FastEntrySet<K,V> {
+        private final ImmutableReferenceView<K,V> owner;
+        private ReadOnlyEntries(ImmutableReferenceView<K,V> owner) {
+            super(owner);
+            this.owner = owner;
+        }
+        @Override public ObjectIterator<Reference2ObjectMap.Entry<K,V>> iterator() {
+            var keys = owner.source.keySet().iterator();
+            return new ObjectIterator<>() {
+                @Override public boolean hasNext() { return keys.hasNext(); }
+                @Override public Reference2ObjectMap.Entry<K,V> next() {
+                    K key = keys.next();
+                    return new AbstractReference2ObjectMap.BasicEntry<>(key, owner.source.get(key));
+                }
+            };
+        }
+        @Override public ObjectIterator<Reference2ObjectMap.Entry<K,V>> fastIterator() { return iterator(); }
+        @Override public void clear() { throw immutable(); }
+        @Override public boolean remove(Object key) { throw immutable(); }
+        @Override public boolean removeAll(Collection<?> c) { throw immutable(); }
+        @Override public boolean retainAll(Collection<?> c) { throw immutable(); }
+        @Override public boolean removeIf(Predicate<? super Reference2ObjectMap.Entry<K,V>> p) { throw immutable(); }
+    }
+
+    @Override public ImmutableReferenceView<K,V> clone() { return new ImmutableReferenceView<>(source); }
+    @Override public void defaultReturnValue(V value) { throw immutable(); }
+    @Override public void clear() { throw immutable(); }
+    @Override public V put(K key, V value) { throw immutable(); }
+    @Override public void putAll(Map<? extends K, ? extends V> other) { throw immutable(); }
+    @Override public V putIfAbsent(K key, V value) { throw immutable(); }
+    @Override public V remove(Object key) { throw immutable(); }
+    @Override public boolean remove(Object key, Object value) { throw immutable(); }
+    @Override public boolean replace(K key, V oldValue, V value) { throw immutable(); }
+    @Override public V replace(K key, V value) { throw immutable(); }
+    @Override public void replaceAll(BiFunction<? super K, ? super V, ? extends V> fn) { throw immutable(); }
+    @Override public V computeIfAbsent(K key, Function<? super K, ? extends V> fn) { throw immutable(); }
+    @Override public V computeIfAbsent(K key, Reference2ObjectFunction<? super K, ? extends V> fn) { throw immutable(); }
+    @Override public V computeIfPresent(K key, BiFunction<? super K, ? super V, ? extends V> fn) { throw immutable(); }
+    @Override public V compute(K key, BiFunction<? super K, ? super V, ? extends V> fn) { throw immutable(); }
+    @Override public V merge(K key, V value, BiFunction<? super V, ? super V, ? extends V> fn) { throw immutable(); }
+
+    private static UnsupportedOperationException immutable() { return new UnsupportedOperationException(); }
+}

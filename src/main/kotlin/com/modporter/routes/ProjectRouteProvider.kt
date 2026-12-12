@@ -17,6 +17,15 @@ data class ProjectRouteInput(
     val dryRun: Boolean,
     val yarnClassPreflight: Path? = null,
     val firstBuildHandoff: ProjectBuildHandoff? = null,
+    val qualifiedProjection: ProjectSourceProjection? = null,
+)
+
+/** Independently reviewed input for an optional, source-only projection. */
+data class ProjectSourceProjection(
+    val profile: Path,
+    val trustedProfileSha256: String,
+    val intent: Path?,
+    val trustedIntentSha256: String?,
 )
 
 /** Optional independent build evidence; validation is the project provider's responsibility. */

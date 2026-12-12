@@ -1,5 +1,10 @@
 # Fabric source route
 
+For the narrow opt-in **official-mapped multi-project H1** source path,
+see [reviewed projection](QUALIFIED_H1.md). It needs independently trusted
+inputs and a separate project-level behavior review. It does not relax the
+ordinary source, build handoff, or acceptance gates described below.
+
 Linux and Windows may invoke the isolated Python interface without configuring any other loader's Gradle build:
 
 - `python3 -B scripts/fabric_port.py routes`: Fabric-only platform profiles plus stage status.
