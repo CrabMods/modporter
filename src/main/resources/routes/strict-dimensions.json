@@ -3,6 +3,9 @@
   "minimumServerTicks": 120,
   "minimumMobTicks": 40,
   "timeoutServerTicks": 1400,
+  "companionMobs": {
+    "twilightforest:lich_minion": "twilightforest:lich"
+  },
   "summonItems": {
     "aether:cloud_minion": "aether:cloud_staff"
   },

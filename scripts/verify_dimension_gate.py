@@ -145,8 +145,17 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None):
     if harness is not None:
         require(harness.get("dimensionVisits") == result, "Harness and native dimension log disagree")
     coverage = content.verify(logs, harness, manifest, namespace)
-    summons = json.loads(POLICY.read_text(encoding="utf-8"))["summonItems"]
+    policy = json.loads(POLICY.read_text(encoding="utf-8"))
+    summons = policy["summonItems"]
+    companions = policy["companionMobs"]
     for creature in coverage["inventory"]["MOB"]:
+        if creature in companions:
+            owner = companions[creature]
+            observed = coverage["observations"][f"MOB/{creature}"]
+            require(owner in coverage["inventory"]["MOB"] and observed.get("companion") == owner
+                    and observed.get("companionUuid") != observed["uuid"],
+                    f"Missing live companion for {creature} from {owner}")
+            uuid.UUID(str(observed.get("companionUuid")))
         if creature in summons:
             item = summons[creature]
             require(item in coverage["inventory"]["ITEM"] and

@@ -48,9 +48,13 @@ abstract class ModPorterContentGate {
     private record Subject(Kind kind, String id, Item item, EntityType<?> type) {}
     private record Live(Subject subject, int networkId, UUID uuid, BlockPos pos, String placed, int startTick) {}
     private final String namespace;
-    private final com.google.gson.JsonObject summonItems = com.google.gson.JsonParser.parseString(new String(
+    private record Companion(String id, int networkId, UUID uuid) {}
+    private Companion companion;
+    private final com.google.gson.JsonObject policy = com.google.gson.JsonParser.parseString(new String(
         java.util.Base64.getDecoder().decode(System.getProperty("modporter.dimensionPolicy")),
-        java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject().getAsJsonObject("summonItems");
+        java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+    private final com.google.gson.JsonObject summonItems = policy.getAsJsonObject("summonItems");
+    private final com.google.gson.JsonObject companionMobs = policy.getAsJsonObject("companionMobs");
     private final List<Subject> subjects = new ArrayList<>();
     private final Map<String, List<String>> inventory = new LinkedHashMap<>();
     private final Map<String, Object> completed = new LinkedHashMap<>();
@@ -158,6 +162,7 @@ abstract class ModPorterContentGate {
             // Do not spawn until the client sees the same ground and fluid as the server.
             BlockPos pos = current.pos();
             if (!mc.level.isLoaded(pos) || !current.placed().equals(habitat(mc.level, pos))) return false;
+            if (companion != null && !companionPresent(mc.level)) return false;
             Live prepared = current;
             pending = server.submit(() -> spawnPrepared(prepared));
             return false;
@@ -367,6 +372,16 @@ abstract class ModPorterContentGate {
                     level.setBlock(cell, Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
                 }
             }
+            if (companionMobs.has(subject.id())) {
+                String id = companionMobs.get(subject.id()).getAsString();
+                EntityType<?> type = subjects.stream().filter(entry -> entry.kind() == Kind.MOB && entry.id().equals(id))
+                    .map(Subject::type).findFirst().orElseThrow(() -> new IllegalStateException("Missing companion " + id));
+                Entity owner = spawn(type, level, pos.offset(2, 0, 1));
+                if (!(owner instanceof LivingEntity) || owner.getType() != type || !owner.isAlive()) {
+                    throw new IllegalStateException("Failed to spawn companion " + id);
+                }
+                companion = new Companion(id, owner.getId(), owner.getUUID());
+            }
             return new Live(subject, -1, null, pos, habitat(level, pos), server.getTickCount());
         }
         ItemStack stack = subject.item().getDefaultInstance();
@@ -402,6 +417,12 @@ abstract class ModPorterContentGate {
 
     private static String habitat(Level level, BlockPos pos) {
         return blockId(level.getBlockState(pos.below()).getBlock()) + "/" + blockId(level.getBlockState(pos).getBlock());
+    }
+
+    private boolean companionPresent(Level level) {
+        Entity owner = level.getEntity(companion.networkId());
+        return owner != null && owner.isAlive() && owner.getUUID().equals(companion.uuid())
+            && BuiltInRegistries.ENTITY_TYPE.getKey(owner.getType()).toString().equals(companion.id());
     }
 
     private Live spawnPrepared(Live live) {
@@ -562,6 +583,12 @@ abstract class ModPorterContentGate {
             result.put("uuid", live.uuid().toString());
             result.put("serverTicks", entity.tickCount - live.startTick());
             result.put("spawnHabitat", live.placed());
+            if (companion != null) {
+                if (!companionPresent(level)) throw new IllegalStateException("Missing live companion " + companion);
+                result.put("companion", companion.id());
+                result.put("companionUuid", companion.uuid().toString());
+                companion = null;
+            }
             if (summonItems.has(subject.id())) result.put("spawnItem", summonItems.get(subject.id()).getAsString());
             entity.discard();
         }

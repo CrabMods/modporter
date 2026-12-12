@@ -505,6 +505,7 @@ class Neo2612ApiTypesPass(
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
         val clientEventWiring = Neo2612ClientEventWiring(projectUnits)
+        val uiResources = Neo2612UiResources()
         val clientSends by lazy { Neo2612PayloadContracts.clientOnlySends(callsByName, types()) }
         val fluidStorage = Neo2612FluidStorage(projectUnits)
         val projectDeclaredTypes by lazy { Neo2612LibraryApiSurfaces.projectDeclaredTypes(projectUnits) }
@@ -1325,6 +1326,9 @@ class Neo2612ApiTypesPass(
                     actions += gui.plan(unit)
                     actions += Neo2612ButtonContracts.plan(unit, types())
                     actions += clientEventWiring.plan(unit)
+                    actions += Neo2612SelectionListContracts.plan(unit)
+                    actions += Neo2612WindowRedirect.plan(unit)
+                    actions += uiResources.plan(project, unit, types())
                     actions += legacyStageListeners.plan(unit)
                     actions += flywheelModels.plan(unit)
                     actions += Neo2612XaeroWorldMap.plan(unit, targetXaeroWorldMapPinned)
@@ -1642,7 +1646,7 @@ class Neo2612ApiTypesPass(
                 geckoPoses?.generated().orEmpty() + legacyEntityCallbacks.generated() + legacyInteractionPackets.generated() + legacyPersistence.generated() + legacyNeighborOrigins.generated() + legacyBlockParticles.generated() + legacyBlockEntityVisibility.generated() +
                 visuals?.generated(project).orEmpty() + layers.generated(project) + blockColors.generated(project, visuals?.needsBlockTints == true) + recipes.generated(project) + serializers.generated() + specialRecipes.generated() + emptyIngredients.generated() + recipeOps.generated() + recipeStacks.generated() + airLoot.generated() + particles.generated() + nbt.generated(project) + datagen.generated(project) + tags.generated(project) + transfers.generated(project) + fluidStorage.generated(project) + storage.generated(project) + outlines.generated(project) + inventories.generated(project) + inventoryTicks.generated() +
                 interactions.generated(project) + blockEntities.generated(project) + lifecycle.generated() + blockTooltips.generated() + tooltipAppenders.generated() + blockConstructors.generated() + propertyIdentity.generated(project) + gameTests.generated() +
-                legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) +
+                legacyMinecartRails.generated() + screens.generated(project) + guiText.generated(project) + renderState.generated(project) + blockEntityRenderers.generated() + entityRendering.generated() + livingRenderHeads.generated() + datagenRegistries.generated() + bakedModels.generated(layers, visuals?.hasColors == true, blockEntityRenderers.legacyItemModelType != null, blockEntityRenderers.submissionBuffers) + itemRecipes.generated() + repairs.generated() + guiCallsHelper(project, guiCalls, guiTint) + guiTint.generated(project) + commonSetupStacks.generated() + general.generated(project) + uiResources.generated(project) +
                 serverInternals.generated() + serverCommands.generated(project) + entityDrops.generated() + lootTables.generated() + effectCallbacks.generated() + villagerTradeFiles + tagStrings.generated() + itemCooldowns.generated() + attributeComputations.generated() + bookEnchanting.generated() + actualHurt.generated() + clientDamageAmount.generated() + itemHitTransport.generated() + mixins.javaSources(project) + library.generated(project) + armour.generated() + spawnEggs.generated(project) +
                 clientFluids.generated(project) + viewportEvents.generated(project) + dimensionEffects.generated(project) + replicas.generated() + gui.generated() + dynamicTileRenderer.generated() + legacyAddresses.generated() + legacyMenuSupport.generated() + legacyCachedBuffers.generated() + legacyAnimationClock.generated() + legacyBufferTransforms.generated() + catnipConfigSpec.generated() + catnipGoggleText.generated() + unitCodecs.generated() +
                 legacyFluidRecipes.generated(project) + catnipPlacementHelpers.generated() + catnipSimpleActions.generated() + lightCoords.generated() + legacyTagAppenders.generated() + containerOpeners.generated() + blockCallbacks.generated() + blockClones.generated() + ownership.generated() + renderContracts.generated() + projectileConstructors.generated() + itemInterfaces.generated() + entityQueries.generated() + entityLootQueries.generated() + toolDropQueries.generated() + brushableBlocks.generated() + entityTypeTags.generated() + entityReferences.generated() + notifySounds.generated() + entityAi.generated() + fuseBlockRenderers.generated() + soundConstants.generated() + modFilePacks.generated() + itemBaseDescriptions.generated() + weatherData.generated() + entityMixinContracts.generated() + renderShapeQueries.generated() + recipeBook.generated(),
@@ -2157,6 +2161,8 @@ class Neo2612ApiTypesPass(
                     // Neo2612ItemRecipeContracts
                     "net.minecraft.world.item.crafting.RecipeHolder", "net.minecraft.world.item.ItemStack",
                     Neo2612ExactCustomModelData.OWNER,
+                    "NativeImage", "DynamicTexture", "takeScreenshot", "getPixelRGBA", "resizeDisplay", "getRecipeBook",
+                    "ImmediateWindowHandler", "ObjectSelectionList", "AbstractSelectionList", "CycleButton",
                     "net.minecraft.world.item.crafting.CraftingRecipe",
                     "net.neoforged.neoforge.common.loot.LootModifier", "net.minecraft.world.food.FoodProperties",
                     "net.minecraft.world.item.crafting.Ingredient",

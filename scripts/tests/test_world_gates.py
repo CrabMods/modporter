@@ -109,6 +109,25 @@ class WorldGatesTest(unittest.TestCase):
         mob["spawnItem"] = "aether:cloud_staff"
         self.assertTrue(self.check(self.transcript())["passed"])
 
+    def test_companion_is_additional_to_the_independent_registry_checks(self):
+        self.inventory["MOB"] = ["aether:owner", "aether:sheepuff"]
+        self.samples["MOB/aether:owner"] = dict(clientLoaded=True, serverTicks=5,
+                                                 uuid="99999999-1111-4444-8888-999999999999")
+        policy = json.loads(gate.POLICY.read_text(encoding="utf-8"))
+        policy["companionMobs"][self.mob] = "aether:owner"
+        policy_file = self.root / "policy.json"
+        policy_file.write_text(json.dumps(policy), encoding="utf-8")
+        from unittest.mock import patch
+        with patch.object(gate, "POLICY", policy_file):
+            with self.assertRaisesRegex(ValueError, "Missing live companion"):
+                self.check(self.transcript())
+            mob = self.samples["MOB/aether:sheepuff"]
+            mob.update(companion="aether:owner", companionUuid=mob["uuid"])
+            with self.assertRaisesRegex(ValueError, "Missing live companion"):
+                self.check(self.transcript())
+            mob.update(companionUuid="11111111-1111-4444-8888-999999999999")
+            self.assertTrue(self.check(self.transcript())["passed"])
+
     def test_native_key_events_cannot_cover_a_missing_menu_screen(self):
         valid = self.transcript()
         for log in ["[Render thread/WARN] [minecraft/MenuScreens]: Failed to create screen for menu type: aether:book",
