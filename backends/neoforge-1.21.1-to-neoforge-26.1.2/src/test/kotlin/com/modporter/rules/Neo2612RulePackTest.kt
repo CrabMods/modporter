@@ -472,7 +472,7 @@ class Neo2612RulePackTest {
                 public static ResourceLocation parse(String id) { return new ResourceLocation(); }
             }
         """.trimIndent())
-        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item {}")
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item { public static class Properties {} public Item() {} public Item(Properties p) {} }")
         put(api, "net/minecraft/world/item/Items.java", "package net.minecraft.world.item; public class Items { public static final Item FISHING_ROD = new Item(); }")
         put(api, "net/minecraft/world/item/ItemStack.java", "package net.minecraft.world.item; public class ItemStack {}")
         put(api, "net/minecraft/client/multiplayer/ClientLevel.java", "package net.minecraft.client.multiplayer; public class ClientLevel {}")
@@ -489,15 +489,17 @@ class Neo2612RulePackTest {
                 public static void register(net.minecraft.world.item.Item item, net.minecraft.resources.ResourceLocation id, ItemPropertyFunction function) {}
             }
         """.trimIndent())
-        put(api, "net/neoforged/neoforge/registries/DeferredHolder.java", "package net.neoforged.neoforge.registries; public class DeferredHolder<T> { public T get() { return null; } }")
+        put(api, "net/neoforged/bus/api/IEventBus.java", "package net.neoforged.bus.api; public interface IEventBus {}")
+        put(api, "net/neoforged/neoforge/registries/DeferredHolder.java", "package net.neoforged.neoforge.registries; public class DeferredHolder<T> implements java.util.function.Supplier<T> { public T get() { return null; } }")
         put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
             package net.neoforged.neoforge.registries;
             public class DeferredRegister<T> {
-                public static DeferredRegister<Object> create(String modid) { return new DeferredRegister<>(); }
+                public static <T> DeferredRegister<T> create(String modid) { return new DeferredRegister<>(); }
+                public void register(net.neoforged.bus.api.IEventBus bus) {}
                 public <I extends T> DeferredHolder<I> register(String name, java.util.function.Supplier<I> factory) { return new DeferredHolder<>(); }
             }
         """.trimIndent())
-        put(source, "src/main/java/example/ModItems.java", """
+        val items = put(source, "src/main/java/example/ModItems.java", """
             package example;
             import net.minecraft.world.item.Item;
             import net.neoforged.neoforge.registries.*;
@@ -505,6 +507,15 @@ class Neo2612RulePackTest {
                 // Untyped registry: the registration identity contract is another family's test.
                 static final DeferredRegister<Object> ITEMS = DeferredRegister.create("example");
                 static final DeferredHolder<Item> ROD = ITEMS.register("rod", Item::new);
+                static final DeferredRegister<Item> TABBED = DeferredRegister.create("example");
+                static void init(net.neoforged.bus.api.IEventBus bus) { TABBED.register(bus); }
+                static final java.util.List<java.util.function.Supplier<Item>> visible = new java.util.ArrayList<>();
+                static java.util.function.Supplier<Item> registerEntry(String name, java.util.function.Supplier<Item> make) {
+                    java.util.function.Supplier<Item> held = TABBED.register(name, make);
+                    visible.add(held);
+                    return held;
+                }
+                static final java.util.function.Supplier<Item> PAN = registerEntry("pan", () -> new Item(new Item.Properties()));
             }
         """.trimIndent())
         val file = put(source, "src/main/java/example/Visuals.java", """
@@ -515,6 +526,7 @@ class Neo2612RulePackTest {
                 private static final ResourceLocation STATE = ResourceLocation.fromNamespaceAndPath("example", "state");
                 static void setup() {
                     ItemProperties.register(ModItems.ROD.get(), ResourceLocation.parse("cast"), (stack, world, entity, seed) -> 1.0F);
+                    ItemProperties.register(ModItems.PAN.get(), ResourceLocation.parse("cooking"), (stack, world, entity, seed) -> 1.0F);
                     ItemProperties.register(ModItems.ROD.get(), STATE, (stack, world, entity, seed) -> 0.5F);
                 }
             }
@@ -531,9 +543,13 @@ class Neo2612RulePackTest {
         assertTrue(refused.errors.any { "Cross-mod or vanilla property replacement" in it }, refused.errors.joinToString())
         assertEquals(vanillaItem, file.readText())
         file.writeText(owned)
+        val originalItems = items.readText()
+        items.writeText(originalItems.replace("return held;", "held = () -> net.minecraft.world.item.Items.FISHING_ROD; return held;"))
+        assertTrue(run().errors.any { "Cross-mod or vanilla property replacement" in it })
+        items.writeText(originalItems)
         val result = run()
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
-        assertEquals(2, Regex("LegacyItemVisuals.registerProperty").findAll(file.readText()).count(), file.readText())
+        assertEquals(3, Regex("LegacyItemVisuals.registerProperty").findAll(file.readText()).count(), file.readText())
     }
 
     @Test fun `item use and append-only tooltips migrate without dropping held stack or tooltip expressions`() {

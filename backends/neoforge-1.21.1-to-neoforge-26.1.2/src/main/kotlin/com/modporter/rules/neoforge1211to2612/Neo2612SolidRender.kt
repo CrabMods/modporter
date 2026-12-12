@@ -1,6 +1,8 @@
 package com.modporter.rules.neoforge1211to2612
 
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.resolution.TypeSolver
@@ -41,12 +43,13 @@ internal object Neo2612SolidRender {
                 "BlockStateBase#isSolidRender(BlockGetter, BlockPos) lost its level and position in 26.1.2; dropping an argument " +
                     "that is not a plain name could drop an effect of its 1.21.1 evaluation: $call"
             }
-            require(liveLevel(call.getArgument(0), types)) {
+            val scope = call.scope.orElse(null)
+            val placement = scope != null && placementRead(call, scope, types)
+            require(placement || liveLevel(call.getArgument(0), types)) {
                 "BlockStateBase#isSolidRender(BlockGetter, BlockPos) became isSolidRender(), which reads the value 26.1.2 computes " +
                     "when the block registry is baked; the level argument is not a live level, so the call may run before that: $call"
             }
-            val scope = call.scope.orElse(null)
-            require(scope != null && levelState(scope, types)) {
+            require(placement || scope != null && levelState(scope, types)) {
                 "BlockStateBase#isSolidRender(BlockGetter, BlockPos) became isSolidRender(), which reads the value 26.1.2 computes " +
                     "when the block registry is baked; the state is not read from a live level, so it may not be registered or baked: $call"
             }
@@ -57,6 +60,34 @@ internal object Neo2612SolidRender {
             actions += { call.arguments.clear() }
         }
         return actions
+    }
+
+    /** BushBlock.canSurvive passes its LevelReader, below position and the state
+     * read from that position to mayPlaceOn. The hook declares only BlockGetter.
+     * A custom canSurvive must still supply a live level and an observed state. */
+    private fun placementRead(call: MethodCallExpr, state: Expression, types: TypeSolver): Boolean {
+        val hook = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return false
+        if (hook.nameAsString != "mayPlaceOn" || !hook.isProtected || hook.isStatic || hook.parameters.size != 3 ||
+            !hook.type.isPrimitiveType || hook.type.asString() != "boolean") return false
+        val owner = hook.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        val base = owner.extendedTypes.singleOrNull() ?: return false
+        if (runCatching { base.resolve().asReferenceType().qualifiedName }.getOrNull() != "net.minecraft.world.level.block.BushBlock") return false
+        val expected = listOf("net.minecraft.world.level.block.state.BlockState", "net.minecraft.world.level.BlockGetter",
+            "net.minecraft.core.BlockPos")
+        if (runCatching { hook.parameters.map { it.type.resolve().describe() } }.getOrNull() != expected) return false
+        val arguments = listOf(state, call.getArgument(0), call.getArgument(1))
+        if (arguments.indices.any { (arguments[it] as? NameExpr)?.nameAsString != hook.getParameter(it).nameAsString } ||
+            hook.body.orElse(null)?.statements?.singleOrNull()?.let {
+                (it as? com.github.javaparser.ast.stmt.ReturnStmt)?.expression?.orElse(null)
+            } !== call) return false
+        if (owner.findAll(MethodReferenceExpr::class.java).any { it.identifier == "mayPlaceOn" }) return false
+        val sites = owner.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "mayPlaceOn" }
+        if (sites.isEmpty() && owner.getMethodsByName("canSurvive").isNotEmpty()) return false
+        return sites.all { site ->
+            site.arguments.size == 3 && site.scope.map { it is ThisExpr }.orElse(true) &&
+                site.findAncestor(MethodDeclaration::class.java).orElse(null)?.nameAsString == "canSurvive" &&
+                levelState(site.getArgument(0), types) && liveLevel(site.getArgument(1), types)
+        }
     }
 
     private fun isReader(expression: Expression, types: TypeSolver): Boolean = runCatching {

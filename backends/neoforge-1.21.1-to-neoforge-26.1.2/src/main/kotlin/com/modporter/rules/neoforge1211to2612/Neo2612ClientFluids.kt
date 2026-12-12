@@ -1018,6 +1018,27 @@ class Neo2612ClientFluids {
     private fun atlasSprites(project: Path, atlasFileName: String): Set<String> {
         val result = linkedSetOf<String>()
         val roots = listOf("src/main/resources", "src/generated/resources").map { project.resolve(it) }
+        fun includeDirectory(directory: String, prefix: String) {
+            if (!directory.matches(Regex("[a-z0-9_./-]+")) || ".." in directory || directory.startsWith('/')) return
+            for (assets in roots.map { it.resolve("assets").toFile() }.filter { it.isDirectory }) {
+                for (namespace in assets.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("[a-z0-9_.-]+")) }) {
+                    val base = namespace.resolve("textures/$directory")
+                    if (!base.isDirectory) continue
+                    base.walkTopDown().onEnter { !Files.isSymbolicLink(it.toPath()) }.filter {
+                        it.name.endsWith(".png") && Files.isRegularFile(it.toPath(), LinkOption.NOFOLLOW_LINKS)
+                    }.forEach { texture ->
+                        val suffix = texture.relativeTo(base).invariantSeparatorsPath.removeSuffix(".png")
+                        if (suffix.matches(Regex("[a-z0-9_./-]+"))) result += "${namespace.name}:$prefix$suffix"
+                    }
+                }
+            }
+        }
+        // The pinned 1.21.1 and 26.1.2 vanilla signs.json both scan every namespace's
+        // entity/signs directory, including hanging signs. No extra pack is needed.
+        // Skip implicit inference for custom atlas definitions, which may remove sprites.
+        if (atlasFileName == "signs.json" && roots.none { Files.exists(it.resolve("assets/minecraft/atlases/signs.json")) }) {
+            includeDirectory("entity/signs", "entity/signs/")
+        }
         for (root in roots) {
             val file = root.resolve("assets/minecraft/atlases/$atlasFileName").toFile()
             if (!file.isFile) continue
@@ -1033,15 +1054,7 @@ class Neo2612ClientFluids {
                     "minecraft:directory" -> {
                         val directory = field("source") ?: continue
                         val prefix = field("prefix") ?: continue
-                        for (assets in roots.map { it.resolve("assets").toFile() }.filter { it.isDirectory }) {
-                            for (namespace in assets.listFiles().orEmpty().filter { it.isDirectory }) {
-                                val base = namespace.resolve("textures/$directory")
-                                if (!base.isDirectory) continue
-                                base.walkTopDown().filter { it.isFile && it.name.endsWith(".png") }.forEach { texture ->
-                                    result += "${namespace.name}:$prefix" + texture.relativeTo(base).invariantSeparatorsPath.removeSuffix(".png")
-                                }
-                            }
-                        }
+                        includeDirectory(directory, prefix)
                     }
                 }
             }

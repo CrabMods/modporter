@@ -367,6 +367,16 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         return call.scope.flatMap { scope -> java.util.Optional.ofNullable(staticField(scope)?.first) }.orElse(null)
     }
 
+    /** A forwarded registration must return the actual holder, never a second,
+     * unrelated supplier returned by a helper that also registers something. */
+    fun ownsRegisteredItem(argument: Expression): Boolean {
+        val variable = holderField(argument)?.let(::declarator) ?: return false
+        val field = variable.parentNode.orElse(null) as? FieldDeclaration ?: return false
+        if (!field.isFinal) return false
+        val initializer = variable.initializer.orElse(null) ?: return false
+        return freshRegistration(initializer, hashSetOf(), requireAttachedItemRegister = true) == null
+    }
+
     /** Registers attached to an IEventBus in project source, proving their holders register before color/setup events. */
     private val attachedRegisters: Set<String> by lazy {
         units.flatMap { it.findAll(MethodCallExpr::class.java) }.filter { call ->
@@ -482,10 +492,20 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
             }
             return if (fresh(supplier, params)) null else "the supplier `$supplier` of `$call` does not create a fresh object"
         }
-        val declaration = (method?.let {
+        val bound = (method?.let {
             runCatching { (it as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration)?.wrappedNode }.getOrNull()
         }) ?: resolveProjectStaticMethod(call)
             ?: return if (method == null) "`$call` does not resolve" else "`$call` is neither a DeferredRegister registration nor a project method"
+        // A solver-owned parse need not have its own symbol resolver. Rebind a
+        // unique helper to the compilation unit being migrated for the local lookup.
+        val declaringClass = bound.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
+            .flatMap { it.fullyQualifiedName }.orElse(null)?.let(classesByFqn::get)
+        val declaration = declaringClass?.methods?.singleOrNull {
+            it.nameAsString == bound.nameAsString && it.parameters.size == bound.parameters.size &&
+                it.signature == bound.signature
+        } ?: bound
+        if (requireAttachedItemRegister && (!declaration.isStatic || declaringClass == null))
+            return "`$call` has no static project registration owner"
         val signature = method?.let { runCatching { it.qualifiedSignature }.getOrNull() }
             ?: (declaration.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
                 .flatMap { it.fullyQualifiedName }.orElse("") + "#" + declaration.nameAsString + "/" + declaration.parameters.size)
@@ -503,7 +523,8 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         if (returns.isEmpty()) return "${declaration.nameAsString} returns nothing"
         for (statement in returns) {
             val value = statement.expression.orElse(null) ?: return "${declaration.nameAsString} returns no value"
-            freshRegistration(value, seen, nextParams, requireAttachedItemRegister)?.let { return "${declaration.nameAsString}: $it" }
+            val origin = localValue(value) ?: value
+            freshRegistration(origin, seen, nextParams, requireAttachedItemRegister)?.let { return "${declaration.nameAsString}: $it" }
         }
         return null
     }

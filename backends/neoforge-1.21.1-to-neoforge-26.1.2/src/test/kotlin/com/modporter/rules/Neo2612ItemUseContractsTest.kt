@@ -83,6 +83,36 @@ class Neo2612ItemUseContractsTest {
 
     private val helpers = "src/main/java/com/modporter/generated/example/v2612/items"
 
+    @Test fun `enchantability follows a final vanilla tier alias but not a mutable tier`() {
+        for (constant in listOf(true, false)) {
+            val (source, api) = fixture("tierAlias$constant")
+            put(api, "net/minecraft/world/item/Tiers.java", """
+                package net.minecraft.world.item;
+                public enum Tiers { IRON; public int getEnchantmentValue() { return 14; } }
+            """)
+            val item = put(source, "src/main/java/example/Utensil.java", """
+                package example;
+                import net.minecraft.world.item.Item;
+                import net.minecraft.world.item.Tiers;
+                public class Utensil extends Item {
+                    public static ${if (constant) "final " else ""}Tiers MATERIAL = Tiers.IRON;
+                    public Utensil(Item.Properties settings) { super(settings); }
+                    @Override public int getEnchantmentValue() { return MATERIAL.getEnchantmentValue(); }
+                }
+            """)
+            val original = item.readText()
+            val result = apply(source, api)
+            if (constant) {
+                assertTrue(result.errors.isEmpty(), result.errors.toString())
+                assertContains(item.readText(), "MATERIAL.enchantmentValue()")
+                assertContains(source.resolve("$helpers/LegacyEnchantability.java").readText(), "example.Utensil.class")
+            } else {
+                assertTrue(result.errors.any { "does not answer a constant" in it }, result.errors.toString())
+                assertEquals(original, item.readText())
+            }
+        }
+    }
+
     @Test fun `use animations release and enchanting answers map to their 26_1_2 contracts`() {
         val (source, api) = fixture("mapped")
         val mirror = put(source, "src/main/java/example/Mirror.java", """

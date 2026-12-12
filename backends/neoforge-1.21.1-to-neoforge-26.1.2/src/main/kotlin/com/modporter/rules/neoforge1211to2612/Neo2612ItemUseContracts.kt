@@ -396,7 +396,7 @@ internal class Neo2612ItemUseContracts(private val project: Path, units: List<Co
             expression.scope.map { scope -> runCatching { (scope as FieldAccessExpr).resolve().let { it.isEnumConstant && it.type.describe() == TIERS } }.getOrDefault(false) }.orElse(false)
         val materialOrTierField = expression is MethodCallExpr && expression.arguments.isEmpty() && (
             (expression.nameAsString == "getEnchantmentValue" && expression.scope.map {
-                isFinalInstanceOrStaticField(it, setOf("net.minecraft.world.item.Tier"))
+                isFinalInstanceOrStaticField(it, setOf("net.minecraft.world.item.Tier", TIERS))
             }.orElse(false)) ||
                 (expression.nameAsString == "enchantmentValue" && expression.scope.map { scope ->
                     isFinalInstanceOrStaticField(scope, setOf("net.minecraft.world.item.ArmorMaterial")) ||

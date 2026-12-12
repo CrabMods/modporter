@@ -121,7 +121,8 @@ class Neo2612ItemVisuals {
                 val property = identifier(clipboardInitializer(project, unit, argument) ?: argument, emptyMap(), 0)
                 // The generated registry is keyed by property and item; a foreign-namespace property is
                 // only this project's own when it is attached to an item this project registers.
-                require(property.substringBefore(':') == id || projectItem(call.getArgument(0))) {
+                require(property.substringBefore(':') == id || projectItem(call.getArgument(0)) ||
+                    nonAir.ownsRegisteredItem(call.getArgument(0))) {
                     "Cross-mod or vanilla property replacement needs a shared registry adapter: $property"
                 }
                 properties += property
@@ -383,6 +384,7 @@ class Neo2612ItemVisuals {
         val initializer = constantInitializer(expression.scope.orElse(null) ?: return false) as? MethodCallExpr ?: return false
         // The holder's declaration can come from the solver's own parse, which carries no resolver:
         // bind its register field inside the same class and that field's type through its file imports.
+        if (initializer.nameAsString !in setOf("register", "registerItem")) return false
         val register = initializer.scope.orElse(null) as? NameExpr ?: return false
         val owner = initializer.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return false
         val field = owner.getFieldByName(register.nameAsString).orElse(null) ?: return false
