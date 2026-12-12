@@ -1,0 +1,171 @@
+package com.modporter.rules.backport
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class Forge1192PoseAxesTest {
+    @TempDir lateinit var root: Path
+    private val pass = Forge1192PoseAxes
+    private val body = """
+        package proof;
+        import com.mojang.blaze3d.vertex.PoseStack;
+        import com.mojang.math.Axis;
+        public final class Orbit {
+            public static void turn(PoseStack pose, float degrees) {
+                pose.pushPose();
+                pose.translate(1.25D, 2, 3);
+                pose.mulPose(Axis.ZN.rotationDegrees(degrees++));
+                pose.scale(.95F, .95F, .95F);
+                pose.mulPose(Axis.XP.rotation(-degrees));
+                pose.popPose();
+            }
+        }
+    """.trimIndent()
+    private fun write(text: String, name: String = "Orbit", set: String = "main"): Path {
+        val file = root.resolve("src/$set/java/proof/$name.java")
+        file.parent.createDirectories()
+        file.writeText(text)
+        return file
+    }
+    private fun held(text: String) {
+        val a = body.replace("Orbit", "Earlier")
+        val before = write(a, "Earlier")
+        val input = write(text)
+        val dry = pass.analyze(root)
+        assertEquals(1, dry.refusals.size, dry.toString())
+        assertEquals(0, dry.changeCount)
+        assertEquals(dry, pass.apply(root))
+        assertEquals(text, input.readText())
+        assertEquals(a, before.readText())
+    }
+
+    @Test fun preservesUnitsOrderAndOneEvaluationAcrossTheWholeFrame() {
+        val source = body.replace("\n", "\r\n") + "\r\n// Axis.ZN must remain in this comment\r\n"
+        val file = write(source)
+        val dry = pass.analyze(root)
+        assertEquals(7, dry.changeCount, dry.toString())
+        assertEquals(source, file.readText())
+        assertEquals(dry, pass.apply(root))
+        val out = file.readText()
+        assertTrue("pose.pushPose();" in out && "pose.popPose();" in out)
+        val expected = listOf("mpPoseFrame.translate(pose, 1.25D, 2, 3);",
+            "mpPoseFrame.rotate(pose, ModPortPose.ZN, ModPortPose.DEGREES, degrees++);",
+            "mpPoseFrame.scale(pose, .95F, .95F, .95F);",
+            "mpPoseFrame.rotate(pose, ModPortPose.XP, ModPortPose.RADIANS, -degrees);")
+        val positions = expected.map(out::indexOf)
+        assertTrue(positions.first() > 0 && positions.zipWithNext().all { it.first < it.second })
+        assertTrue(out.endsWith("// Axis.ZN must remain in this comment\r\n"))
+        assertFalse("\n" in out.replace("\r\n", ""))
+        assertEquals(1, out.split("degrees++").size - 1)
+        assertFalse("org.joml" in out || "Vector3f" in out || "import com.mojang.math.Axis;" in out)
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
+    @Test fun refusesAliasesEscapesOtherRotationAlgebrasAndUnprovedDispatch() {
+        for (bad in listOf(
+            body.replace("final class", "class"),
+            body.replace("static void", "void"),
+            body.replace("PoseStack pose", "Other pose"),
+            body.replace("Axis.ZN", "Axis.Z"),
+            body.replace("Axis.XP.rotation", "Axis.XP.rotationDegreesAround"),
+            body.replace("Axis.XP.rotation", "getAxis().rotation"),
+            body.replace("Axis.XP", "/* retained */ Axis.XP"),
+            body.replace("pose.pushPose();", "pose.pushPose(); var q = Axis.YP;"),
+            body.replace("pose.pushPose();", "pose.pushPose(); pose.pushPose();"),
+            body.replace("pose.popPose();", ""),
+            body.replace("pose.popPose();", "pose.popPose(); pose.scale(.5F,1F,1F);"),
+            body.replace("pose.pushPose();", "int mpPoseFrame = 1; pose.pushPose();"),
+            body.replace("pose.pushPose();", "if (degrees != 0) pose.pushPose();"),
+            body.replace("pose.pushPose();", "pose.pushPose(); snapshot(pose);"),
+            body.replace("pose.pushPose();", "var m = pose.last().pose();"),
+            body.replace("pose.pushPose();", "pose = other();"),
+            body.replace("pose.pushPose();", "Runnable escape = pose::popPose; pose.pushPose();"),
+            body.replace("pose.pushPose();", "Runnable escape = (pose)::pushPose; pose.pushPose();"),
+            body.replace("pose.pushPose();", "int java = 2;"),
+            body.replace("pose.pushPose();", "int ModPortPose = 2;"),
+            body.replace("pose.pushPose();", "var Axis = new Custom();"),
+            body.replace("pose.pushPose();", "Runnable r = () -> pose.pushPose();"),
+            body.replace("public final", "import bogus.*; public final"),
+            body.replace("public final", "import static bogus.Magic.Axis; public final")
+        )) held(bad)
+    }
+
+    @Test fun inspectsSourceSetPeersBeforeChangingEitherFile() {
+        for (peer in listOf(
+            "package com.mojang.math; interface Axis {}",
+            "package com.mojang.blaze3d.vertex; class PoseStack {}",
+            "package java.nio; public class FloatBuffer {}",
+            "package other; class Dynamic extends com.mojang.blaze3d.vertex.PoseStack {}",
+            "package other; @Mixin(PoseStack.class) class Injected {}",
+            "package other; class Settings { void f(){ System.setProperty(\"joml.fastmath\", \"true\"); }}",
+            "package other; class Broken {"
+        )) {
+            write(peer, "Peer", "gameTest")
+            held(body)
+        }
+        write("package unrelated; @Mixin(Level.class) class Weather {}", "Peer", "gameTest")
+        // Every rejected transaction above left both candidates unmodified.
+        val accepted = pass.apply(root)
+        assertEquals(14, accepted.changeCount)
+        for (name in listOf("Earlier", "Orbit")) {
+            assertTrue("mpPoseFrame.rotate" in root.resolve("src/main/java/proof/$name.java").readText())
+        }
+    }
+
+    @Test fun checksTheRendererDescriptorAndTheParentConsumer() {
+        val input = """
+            package proof;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import com.mojang.math.Axis;
+            import net.minecraft.client.renderer.entity.EntityRenderer;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            public class Orbit extends EntityRenderer<Orb> {
+                @Override public void render(Orb orb, float yaw, float dt, PoseStack p, MultiBufferSource b, int light) {
+                    p.pushPose();
+                    p.mulPose(Axis.YP.rotationDegrees(yaw + dt));
+                    p.popPose();
+                    super.render(orb, yaw, dt, p, b, light);
+                }
+            }
+        """.trimIndent()
+        val q = write(input)
+        assertEquals(4, pass.apply(root).changeCount)
+        assertTrue("super.render(orb, yaw, dt, p, b, light);" in q.readText())
+        held(input.replace("Orb orb", "Foreign orb"))
+        held(input.replace("super.render", "dispatch.render"))
+        held(input.replace("public void render", "public void draw"))
+    }
+
+    @Test fun acceptsItemRendererOnlyWithOneClosedHelperAndExactForwarding() {
+        val input = """
+            package proof;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import com.mojang.math.Axis;
+            import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
+            import net.minecraft.client.renderer.MultiBufferSource;
+            import net.minecraft.world.item.ItemDisplayContext;
+            import net.minecraft.world.item.ItemStack;
+            public final class Orbit extends BlockEntityWithoutLevelRenderer {
+                @Override public void renderByItem(ItemStack s, ItemDisplayContext ctx, PoseStack p, MultiBufferSource b, int i, int j) {
+                    transform(p);
+                }
+                private static void transform(PoseStack stack) {
+                    stack.mulPose(Axis.XP.rotationDegrees(-90F));
+                }
+            }
+        """.trimIndent()
+        write(input)
+        assertEquals(4, pass.analyze(root).changeCount)
+        held(input.replace("transform(p);", "transform(other);"))
+        held(input.replace("transform(p);", "transform(p); transform(p);"))
+        held(input.replace("transform(p);", "for (int k = 0; k < 2; k++) transform(p);"))
+        held(input.replace("private static", "public static"))
+    }
+}
