@@ -38,7 +38,7 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         }
         try {
             val (entry, extra) = when {
-                projection != null -> "fabric_h1_projection.py" to projectionPayload
+                projection != null -> "fabric_h1_dispatch.py" to projectionPayload + mappingPayload + yarnRules
                 mapping != null -> "fabric_yarn_route_preflight.py" to mappingPayload
                 else -> "fabric_port.py" to emptyList()
             }
@@ -123,6 +123,11 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
     companion object {
         private val payload = listOf(
             "fabric_port.py", "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/effective.py", "fabric/route.py"
+        )
+        private val yarnRules = listOf(
+            "fabric_h1_dispatch.py", "fabric/yarn_h1.py",
+            "fabric/yarn/YarnContract.java", "fabric/yarn/YarnPass.java", "fabric/yarn/PayloadPass.java",
+            "fabric/yarn/FoodPass.java", "fabric/yarn/DebugPass.java"
         )
         private val projectionPayload = listOf(
             "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",

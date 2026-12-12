@@ -148,6 +148,13 @@ whole-project flags (e.g. the other backends' dependency candidate catalog)
 are not silently applied. Build, GameTest and Strict are separately gated.
 
 
+### Attributed Yarn source rules
+
+For the distinct, experimental 1.20.1 → 1.21.1 Java pipeline see
+[Yarn H1 rules](YARN_H1.md). It checks individual source uses with both
+pinned APIs and can replay one explicitly reviewed project intent. Its
+intermediate source stays private to the pass; it cannot publish a mod.
+
 ### Opt-in Yarn class blocker detail
 
 On a Yarn-blocked first hop, add `--dry-run --fabric-yarn-class-preflight YARN.json`

@@ -71,13 +71,13 @@ class PortCommand : CliktCommand(
         "--fabric-yarn-class-preflight", help = "Add reviewed Yarn class-only evidence to refused Fabric dry-runs"
     ).path(mustExist = true, canBeDir = false)
     private val fabricH1Profile by option(
-        "--fabric-h1-profile", help = "Project a reviewed multi-module Fabric H1 source tree; no build or H2 admission"
+        "--fabric-h1-profile", help = "Project reviewed Fabric H1 source or run Yarn Java rules (--dry-run); no build or H2 admission"
     ).path(mustExist = true, canBeDir = false)
     private val fabricH1ProfileSha by option(
         "--trusted-fabric-h1-profile-sha256", help = "Independently reviewed H1 input profile SHA-256"
     )
     private val fabricH1Intent by option(
-        "--fabric-h1-intent", help = "Separately reviewed project-specific constructor pooling choice"
+        "--fabric-h1-intent", help = "Separately reviewed project-specific H1 behavior (constructor pooling or the tooltip tail)"
     ).path(mustExist = true, canBeDir = false)
     private val fabricH1IntentSha by option(
         "--trusted-fabric-h1-intent-sha256", help = "Independent SHA-256 of that exact project choice"

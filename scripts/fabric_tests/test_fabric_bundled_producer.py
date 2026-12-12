@@ -30,7 +30,14 @@ class FabricBundledProducerTests(unittest.TestCase):
         self.assertFalse(core & yarn)
         projected = paths(qualified)
         self.assertFalse((core | yarn) & projected)
-        self.assertEqual(paths(shipped), core | yarn | projected)
+        rules = paths(provider.split("private val yarnRules = listOf(", 1)[1].split(")", 1)[0])
+        self.assertFalse((core | yarn | projected) & rules)
+        self.assertEqual(rules, {
+            "fabric_h1_dispatch.py", "fabric/yarn_h1.py",
+            "fabric/yarn/YarnContract.java", "fabric/yarn/YarnPass.java", "fabric/yarn/PayloadPass.java",
+            "fabric/yarn/FoodPass.java", "fabric/yarn/DebugPass.java",
+        })
+        self.assertEqual(paths(shipped), core | yarn | projected | rules)
         self.assertEqual(projected, {
             "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",
             "fabric/qualified/StateContract.java", "fabric/qualified/StatePropertyRules.java",
@@ -64,3 +71,11 @@ class FabricBundledProducerTests(unittest.TestCase):
             preview = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=15)
             self.assertEqual(preview.returncode, 0, preview.stderr)
             self.assertIn("--trusted-intent-sha256", preview.stdout)
+            for item in rules | yarn:
+                path = work / item
+                path.parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(scripts / item, path)
+            command[-2] = command[-2].replace("fabric_h1_projection.py", "fabric_h1_dispatch.py")
+            dispatch = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=15)
+            self.assertEqual(dispatch.returncode, 0, dispatch.stderr)
+            self.assertIn("--trusted-profile-sha256", dispatch.stdout)
