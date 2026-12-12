@@ -55,6 +55,25 @@ class Neo2612DependencyPolicyTest {
         Neo2612BuildPass(context(), sourceModules = { modules.toList() }).apply(root)
     private fun notes(result: PassResult, section: String) = result.notes.filter { it.section == section }.joinToString("\n") { it.text }
 
+    @Test fun `a coordinate held in one local preserves both compile and runtime uses`() {
+        val lines = """
+            def addon = "dev.emi:emi-neoforge:1.1.22+1.21.1"
+            compileOnly addon
+            runtimeOnly addon
+        """.trimIndent()
+        val root = project("coordinate-local", lines)
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = root.resolve("build.gradle").readText()
+        assertTrue("def addon = \"maven.modrinth:TfSvU3a3:N2tHzL14\"" in text, text)
+        assertTrue("compileOnly addon\nruntimeOnly addon" in text, text)
+        val unknown = project("unpin-local", lines.replace("dev.emi:emi-neoforge:1.1.22+1.21.1", "org.example:other:1.0"))
+        val original = unknown.resolve("build.gradle").readText()
+        val refused = run(unknown, module("org.example:other:1.0", jar("other", "examplemod")))
+        assertTrue(refused.errors.any { "No NeoForge 26.1.2 decision" in it && "org.example:other" in it }, refused.errors.joinToString())
+        assertEquals(original, unknown.resolve("build.gradle").readText())
+    }
+
     @Test fun `declared JEI source aliases update both shared properties without touching similar modules`() {
         val root = project("jei-aliases", """
             compileOnly "mezz.jei:jei-${'$'}{jei_minecraft}-common-api:${'$'}{jei_version}"

@@ -245,13 +245,39 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         }
     }
 
+    /** Groovy builds can bind one Maven coordinate to a local and use it for
+     * both compileOnly and runtimeOnly. Keep the local and both uses intact.
+     * Never treat this assignment as a removable dependency statement. */
+    private fun localCoordinate(source: String, code: String, block: IntRange, literal: Literal): Declaration? {
+        val start = code.lastIndexOf('\n', literal.start - 1) + 1
+        val binding = Regex("""[ \t]*def[ \t]+([a-zA-Z_][a-zA-Z0-9_]*)[ \t]*=[ \t]*""")
+            .matchEntire(code.substring(start, literal.start)) ?: return null
+        val name = binding.groupValues[1]
+        val tail = code.indexOf('\n', literal.end).takeIf { it in block } ?: return null
+        if (literal.triple || code.substring(literal.end, tail).trim().trimEnd(';').isNotEmpty()) return null
+        val uses = Regex("""(?m)^[ \t]*(compileOnly|runtimeOnly)[ \t]+$name[ \t]*;?[ \t]*\r?$""")
+            .findAll(code).filter { it.range.first > tail && it.range.last in block }.toList()
+        val roles = uses.map { it.groupValues[1] }
+        if (roles.size != 2 || roles.toSet() != setOf("compileOnly", "runtimeOnly")) return null
+        val references = Regex("""(?<![\w])$name(?![\w])""").findAll(SourceMask.mask(source, literals = false)).toList()
+        if (references.size != 3 || code.substring(tail, uses.first().range.first).isNotBlank() ||
+            code.substring(uses.first().range.last + 1, uses.last().range.first).isNotBlank()) return null
+        val components = parts(source.substring(literal.contentStart, literal.contentEnd), literal.quote == '"', propertyNames(source, false))
+        if (segments(components).size != 3) return null
+        return Declaration(start, literal.end, literal, roles, components, simple = false, removable = false)
+    }
+
     private fun declarations(source: String, blocks: List<IntRange>, kotlinDsl: Boolean): List<Declaration> {
         val code = SourceMask.mask(source)
         val names = propertyNames(source, kotlinDsl)
         val out = mutableListOf<Declaration>()
         val stringLiterals = literals(source)
         for (literal in stringLiterals) {
-            if (blocks.none { literal.start in it }) continue
+            val block = blocks.firstOrNull { literal.start in it } ?: continue
+            if (!kotlinDsl && !literal.triple) {
+                val local = localCoordinate(source, code, block, literal)
+                if (local != null) { out += local; continue }
+            }
             var i = literal.start - 1
             fun skipSpace(newlines: Boolean) { while (i >= 0 && (code[i] == ' ' || code[i] == '\t' || (newlines && (code[i] == '\n' || code[i] == '\r')))) i-- }
             fun identifier(): Pair<String, Int>? {
@@ -783,6 +809,10 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                     require(rewrite.errors.isEmpty()) { rewrite.errors.joinToString() }
                     val settings = mutableListOf<String>()
                     if (!pin.transitive) settings += "setTransitive(false)"
+                    require(declaration.removable || declaration.configurations.size == 1 ||
+                        pin.runtimeExclusions.isEmpty() || declaration.configurations.none { runtimeOnly(it) }) {
+                        "Runtime exclusions require an explicit declaration for $module"
+                    }
                     if (declaration.configurations.size == 1 && runtimeOnly(declaration.configurations.single())) settings += pin.runtimeExclusions.map { (group, name) ->
                         if (kotlinDsl) "exclude(group = \"$group\", module = \"$name\")" else "exclude(group: \"$group\", module: \"$name\")"
                     }
