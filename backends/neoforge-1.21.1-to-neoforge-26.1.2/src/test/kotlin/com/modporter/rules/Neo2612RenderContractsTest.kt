@@ -99,6 +99,31 @@ class Neo2612RenderContractsTest {
         assertTrue(rule.generated().isEmpty())
     }
 
+    @Test fun `independent line pairs forwarded into helpers acquire a per vertex width without connecting segments`() {
+        val bound = bind("linePairs", mapOf("example/Preview.java" to """
+            package example;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import net.minecraft.client.renderer.RenderType;
+            class Preview {
+                void draw(net.minecraft.client.renderer.MultiBufferSource.BufferSource buffers) {
+                    var out = buffers.getBuffer(RenderType.lines());
+                    pair(out, 1);
+                    pair(out, 4);
+                }
+                private static void pair(VertexConsumer out, float x) {
+                    out.addVertex(x, 0, 0).setColor(1, 2, 3, 255).setNormal(1, 0, 0);
+                    out.addVertex(x + 1, 0, 0).setColor(1, 2, 3, 255).setNormal(1, 0, 0);
+                }
+            }
+        """))
+        val (output, generated) = run(bound)
+        assertTrue("LegacyLineStrips.segments(buffers)" in output, output)
+        assertFalse("LegacyLineStrips.begin(" in output)
+        val helper = generated.values.single { "class LegacyLineStrips" in it }
+        assertTrue("getAppropriateLineWidth(), false)" in helper)
+        assertTrue("if (!this.connected)" in helper && ".setLineWidth(this.width)" in helper)
+    }
+
     @Test fun `line strip is scoped per buffer and camera receives source fov`() {
         val bound = bind("lines", mapOf("example/Hook.java" to """
             package example;
@@ -306,11 +331,26 @@ class Neo2612RenderContractsTest {
             "net/minecraft/client/renderer/ShaderInstance.java" to "package net.minecraft.client.renderer; public class ShaderInstance { public ShaderInstance(Object p, net.minecraft.resources.ResourceLocation id, Object fmt){} }",
             "net/minecraft/resources/ResourceLocation.java" to "package net.minecraft.resources; public class ResourceLocation {}",
             "net/minecraft/client/renderer/RenderType.java" to "package net.minecraft.client.renderer; public class RenderType { public static RenderType lineStrip(){return null;} public static RenderType lines(){return null;} }",
-            "net/minecraft/client/renderer/MultiBufferSource.java" to "package net.minecraft.client.renderer; public interface MultiBufferSource { com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type); }",
+            "net/minecraft/client/renderer/MultiBufferSource.java" to """
+                package net.minecraft.client.renderer;
+                public interface MultiBufferSource {
+                    com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type);
+                    class BufferSource implements MultiBufferSource {
+                        public com.mojang.blaze3d.vertex.VertexConsumer getBuffer(RenderType type) { return null; }
+                    }
+                }
+            """,
             "net/minecraft/core/particles/DustParticleOptions.java" to "package net.minecraft.core.particles; public class DustParticleOptions { public DustParticleOptions(org.joml.Vector3f color,float scale){} }",
             "net/createmod/catnip/theme/Color.java" to "package net.createmod.catnip.theme; public class Color { public Color(int packed) {} public org.joml.Vector3f asVectorF() { return new org.joml.Vector3f(0, 0, 0); } }",
             "net/minecraft/util/Mth.java" to "package net.minecraft.util; public class Mth { public static int color(float r,float g,float b){return 0;} }",
-            "com/mojang/blaze3d/vertex/VertexConsumer.java" to "package com.mojang.blaze3d.vertex; public interface VertexConsumer {}",
+            "com/mojang/blaze3d/vertex/VertexConsumer.java" to """
+                package com.mojang.blaze3d.vertex;
+                public interface VertexConsumer {
+                    VertexConsumer addVertex(float x, float y, float z);
+                    VertexConsumer setColor(int r, int g, int b, int a);
+                    VertexConsumer setNormal(float x, float y, float z);
+                }
+            """,
             "com/mojang/blaze3d/vertex/MeshData.java" to "package com.mojang.blaze3d.vertex; public class MeshData {}",
             "com/mojang/blaze3d/vertex/BufferBuilder.java" to "package com.mojang.blaze3d.vertex; public class BufferBuilder { public MeshData buildOrThrow(){return null;} }",
             "com/mojang/blaze3d/vertex/VertexFormat.java" to "package com.mojang.blaze3d.vertex; public class VertexFormat { public enum Mode { QUADS, TRIANGLE_STRIP } }",

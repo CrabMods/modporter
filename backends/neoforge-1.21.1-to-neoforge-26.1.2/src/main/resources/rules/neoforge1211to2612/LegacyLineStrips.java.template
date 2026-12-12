@@ -6,7 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 
-/** Converts one proven 1.21.1 POSITION_COLOR_NORMAL line strip into independent 26.1.2 thick lines. */
+/** Supplies the width required by 26.1.2 for independent lines and connected line strips. */
 public final class LegacyLineStrips {
     private LegacyLineStrips() {}
 
@@ -16,15 +16,27 @@ public final class LegacyLineStrips {
         return new Strip(buffers.getBuffer(RenderTypes.lines()), width);
     }
 
+    /** LINES already consists of ordered endpoint pairs. Never join consecutive segments. */
+    public static VertexConsumer segments(MultiBufferSource buffers) {
+        return new Strip(buffers.getBuffer(RenderTypes.lines()),
+                Minecraft.getInstance().getWindow().getAppropriateLineWidth(), false);
+    }
+
     private static final class Strip implements VertexConsumer {
         private final VertexConsumer target;
         private final float width;
+        private final boolean connected;
         private Vertex previous;
         private Vertex current;
 
         private Strip(VertexConsumer target, float width) {
+            this(target, width, true);
+        }
+
+        private Strip(VertexConsumer target, float width, boolean connected) {
             this.target = target;
             this.width = width;
+            this.connected = connected;
         }
 
         @Override
@@ -77,6 +89,10 @@ public final class LegacyLineStrips {
         private void tryComplete(Vertex vertex) {
             if (!vertex.hasColor || !vertex.hasNormal) return;
             vertex.complete = true;
+            if (!this.connected) {
+                this.emit(vertex);
+                return;
+            }
             if (this.previous != null) {
                 this.emit(this.previous);
                 this.emit(vertex);

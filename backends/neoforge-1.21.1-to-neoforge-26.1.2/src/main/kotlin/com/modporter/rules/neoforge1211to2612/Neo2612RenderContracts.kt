@@ -1175,13 +1175,36 @@ internal class Neo2612RenderContracts(
     }
 
     private fun planLineAndCamera(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
-        val usedBefore = lineUsed
+        var connectedStrip = false
         val cameraBefore = cameraUsed
         for (buffer in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getBuffer" && it.arguments.size == 1 }) {
-            if (methodOwner(buffer) != MULTI_BUFFER) continue
             val lineStrip = buffer.getArgument(0) as? MethodCallExpr ?: continue
+            if (lineStrip.nameAsString == "lines" && lineStrip.arguments.isEmpty() &&
+                buffer.parentNode.orElse(null) is VariableDeclarator &&
+                methodOwner(lineStrip) == OLD_RENDER_TYPE && methodOwner(buffer) in setOf(MULTI_BUFFER, "$MULTI_BUFFER.BufferSource") &&
+                unit.findAll(MethodCallExpr::class.java).any { terminal ->
+                    val color = terminal.scope.orElse(null) as? MethodCallExpr
+                    terminal.nameAsString == "setNormal" && color?.nameAsString == "setColor" &&
+                        (color.scope.orElse(null) as? MethodCallExpr)?.nameAsString == "addVertex"
+                }) {
+                // Width belongs to the selected buffer, not to every call of a shared vertex helper.
+                Neo2612LineStripUses.requireSupported(unit, buffer, types, segments = true)
+                val receiver = requireNotNull(buffer.scope.orElse(null)) { "A lines buffer needs an explicit receiver: $buffer" }
+                lineUsed = true
+                touchedUnits += unit
+                actions += {
+                    buffer.setScope(StaticJavaParser.parseExpression(lineHelper))
+                    buffer.setName("segments")
+                    buffer.arguments.clear()
+                    buffer.addArgument(receiver)
+                }
+                report += ReportNote("Line segments", "Preserve independent RenderType.lines endpoints with the native window-scaled vertex width")
+                continue
+            }
+            if (methodOwner(buffer) != MULTI_BUFFER) continue
             if (lineStrip.nameAsString != "lineStrip" || lineStrip.arguments.isNotEmpty() || methodOwner(lineStrip) != OLD_RENDER_TYPE) continue
             Neo2612LineStripUses.requireSupported(unit, buffer, types)
+            connectedStrip = true
             val receiver = buffer.scope.orElse(null) ?: throw IllegalArgumentException("RenderType.lineStrip buffer has no MultiBufferSource receiver: $buffer")
             lineUsed = true
             actions += {
@@ -1208,7 +1231,7 @@ internal class Neo2612RenderContracts(
                 camera.addArgument(dispatcher)
             }
         }
-        if (!usedBefore && lineUsed) report += ReportNote("Fishing lines", "1.21.1 lineStrip vertices become adjacent target LINES segments with exact window-scaled width; target BufferBuilder expands each logical endpoint pair to four physical vertices")
+        if (connectedStrip) report += ReportNote("Fishing lines", "1.21.1 lineStrip vertices become adjacent target LINES segments with exact window-scaled width; target BufferBuilder expands each logical endpoint pair to four physical vertices")
         if (!cameraBefore && cameraUsed) report += ReportNote("Camera near plane",
             "The legacy point query retains the source window aspect, global option FOV, fixed 0.05F distance and evaluation order; it does not use the target projection size or near distance. " +
                 "Result identity escapes and project camera callback collisions refuse. Source Camera.java sha256 3f3d37289e5cef1cf23f6c913f13a381fd478bae2fab71f2bba38d5c6690187e; " +

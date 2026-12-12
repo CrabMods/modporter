@@ -40,17 +40,20 @@ internal object Neo2612LineStripUses {
         "setUv", "setUv1", "setUv2", "setOverlay", "setLight", "setLineWidth", "uv", "overlayCoords", "uv2"
     )
 
-    fun requireSupported(unit: CompilationUnit, buffer: MethodCallExpr, types: TypeSolver) {
+    fun requireSupported(unit: CompilationUnit, buffer: MethodCallExpr, types: TypeSolver, segments: Boolean = false) {
         require(buffer.findCompilationUnit().orElse(null) === unit) {
             "Line-strip getBuffer call is not owned by the supplied compilation unit: $buffer"
         }
         val getBuffer = resolve(buffer, types, "line-strip getBuffer")
-        requireMethod(getBuffer, MULTI_BUFFER, "getBuffer", 1, VERTEX_CONSUMER, buffer)
+        val source = if (segments && getBuffer.declaringType().qualifiedName == "$MULTI_BUFFER.BufferSource")
+            "$MULTI_BUFFER.BufferSource" else MULTI_BUFFER
+        requireMethod(getBuffer, source, "getBuffer", 1, VERTEX_CONSUMER, buffer)
 
         val lineStrip = buffer.getArgument(0) as? MethodCallExpr
             ?: refuse("Line-strip getBuffer argument is not a method call", buffer)
-        val resolvedLineStrip = resolve(lineStrip, types, "RenderType.lineStrip")
-        requireMethod(resolvedLineStrip, RENDER_TYPE, "lineStrip", 0, RENDER_TYPE, lineStrip)
+        val factory = if (segments) "lines" else "lineStrip"
+        val resolvedLineStrip = resolve(lineStrip, types, "RenderType.$factory")
+        requireMethod(resolvedLineStrip, RENDER_TYPE, factory, 0, RENDER_TYPE, lineStrip)
 
         val variable = buffer.parentNode.orElse(null) as? VariableDeclarator
             ?: refuse("Line-strip getBuffer must directly initialize a method-local VertexConsumer", buffer)
