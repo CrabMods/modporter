@@ -7,45 +7,65 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Path
-import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /** Restore the native data-generator owner for a closed set of local providers. */
-internal object Forge1192DataProviders : Pass {
+internal object Forge1192DataProviders : PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 native data providers"
     override val order = 33
+    private const val ID = "forge1192-datagen-provider"
+    override val registeredRuleIds = setOf(ID)
     private const val pack = "net.minecraft.data.PackOutput"
     private const val generator = "net.minecraft.data.DataGenerator"
     private const val recipes = "net.minecraft.data.recipes.RecipeProvider"
     private const val models = "net.minecraftforge.client.model.generators.ItemModelProvider"
     private const val category = "net.minecraft.data.recipes.RecipeCategory"
     private const val builder = "net.minecraft.data.recipes.ShapedRecipeBuilder"
-    private const val serializer = "net.minecraft.world.item.crafting.SimpleCraftingRecipeSerializer"
-    private const val nativeSerializer = "net.minecraft.world.item.crafting.SimpleRecipeSerializer"
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>) =
+        run(projectDir, false, precedingResults)
 
-    private fun run(projectDir: Path, write: Boolean): PassResult {
+    private fun run(projectDir: Path, write: Boolean, prior: List<PassResult> = emptyList()): PassResult {
         val java = projectDir.resolve("src/main/java")
-        if (!Files.isDirectory(java)) return PassResult(name, emptyList())
-        val files = Files.walk(java).use { p ->
-            p.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }
-                .sorted().toList()
-        }
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val pending = linkedMapOf<Path,String>()
         val providers = linkedSetOf<Pair<String, String>>()
         val launchers = linkedSetOf<Pair<String, String>>()
         fun reject(path: Path, why: String) =
             PassResult(name, emptyList(), errors = listOf("Unproved native datagen source ($why): $path"))
-        val sources = files.associateWith { it.readText() }
-        for ((file, before) in sources) {
+        val raw = Forge1192DatagenSourcePass.readSources(projectDir)
+        if (raw.values.none { "import $pack;" in it }) return PassResult(name, emptyList())
+        if (!write && Forge1192CategorizedDatagen.consumedPair(projectDir, raw, prior))
+            return PassResult(name, emptyList())
+        val sources = Forge1192DatagenSourcePass.project(projectDir, raw, prior)
+            ?: return reject(java, "stale or overlapping native datagen plans")
+        // Special recipes have no source RecipeCategory argument. The native result
+        // still writes the MISC property; never route other builders through this edge.
+        if (raw == sources) {
+            val special = Forge1192SpecialRecipeData.plan(java, sources)
+            if (special != null) {
+                if (!Forge1192SpecialRecipeData.closedRoot(projectDir) ||
+                    Forge1192DatagenSourcePass.readSources(projectDir) != raw)
+                    return reject(java, "changed or linked special recipe graph")
+                val edits = special.map { (path, text) ->
+                    val before = raw.getValue(path)
+                    val reason = if ("SpecialRecipeBuilder" in before)
+                        "Keep the native special serializer and its source recipe-book category"
+                    else "Preserve the native server gate, constructor timing and recipe root"
+                    Change(path, 1, reason, before, text, Confidence.HIGH, ID)
+                }
+                if (write) special.forEach { (path, text) -> path.writeText(text) }
+                return PassResult(name, edits)
+            }
+        }
+        // Classify the actual provider before a launcher which sorts earlier by filename.
+        for ((file, before) in sources.entries.sortedBy { "import $recipes;" !in it.value }) {
             if (!before.contains("import $pack;")) continue
             val parsed = parser.parse(before)
             if (!parsed.isSuccessful || parsed.result.isEmpty) return reject(file, "Java parse")
@@ -77,24 +97,27 @@ internal object Forge1192DataProviders : Pass {
                 if (!one("import $pack;","import $generator;") || !one("PackOutput $arg","DataGenerator $arg"))
                     return reject(file, "exact owner and constructor edits")
                 if (providerOwner == recipes) {
-                    if (imports(category) != 1 || imports(builder) != 1 || imports(serializer) != 1 ||
+                    if (imports(category) != 1 || imports(builder) != 1 ||
                         type.getMethodsByName("buildRecipes").singleOrNull()?.let { it.parameters.size == 1 && it.annotations.any { n -> n.nameAsString == "Override" } } != true)
                         return reject(file, "native recipe generator ownership")
                     val qualified = type.findAll(MethodCallExpr::class.java).filter {
                         it.nameAsString == "shaped" && it.scope.orElse(null)?.toString() == "ShapedRecipeBuilder"
                     }
-                    if (qualified.isEmpty() || qualified.any { it.arguments.size != 2 ||
-                        it.arguments[0].toString() !in setOf("RecipeCategory.TOOLS", "RecipeCategory.MISC") ||
-                        !it.arguments[1].isNameExpr } ||
+                    if (qualified.isEmpty() || qualified.any { it.arguments.size !in 2..3 ||
+                        !it.arguments[0].isFieldAccessExpr ||
+                        it.arguments[0].asFieldAccessExpr().scope.toString() != "RecipeCategory" } ||
                         Regex("""\bRecipeCategory\.""").findAll(before).count() != qualified.size)
                         return reject(file, "closed native shaped factory uses")
-                    if (!one("import $category;\n","") || !one("import $serializer;","import $nativeSerializer;") ||
-                        !one("SimpleCraftingRecipeSerializer<?>","SimpleRecipeSerializer<?>") ||
-                        !one("void buildRecipes(","void buildCraftingRecipes("))
-                        return reject(file, "exact callback and serializer uses")
-                    for (call in qualified)
-                        if (!one("shaped(${call.arguments[0]}, ${call.arguments[1]})","shaped(${call.arguments[1]})"))
-                            return reject(file,"one exact shaped call")
+                    // The stock 1.19.2 writer chooses the advancement folder from the result
+                    // item's creative tab, not the source category. An earlier refusal or an
+                    // absent adapter must never be converted into a bare shaped(result).
+                    return PassResult(name, emptyList(), refusals = qualified.map { call ->
+                        val key = call.arguments[0]
+                        RuleRefusal(ID, file, key.begin.orElseThrow().line,
+                            "Cannot erase $key: 1.19.2 derives the advancement folder from the result item " +
+                                "and omits recipe-book category and notification metadata. " +
+                                "A verified category-preserving datagen binding is required.")
+                    })
                 }
                 if (Regex("""\bPackOutput\b""").containsMatchIn(after)) return reject(file,"remaining PackOutput")
                 if (!providers.add(packageName to type.nameAsString)) return reject(file, "duplicate local provider")
@@ -135,11 +158,17 @@ internal object Forge1192DataProviders : Pass {
         if (pending.isNotEmpty()) {
             if (launchers.isEmpty() || launchers != providers) return reject(java,"same-package closed provider graph")
         }
-        val edits = pending.map { (file,_) ->
-            Change(file,1,"Restore reviewed native Forge data-generator contracts",
-                "PackOutput","DataGenerator",Confidence.HIGH,"forge1192-datagen-provider")
-        }
-        if (write) pending.forEach { (file, source) -> file.writeText(source) }
-        return PassResult(name, edits)
+        if (pending.isEmpty()) return PassResult(name, emptyList())
+        // Every remaining candidate is a model. An open provider or a custom output
+        // hook rejected by the dedicated pass must not re-enter via this older graph.
+        // A dry run sees the unmodified inputs; do not count prior model edits twice.
+        val owner = Forge1192ModelProvidersDatagen
+        val earlier = prior.singleOrNull { it.passName == owner.name }
+        if (earlier != null) return reject(java, "residual unproved model or launcher binding")
+        val proof = owner.analyze(projectDir)
+        if (proof.errorCount != 0 || proof.changes.map { it.file }.toSet() != pending.keys)
+            return reject(java, "dedicated model provider has not certified this complete graph")
+        val result = if (write) owner.apply(projectDir) else proof
+        return result.copy(passName = name)
     }
 }

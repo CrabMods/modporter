@@ -132,8 +132,25 @@ internal object Forge1192VendorSoundAliases : Pass {
             }
             read(sourceFilename,sourceSHA) to read(targetFilename,targetSHA)
         }
-        val ownAssets=files.map { it.toString().replace('\\','/') }.filter { it.endsWith(".ogg") }
-        fun overridden(s:String)=ownAssets.any { it.endsWith("/assets/minecraft/sounds/${s.substringAfter(':')}.ogg") }
+        // A Gradle resource root may be placed anywhere in the worktree. Any
+        // visible local Minecraft sound could override a publisher index path.
+        // This conservative inventory does not establish external pack priority.
+        val ownAssets by lazy {
+            try {
+                Files.walk(root).use { paths ->
+                    paths.map { path ->
+                        require(!Files.isSymbolicLink(path)) { "Unproved sound asset inventory through a linked project path: $path" }
+                        path.takeIf { Files.isRegularFile(it,NOFOLLOW_LINKS) }
+                            ?.toString()?.replace('\\','/')
+                    }.filter { it != null && it.endsWith(".ogg") }.toList()
+                }
+            } catch (e: java.io.IOException) {
+                throw IllegalArgumentException("Cannot verify project sound asset inventory", e)
+            } catch (e: java.io.UncheckedIOException) {
+                throw IllegalArgumentException("Cannot verify project sound asset inventory", e)
+            }
+        }
+        fun overridden(s:String)=ownAssets.any { it?.endsWith("/assets/minecraft/sounds/${s.substringAfter(':')}.ogg") == true }
         fun plan(value:String):String? {
             if(!isVanilla(value) || overridden(value)) return null
             val alias=ready.first.alias(ready.second,value)

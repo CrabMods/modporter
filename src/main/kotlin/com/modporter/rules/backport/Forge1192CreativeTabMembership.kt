@@ -11,21 +11,15 @@ import com.github.javaparser.ast.stmt.*
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Native 1.19.2 has Item.Properties#tab and not the Forge 1.20.1 post-registration
  * tab-contents event. Convert only static one-tab-per-item memberships in which
  * all fresh constructor properties can be proved to reach Item's constructor.
  */
-internal object Forge1192CreativeTabMembership : Pass {
+internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     private const val EVENT = "BuildCreativeModeTabContentsEvent"
     private const val EVENT_FQN = "net.minecraftforge.event.$EVENT"
     private const val MODERN_TAB = "net.minecraft.world.item.CreativeModeTabs"
@@ -42,22 +36,13 @@ internal object Forge1192CreativeTabMembership : Pass {
     private data class OwnedClass(val unit: CompilationUnit, val node: ClassOrInterfaceDeclaration)
     private data class Plan(val source: Source, val changes: List<Change>, val rewritten: String)
 
-    override fun analyze(projectDir: Path) = execute(projectDir, false)
-    override fun apply(projectDir: Path) = execute(projectDir, true)
-
     private fun parse(content: String): CompilationUnit {
         val result = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)).parse(content)
         require(result.isSuccessful && result.result.isPresent) { "Could not parse a source needed to prove creative membership: ${result.problems.take(2)}" }
         return result.result.get()
     }
 
-    private fun execute(root: Path, write: Boolean): PassResult {
-        val main = root.resolve("src/main/java")
-        if (!Files.isDirectory(main, LinkOption.NOFOLLOW_LINKS)) return PassResult(name, emptyList())
-        val files = Files.walk(main).use { paths ->
-            paths.filter { it.toString().endsWith(".java") && it.isRegularFile(LinkOption.NOFOLLOW_LINKS) }.sorted().toList()
-        }
-        val content = files.associateWith { it.readText() }
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> Unit): PassResult {
         val candidates = content.filterValues { it.contains(EVENT) }
         return try {
             if (candidates.isEmpty()) return PassResult(name, emptyList())
@@ -70,9 +55,8 @@ internal object Forge1192CreativeTabMembership : Pass {
             val plans = sources.filter { it.path in candidates }.map { src ->
                 plan(src, sources, ::owned)
             }
-            if (write) {
-                plans.filter { it.changes.isNotEmpty() }.forEach { it.source.path.writeText(it.rewritten) }
-            }
+            val active = plans.filter { it.changes.isNotEmpty() }
+            if (active.isNotEmpty()) publish(active.associate { it.source.path to it.rewritten })
             PassResult(name, plans.flatMap { it.changes })
         } catch (e: IllegalArgumentException) {
             PassResult(name, emptyList(), errors = listOf(e.message ?: "Unproved creative tab source"))
@@ -147,6 +131,68 @@ internal object Forge1192CreativeTabMembership : Pass {
             }
             else -> false
         }
+
+    /**
+     * ShapedRecipeBuilder#save dereferences result.getItemCategory() before
+     * invoking the sink on 43.5. A provider-local adapter is safe only after
+     * proving a genuine item registration and its non-null native category.
+     * This is intentionally distinct from the general uncategorized runtime.
+     */
+    fun nativeResults(units: Collection<CompilationUnit>, registry: CompilationUnit,
+                      members: Set<String>, namespace: String): Map<String, String>? {
+        val owner = registry.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val imports = setOf(ITEM, OLD_TAB, "net.minecraftforge.registries.RegistryObject",
+            "net.minecraftforge.registries.DeferredRegister", "net.minecraftforge.registries.ForgeRegistries")
+        val reserved = imports.map { it.substringAfterLast('.') }.toSet() + namespace.substringBefore('.')
+        if (registry.imports.any { it.isAsterisk || it.isStatic } ||
+            imports.any { fqn(registry, it.substringAfterLast('.')) != it } ||
+            registry.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).size != 1 ||
+            registry.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).any { it.nameAsString in reserved } ||
+            registry.findAll(com.github.javaparser.ast.body.Parameter::class.java).any { it.nameAsString in reserved } ||
+            registry.findAll(com.github.javaparser.ast.type.TypeParameter::class.java).isNotEmpty() ||
+            owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty()) return null
+        val classes = units.flatMap { unit ->
+            unit.types.filterIsInstance<ClassOrInterfaceDeclaration>().map { OwnedClass(unit, it) }
+        }.groupBy { ownerFqn(it.unit, it.node.nameAsString) }
+        fun owned(name: String): OwnedClass? {
+            val found = classes[name]?.singleOrNull() ?: return null
+            val cls = found.node
+            if (cls.methods.any { it.nameAsString == "asItem" } ||
+                cls.constructors.any { c -> c.parameters.any { it.isVarArgs } } ||
+                cls.members.any { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString in reserved } ||
+                cls.fields.flatMap { it.variables }.any { it.nameAsString == "category" } ||
+                cls.findAll(AssignExpr::class.java).any { it.target.toString().substringAfterLast('.') == "category" })
+                return null
+            return found
+        }
+        fun fixed(name: String, target: String): MethodCallExpr? {
+            val field = owner.fields.singleOrNull { it.variables.singleOrNull()?.nameAsString == name } ?: return null
+            if (!field.isStatic || !field.isFinal || field.variables.single().typeAsString != target) return null
+            return field.variables.single().initializer.orElse(null) as? MethodCallExpr
+        }
+        val ids = linkedMapOf<String, String>()
+        for (member in members) {
+            val register = fixed(member, "RegistryObject<Item>") ?: return null
+            val handle = register.scope.orElse(null) as? NameExpr ?: return null
+            val factory = fixed(handle.nameAsString, "DeferredRegister<Item>") ?: return null
+            if (factory.nameAsString != "create" || factory.scope.orElse(null)?.toString() != "DeferredRegister" ||
+                factory.arguments.map { it.toString() } != listOf("ForgeRegistries.ITEMS", namespace) ||
+                register.nameAsString != "register" || register.arguments.size != 2) return null
+            val id = (register.arguments[0] as? StringLiteralExpr)?.value ?: return null
+            if (!Forge1192SpecialRecipeData.acceptedId("test:" + id) || id in ids.values) return null
+            val supplier = register.arguments[1] as? LambdaExpr ?: return null
+            val creation = supplier.expressionBody.orElse(null) as? ObjectCreationExpr ?: return null
+            val tab = creation.arguments.firstOrNull() as? MethodCallExpr ?: return null
+            val fresh = tab.scope.orElse(null) ?: return null
+            val target = tab.arguments.singleOrNull() as? FieldAccessExpr ?: return null
+            if (supplier.parameters.isNotEmpty() || creation.scope.isPresent || creation.anonymousClassBody.isPresent ||
+                tab.nameAsString != "tab" || !knownFresh(fresh, owner) || target.scope.toString() != "CreativeModeTab" ||
+                target.nameAsString !in targets.values) return null
+            checkConstructor(registry, creation.type.nameWithScope, creation.arguments.size, ::owned)
+            ids[member] = id
+        }
+        return ids
+    }
 
     private fun modsFor(statement: Statement, event: String, cls: ClassOrInterfaceDeclaration): List<String> {
         val body = (statement as? BlockStmt)?.statements ?: NodeList(statement)

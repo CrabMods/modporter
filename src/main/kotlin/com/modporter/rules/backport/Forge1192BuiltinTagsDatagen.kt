@@ -17,16 +17,11 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /** Advance only the reviewed vanilla static-registry tag provider constructor/callback and Forge registration pair. */
-internal object Forge1192BuiltinTagsDatagen : Pass {
+internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
     override val name = "Forge 1.19.2 native built-in entity/fluid/sound tag provider ownership"
     override val order = 26
     private const val pack = "net.minecraft.data.PackOutput"
@@ -73,16 +68,8 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
         }.map { it.nameAsString }.distinct().sorted()
     }
 
-    override fun analyze(projectDir: Path) = transfer(projectDir, false)
-    override fun apply(projectDir: Path) = transfer(projectDir, true)
-
-    private fun transfer(root: Path, write: Boolean): PassResult {
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
-        if (!Files.isDirectory(main)) return PassResult(name, emptyList())
-        val content = Files.walk(main).use { p ->
-            p.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }
-                .sorted().toList().associateWith { it.readText() }
-        }
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val units = linkedMapOf<Path, Unit>()
         val edits = linkedMapOf<Path, MutableList<Edit>>()
@@ -217,6 +204,8 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
                         lookup?.initializer?.orElse(null)?.toString()!="$e.getLookupProvider()" ||
                         helperVariable?.initializer?.orElse(null)?.toString()!="$e.getExistingFileHelper()")
                         return reject(file,"exact Forge lookup and file helper provenance")
+                    if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, lookup, helperVariable))
+                        return Forge1192DatagenOutputBinding.refuse(name, "forge1192-builtin-tags", file, creation)
                     localBindings += Binding(u,requireNotNull(output),requireNotNull(lookup),argUse,lookupUse,gen)
                 }
             }
@@ -287,7 +276,7 @@ internal object Forge1192BuiltinTagsDatagen : Pass {
             if (parse(file, updated) == null) return reject(file, "generated Java parse")
             output[file] = updated
         }
-        if (write) output.forEach { (file, update) -> file.writeText(update) }
+        publish(output)
         return PassResult(name, changes)
     }
 }

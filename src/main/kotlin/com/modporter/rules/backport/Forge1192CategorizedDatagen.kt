@@ -59,10 +59,12 @@ internal object Forge1192CategorizedDatagen : PlannedChangesAwarePass {
             val units=Files.walk(java,64).use { it.filter { f->Files.isRegularFile(f,NOFOLLOW_LINKS)&&f.fileName.toString().endsWith(".java") }.sorted().toList() }
             require(units.none { it.fileName.toString() in reserved }){"An authored file shadows the native recipe or shared runtime owner."}
             val changed=mutableListOf<Pending>();val changes=mutableListOf<Change>();val notes=mutableListOf<ReportNote>()
+            val pairInputs = linkedMapOf<Path, String>()
             var usesRuntime=false
             for(f in units){
                 checkTree(root,f)
                 val before=Files.readString(f)
+                if (units.size == 2) pairInputs[f] = before
                 val crafted=Forge1192CategorizedCraftingRule.rewrite(before,wildcards)
                 val intermediate=crafted?.java?:before
                 val cooked=Forge1192CategorizedCookingRule.rewrite(intermediate,wildcards)
@@ -75,6 +77,26 @@ internal object Forge1192CategorizedDatagen : PlannedChangesAwarePass {
                 changes+=Change(f,1,"Keep authored (shaped, shapeless, cooking) categories and advancement folders: "+sizes,before,after,Confidence.HIGH,ID)
             }
             if(!usesRuntime)return PassResult(name,emptyList())
+            // The factory, callback and registration are a single planned graph. No
+            // staging or source writes occur here; the exact runtime gate still follows.
+            val candidate = changes.singleOrNull()
+            if (pairInputs.size == 2 && candidate != null) {
+                val other = pairInputs.entries.single { it.key != candidate.file }
+                if (Forge1192ShapedProviderHandoff.candidate(candidate.before, other.value)) {
+                    val pair = requireNotNull(Forge1192ShapedProviderHandoff.plan(java, pairInputs)) {
+                        "HOLD: cannot close the categorized provider and its server launcher."
+                    }
+                    require(pair.provider == candidate.file && pair.factory == candidate.after)
+                    val leaf = pair.output.getValue(candidate.file)
+                    val edge = pair.output.getValue(other.key)
+                    changed[0] = Pending(candidate.file, leaf.toByteArray())
+                    changed += Pending(other.key, edge.toByteArray())
+                    changes[0] = candidate.copy(after = leaf,
+                        description = candidate.description + "; retain the native recipe callback and output root")
+                    changes += Change(other.key, 1, "Keep the authored server gate and captured recipe output root",
+                        other.value, edge, Confidence.HIGH, ID)
+                }
+            }
             val jar=Path.of(checkNotNull(jarPath))
             require(Files.isRegularFile(jar,NOFOLLOW_LINKS)&&Files.size(jar) in 1..524288){"Missing or oversized canonical datagen artifact."}
             val blob=Files.readAllBytes(jar)
@@ -109,12 +131,31 @@ internal object Forge1192CategorizedDatagen : PlannedChangesAwarePass {
             notes+=ReportNote("Categorized recipe datagen","Bind canonical runtime to compile, data launch and native Forge JarJar; SHA256 "+sha)
             if(next!=old)changes+=Change(build,1,"Bind canonical runtime to compile, data launch and native Forge JarJar",old,next,Confidence.HIGH,ID)
             if(write){
+                if (pairInputs.size == 2 && changed.size == 2)
+                    require(pairInputs.all { (path, before) -> Files.isRegularFile(path, NOFOLLOW_LINKS) &&
+                        Files.readString(path) == before }) { "Categorized datagen inputs changed before publication." }
                 created.forEach { put(it) }
                 if(next!=old)put(Pending(build,next.toByteArray()))
                 changed.forEach { put(it) }
             }
             PassResult(name,changes,notes=notes)
         }.getOrElse { PassResult(name,emptyList(),errors=listOf("Categorized datagen activation: "+it.message)) }
+    }
+
+    /** Dry-run projection only. Recheck the installed artifact and source graph, never
+     *  infer authority from an import, caller-authored report, or a supplied digest. */
+    internal fun consumedPair(root: Path, raw: Map<Path, String>, prior: List<PassResult>): Boolean {
+        if (raw.size != 2) return false
+        val planned = prior.singleOrNull { it.passName == name } ?: return false
+        if (planned.errorCount != 0) return false
+        val inputs = raw.mapKeys { it.key.toAbsolutePath().normalize() }
+        val units = planned.changes.filter { it.ruleId == ID && it.file in inputs }
+        if (units.size != 2 || units.any { it.before != inputs[it.file] }) return false
+        val pair = Forge1192ShapedProviderHandoff.plan(root.toAbsolutePath().normalize().resolve("src/main/java"), inputs)
+            ?: return false
+        if (units.associate { it.file to it.after } != pair.output) return false
+        val checked = analyze(root, prior.takeWhile { it !== planned })
+        return checked.errorCount == 0 && checked.changes == planned.changes
     }
 
     private fun checkTree(root:Path,path:Path){

@@ -4,7 +4,6 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PlannedChangesAwarePass
 import com.modporter.core.pipeline.PassResult
-import com.modporter.rules.backport.dependencies.JeiGradleSourceRoles
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -59,10 +58,19 @@ internal object Forge1192GradlePins : PlannedChangesAwarePass {
         val old = legacyBlock.findAll(g).toList()
         val count = Regex("""(?m)^\s*classpath\b[^\r\n]*ForgeGradle""").findAll(g).count()
         if (old.size > 1 || count != old.size || old.any { it.range.first != 0 }) return fail("Unknown duplicate ForgeGradle classpath")
-        plan(build, g, listOf(Triple(literal.range, targetPlugin, "gradle-plugin")) +
-            old.map { Triple(it.range, "", "gradle-legacy-classpath") })
-
         val p = Forge1192HistoricalBuildDispatch.preview(props,prior)
+        val data = try {
+            Forge1192ExistingPacks.plan(dir, g, p, old.singleOrNull()?.range?.last?.plus(1) ?: 0)
+        } catch (_: IllegalArgumentException) {
+            return fail("Cannot verify a single unfiltered mod pack and literal data arguments")
+        } catch (_: java.io.IOException) {
+            return fail("Cannot verify the data-run resource roots")
+        } catch (_: java.io.UncheckedIOException) {
+            return fail("Cannot enumerate the data-run resource roots")
+        }
+        val gradleEdits = mutableListOf(Triple(literal.range, targetPlugin, "gradle-plugin"))
+        gradleEdits += old.map { Triple(it.range, "", "gradle-legacy-classpath") }
+        if (data != null) gradleEdits += data
         val edits = mutableListOf<Triple<IntRange, String, String>>()
         for ((key, pair) in policy) {
             val lines = Regex("""(?m)^\s*${Regex.escape(key)}(?:[ \t]*[=:]|[ \t]+|\r?$)""").findAll(p).toList()
@@ -70,14 +78,21 @@ internal object Forge1192GradlePins : PlannedChangesAwarePass {
             if (lines.size != value.size || value.size > 1) return fail("Ambiguous ${key} dependency pin")
             val v = value.singleOrNull()?.groups?.get(1) ?: continue
             if (v.value != pair.first && v.value != pair.second) return fail("Unreviewed ${key} dependency pin")
-            val hasUse = when (key) {
-                "jei_version" -> g.contains("mezz.jei:jei-\${mcversion}-") && g.contains("\${jei_version}") ||
-                    v.value == pair.second && JeiGradleSourceRoles.isExactTarget(g,p)
-                else -> g.contains("vazkii.botania") && g.contains("\${project.botania}")
+            if (key == "jei_version") {
+                val runtime = try {
+                    Forge1192JeiRuntime.plan(dir, g, p, v.value, old.singleOrNull()?.range?.last?.plus(1) ?: 0)
+                } catch (_: IllegalArgumentException) {
+                    return fail("Cannot prove the JEI API, active dev-runtime roles and mandatory companion")
+                } catch (_: java.io.IOException) {
+                    return fail("Cannot read the JEI project ownership settings")
+                }
+                if (runtime != null) gradleEdits += runtime
+            } else if (!g.contains("vazkii.botania") || !g.contains("\${project.botania}")) {
+                return fail("The audited ${key} coordinate consumers were not found")
             }
-            if (!hasUse) return fail("The audited ${key} coordinate consumers were not found")
             edits += Triple(v.range, pair.second, "dependency-$key")
         }
+        plan(build, g, gradleEdits)
         plan(props, p, edits)
 
         val w = wrapper.readText()

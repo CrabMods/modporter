@@ -1,0 +1,210 @@
+package com.modporter.rules.backport
+
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+class Forge1192CommandFeedbackTest {
+    @TempDir lateinit var dir: Path
+    private val rule = Forge1192CommandFeedback
+    private val original = """
+        package sample;
+        import net.minecraft.commands.CommandSourceStack;
+        import com.mojang.brigadier.context.CommandContext;
+        public class Calls {
+            static void use(CommandContext<CommandSourceStack> context, CommandSourceStack sender) {
+                sender /* before */ .sendSuccess(() -> message(1), admin());
+                context.getSource().sendSuccess(() -> message(2), true);
+                CommandSourceStack local = context.getSource();
+                if (active()) local.sendSuccess(() -> { return message(3); }, false);
+            }
+        }
+    """.trimIndent()
+    private fun source(file: String, text: String) = dir.resolve("src/main/java/sample/$file.java").also {
+        it.parent.createDirectories()
+        it.writeText(text)
+    }
+
+    @Test fun preservesSupplierAndReceiverOnce() {
+        val body = original.replace("\n", "\r\n").replace("    ", "\t")
+        val file = source("Calls", body)
+        val dry = rule.analyze(dir)
+        assertEquals(4, dry.changeCount)
+        assertEquals(body, file.readText())
+        assertEquals(dry, rule.apply(dir))
+        val out = file.readText()
+        assertTrue("modporter\$sendSuccess(sender /* before */ , () -> message(1), admin());" in out)
+        assertTrue("modporter\$sendSuccess(context.getSource(), () -> message(2), true);" in out)
+        assertTrue("modporter\$sendSuccess(local, () -> { return message(3); }, false);" in out)
+        assertEquals(2, "context.getSource()".toRegex(RegexOption.LITERAL).findAll(out).count())
+        assertFalse("\n" in out.replace("\r\n", ""))
+        assertTrue(out.indexOf("acceptsSuccess()") < out.indexOf("shouldInformAdmins()"))
+        assertTrue(out.indexOf("shouldInformAdmins()") < out.indexOf("message.get()"))
+        assertTrue(out.indexOf("message.get()") < out.indexOf("source.sendSystemMessage(value)"))
+        assertTrue("player != source" in out && "source != server" in out)
+        assertTrue(rule.apply(dir).changes.isEmpty())
+    }
+
+    private fun held(body: String) {
+        val good = source("AA", original.replace("class Calls", "class AA"))
+        val before = good.readText()
+        val file = source("Calls", body)
+        val dry = rule.analyze(dir)
+        assertEquals(dry, rule.apply(dir))
+        assertEquals(0, dry.changeCount, body)
+        assertEquals(1, dry.refusals.size, body)
+        assertEquals(body, file.readText())
+        assertEquals(before, good.readText())
+    }
+
+    @Test fun rejectsAmbiguousOrReassignedScopeWithoutPartialWrites() {
+        for (body in listOf(
+            original.replace("CommandContext<CommandSourceStack>", "CommandContext<Other>"),
+            original.replace("com.mojang.brigadier.context.CommandContext", "other.CommandContext"),
+            original.replace("class Calls", "class Calls extends Base"),
+            original.replace("class Calls", "class Calls<CommandSourceStack>"),
+            original.replace("class Calls", "class Calls implements Shadow"),
+            original.replace("CommandSourceStack local", "var local"),
+            original.replace("CommandSourceStack sender", "Other sender"),
+            original.replace("if (active())", "local = changed(); if (active())"),
+            original.replace("if (active())", "(local) = changed(); if (active())"),
+            original.replace("sender /* before */", "sender = changed(); sender /* before */"),
+            original.replace("context.getSource().sendSuccess", "pick().sendSuccess"),
+            original.replace("static void use", "void use"),
+            original.replace("() -> message(1)", "supplier"),
+            original.replace("() -> message(1)", "this::message"),
+            original.replace("class Calls {", "class Calls { Object net;"),
+            original.replace("class Calls {", "class Calls { void modporter\$sendSuccess() {}"),
+            original.replace("class Calls {", "class Calls { Object ref = sender::sendSuccess;"),
+        )) held(body)
+    }
+
+    @Test fun holdsForeignSdkAndOverridingSubclasses() {
+        for (extra in listOf(
+            "package net.minecraft.commands; class CommandSourceStack {}",
+            "package net.minecraft.commands; class CommandSource {}",
+            "package net.minecraft.network.chat; class Component {}",
+            "package com.mojang.brigadier.context; class CommandContext {}",
+            "package unrelated; class Other extends CommandSourceStack {}",
+            "package unrelated; class More { Object value = new CommandSourceStack() {}; }",
+            "package sample; class net {}",
+            "package unrelated; class Child extends Foreign { void sendSuccess(Supplier s, boolean admin) {} }",
+            "package unrelated; class Child extends Foreign { Object withSource(Object source) { return null; } }",
+            "package unrelated; class Child { Object x = new Foreign() { Object withSuppressedOutput() { return null; } }; }",
+        )) {
+            source("Owner", extra)
+            held(original)
+        }
+    }
+
+    @Test fun doesNotTreatForeignNamesOrAlreadyEagerArgumentsAsNewEvidence() {
+        val body = original.replace("net.minecraft.commands.CommandSourceStack", "other.CommandSourceStack")
+        val file = source("Calls", body)
+        val result = rule.apply(dir)
+        assertEquals(0, result.changeCount)
+        assertEquals(0, result.refusals.size)
+        assertEquals(body, file.readText())
+        held(original.replace("() -> message(1)", "message(1)"))
+    }
+
+    private val inferred = """
+        package feedback;
+        import com.mojang.brigadier.CommandDispatcher;
+        import com.mojang.brigadier.arguments.FloatArgumentType;
+        import net.minecraft.commands.CommandSourceStack;
+        import net.minecraft.commands.Commands;
+        import net.minecraft.network.chat.Component;
+        import java.util.Optional;
+        import java.util.function.Supplier;
+
+        public final class Actions {
+            public static void bind(CommandDispatcher<CommandSourceStack> dispatcher, Supplier<Component> message) {
+                dispatcher.register(Commands.literal("status")
+                    .then(Commands.literal("read")
+                        .executes(context -> {
+                            return Optional.of(7).map(data -> {
+                                context.getSource().sendSuccess(() -> message.get(), false);
+                                return data;
+                            }).orElse(-1);
+                        }))
+                    .then(Commands.literal("write")
+                        .then(Commands.argument("value", FloatArgumentType.floatArg(0.0f, 1.0f))
+                            .executes(context -> {
+                                float value = FloatArgumentType.getFloat(context, "value");
+                                return Optional.of(value).map(data -> {
+                                    context.getSource().sendSuccess(() -> message.get(), true);
+                                    return Math.round(100 * data);
+                                }).orElse(-1);
+                            })))
+                    .then(Commands.literal("absent")
+                        .executes(context -> {
+                            return Optional.<Integer>empty().map(data -> {
+                                context.getSource().sendSuccess(() -> message.get(), true);
+                                return data;
+                            }).orElse(-1);
+                        })));
+            }
+        }
+    """.trimIndent()
+
+    @Test fun reconstructsOnlyTheFactoryBoundBrigadierCallbackAcrossNestedLambdas() {
+        val file = source("Actions", inferred)
+        val helper = dir.resolve("src/widgetChecks/java/peer/Other.java")
+        helper.parent.createDirectories()
+        val passive = inferred.replace("package feedback;", "package peer;").replace("class Actions", "class Other")
+        helper.writeText(passive)
+        val dry = rule.analyze(dir)
+        assertEquals(4, dry.changeCount, dry.toString())
+        assertEquals(inferred, file.readText())
+        assertEquals(dry, rule.apply(dir))
+        val out = file.readText()
+        val inserted = "modporter\$sendSuccess(context.getSource(), "
+        assertEquals(3, Regex(Regex.escape(inserted)).findAll(out).count())
+        assertTrue("Commands.argument(\"value\", FloatArgumentType.floatArg(0.0f, 1.0f))" in out)
+        assertTrue("Optional.<Integer>empty().map(data ->" in out)
+        assertEquals(passive, helper.readText())
+    }
+
+    @Test fun keepsUnknownCommandBuildersAndCallbackTypesClosed() {
+        for (bad in listOf(
+            inferred.replace("net.minecraft.commands.Commands;", "other.Commands;"),
+            inferred.replace("import net.minecraft.commands.Commands;", "import net.minecraft.commands.Commands;\nimport other.Commands;"),
+            inferred.replace("Commands.literal(\"read\")", "make(\"read\")"),
+            inferred.replace("Commands.literal(\"read\")", "Commands.literal(\"read\").otherBuilder()"),
+            inferred.replace("Commands.argument(", "other.argument("),
+            inferred.replace(".executes(context ->", ".executes((Other context) ->"),
+            inferred.replace(".executes(context ->", ".nonCommand(context ->"),
+            inferred.replace("class Actions {", "class Actions { static Object Commands;"),
+            inferred.replace("class Actions {", "class Actions { class Commands {}"),
+            inferred.replace("return Optional.of(7)", "context = make(); return Optional.of(7)"),
+        )) held(bad)
+    }
+
+    @Test fun includesReadOnlyPeerDeclarationsAndRefusesMutationOfThosePeers() {
+        val main = source("Actions", inferred)
+        val other = dir.resolve("src/checks/java/peer/Other.java")
+        other.parent.createDirectories()
+        other.writeText("package net.minecraft.commands; class Commands {}")
+        assertEquals(1, rule.apply(dir).refusals.size)
+        assertEquals(inferred, main.readText())
+        other.writeText("package p; class Child extends Unknown { void sendSuccess(Object value, boolean visible) {} }")
+        assertEquals(1, rule.apply(dir).refusals.size)
+        assertEquals(inferred, main.readText())
+        other.writeText("package p; class Other {}")
+        val graph = requireNotNull(Forge1192JavaSources.snapshotWithPeers(dir))
+        assertFalse(Forge1192JavaSources.publishMainWithPeers(dir, graph, mapOf(other to "class Changed {}")))
+        other.writeText("package p; class Moved {}")
+        assertFalse(Forge1192JavaSources.publishMainWithPeers(dir, graph, mapOf(main to "class Changed {}")))
+        assertEquals(inferred, main.readText())
+        val unknown = dir.resolve("src/other/Loose.java")
+        unknown.parent.createDirectories()
+        unknown.writeText("class Loose {}")
+        assertEquals(1, rule.apply(dir).refusals.size)
+    }
+}

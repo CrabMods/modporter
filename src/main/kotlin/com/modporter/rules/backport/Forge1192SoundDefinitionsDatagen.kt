@@ -15,16 +15,11 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /** Advance only the genuine Forge SoundDefinitionsProvider constructor and registration pair. */
-internal object Forge1192SoundDefinitionsDatagen : Pass {
+internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass {
     override val name = "Forge 1.19.2 native sound definitions provider ownership"
     override val order = 24
     private const val pack = "net.minecraft.data.PackOutput"
@@ -42,16 +37,8 @@ internal object Forge1192SoundDefinitionsDatagen : Pass {
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
 
-    override fun analyze(projectDir: Path) = transfer(projectDir, false)
-    override fun apply(projectDir: Path) = transfer(projectDir, true)
-
-    private fun transfer(root: Path, write: Boolean): PassResult {
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
-        if (!Files.isDirectory(main)) return PassResult(name, emptyList())
-        val content = Files.walk(main).use { p ->
-            p.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }
-                .sorted().toList().associateWith { it.readText() }
-        }
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val units = linkedMapOf<Path, Unit>()
         val edits = linkedMapOf<Path, MutableList<Edit>>()
@@ -161,6 +148,8 @@ internal object Forge1192SoundDefinitionsDatagen : Pass {
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                         helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()")
                         return reject(file, "owned Forge launcher locals")
+                    if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, helperDecl))
+                        return Forge1192DatagenOutputBinding.refuse(name, "forge1192-sound-definitions-provider", file, creation)
                     localBindings += Binding(u, requireNotNull(output), argUse, gen)
                 }
             }
@@ -200,7 +189,7 @@ internal object Forge1192SoundDefinitionsDatagen : Pass {
             if (parse(file, updated) == null) return reject(file, "generated Java parse")
             output[file] = updated
         }
-        if (write) output.forEach { (file, update) -> file.writeText(update) }
+        publish(output)
         return PassResult(name, changes)
     }
 }

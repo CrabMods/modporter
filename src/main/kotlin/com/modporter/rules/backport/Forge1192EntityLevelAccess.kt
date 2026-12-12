@@ -7,9 +7,12 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
@@ -18,8 +21,10 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MemberValuePair
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
@@ -38,35 +43,42 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Path
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /** Restore the old Entity world accessor and preserve the original static Level type. */
 internal object Forge1192EntityLevelAccess : Pass {
     override val name = "Forge 1.19.2 native Entity level access"
     override val order = 43
 
+    private const val ID = "forge1192-entity-level-access"
+    override val registeredRuleIds = setOf(ID)
+    private const val PLAYER = "net.minecraft.world.entity.player.Player"
     private const val ENTITY = "net.minecraft.world.entity.Entity"
     private const val SERVER_PLAYER = "net.minecraft.server.level.ServerPlayer"
     private const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
     private const val CAT = "net.minecraft.world.entity.animal.Cat"
-    private val provedPatternOwners = setOf(SERVER_PLAYER, LIVING_ENTITY, CAT)
+    private const val DRAGON = "net.minecraft.world.entity.boss.enderdragon.EnderDragon"
+    private const val ITEM = "net.minecraft.world.item.Item"
+    private val playerRoots = setOf("Player", "ServerPlayer", "AbstractClientPlayer", "LocalPlayer", "RemotePlayer", "FakePlayer")
+    private val provedPatternOwners = setOf(SERVER_PLAYER, LIVING_ENTITY, CAT, PLAYER, DRAGON)
 
     // Verified native world accessors. ServerPlayer's old getter is covariant;
     // use the inherited Entity descriptor to keep the 1.20.1 Level expression type.
     private val owners = setOf(
-        ENTITY, SERVER_PLAYER,
+        ENTITY, SERVER_PLAYER, DRAGON,
         "net.minecraft.world.entity.LivingEntity",
-        "net.minecraft.world.entity.player.Player",
+        PLAYER,
         "net.minecraft.world.entity.TamableAnimal",
         "net.minecraft.world.entity.animal.Cat",
         "net.minecraft.world.entity.projectile.FishingHook",
         "net.minecraft.world.entity.projectile.ThrowableItemProjectile",
         "net.minecraft.client.player.AbstractClientPlayer",
     )
+
+    // A lexical superclass is not a receiver. The direct native Item
+    // hierarchy has no member type masking these SDK names on either side.
+    private val lexicalParents = owners + ITEM
 
     private const val LIVING_TICK = "net.minecraftforge.event.entity.living.LivingEvent.LivingTickEvent"
     private const val USE_ITEM_FINISH = "net.minecraftforge.event.entity.living.LivingEntityUseItemEvent.Finish"
@@ -213,16 +225,47 @@ internal object Forge1192EntityLevelAccess : Pass {
             it.isAsterisk || it.nameAsString.substringAfterLast('.') == "net"
         }
 
-    private fun nativeOwner(type: Type?, unit: CompilationUnit, shadows: Set<String>): String? {
+    private fun nativeOwner(
+        type: Type?, unit: CompilationUnit, shadows: Set<String>, allowed: Set<String> = owners,
+    ): String? {
         val ref = type as? ClassOrInterfaceType ?: return null
-        if (ref.typeArguments.isPresent) return null
+        var segment: ClassOrInterfaceType? = ref
+        while (segment != null) {
+            if (segment.typeArguments.isPresent) return null
+            segment = segment.scope.orElse(null)
+        }
         val name = ref.nameWithScope
-        if (name in owners) return name.takeIf { nativePackageRootIsClear(unit, shadows) }
+        if (name in allowed) return name.takeIf { nativePackageRootIsClear(unit, shadows) }
         if ('.' in name || name in shadows) return null
         val imported = unit.imports.singleOrNull {
             !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == name
         } ?: return null
-        return imported.nameAsString.takeIf { it in owners }
+        return imported.nameAsString.takeIf { it in allowed }
+    }
+
+    // A nested type inherited from an authored superclass or interface
+    // outranks an explicit import. A qualified package can be masked too.
+    // Keep only plain lexical scopes or an inspected direct native parent.
+    private fun clearAncestors(call: MethodCallExpr, unit: CompilationUnit, shadows: Set<String>): Boolean {
+        var at: Node? = call
+        while (at != null) {
+            when (at) {
+                is ClassOrInterfaceDeclaration -> {
+                    if (at.implementedTypes.isNotEmpty()) return false
+                    if (at.extendedTypes.isNotEmpty() &&
+                        nativeOwner(at.extendedTypes.singleOrNull(), unit, shadows, lexicalParents) == null) return false
+                }
+                // A record has the fixed JDK Record superclass. Only an explicit
+                // method's lexical bindings qualify, never a component, implicit
+                // accessor, compact constructor or an inherited member type.
+                is RecordDeclaration -> if (at.implementedTypes.isNotEmpty() ||
+                    lexicalCallable(call) !is MethodDeclaration) return false
+                is TypeDeclaration<*> -> return false
+                else -> if (anonymousBoundary(at)) return false
+            }
+            at = at.parentNode.orElse(null)
+        }
+        return true
     }
 
     private fun exactEventType(type: Type?, unit: CompilationUnit, shadows: Set<String>): String? {
@@ -264,7 +307,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val name = (unwrap(eventSource) as? NameExpr)?.nameAsString ?: return null
         return when (exactEventType(lexicalType(name, levelCall), unit, shadows)) {
             LIVING_TICK, USE_ITEM_FINISH -> "net.minecraft.world.entity.LivingEntity".takeIf { member == "getEntity" }
-            PLAYER_TICK -> "net.minecraft.world.entity.player.Player".takeIf { member == "player" }
+            PLAYER_TICK -> PLAYER.takeIf { member == "player" }
             else -> null
         }
     }
@@ -292,69 +335,153 @@ internal object Forge1192EntityLevelAccess : Pass {
         }
     }
 
+    private fun hasMixin(unit: CompilationUnit) =
+        unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }
+
+    // A mixin need not extend a game class in Java. Do not silently treat
+    // a local injected override or a dynamic selector as a disjoint class.
+    private fun unprovedSlot(unit: CompilationUnit): Boolean {
+        val slots = setOf("level", "getLevel", "m_9236_")
+        if (unit.findAll(MethodDeclaration::class.java).any {
+                it.nameAsString.substringAfterLast('$') in slots && it.parameters.isEmpty()
+            }) return true
+        val exact = Regex("""(?:L[A-Za-z0-9_$/]+;)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\([^)]*\).+)?""")
+        return unit.findAll(MemberValuePair::class.java).any { pair ->
+            if (pair.nameAsString in setOf("aliases", "prefix")) return@any true
+            if (pair.nameAsString !in setOf("method", "target")) return@any false
+            val selector = (pair.value as? StringLiteralExpr)?.asString() ?: return@any true
+            val member = exact.matchEntire(selector)?.groupValues?.get(1) ?: return@any true
+            member in slots || member.startsWith("m_")
+        }
+    }
+
+    private fun graphConflict(
+        graph: Map<Path, String>, main: Path, parser: JavaParser,
+    ): String? {
+        for ((file, source) in graph) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful || parsed.result.isEmpty) return "unparsed Java source in $file"
+            val unit = parsed.result.get()
+            if (!file.startsWith(main)) {
+                val pkg = unit.packageDeclaration.orElse(null)?.nameAsString
+                    ?: return "unpackaged peer source in $file"
+                val src = main.parent.parent
+                val peer = src.resolve(src.relativize(file).getName(0)).resolve("java")
+                if (peer.resolve(pkg.replace('.', '/')) != file.parent)
+                    return "peer package does not match source location in $file"
+            }
+            if (hasMixin(unit) && unprovedSlot(unit)) return "unresolved mixin world accessor in $file"
+        }
+        return null
+    }
+
     private fun run(projectDir: Path, write: Boolean): PassResult {
-        val source = projectDir.resolve("src/main/java")
-        if (!Files.isDirectory(source, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
-        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val sources = Forge1192JavaSources.readSources(projectDir)
+        val graph = Forge1192JavaSources.snapshotWithPeers(projectDir)
+        val main = projectDir.resolve("src/main/java")
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setTabSize(1).setPreprocessUnicodeEscapes(true))
+        val refusals = mutableListOf<RuleRefusal>()
         val changes = mutableListOf<Change>()
         val pending = linkedMapOf<Path, String>()
-        Files.walk(source).use { files ->
-            for (path in files.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.toString().endsWith(".java") }
-                .sorted().toList()) {
-                val before = path.readText()
-                if ("level" !in before || (owners.none { it in before } &&
-                        eventTypes.none { it.substringBeforeLast('.') in before })) continue
-                val parsed = parser.parse(before)
-                fun fail(line: Int = 1) = PassResult(name, emptyList(),
-                    errors = listOf("Unproved native Entity world-access token at $path:$line"))
-                if (!parsed.isSuccessful || parsed.result.isEmpty) return fail()
-                val unit = parsed.result.get()
-                val shadows = (unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
-                    unit.findAll(TypeParameter::class.java).map { it.nameAsString }).toSet()
-                val starts = listOf(0) + before.indices.filter { before[it] == '\n' }.map { it + 1 }
-                val edits = mutableListOf<Edit>()
-                for (call in unit.findAll(MethodCallExpr::class.java)) {
-                    if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
-                    val receiver = call.scope.orElse(null) ?: continue
-                    val owner = nativeOwner(receiverType(receiver, call), unit, shadows)
-                        ?: flowingType(receiver, call)?.let { candidate ->
-                            val bindingOwner = nativeOwner(candidate.type, unit, shadows)
-                            bindingOwner?.takeIf { it == SERVER_PLAYER || (candidate.pattern && it in provedPatternOwners) }
-                        }
-                        ?: forgeEventMemberOwner(receiver, call, unit, shadows)
-                        ?: continue
-                    if (owner == SERVER_PLAYER && !nativePackageRootIsClear(unit, shadows)) continue
-                    val at = call.name.range.orElse(null) ?: return fail()
-                    val offset = (starts.getOrNull(at.begin.line - 1) ?: return fail(at.begin.line)) + at.begin.column - 1
-                    if (offset !in 0..before.length - 5 || before.substring(offset, offset + 5) != "level") return fail(at.begin.line)
-                    edits += Edit(offset, offset + 5, "getLevel")
-                    if (owner == SERVER_PLAYER) {
-                        val scope = receiver.range.orElse(null) ?: return fail(at.begin.line)
-                        val tokens = receiver.tokenRange.orElse(null) ?: return fail(at.begin.line)
-                        val first = (starts.getOrNull(scope.begin.line - 1) ?: return fail(at.begin.line)) + scope.begin.column - 1
-                        val last = (starts.getOrNull(scope.end.line - 1) ?: return fail(at.begin.line)) + scope.end.column
-                        if (first !in 0 until last || last > offset ||
-                            !before.startsWith(tokens.begin.text, first) ||
-                            !before.startsWith(tokens.end.text, last - tokens.end.text.length)) return fail(at.begin.line)
-                        edits += Edit(first, first, "(($ENTITY) ")
-                        edits += Edit(last, last, ")")
+        val dispatchRoots = linkedSetOf<String>()
+        var openNativeFamily = false
+        candidate@ for ((path, before) in sources) {
+            if ("level" !in before || (owners.none { it in before } &&
+                    eventTypes.none { it.substringBeforeLast('.') in before })) continue
+            val parsed = parser.parse(before)
+            fun fail(line: Int = 1) = PassResult(name, emptyList(),
+                errors = listOf("Unproved native Entity world-access token at $path:$line"))
+            if (!parsed.isSuccessful || parsed.result.isEmpty) return fail()
+            val unit = parsed.result.get()
+            val shadows = (unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
+                unit.findAll(TypeParameter::class.java).map { it.nameAsString }).toSet()
+            val starts = listOf(0) + before.indices.filter { before[it] == '\n' }.map { it + 1 }
+            val fileChanges = mutableListOf<Change>()
+            val roots = linkedSetOf<String>()
+            var broad = false
+            val mixin = hasMixin(unit)
+            val edits = mutableListOf<Edit>()
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
+                val receiver = call.scope.orElse(null) ?: continue
+                val owner = nativeOwner(receiverType(receiver, call), unit, shadows)
+                    ?: flowingType(receiver, call)?.let { candidate ->
+                        val bindingOwner = nativeOwner(candidate.type, unit, shadows)
+                        bindingOwner?.takeIf { it == SERVER_PLAYER || (candidate.pattern && it in provedPatternOwners) }
                     }
-                    changes += Change(path, at.begin.line, "Restore native Entity world accessor", "level",
-                        if (owner == SERVER_PLAYER) "getLevel through Entity (Level return)" else "getLevel",
-                        Confidence.HIGH, "forge1192-entity-level-access")
+                    ?: forgeEventMemberOwner(receiver, call, unit, shadows)
+                    ?: continue
+                if (owner == SERVER_PLAYER && !nativePackageRootIsClear(unit, shadows)) continue
+                val at = call.name.range.orElse(null) ?: return fail()
+                // Lexical ambiguity is local to this unit: discard its full
+                // edit plan. Dispatch ambiguity still rejects the entire graph.
+                if (mixin || !clearAncestors(call, unit, shadows)) {
+                    refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
+                        "World access inside a mixin requires its own remapping proof"
+                        else "An inherited type may shadow the native world-access owner")
+                    continue@candidate
                 }
-                if (edits.isEmpty()) continue
-                val output = StringBuilder(before)
-                var previous = before.length
-                for (edit in edits.sortedWith(compareByDescending<Edit> { it.start }.thenByDescending { it.end })) {
-                    if (edit.end > previous) return fail()
-                    output.replace(edit.start, edit.end, edit.replacement)
-                    previous = edit.start
+                val offset = (starts.getOrNull(at.begin.line - 1) ?: return fail(at.begin.line)) + at.begin.column - 1
+                if (offset !in 0..before.length - 5 || before.substring(offset, offset + 5) != "level") return fail(at.begin.line)
+                // A call on this can only dispatch to the declaring class or
+                // its own subclasses, never to another sibling of its parent.
+                // Broad receivers can dispatch through an unlisted SDK base.
+                if (unwrap(receiver) is ThisExpr) {
+                    val enclosing = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        ?: return fail(at.begin.line)
+                    roots += enclosing.nameAsString
+                } else if (owner.substringAfterLast('.') in playerRoots) {
+                    roots += playerRoots
+                } else {
+                    roots += owner.substringAfterLast('.')
+                    broad = true
                 }
-                pending[path] = output.toString()
+                edits += Edit(offset, offset + 5, "getLevel")
+                if (owner == SERVER_PLAYER) {
+                    val scope = receiver.range.orElse(null) ?: return fail(at.begin.line)
+                    val tokens = receiver.tokenRange.orElse(null) ?: return fail(at.begin.line)
+                    val first = (starts.getOrNull(scope.begin.line - 1) ?: return fail(at.begin.line)) + scope.begin.column - 1
+                    val last = (starts.getOrNull(scope.end.line - 1) ?: return fail(at.begin.line)) + scope.end.column
+                    if (first !in 0 until last || last > offset ||
+                        !before.startsWith(tokens.begin.text, first) ||
+                        !before.startsWith(tokens.end.text, last - tokens.end.text.length)) return fail(at.begin.line)
+                    edits += Edit(first, first, "(($ENTITY) ")
+                    edits += Edit(last, last, ")")
+                }
+                fileChanges += Change(path, at.begin.line, "Restore native Entity world accessor", "level",
+                    if (owner == SERVER_PLAYER) "getLevel through Entity (Level return)" else "getLevel",
+                    Confidence.HIGH, ID)
             }
+            if (edits.isEmpty()) continue
+            val output = StringBuilder(before)
+            var previous = before.length
+            for (edit in edits.sortedWith(compareByDescending<Edit> { it.start }.thenByDescending { it.end })) {
+                if (edit.end > previous) return fail()
+                output.replace(edit.start, edit.end, edit.replacement)
+                previous = edit.start
+            }
+            pending[path] = output.toString()
+            changes += fileChanges
+            dispatchRoots += roots
+            openNativeFamily = openNativeFamily || broad
         }
-        if (write) pending.forEach { (path, output) -> path.writeText(output) }
-        return PassResult(name, changes)
+        if (pending.isNotEmpty()) {
+            val conflict = if (graph == null || graph.filterKeys { it.startsWith(main) } != sources)
+                "open, linked, or changed Java graph"
+            // Report a replaced SDK class before a peer-layout mismatch at
+            // the same path. Both conditions still hold the entire graph.
+            else Forge1192NativeOwnerCensus.conflict(projectDir, lexicalParents + eventTypes + "java.lang.Record",
+                dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
+                ?: graphConflict(graph, main, parser)
+            if (conflict != null) {
+                val first = changes.first()
+                return PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, first.file, first.line,
+                    "Cannot prove the native world-access owner: $conflict")))
+            }
+            if (write && (graph == null || !Forge1192JavaSources.publishMainWithPeers(projectDir, graph, pending)))
+                return PassResult(name, emptyList(), errors = listOf("Entity source graph changed before publication"))
+        }
+        return PassResult(name, changes, refusals = refusals)
     }
 }

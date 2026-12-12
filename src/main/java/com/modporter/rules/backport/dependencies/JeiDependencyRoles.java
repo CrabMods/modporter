@@ -25,9 +25,23 @@ public final class JeiDependencyRoles {
     var original=List.copyOf(activeJeiEdges);
     if (original.size()!=ORIGINAL.size() || !Set.copyOf(original).equals(Set.copyOf(ORIGINAL)))
       return new Transition(original,List.of(),List.of(),List.of("Unexpected active JEI bind, mixed release or dependency scope; no substitution plan"));
-    // Third-party mod remains optional from the consumer mod's metadata point of view.
-    // This is the mandatory dependency *of the real optional target release*, when installed.
-    var closure=List.of(new Edge("net.mezzdev.config","mezz_config-1.19.2-forge","0.7.1",Scope.RUNTIME_ONLY));
-    return new Transition(original,TARGET_EDGES,closure,List.of());
+    return new Transition(original,TARGET_EDGES,requiredRuntime(TARGET_EDGES),List.of());
+  }
+
+  /** Resolve only an exact native target graph. No propagation to the
+   * consumer's own metadata, compilation or distributed artifact. */
+  public static List<Edge> requiredRuntime(List<Edge> graph) {
+    List<Edge> active=List.copyOf(graph);
+    Set<Edge> unique=Set.copyOf(active);
+    List<Edge> api=TARGET_EDGES.subList(0,2);
+    if (active.size()!=unique.size() || !unique.containsAll(api))
+      throw new IllegalArgumentException("Missing or duplicated target JEI API edge");
+    if (active.size()==2) return List.of();
+    var runtime=new Edge(JEI,"jei-1.19.2-forge",TARGET,Scope.RUNTIME_ONLY);
+    if (active.size()!=3 || !(unique.contains(TARGET_EDGES.get(2)) || unique.contains(runtime)))
+      throw new IllegalArgumentException("Unverified target JEI runtime edge");
+    // 11.81.0.1103's own mods.toml: mandatory BOTH [0.6.10,1.0.0).
+    // mezz_config_gui, by contrast, is optional and client-only.
+    return List.of(new Edge("net.mezzdev.config","mezz_config-1.19.2-forge","0.7.1",Scope.RUNTIME_ONLY));
   }
 }

@@ -18,6 +18,7 @@ import kotlin.io.path.readText
 /**
  * A native-typed parameter need not carry an instance of the exact event class that Forge posts.
  * Do not change that dispatch (or rewrite a constructor reference) from lexical ownership alone.
+ * A closed, client-only automatic MOD subscriber is a separate native producer contract.
  * The separately selected reviewed scope can move exact fresh events before this pass is reached.
  */
 internal object Forge1192ParticleSpriteProviders : Pass {
@@ -28,8 +29,12 @@ internal object Forge1192ParticleSpriteProviders : Pass {
     private const val eventName = "RegisterParticleProvidersEvent"
     private val modern = setOf("registerSpriteSet", "registerSpecial")
 
-    override fun analyze(projectDir: Path) = inspect(projectDir)
-    override fun apply(projectDir: Path) = inspect(projectDir)
+    override val registeredRuleIds = setOf(Forge1192ParticleSubscriber.ID)
+    override fun analyze(projectDir: Path) = run(projectDir, false)
+    override fun apply(projectDir: Path) = run(projectDir, true)
+
+    private fun run(root: Path, write: Boolean): PassResult =
+        Forge1192ParticleSubscriber.plan(root, name, write) ?: inspect(root)
 
     private fun inspect(projectDir: Path): PassResult {
         val src = projectDir.resolve("src/main/java")

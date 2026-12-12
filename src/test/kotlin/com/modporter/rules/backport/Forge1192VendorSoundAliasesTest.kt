@@ -49,4 +49,19 @@ class Forge1192VendorSoundAliasesTest {
         assertFailsWith<IllegalArgumentException> { MojangSoundIndex.parse(raw+" ".encodeToByteArray(),pin) }
         assertFailsWith<IllegalArgumentException> { MojangSoundIndex.parse(raw,"0".repeat(64)) }
     }
+    @Test fun `an authored override in a nonstandard resource root is not a vendor candidate`(
+        @org.junit.jupiter.api.io.TempDir root: java.nio.file.Path
+    ) {
+        val asset = root.resolve("extra-resources/assets/minecraft/sounds/new/file.ogg")
+        java.nio.file.Files.createDirectories(asset.parent)
+        java.nio.file.Files.write(asset, byteArrayOf(1, 2, 3))
+        val sound = root.resolve("src/main/resources/assets/example/sounds.json")
+        java.nio.file.Files.createDirectories(sound.parent)
+        val original = """{"sample":{"sounds":["minecraft:new/file"]}}"""
+        java.nio.file.Files.writeString(sound, original)
+        val result = Forge1192VendorSoundAliases.withReviewedIndices(root, root.resolve("absent-indices"), true)
+        assertTrue(result.errors.isEmpty(), result.toString())
+        assertTrue(result.changes.isEmpty(), result.toString())
+        assertEquals(original, java.nio.file.Files.readString(sound))
+    }
 }

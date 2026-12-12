@@ -15,16 +15,12 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Path
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /** Advance only the genuine direct Forge item-model, block-state and language constructor and registration pairs. */
-internal object Forge1192ModelProvidersDatagen : Pass {
+internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
     override val name = "Forge 1.19.2 native model provider ownership"
     override val order = 24
     private const val pack = "net.minecraft.data.PackOutput"
@@ -50,16 +46,8 @@ internal object Forge1192ModelProvidersDatagen : Pass {
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
 
-    override fun analyze(projectDir: Path) = transfer(projectDir, false)
-    override fun apply(projectDir: Path) = transfer(projectDir, true)
-
-    private fun transfer(root: Path, write: Boolean): PassResult {
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val main = root.resolve("src/main/java")
-        if (!Files.isDirectory(main)) return PassResult(name, emptyList())
-        val content = Files.walk(main).use { p ->
-            p.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }
-                .sorted().toList().associateWith { it.readText() }
-        }
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val units = linkedMapOf<Path, Unit>()
         val edits = linkedMapOf<Path, MutableList<Edit>>()
@@ -96,6 +84,19 @@ internal object Forge1192ModelProvidersDatagen : Pass {
         }
         if (providers.isEmpty()) return PassResult(name, emptyList())
         if (providers.groupBy { it.name }.values.any { it.size != 1 }) return reject(main, "ambiguous provider names")
+        val itemModels = providers.filter { nativeOwner(it)?.value == "registerModels" }
+        val audited = itemModels.size > 1 || itemModels.any { it.owner.getMethodsByName("getName").isNotEmpty() }
+        fun refuseKey(p: Unit, reason: String) = PassResult(name, emptyList(),
+            registeredRuleIds = setOf(Forge1192ItemModelNames.ID), refusals = listOf(RuleRefusal(
+                Forge1192ItemModelNames.ID, p.path, p.owner.name.begin.orElseThrow().line, reason)))
+        if (itemModels.size > 1) {
+            val domains = mutableSetOf<String>()
+            for (p in itemModels) {
+                val id = Forge1192ItemModelNames.defaultNamespace(p.owner)
+                if (p.owner.getMethodsByName("getName").isNotEmpty() || id == null || !domains.add(id))
+                    return refuseKey(p, "One ItemModelProvider name must own one cache. Duplicate or unproved namespace")
+            }
+        }
         val sourcePackages = content.keys.map { main.relativize(it.parent).toString().replace('\\', '/').replace('/', '.') }.toSet()
         fun resolves(u: Unit, p: Unit, creation: ObjectCreationExpr): Boolean {
             val type = creation.type.nameWithScope
@@ -118,10 +119,12 @@ internal object Forge1192ModelProvidersDatagen : Pass {
                 return reject(p.path,"exact native datagen provider constructor")
             val arg = ctor.parameters.first()
             val help = ctor.parameters.getOrNull(1)
+            val named = hook == "registerModels" && p.owner.getMethodsByName("getName").isNotEmpty()
             val definitions=p.owner.getMethodsByName(hook).singleOrNull()
             if(definitions==null || definitions.isStatic || definitions.parameters.isNotEmpty() ||
                 !definitions.type.isVoidType || definitions.body.isEmpty || definitions.annotations.none { it.nameAsString=="Override" } ||
-                (!language && p.owner.getMethodsByName("run").isNotEmpty()) || p.owner.getMethodsByName("getName").isNotEmpty() || !p.owner.isFinal ||
+                (!language && p.owner.getMethodsByName("run").isNotEmpty()) ||
+                (!named && (p.owner.getMethodsByName("getName").isNotEmpty() || !p.owner.isFinal)) ||
                 p.ast.findAll(NameExpr::class.java).any { it.nameAsString in setOf("generator", "output") && it.nameAsString != arg.nameAsString } ||
                 p.ast.findAll(com.github.javaparser.ast.expr.FieldAccessExpr::class.java).any { it.nameAsString in setOf("generator", "output") })
                 return reject(p.path,"preserve exact native validation and output writer")
@@ -176,6 +179,11 @@ internal object Forge1192ModelProvidersDatagen : Pass {
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                         (!language && helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()"))
                         return reject(file, "owned Forge launcher locals")
+                    val helpers = if (language) emptyArray() else arrayOf(helperDecl)
+                    if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, *helpers))
+                        return Forge1192DatagenOutputBinding.refuse(name, "forge1192-native-model-provider", file, creation)
+                    if (named && !Forge1192ItemModelNames.closed(root, content, p.ast, u.ast, superCall.arguments[1], register))
+                        return refuseKey(p, "Keep the provider name, class hierarchy, registration count and cache key closed; a dynamic name changes read timing")
                     localBindings += Binding(u, requireNotNull(output), argUse, gen)
                 }
             }
@@ -227,7 +235,9 @@ internal object Forge1192ModelProvidersDatagen : Pass {
             }
             output[file] = updated
         }
-        if (write) output.forEach { (file, update) -> file.writeText(update) }
-        return PassResult(name, changes)
+        publish(output)
+        return PassResult(name, changes, registeredRuleIds = if (audited)
+            setOf(Forge1192ItemModelNames.ID, "forge1192-native-model-provider") else emptySet(),
+            acceptedMatches = if (audited) List(itemModels.size) { Forge1192ItemModelNames.ID } else emptyList())
     }
 }

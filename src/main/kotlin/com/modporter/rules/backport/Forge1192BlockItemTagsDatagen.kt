@@ -262,6 +262,11 @@ internal object Forge1192BlockItemTagsDatagen : Pass {
            local.none { it.nameAsString==bc.arguments[2].toString() && it.type.asString()=="ExistingFileHelper" &&
                 it.initializer.orElse(null)?.toString()=="$e.getExistingFileHelper()" })
             return reject(u.path,"same native helper and output")
+        val generatorBinding = local.singleOrNull { it.nameAsString == gen }
+        val helperBinding = local.singleOrNull { it.nameAsString == bc.arguments[2].toString() }
+        if (!Forge1192DatagenOutputBinding.stable(method, bc, generatorBinding, out, lookup, helperBinding) ||
+            !Forge1192DatagenOutputBinding.stable(method, ic, generatorBinding, out, lookup, helperBinding))
+            return Forge1192DatagenOutputBinding.refuse(name, "forge1192-block-item-tags", u.path, bc)
         if(!edit(u,bc.arguments[0],gen,out.nameAsString) || !edit(u,ic.arguments[0],gen,out.nameAsString) ||
             !drop(u,bc.arguments[0],bc.arguments[1]) || !drop(u,ic.arguments[0],ic.arguments[1]) ||
             !edit(u,ic.arguments[2],bv.nameAsString,"${bv.nameAsString}.contentsGetter()"))
@@ -279,6 +284,12 @@ internal object Forge1192BlockItemTagsDatagen : Pass {
         changes += Change(u.path,bDecl.range.orElseThrow().begin.line,
             "Pass the exact previously registered block provider to native ItemTagsProvider", "${bv.nameAsString}.contentsGetter()",
             bv.nameAsString,Confidence.HIGH,"forge1192-block-item-tags")
+        // The modern item writer consumes the block writer's completion-backed
+        // contentsGetter(), not a live provider reference. The target direct
+        // lookup cannot reproduce completion, failure or snapshot semantics by
+        // local AST shape and registration order alone.
+        if (edits.isNotEmpty()) return reject(u.path,
+            "modern block-to-item tag lookup waits for provider completion; direct legacy lookup is not proved equivalent")
         val output = linkedMapOf<Path, String>()
         for ((file, replacements) in edits) {
             val before = content.getValue(file)

@@ -114,4 +114,175 @@ class Forge1192RegistryOwnersTest {
         }
     }
 
+
+    @Test fun inheritedAndLexicalOwnersCannotCaptureEitherSide() {
+        java.parent.createDirectories()
+        java.writeText(original)
+        val peer = java.parent.resolve("Use.java")
+        val imports = """
+            package example;
+            import net.minecraft.core.Registry;
+            import net.minecraft.core.registries.BuiltInRegistries;
+        """.trimIndent()
+        val call = "return BuiltInRegistries.CUSTOM_STAT;"
+        for (body in listOf(
+            "class Use extends Base { Object read() { $call } }",
+            "class Use implements Named { Object read() { $call } }",
+            "class Use { Object value = new Base() { Object read() { $call } }; }",
+            "class Use<BuiltInRegistries extends Table> { Object read() { $call } }",
+            "class Use<Registry extends Table> { Object read() { $call } }",
+            "class Use { Object read(Object o) { if (o instanceof Table BuiltInRegistries) { $call } return null; } }",
+            "class Use { Object read(Object o) { if (!(o instanceof Table Registry)) return null; $call } }",
+            "import static sample.Data.*;\nclass Use { Object read() { $call } }",
+            "import static sample.Data.BuiltInRegistries;\nclass Use { Object read() { $call } }",
+            "class Use { Object read() { Table BuiltInRegist\u200bries = table; $call } }",
+            "class Use { Object read() { Table R\\u0065gistry = table; $call } }",
+        )) {
+            val source = "$imports\n$body"
+            peer.writeText(source)
+            val dry = Forge1192RegistryOwners.analyze(dir)
+            assertEquals(dry, Forge1192RegistryOwners.apply(dir), body)
+            assertEquals(0, dry.changeCount, body)
+            assertEquals("forge1192-registry-owner", dry.refusals.single().ruleId, body)
+            assertEquals(original, java.readText())
+            assertEquals(source, peer.readText())
+        }
+    }
+
+    @Test fun packageMismatchesProtectBothActualOwnersAndTagKeyConstruction() {
+        java.parent.createDirectories()
+        java.writeText(original)
+        val peer = java.parent.resolve("Injected.java")
+        val input = java.parent.resolve("Notes.java")
+        val tag = """
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.tags.TagKey;
+            class Notes { Object read() { return TagKey.create(Registries.SOUND_EVENT, key()); } }
+        """.trimIndent()
+        input.writeText(tag)
+        for (fqn in listOf("net.minecraft.core.Registry", "net.minecraft.core.registries.BuiltInRegistries",
+            "net.minecraft.core.registries.Registries", "net.minecraft.tags.TagKey")) {
+            peer.writeText("package " + fqn.substringBeforeLast('.') + "; class " + fqn.substringAfterLast('.') + " {}")
+            val dry = Forge1192RegistryOwners.analyze(dir)
+            assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+            assertEquals(0, dry.changeCount)
+            assertContains(dry.refusals.single().reason, fqn)
+            assertEquals(original, java.readText())
+            assertEquals(tag, input.readText())
+        }
+    }
+
+    @Test fun unrelatedImportAndSiblingInheritanceAreNotLookups() {
+        java.parent.createDirectories()
+        val code = original.replace("class Statistics", "import static java.util.Objects.requireNonNull;\nclass Statistics") +
+            "\nclass Other extends Base { }\n"
+        java.writeText(code)
+        val dry = Forge1192RegistryOwners.analyze(dir)
+        assertEquals(1, dry.changeCount)
+        assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+        assertContains(java.readText(), "Registry.register(Registry.CUSTOM_STAT, key(), key())")
+        assertContains(java.readText(), "class Other extends Base")
+    }
+
+    private val typed = """
+        package keys;
+        import net.minecraft.core.registries.BuiltInRegistries;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntity;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class Read {
+            public static ResourceLocation direct(EntityType<?> type) {
+                return BuiltInRegistries.ENTITY_TYPE.getKey(type);
+            }
+            public static ResourceLocation tile(BlockEntityType<?> type) {
+                return net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type);
+            }
+            public static ResourceLocation player(net.minecraft.world.entity.Entity entity) {
+                ResourceLocation id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType());
+                return id;
+            }
+            public static ResourceLocation position(BlockEntity blockEntity) {
+                if (blockEntity == null) return null;
+                ResourceLocation id = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(blockEntity.getType());
+                return id;
+            }
+        }
+    """.trimIndent()
+
+    @Test fun preservesEntityAndBlockEntityKeyCallsWithoutMovingArguments() {
+        java.parent.createDirectories()
+        java.writeText(typed)
+        val dry = Forge1192RegistryOwners.analyze(dir)
+        assertEquals(4, dry.changeCount, dry.toString())
+        assertTrue(dry.changes.all { it.ruleId == "forge1192-native-entity-type-key" })
+        assertEquals(typed, java.readText())
+        assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+        val expected = typed.replace("net.minecraft.core.registries.BuiltInRegistries", "net.minecraft.core.Registry")
+            .replace("BuiltInRegistries.", "Registry.")
+        assertEquals(expected, java.readText())
+        assertEquals(0, Forge1192RegistryOwners.apply(dir).changeCount)
+    }
+
+    @Test fun unprovedTypeLookupRefusesTheWholeRegistryTransaction() {
+        java.parent.createDirectories()
+        java.writeText(original)
+        val peer = java.parent.resolve("Read.java")
+        for (body in listOf(
+            typed.replace("direct(EntityType<?> type)", "direct(BlockEntityType<?> type)"),
+            typed.replace("BlockEntity blockEntity", "Object blockEntity"),
+            typed.replace("world.entity.Entity entity", "world.level.block.entity.BlockEntity entity"),
+            typed.replace("world.entity.Entity entity", "world.entity.Entity... entity"),
+            typed.replace("world.entity.EntityType;", "other.EntityType;"),
+            typed.replace("import net.minecraft.resources.ResourceLocation;", "import other.ResourceLocation;"),
+            typed.replace("static ResourceLocation direct", "ResourceLocation direct"),
+            typed.replace("static ResourceLocation direct", "static <EntityType> ResourceLocation direct"),
+            typed.replace("BuiltInRegistries.ENTITY_TYPE.getKey(type)", "BuiltInRegistries.ENTITY_TYPE"),
+            typed.replace("getKey(type)", "get(type)"),
+            typed.replace("getKey(type)", "getKey(choose(type))"),
+            typed.replace("getKey(type)", "getKey((EntityType<?>) type)"),
+            typed.replace("getKey(type)", "getKey(null)"),
+            typed.replace("entity.getType()", "other(entity).getType()"),
+            typed.replace("blockEntity.getType()", "blockEntity.getOtherType()"),
+            typed.replace("ResourceLocation id =", "Object id ="),
+            typed.replace("class Read {", "class Read extends Unresolved {"),
+            typed.replace("class Read {", "class Read { Object net;"),
+            typed.replace("class Read {", "class Read { interface Entity {}"),
+            typed.replace("public final class", "import static author.Alias.*; public final class"),
+        )) {
+            peer.writeText(body)
+            val dry = Forge1192RegistryOwners.analyze(dir)
+            assertEquals(0, dry.changeCount, body)
+            assertTrue(dry.errors.isNotEmpty() || dry.refusals.isNotEmpty(), body)
+            assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+            assertEquals(original, java.readText())
+            assertEquals(body, peer.readText())
+        }
+    }
+
+    @Test fun realOwnerAndSourceClosureAreRequiredBeforePublishing() {
+        java.parent.createDirectories()
+        java.writeText(typed)
+        val peer = java.parent.resolve("Misplaced.java")
+        for (owner in listOf("net.minecraft.world.entity.Entity", "net.minecraft.world.entity.EntityType",
+            "net.minecraft.world.level.block.entity.BlockEntity", "net.minecraft.world.level.block.entity.BlockEntityType",
+            "net.minecraft.core.DefaultedRegistry", "net.minecraft.resources.ResourceLocation")) {
+            peer.writeText("package " + owner.substringBeforeLast('.') + "; class " + owner.substringAfterLast('.') + " {}")
+            val dry = Forge1192RegistryOwners.analyze(dir)
+            assertEquals(0, dry.changeCount, owner)
+            assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+            assertContains(dry.refusals.single().reason, owner)
+            assertEquals(typed, java.readText())
+        }
+        peer.writeText("package keys; class Neighbor {}")
+        val external = dir.resolve("src/extra/java/Side.java")
+        external.parent.createDirectories()
+        external.writeText("package external; class Side {}")
+        val dry = Forge1192RegistryOwners.analyze(dir)
+        assertEquals("forge1192-native-entity-type-key", dry.refusals.single().ruleId)
+        assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+        assertEquals(typed, java.readText())
+    }
 }

@@ -58,7 +58,17 @@ internal object Forge1192VerifiedDatagenLauncherEdge {
         val cls = ast.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         return Source(raw, ast, cls)
     }
-    fun rewrite(launcherJava:String,provedLeafOwner:String,ownedSourceTypes:Set<String>):String? {
+    fun rewrite(launcherJava: String, provedLeafOwner: String, ownedSourceTypes: Set<String>) =
+        transfer(launcherJava, provedLeafOwner, ownedSourceTypes, false)
+
+    fun rewriteServer(launcherJava: String, provedLeafOwner: String, ownedSourceTypes: Set<String>) =
+        transfer(launcherJava, provedLeafOwner, ownedSourceTypes, true)
+
+    fun rewriteMixedServer(launcherJava: String, provedLeafOwner: String, ownedSourceTypes: Set<String>) =
+        transfer(launcherJava, provedLeafOwner, ownedSourceTypes, true, true)
+
+    private fun transfer(launcherJava: String, provedLeafOwner: String, ownedSourceTypes: Set<String>,
+                         server: Boolean, mixed: Boolean = false): String? {
         val a=parse(launcherJava)?:return null
         if(a.owner !in ownedSourceTypes || provedLeafOwner !in ownedSourceTypes)return null
         val simple=provedLeafOwner.substringAfterLast('.')
@@ -80,7 +90,27 @@ internal object Forge1192VerifiedDatagenLauncherEdge {
         if (call.nameAsString != "addProvider" || call.arguments.size != 2 || call.getArgument(1) !== n || !properGate ||
             call.parentNode.orElse(null) !is ExpressionStmt) return null
         val top = launch.body.orElse(null)?.statements ?: return null
-        if (call.parentNode.orElse(null) !in top) return null
+        val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val registration = if (!server) statement else {
+            // Preserve eager construction under addProvider(includeServer(), ...) versus
+            // construction only inside if (includeServer()) addProvider(true, ...).
+            val conditional = if (mixed) top.filterIsInstance<com.github.javaparser.ast.stmt.IfStmt>()
+                .singleOrNull { branch -> branch.thenStmt === statement ||
+                    (branch.thenStmt.isBlockStmt && branch.thenStmt.asBlockStmt().statements.singleOrNull() === statement) }
+                else top.lastOrNull()?.takeIf { it.isIfStmt }?.asIfStmt()
+            if (conditional == null) {
+                if (gate.toString() != event + ".includeServer()") return null
+                statement
+            } else {
+                val branch = conditional.thenStmt
+                val single = if (branch.isBlockStmt) branch.asBlockStmt().statements.singleOrNull() else branch
+                if (conditional.elseStmt.isPresent || conditional.condition.toString() != event + ".includeServer()" ||
+                    single !== statement || gate?.isBooleanLiteralExpr != true || !gate.asBooleanLiteralExpr().value) return null
+                conditional
+            }
+        }
+        val registerAt = top.indexOfFirst { it === registration }
+        if (registerAt < 0) return null
         val decl = top.filterIsInstance<ExpressionStmt>().map { it.expression }
             .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
         fun liveDecl(name: String, type: String, init: String): Boolean {
@@ -88,18 +118,21 @@ internal object Forge1192VerifiedDatagenLauncherEdge {
             if (launch.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { it.target.toString() == name }) return false
             return v.initializer.orElse(null)?.toString() == init &&
                 launch.findAll(VariableDeclarator::class.java).count { it.nameAsString == name } == 1 &&
-                top.indexOf(v.findAncestor(ExpressionStmt::class.java).orElse(null)) < top.indexOf(call.parentNode.orElse(null))
+                top.indexOfFirst { it === v.findAncestor(ExpressionStmt::class.java).orElse(null) } in 0 until registerAt
         }
         if (!liveDecl(gen, "DataGenerator", event + ".getGenerator()") || !liveDecl(out.nameAsString, "PackOutput", gen + ".getPackOutput()")) return null
+        if (!Forge1192DatagenOutputBinding.stable(launch, n,
+                decl.singleOrNull { it.nameAsString == gen },
+                decl.singleOrNull { it.nameAsString == out.nameAsString })) return null
         if (launch.findAll(NameExpr::class.java).filter { it.nameAsString == out.nameAsString }.singleOrNull() !== out)
             return a.replace(out to gen) // An unrelated authored provider still owns PackOutput.
         val local=decl.singleOrNull { it.nameAsString==out.nameAsString && it.typeAsString=="PackOutput" } ?: return null
-        val statement=local.findAncestor(ExpressionStmt::class.java).orElse(null) ?: return null
-        if (!statement.expression.isVariableDeclarationExpr || statement.expression.asVariableDeclarationExpr().variables.size!=1)
+        val declaration=local.findAncestor(ExpressionStmt::class.java).orElse(null) ?: return null
+        if (!declaration.expression.isVariableDeclarationExpr || declaration.expression.asVariableDeclarationExpr().variables.size!=1)
             return a.replace(out to gen)
         val deadImport=a.imp(pack)?:return null
         val typeUses=a.ast.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString=="PackOutput" }
-        return if(typeUses.singleOrNull()===local.type) a.replace(out to gen,statement to "",deadImport to "")
-               else a.replace(out to gen,statement to "")
+        return if(typeUses.singleOrNull()===local.type) a.replace(out to gen,declaration to "",deadImport to "")
+               else a.replace(out to gen,declaration to "")
     }
 }

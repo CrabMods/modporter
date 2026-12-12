@@ -30,8 +30,12 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192PackMetadata,
         Forge1192DataProviders,
         Forge1192EntityLevelAccess,
+        Forge1192ScreenFrame,
         Forge1192ParticleSpriteProviders,
         Forge1192BlockPosContaining,
+        Forge1192GameTestAssertions,
+        Forge1192CommandFeedback,
+        Forge1192ItemRendererContext,
         Forge1192SharedEffectResources
     )
 }

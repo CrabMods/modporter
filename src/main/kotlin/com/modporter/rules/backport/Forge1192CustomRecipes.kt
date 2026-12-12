@@ -17,16 +17,13 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /** Forge 1.19.2 custom recipes lack category and registry-access callback parameters. */
-internal object Forge1192CustomRecipes : Pass {
+internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 custom recipe contracts"
     override val order = 32
     private const val custom = "net.minecraft.world.item.crafting.CustomRecipe"
@@ -147,18 +144,22 @@ internal object Forge1192CustomRecipes : Pass {
         return ExternalBinding(registrarPath, regUnit, ctor)
     }
 
-    override fun analyze(projectDir: Path) = run(projectDir, false)
-    override fun apply(projectDir: Path) = run(projectDir, true)
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult {
+        val raw = Forge1192DatagenSourcePass.readSources(projectDir)
+        if (raw.values.none { "SimpleCraftingRecipeSerializer" in it && "ShapedRecipeBuilder" in it })
+            return stage(projectDir, raw) {}
+        val snapshot = Forge1192DatagenSourcePass.project(projectDir, raw, precedingResults)
+            ?: return PassResult(name, emptyList(), errors = listOf("Stale native provider or item plan"))
+        return stage(projectDir, snapshot) {}
+    }
 
-    private fun run(projectDir: Path, write: Boolean): PassResult {
-        val source = projectDir.resolve("src/main/java")
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> Unit): PassResult {
+        val source = root.resolve("src/main/java")
         val edits = mutableListOf<Change>()
         val outputs = linkedMapOf<Path, String>()
         if (!Files.isDirectory(source)) return PassResult(name, emptyList())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
-        val files = Files.walk(source).use { paths ->
-            paths.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()
-        }.associateWith { it.readText() }
+        val files = content
         for ((file, before) in files) {
                 if (!before.contains("CustomRecipe") || !before.contains("CraftingBookCategory")) continue
                 fun fail(reason: String) = PassResult(name, emptyList(), errors = listOf("Unproved recipe adaptation ($reason): $file"))
@@ -194,6 +195,7 @@ internal object Forge1192CustomRecipes : Pass {
                 if (allTypes.count { it.nameAsString == "CraftingBookCategory" } != 1 ||
                     allTypes.count { it.nameAsString == "RegistryAccess" } != 1 ||
                     allTypes.any { it.nameAsString == "SimpleRecipeSerializer" }) return fail("auxiliary type use")
+                if (!Forge1192SpecialRecipeConsumers.closedCallbacks(type)) return fail("observed custom recipe category or callback")
                 if (local) {
                 val serializerTypes = allTypes.filter { it.nameAsString == "SimpleCraftingRecipeSerializer" }
                 if (serializerTypes.size != 2 || serializerTypes.any { it.scope.isPresent }) return fail("declared and constructed serializer")
@@ -209,6 +211,14 @@ internal object Forge1192CustomRecipes : Pass {
                     !serializerTypes.any { it === initializer.type }) return fail("serializer bound to same recipe constructor")
                 if (!soleConstructorReference(type.nameAsString, file, unit, reference, files, parser))
                     return fail("additional source recipe constructor use")
+                val consumers = Forge1192SpecialRecipeConsumers.plan(root, files, file, unit, type, actualSerializer)
+                    ?: return fail("open special serializer consumer or constructed recipe graph")
+                for ((owner, target) in consumers) {
+                    if (owner in outputs) return fail("overlapping special recipe consumers")
+                    edits += Change(owner, 1, "Preserve the typed special recipe callback, category and native server gate",
+                        files.getValue(owner), target, Confidence.HIGH, "forge1192-custom-recipe")
+                    outputs[owner] = target
+                }
                 LexicalPreservingPrinter.setup(unit)
                 actualSerializer.setType(actualSerializer.type.clone().asClassOrInterfaceType().setName("SimpleRecipeSerializer"))
                 initializer.type.setName("SimpleRecipeSerializer")
@@ -243,7 +253,7 @@ internal object Forge1192CustomRecipes : Pass {
                 }
                 outputs[file] = LexicalPreservingPrinter.print(unit)
         }
-        if (write) outputs.forEach { (file, output) -> file.writeText(output) }
+        if (outputs.isNotEmpty()) publish(outputs)
         return PassResult(name, edits)
     }
 }

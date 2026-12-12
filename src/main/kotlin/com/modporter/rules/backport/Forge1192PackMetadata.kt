@@ -10,16 +10,11 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /** Retarget only a closed, typed native pack metadata registrar, not other PackOutput consumers. */
-internal object Forge1192PackMetadata : Pass {
+internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
     override val name = "Forge 1.19.2 native pack metadata provider"
     override val order = 29
     private const val writerName = "modporterWritePackMetadata1192"
@@ -28,20 +23,11 @@ internal object Forge1192PackMetadata : Pass {
         "net.minecraft.data.PackOutput", "net.minecraft.network.chat.Component", "net.minecraft.server.packs.PackType",
         "net.minecraft.server.packs.metadata.pack.PackMetadataSection", "net.minecraftforge.data.event.GatherDataEvent", "java.util.Map")
 
-    override fun analyze(projectDir: Path) = migrate(projectDir, false)
-    override fun apply(projectDir: Path) = migrate(projectDir, true)
-
-    private fun migrate(root: Path, write: Boolean): PassResult {
-        val java = root.resolve("src/main/java")
-        if (!Files.isDirectory(java)) return PassResult(name, emptyList())
-        val files = Files.walk(java).use { paths ->
-            paths.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()
-        }
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val outputs = linkedMapOf<Path, String>()
         val changes = mutableListOf<Change>()
-        for (file in files) {
-            val source = file.readText()
+        for ((file, source) in content) {
             if (modern !in source) continue
             fun reject(detail: String) = PassResult(name, emptyList(), errors = listOf("Unproved native pack metadata ($detail): $file"))
             val parsed = parser.parse(source)
@@ -67,6 +53,8 @@ internal object Forge1192PackMetadata : Pass {
                 output.initializer.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                 meta.initializer.orElse(null)?.toString() != "new PackMetadataGenerator(${output.nameAsString})")
                 return reject("exact handler sources")
+            if (!Forge1192DatagenOutputBinding.stable(method, meta, gen, output))
+                return Forge1192DatagenOutputBinding.refuse(name, "forge1192-native-pack-metadata", file, meta)
             val providerStatement = meta.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt ?: return reject("local declaration")
             val index = stmt.indexOf(providerStatement)
             if (index < 0 || stmt.size != index + 4) return reject("metadata must be the last contiguous registration")
@@ -134,28 +122,27 @@ internal object Forge1192PackMetadata : Pass {
             changes += Change(file, from, "Restore one native Forge pack metadata provider and its exact registration gate",
                 "PackMetadataGenerator", "DataProvider.saveStable + native PackMetadataSection round trip", Confidence.HIGH, "forge1192-native-pack-metadata")
         }
-        if (write) outputs.forEach { (file, source) -> file.writeText(source) }
+        publish(outputs)
         return PassResult(name, changes)
     }
 
     private fun writer(gen: String, name: String, flag: String, description: String): String = """
         net.minecraft.data.DataProvider $name = new net.minecraft.data.DataProvider() {
-            private final java.nio.file.Path metadataFile = $gen.getOutputFolder().resolve("pack.mcmeta");
+            private final int dataFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.DATA);
             private final net.minecraft.network.chat.Component packDescription = $description;
             private final int resourceFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.RESOURCE);
-            private final int dataFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.DATA);
 
             @Override public String getName() { return "Pack Metadata"; }
 
             @Override public void run(net.minecraft.data.CachedOutput output) throws java.io.IOException {
-                $writerName(output, metadataFile, packDescription, resourceFormat, dataFormat);
+                $writerName(output, () -> $gen.getOutputFolder().resolve("pack.mcmeta"), packDescription, resourceFormat, dataFormat);
             }
         };
         $gen.addProvider($flag, $name);
     """.trimIndent()
 
     private fun nativeWriter(): String = """
-        private static void $writerName(net.minecraft.data.CachedOutput output, java.nio.file.Path metadataFile,
+        private static void $writerName(net.minecraft.data.CachedOutput output, java.util.function.Supplier<java.nio.file.Path> metadataFile,
                 net.minecraft.network.chat.Component packDescription, int resourceFormat, int dataFormat) throws java.io.IOException {
         var pack = new com.google.gson.JsonObject();
         pack.add("description", net.minecraft.network.chat.Component.Serializer.toJsonTree(packDescription));
@@ -170,7 +157,7 @@ internal object Forge1192PackMetadata : Pass {
         }
         var contents = new com.google.gson.JsonObject();
         contents.add(net.minecraft.server.packs.metadata.pack.PackMetadataSection.SERIALIZER.getMetadataSectionName(), pack);
-        net.minecraft.data.DataProvider.saveStable(output, contents, metadataFile);
+        net.minecraft.data.DataProvider.saveStable(output, contents, metadataFile.get());
         }
     """.trimIndent()
 }
