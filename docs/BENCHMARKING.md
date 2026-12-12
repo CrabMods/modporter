@@ -411,6 +411,11 @@ Each passing lane can be reused if a later lane fails or a different gate
 requests the same runtime inputs. Runtime recycling happens on a lane-cache
 miss, immediately before launch.
 
+The 1.21.1 benchmark worker uses `MODPORTER_BENCHMARK_MAX_HEAP` (default 4 GiB).
+Its child JVMs also default to a 4 GiB maximum heap. An explicit Java heap or
+RAM limit in the environment or on the child command line takes precedence.
+These defaults apply only to the benchmark process tree.
+
 The 1.21.1 benchmark defaults to reusing passing native suites for the same
 source, compiled outputs, resolved launch inputs, fixture world, and requested
 lanes. When no run ID is supplied, native runs receive a unique one to retain
