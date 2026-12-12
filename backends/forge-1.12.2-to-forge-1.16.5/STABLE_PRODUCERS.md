@@ -440,3 +440,28 @@ prefix helper against both target compilations. It does not assume a particular
 length encoding, recompute bit order or change malformed-input policy. Aliased
 reads, copied writes, slices, a new bound, external access to the owner, extra
 state, overloads and source subclasses require a separate proof.
+
+### Array records in saved data
+
+The opt-in integral-frame scope can also bind the two direct
+`WorldSavedData` overrides on an owner whose header is followed by an array
+of fixed-shape nested records. It changes the native overrides to `read` and
+`write`. Similarly named source methods on the nested class are **not**
+overrides and keep their names.
+
+* The tag reader obtains a compound list (kind 10) at the same literal key used
+  on write. Each index yields a fresh record. Writing makes one distinct compound
+  per record, appends it in order, installs the list and returns the input tag.
+* The packet counts records with one VarInt. Its byte columns are raw transfers
+  into existing arrays, not length-prefixed values. Tag reads and writes retain
+  the underlying arrays without cloning them or restoring a default length.
+* Allocation precedes decoding. Only fully read records enter the destination
+  array. This preserves visible state and cursor progress on a short read.
+
+The earlier compound/list boundary can defer only the exact file carrying both
+native overrides and both tag imports after a read-only proof by the actual
+registered transaction. The final writer checks the graph again. An unrelated
+list, a different count or key, a changed dispatch, an external consumer, or an
+unproved subclass still blocks the transaction. Only literal boolean overrides
+on constant sentinel instances are admitted. No global mapping of arbitrary
+list operations, storage managers, save locations or schemas is implied.

@@ -77,17 +77,21 @@ final class IntegralFrameAttribution {
 
         var decoded = new LinkedHashMap<ExecutableElement, String>();
         var contracts = new LinkedHashSet<ExecutableElement>();
-        var packed = new LinkedHashSet<TypeElement>();
+        var standalone = new LinkedHashSet<TypeElement>();
         var inventory = directions ? new DirectionSetFrame.Inventory() : null;
         var verified = session.compile(binaries, sources, closure, legacy, (u, old) -> {
             var participant = relays.plans().get(u.element(u.declarations().getTypeDecls().get(0)));
             if (participant != null) return participant;
             var owner = (TypeElement) u.element(u.declarations().getTypeDecls().get(0));
+            if (selected.contains(types.get(owner)) && SavedArrayFrame.applies(owner)) {
+                standalone.add(owner);
+                return new SavedArrayFrame(u, old, owner).verify(sourceTypes);
+            }
             if (selected.contains(types.get(owner)) && PackedByteImage.applies(u, owner)) {
                 for (var other : sourceTypes) require(other.equals(owner) ||
                     !u.task().getTypes().isSubtype(other.asType(), owner.asType()),
                     "Cannot prove a byte image with inherited transfers");
-                packed.add(owner);
+                standalone.add(owner);
                 return new PackedByteImage(u, old, owner, declarations, types, closure).verify();
             }
             var reader = new IntegralFrameAttribution(u, old, types, closure, decoded, contracts,
@@ -97,7 +101,7 @@ final class IntegralFrameAttribution {
         });
         if (inventory != null) inventory.finish();
         relays.verifyBindings(decoded);
-        boolean independent = !packed.isEmpty() && packed.size() == verified.size();
+        boolean independent = !standalone.isEmpty() && standalone.size() == verified.size();
         require((!decoded.isEmpty() || independent) && contracts.equals(decoded.keySet()),
             "Every native callback must have one consistent, concrete role");
         var evidence = verified.values().stream().flatMap(p -> p.evidence().stream()).toList();

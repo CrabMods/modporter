@@ -145,8 +145,6 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     System.getenv(Forge1122NativeNamedBlockRegistryPass.ITEM_TARGET_ENV) != null) add(Forge1122NativeNamedBlockRegistryPass())
                 if (System.getenv(Forge1122NativePlanePass.TARGET_ENV) != null) add(Forge1122NativePlanePass())
                 if (System.getenv(Forge1122NativeComparatorPass.TARGET_ENV) != null) add(Forge1122NativeComparatorPass())
-                add(Forge1122NativeCompoundListPass(holdWhenUnselected=true))
-                add(Forge1122NativeFacingPass())
                 val subscriptions = Forge1122NativeEventAnnotationPass(
                     registrationOwned = System.getenv(Forge1122NativeRegistrationBusPass.TARGET_ENV) != null,
                     jointRegistryOwned = injectedRegistry != null,
@@ -163,12 +161,18 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                     System.getenv(Forge1122ProjectStockTexturesPass.ENV)?.let { Forge1122ProjectStockTexturesPass(it) },
                     System.getenv(Forge1122ProjectLanguagesPass.ENV)?.let { Forge1122ProjectLanguagesPass(it) },
                 )
-                if (subscriptions.enabled && resources.isNotEmpty()) {
-                    add(Forge1122ProjectResourcesPass.combine(resources + SubscriptionProjectRole(subscriptions)))
-                } else {
-                    add(subscriptions)
-                    if (resources.isNotEmpty()) add(Forge1122ProjectResourcesPass.combine(resources))
+                val joint = subscriptions.enabled && resources.isNotEmpty()
+                val transaction = when {
+                    joint -> Forge1122ProjectResourcesPass.combine(resources + SubscriptionProjectRole(subscriptions))
+                    resources.isNotEmpty() -> Forge1122ProjectResourcesPass.combine(resources)
+                    else -> null
                 }
+                add(Forge1122NativeCompoundListPass(holdWhenUnselected = true, savedFrames = transaction?.takeIf {
+                    stableProducers != null && Forge1122StableProducerPass.INTEGRAL in it.registeredRuleIds
+                }))
+                add(Forge1122NativeFacingPass())
+                if (!joint) add(subscriptions)
+                if (transaction != null) add(transaction)
             }
         }
     }

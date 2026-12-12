@@ -21,6 +21,7 @@ internal class Forge1122NativeCompoundListPass(
     private val targetSetting:String?=System.getenv(TARGET_ENV),
     private val availableRoots:String?=System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
     private val holdWhenUnselected:Boolean=false,
+    private val savedFrames: Forge1122ProjectResourcesPass? = null,
 ):ProjectScopedPass {
     override val name="Forge 1.12.2 native compound list"
     override val order=84
@@ -47,14 +48,25 @@ internal class Forge1122NativeCompoundListPass(
             }}
             val files=Files.walk(root).use{xs->xs.filter{Files.isRegularFile(it,NOFOLLOW_LINKS)&&
                 it.fileName.toString().endsWith(".java")}.sorted().toList()}
+            // A reference to the same final transaction, not an environment switch.
+            // Preview every participating source and both target projections once.
+            // A failed preview, or a list in any other file, still hits this boundary.
+            val preview by lazy { savedFrames?.analyze(project) }
             for(file in files) {
                 require(file.toRealPath()==file)
                 val bytes=Files.readAllBytes(file)
                 val source=bytes.decodeToString(throwOnInvalidSequence=true)
                 if(!candidate(source))continue
                 if(targetSetting==null){
-                    if(NativeCompoundListJavacPair.explicitLegacyBoundary(file.fileName.toString(),source))
-                        matches.match(HOLD,file,1).refuse("Native compound/list transaction requires one selected typed profile; a partial CompoundNBT rewrite would leave legacy list calls")
+                    if (NativeCompoundListJavacPair.explicitLegacyBoundary(file.fileName.toString(), source)) {
+                        val proof = preview
+                        if (proof == null || !savedOwner(file, proof) || !Files.readAllBytes(file).contentEquals(bytes)) {
+                            val reason = proof?.refusals?.firstOrNull()?.reason?.let { ": $it" }.orEmpty()
+                            matches.match(HOLD, file, 1).refuse(
+                                "Native compound/list transaction requires one selected typed profile; " +
+                                    "a partial CompoundNBT rewrite would leave legacy list calls" + reason)
+                        }
+                    }
                     continue
                 }
                 val matched=matches.match(RULE,file,1)
@@ -98,6 +110,16 @@ internal class Forge1122NativeCompoundListPass(
             }
         } catch(e:Exception) {errors+=e.message ?: e.javaClass.simpleName}
         return matches.recordIn(PassResult(name,changes,errors=errors))
+    }
+
+    private fun savedOwner(file: Path, proof: PassResult): Boolean {
+        if (proof.errors.isNotEmpty() || proof.refusals.isNotEmpty() || proof.skipped.isNotEmpty()) return false
+        val edits = proof.changes.filter { it.file == file }
+        if (edits.any { it.ruleId != Forge1122StableProducerPass.INTEGRAL || it.confidence != Confidence.HIGH }) return false
+        fun one(before: String, after: String) = edits.count { it.before == before && it.after == after } == 1
+        return one("readFromNBT", "read") && one("writeToNBT", "write") &&
+            one("net.minecraft.nbt.NBTTagList", "net.minecraft.nbt.ListNBT") &&
+            one("net.minecraft.nbt.NBTTagCompound", "net.minecraft.nbt.CompoundNBT")
     }
 
     private fun verify(p:Pins,root:Path) {
