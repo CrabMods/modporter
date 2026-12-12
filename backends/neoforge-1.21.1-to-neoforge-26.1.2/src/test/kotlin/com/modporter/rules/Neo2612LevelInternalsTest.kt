@@ -327,6 +327,10 @@ class Neo2612LevelInternalsTest {
                     private static final TicketType<ChunkPos> GLOBAL =
                         TicketType.create("global", java.util.Comparator.comparingLong(ChunkPos::toLong));
                     Runnable hold(ServerLevel level, ChunkPos pos, ChunkPos other) {
+                        var temporary = net.minecraft.server.level.TicketType.create("ephemeral",
+                            java.util.Comparator.comparingLong(net.minecraft.world.level.ChunkPos::toLong));
+                        level.getChunkSource().addRegionTicket(temporary, pos, 2, pos);
+                        level.getChunkSource().removeRegionTicket(temporary, pos, 2, pos);
                         TicketType<ChunkPos> ticket = TicketType.create("temp",
                             java.util.Comparator.comparingLong(net.minecraft.world.level.ChunkPos::toLong), 80);
                         level.getChunkSource().addRegionTicket(GLOBAL, pos, 2, pos);
@@ -343,6 +347,8 @@ class Neo2612LevelInternalsTest {
                 assertTrue(result.errors.isEmpty(), result.errors.joinToString())
                 val output = file.readText()
                 assertTrue("TicketType ticket = new net.minecraft.server.level.TicketType(80," in output, output)
+                assertTrue("var temporary = new net.minecraft.server.level.TicketType(0L," in output, output)
+                assertTrue("removeTicketWithRadius(temporary, pos, 2)" in output, output)
                 assertTrue("addTicketWithRadius(ticket, pos, 2)" in output && "removeTicketWithRadius(ticket, pos, 2)" in output, output)
                 assertTrue("removeTicketWithRadius(GLOBAL, pos, 2)" in output, output)
             }

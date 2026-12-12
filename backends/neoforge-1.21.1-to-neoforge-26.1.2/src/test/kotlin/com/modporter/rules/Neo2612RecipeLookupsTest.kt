@@ -170,6 +170,23 @@ class Neo2612RecipeLookupsTest {
 
     @Test fun `client search indexes keep typed recipe holders when the recipe book switches to display entries`() {
         val (source, api) = fixture("clientIndex")
+        put(api, "net/minecraft/world/inventory/ResultContainer.java", """
+            package net.minecraft.world.inventory;
+            public class ResultContainer {
+                public net.minecraft.world.item.crafting.RecipeHolder<?> getRecipeUsed() { return null; }
+            }
+        """)
+        val menu = put(source, "src/main/java/example/Menu.java", """
+            package example;
+            import net.minecraft.world.item.crafting.RecipeHolder;
+            class Menu {
+                net.minecraft.world.inventory.ResultContainer slot;
+                Object display(net.minecraft.core.HolderLookup.Provider access) {
+                    RecipeHolder<?> selected = this.slot.getRecipeUsed();
+                    return selected.value().getResultItem(access);
+                }
+            }
+        """)
         put(api, "com/google/common/collect/ImmutableList.java", """
             package com.google.common.collect;
             public class ImmutableList {
@@ -231,6 +248,7 @@ class Neo2612RecipeLookupsTest {
         val result = apply(source, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         assertContains(reader.readText(), "RecipesReceivedEvent")
+        assertContains(menu.readText(), "LegacyRecipeResults.getResultItem(selected, access)")
         assertContains(reader.readText(), "LegacyClientRecipeLookup.of(")
         assertEquals(2, button.readText().split("getResultItemInLevel(").size - 1)
         val pkg = source.resolve("src/main/java/com/modporter/generated/example/v2612/recipes")

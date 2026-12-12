@@ -1983,7 +1983,9 @@ class Neo2612Datagen {
                 val enclosing = creation.scope.orElse(null)
                 if (enclosing == null) {
                     // new Child.Member() can name a nested type declared by Child's superclass.
-                    if (creation.type.scope.isEmpty) throw failure
+                    // Only the raw constructor declaration determines whether this is a
+                    // provider. Preserve unresolved generic arguments for the typed compiler.
+                    if (creation.type.scope.isEmpty && creation.type.typeArguments.isEmpty) throw failure
                     Neo2612Resolution.solveStaticType(JavaParserFactory.getContext(creation, sourceTypes), creation.type.nameWithScope)
                         ?: throw failure
                 } else {

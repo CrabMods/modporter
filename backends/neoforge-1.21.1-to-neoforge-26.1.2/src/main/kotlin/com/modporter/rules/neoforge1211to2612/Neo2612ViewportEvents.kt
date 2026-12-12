@@ -35,7 +35,8 @@ import java.nio.file.Path
  *   exactly when it reads neither the pass (getMode), the shape, the cancellation nor the incoming distances, writes
  *   distances only in statement blocks that also cancel, and writes no project state (it runs once per frame instead of
  *   once per pass): its writes go through LegacyViewportEvents. Anything else fails closed.
- * - ComputeFov and listeners of the abstract ViewportEvent have no proven transport and fail closed.
+ * - An absolute radians-to-degrees ComputeFov override runs on both world and HUD posts.
+ *   Listeners reading the incoming field of view or observing abstract events need separate proofs.
  */
 class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
     /** The resolved 1.21.1 build modules: the 1.21.1 counterparts that memoization evidence names must be the ones this build resolves. */
@@ -285,6 +286,32 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
     private fun memberKey(owner: String, name: String, member: com.github.javaparser.resolution.declarations.ResolvedMethodLikeDeclaration): String =
         "$owner#$name(" + (0 until member.numberOfParams).joinToString(", ") { runCatching { member.getParam(it).type.describe() }.getOrDefault("?") } + ")"
 
+    private fun absoluteFov(parameter: Parameter, body: Node, actions: MutableList<() -> Unit>): Boolean {
+        val block = body as? BlockStmt ?: return false
+        val guarded = block.statements.singleOrNull() as? com.github.javaparser.ast.stmt.IfStmt ?: return false
+        if (guarded.elseStmt.isPresent || guarded.condition !is MethodCallExpr) return false
+        val statement = if (guarded.thenStmt.isBlockStmt) guarded.thenStmt.asBlockStmt().statements.singleOrNull()
+            else guarded.thenStmt
+        val set = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+        val degrees = set.arguments.singleOrNull() as? MethodCallExpr ?: return false
+        if (set.nameAsString != "setFOV" || set.scope.orElse(null)?.toString() != parameter.nameAsString ||
+            degrees.nameAsString != "toDegrees" || degrees.scope.orElse(null)?.toString() !in setOf("Math", "java.lang.Math") ||
+            runCatching { degrees.resolve().declaringType().qualifiedName }.getOrNull() != "java.lang.Math") return false
+        val radians = degrees.arguments.singleOrNull() as? MethodCallExpr ?: return false
+        val partial = radians.arguments.singleOrNull() as? CastExpr ?: return false
+        val tick = partial.expression as? MethodCallExpr ?: return false
+        if (partial.typeAsString != "float" || tick.nameAsString != "getPartialTick" || tick.arguments.isNotEmpty() ||
+            tick.scope.orElse(null)?.toString() != parameter.nameAsString) return false
+        val references = body.findAll(NameExpr::class.java).filter { it.nameAsString == parameter.nameAsString }
+        if (references.size != 2 || references.any { it.parentNode.orElse(null) !== set && it.parentNode.orElse(null) !== tick }) return false
+        // Both versions post once for the world and once for the hand/HUD. This form
+        // overwrites the supplied angle, preserving double precision until the new setter.
+        actions += {
+            set.setArgument(0, StaticJavaParser.parseExpression<Expression>("(float) $degrees"))
+        }
+        return true
+    }
+
     fun plan(project: Path, unit: CompilationUnit): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val accepted = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Node, Boolean>())
@@ -300,6 +327,10 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
             when (type) {
                 RENDER_FOG -> renderFog(project, parameter, body, where, actions)
                 CAMERA_ANGLES -> cameraAngles(project, parameter, body, where, actions)
+                FOV -> {
+                    require(absoluteFov(parameter, body, actions)) { "$where: 1.21.1 ComputeFov listener has no proven 26.1.2 transport" }
+                    notes += ReportNote("Viewport events", "$where: keep the guarded absolute FOV for world and HUD, narrowing only at ComputeFov.setFOV(float)")
+                }
                 FOG_COLOR -> notes += ReportNote("Viewport events", "$where: ViewportEvent.ComputeFogColor keeps its members and its once-per-frame " +
                     "post (1.21.1 FogRenderer#setupColor, 26.1.2 FogRenderer#computeFogColor); platform: the colour handed in is the one 26.1.2 " +
                     "computes from environment attributes with sRGB blending, for vanilla and every listener alike")

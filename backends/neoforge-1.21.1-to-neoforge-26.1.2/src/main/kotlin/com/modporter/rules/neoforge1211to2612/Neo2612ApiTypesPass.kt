@@ -2167,6 +2167,7 @@ class Neo2612ApiTypesPass(
                     // Neo2612ItemRecipeContracts
                     "net.minecraft.world.item.crafting.RecipeHolder", "net.minecraft.world.item.ItemStack",
                     Neo2612ExactCustomModelData.OWNER,
+                    Neo2612ViewportEvents.VIEWPORT, "ComputeFov",
                     "getShoulderEntityLeft", "getShoulderEntityRight", "setShoulderEntityLeft", "setShoulderEntityRight",
                     "RespawnPosAngle", "getRegistryAccess", "canSetSpawn", "startSleepInBed", "JukeboxPlayable",
                     "NativeImage", "DynamicTexture", "takeScreenshot", "getPixelRGBA", "resizeDisplay", "getRecipeBook",

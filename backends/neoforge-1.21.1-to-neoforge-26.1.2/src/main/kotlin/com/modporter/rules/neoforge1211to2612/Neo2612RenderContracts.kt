@@ -216,6 +216,8 @@ internal class Neo2612RenderContracts(
     fun plan(unit: CompilationUnit, reprints: MutableList<Expression> = mutableListOf()): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         planWorld(unit, actions)
+        Neo2612BlockQuadSubmissions.plan(unit)?.let { actions += it; touchedUnits += unit }
+        planGuiTextureInputs(unit, actions)
         planWeatherAndMultiStageEvents(unit, actions)
         planStageEvents(unit, actions)
         planWorldUtilities(unit, actions)
@@ -1174,14 +1176,44 @@ internal class Neo2612RenderContracts(
         }
     }
 
+    private fun planGuiTextureInputs(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        fun field(expression: Expression) = runCatching {
+            when (expression) {
+                is NameExpr -> expression.resolve()
+                is FieldAccessExpr -> if (expression.scope is ThisExpr) expression.resolve() else null
+                else -> null
+            }?.takeIf { it.isField }?.asField()?.let { it.declaringType().qualifiedName to it.name }
+        }.getOrNull()
+        for (bind in unit.findAll(MethodCallExpr::class.java)) {
+            if (bind.nameAsString != "setShaderTexture" || bind.arguments.size != 2 ||
+                bind.getArgument(0).toString() != "0" || methodOwner(bind) != RENDER_SYSTEM) continue
+            val texture = field(bind.getArgument(1)) ?: continue
+            val stmt = bind.parentNode.orElse(null) as? ExpressionStmt ?: continue
+            val method = bind.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val body = method.body.orElse(null) ?: continue
+            if (method.nameAsString != "renderWidget" || body.statements.firstOrNull() !== stmt) continue
+            val blit = (body.statements.lastOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+            if (blit.nameAsString != "blit" || blit.arguments.isEmpty() || field(blit.getArgument(0)) != texture ||
+                methodOwner(blit) != "net.minecraft.client.gui.GuiGraphics" ||
+                body.findAll(MethodCallExpr::class.java).any { it !== bind && it !== blit &&
+                    it.nameAsString !in setOf("isActive", "getX", "getY", "floor") }) continue
+            // The target blit carries the same texture field as an explicit pipeline argument.
+            actions += { stmt.remove() }
+            touchedUnits += unit
+        }
+    }
+
     private fun planLineAndCamera(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
         var connectedStrip = false
         val cameraBefore = cameraUsed
         for (buffer in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "getBuffer" && it.arguments.size == 1 }) {
-            val lineStrip = buffer.getArgument(0) as? MethodCallExpr ?: continue
-            if (lineStrip.nameAsString == "lines" && lineStrip.arguments.isEmpty() &&
+            val layer = buffer.getArgument(0)
+            val lines = layer is MethodCallExpr && layer.nameAsString == "lines" && layer.arguments.isEmpty() &&
+                methodOwner(layer) == OLD_RENDER_TYPE || layer is FieldAccessExpr && layer.nameAsString == "LINES" &&
+                fieldOwner(layer)?.first == OLD_RENDER_TYPE
+            if (lines &&
                 buffer.parentNode.orElse(null) is VariableDeclarator &&
-                methodOwner(lineStrip) == OLD_RENDER_TYPE && methodOwner(buffer) in setOf(MULTI_BUFFER, "$MULTI_BUFFER.BufferSource") &&
+                methodOwner(buffer) in setOf(MULTI_BUFFER, "$MULTI_BUFFER.BufferSource") &&
                 unit.findAll(MethodCallExpr::class.java).any { terminal ->
                     val color = terminal.scope.orElse(null) as? MethodCallExpr
                     terminal.nameAsString == "setNormal" && color?.nameAsString == "setColor" &&
@@ -1190,6 +1222,23 @@ internal class Neo2612RenderContracts(
                 // Width belongs to the selected buffer, not to every call of a shared vertex helper.
                 Neo2612LineStripUses.requireSupported(unit, buffer, types, segments = true)
                 val receiver = requireNotNull(buffer.scope.orElse(null)) { "A lines buffer needs an explicit receiver: $buffer" }
+                // This immediate shader selection has no effect on buffered lines. The
+                // target render type selects the line shader at submission time.
+                val stmt = buffer.findAncestor(ExpressionStmt::class.java).orElse(null)
+                val block = stmt?.parentNode?.orElse(null) as? BlockStmt
+                val index = block?.statements?.indexOfFirst { it === stmt } ?: -1
+                val immediate = block?.statements?.getOrNull(index - 1) as? ExpressionStmt
+                val reset = immediate?.expression as? MethodCallExpr
+                val neutral = reset != null && reset.nameAsString == "setShaderColor" && reset.arguments.size == 4 &&
+                    reset.arguments.all { it is DoubleLiteralExpr && it.asDouble() == 1.0 } && methodOwner(reset) == RENDER_SYSTEM
+                val previous = if (neutral) block?.statements?.getOrNull(index - 2) as? ExpressionStmt else immediate
+                val shader = previous?.expression as? MethodCallExpr
+                if (block != null && previous != null && shader != null && shader.nameAsString == "setShader" &&
+                    shader.arguments.singleOrNull()?.toString() == "GameRenderer::getPositionColorShader" &&
+                    methodOwner(shader) == RENDER_SYSTEM &&
+                    block.findAll(MethodCallExpr::class.java).none { it.nameAsString == "drawWithShader" }) {
+                    actions += { previous.remove() }
+                }
                 lineUsed = true
                 touchedUnits += unit
                 actions += {
@@ -1201,6 +1250,7 @@ internal class Neo2612RenderContracts(
                 report += ReportNote("Line segments", "Preserve independent RenderType.lines endpoints with the native window-scaled vertex width")
                 continue
             }
+            val lineStrip = layer as? MethodCallExpr ?: continue
             if (methodOwner(buffer) != MULTI_BUFFER) continue
             if (lineStrip.nameAsString != "lineStrip" || lineStrip.arguments.isNotEmpty() || methodOwner(lineStrip) != OLD_RENDER_TYPE) continue
             Neo2612LineStripUses.requireSupported(unit, buffer, types)

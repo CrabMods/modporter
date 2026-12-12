@@ -555,7 +555,7 @@ internal class Neo2612LevelInternals(
             val declaration = declarator?.parentNode?.orElse(null) as? VariableDeclarationExpr
             val method = declaration?.findAncestor(MethodDeclaration::class.java)?.orElse(null)
             require(declarator != null && declaration != null && declaration.variables.size == 1 && method != null &&
-                declarator.initializer.orElse(null) === create && declarator.type is ClassOrInterfaceType &&
+                declarator.initializer.orElse(null) === create && (declarator.type is ClassOrInterfaceType || declarator.type.isVarType) &&
                 create.arguments.size in 2..3 && create.getArgument(0) is StringLiteralExpr && comparatorFree(create.getArgument(1))) {
                 "$TICKET_EVIDENCE: expected a single project ticket field or a local used only for region tickets: $create"
             }
@@ -616,9 +616,11 @@ internal class Neo2612LevelInternals(
         // TicketStorage compares ticket types by identity. Allocate once at the original declaration,
         // including for per-invocation locals captured by a delayed removal.
         val timeout = if (create.arguments.size == 3) create.getArgument(2) else LongLiteralExpr("0L")
-        val type = declarator.type.clone() as ClassOrInterfaceType
-        type.removeTypeArguments()
-        declarator.setType(StaticJavaParser.parseClassOrInterfaceType(type.toString()))
+        if (!declarator.type.isVarType) {
+            val type = declarator.type.clone() as ClassOrInterfaceType
+            type.removeTypeArguments()
+            declarator.setType(StaticJavaParser.parseClassOrInterfaceType(type.toString()))
+        }
         declarator.setInitializer(ObjectCreationExpr(null, StaticJavaParser.parseClassOrInterfaceType(TICKET_TYPE),
             NodeList<Expression>(timeout, StaticJavaParser.parseExpression(TICKET_FLAGS))))
     }

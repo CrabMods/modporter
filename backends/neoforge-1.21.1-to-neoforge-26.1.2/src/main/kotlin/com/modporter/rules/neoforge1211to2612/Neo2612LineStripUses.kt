@@ -49,11 +49,19 @@ internal object Neo2612LineStripUses {
             "$MULTI_BUFFER.BufferSource" else MULTI_BUFFER
         requireMethod(getBuffer, source, "getBuffer", 1, VERTEX_CONSUMER, buffer)
 
-        val lineStrip = buffer.getArgument(0) as? MethodCallExpr
-            ?: refuse("Line-strip getBuffer argument is not a method call", buffer)
-        val factory = if (segments) "lines" else "lineStrip"
-        val resolvedLineStrip = resolve(lineStrip, types, "RenderType.$factory")
-        requireMethod(resolvedLineStrip, RENDER_TYPE, factory, 0, RENDER_TYPE, lineStrip)
+        val layer = buffer.getArgument(0)
+        if (segments && layer is com.github.javaparser.ast.expr.FieldAccessExpr) {
+            val field = layer.resolve().asField()
+            require(field.isStatic && field.name == "LINES" && field.declaringType().qualifiedName == RENDER_TYPE &&
+                field.type.describe().replace('$', '.') in setOf(RENDER_TYPE, "$RENDER_TYPE.CompositeRenderType")) {
+                "Not the vanilla LINES field: $layer"
+            }
+        } else {
+            val lineStrip = layer as? MethodCallExpr ?: refuse("Line-strip getBuffer argument is not a method call", buffer)
+            val factory = if (segments) "lines" else "lineStrip"
+            val resolvedLineStrip = resolve(lineStrip, types, "RenderType.$factory")
+            requireMethod(resolvedLineStrip, RENDER_TYPE, factory, 0, RENDER_TYPE, lineStrip)
+        }
 
         val variable = buffer.parentNode.orElse(null) as? VariableDeclarator
             ?: refuse("Line-strip getBuffer must directly initialize a method-local VertexConsumer", buffer)

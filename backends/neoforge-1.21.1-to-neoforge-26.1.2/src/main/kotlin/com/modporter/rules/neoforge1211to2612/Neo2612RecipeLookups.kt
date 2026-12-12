@@ -953,6 +953,27 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
     private fun resultItems(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "getResultItem" || call.arguments.size != 1) continue
+            // A wildcard holder returned by a ResultContainer erases its recipe type.
+            // Bind the concrete holder before asking JavaParser to resolve the captured value.
+            val value = call.scope.orElse(null) as? MethodCallExpr
+            val stored = value?.scope?.orElse(null) as? NameExpr
+            if (value?.nameAsString == "value" && value.arguments.isEmpty() && stored != null &&
+                clientCollection != null && !reassigned(stored)) {
+                val body = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                val variable = body?.findAll(VariableDeclarator::class.java)?.singleOrNull { it.nameAsString == stored.nameAsString }
+                val get = variable?.initializer?.orElse(null) as? MethodCallExpr
+                if (variable != null && get?.nameAsString == "getRecipeUsed" && get.arguments.isEmpty() &&
+                    runCatching { variable.type.resolve().asReferenceType().qualifiedName }.getOrNull() == RECIPE_HOLDER &&
+                    runCatching { get.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() == "net.minecraft.world.inventory.ResultContainer") {
+                    results.use()
+                    actions += {
+                        val replacement = MethodCallExpr(StaticJavaParser.parseExpression(results.helper), "getResultItem")
+                            .addArgument(stored.clone()).addArgument(call.getArgument(0).clone())
+                        check(call.replace(replacement))
+                    }
+                    continue
+                }
+            }
             val declaration = runCatching { call.resolve() }.getOrNull() ?: continue
             val owner = declaration.declaringType()
             if (owner.qualifiedName in sourceTypes || declaration.numberOfParams != 1 || declaration.getParam(0).type.describe() != HOLDER_LOOKUP_PROVIDER) continue
@@ -979,14 +1000,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             val legacyResult = (scope as? NameExpr)?.let { legacyResultContext(it, call) }
             val byKeyLevel = if (holder == null && legacyResult == null && scope is NameExpr) levelFromRegistryAccess(call.getArgument(0)) else null
             var usedByKeyLevel = false
-            val resultSlot = holder is NameExpr && clientCollection != null && run {
-                val body = call.findAncestor(MethodDeclaration::class.java).orElse(null)
-                val variable = body?.findAll(VariableDeclarator::class.java)?.singleOrNull { it.nameAsString == holder.nameAsString }
-                val get = variable?.initializer?.orElse(null) as? MethodCallExpr
-                get?.nameAsString == "getRecipeUsed" && get.arguments.isEmpty() &&
-                    runCatching { get.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() == "net.minecraft.world.inventory.ResultContainer"
-            }
-            val proven = resultSlot || legacyResult != null ||
+            val proven = legacyResult != null ||
                 scope is NameExpr && (recipeConverterMethod(scope) || jeiCookingComparison(scope, call)) ||
                 receiver != null && (receiver.second || scope is NameExpr && (domainReceiver(scope, call) || passedRecipes(scope, 0) != null)) ||
                 // Lead decision 3: a receiver whose every value is proven by its flow (a lambda parameter has no static type).
