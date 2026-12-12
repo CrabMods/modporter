@@ -2587,6 +2587,16 @@
     },
     {
       "owner": "net.minecraft.client.gui.screens.Screen",
+      "name": "renderTransparentBackground",
+      "parameters": [
+        "net.minecraft.client.gui.GuiGraphics"
+      ],
+      "targetName": "extractTransparentBackground",
+      "targetSource": "net/minecraft/client/gui/screens/Screen.java",
+      "targetSourceSha256": "061a8e1e635c2d2cdf3c0e3efb8f03a45284f15ee44c59eb48f93dd7c0af124d"
+    },
+    {
+      "owner": "net.minecraft.client.gui.screens.Screen",
       "name": "renderBackground",
       "parameters": [
         "net.minecraft.client.gui.GuiGraphics",

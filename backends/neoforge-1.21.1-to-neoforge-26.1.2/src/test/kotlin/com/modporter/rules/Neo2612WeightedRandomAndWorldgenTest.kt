@@ -16,6 +16,7 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
+import kotlin.test.assertContains
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -113,7 +114,14 @@ class Neo2612WeightedRandomAndWorldgenTest {
         put(api, "net/minecraft/world/entity/Entity.java", "package net.minecraft.world.entity; public class Entity { public boolean causeFallDamage(float dist, float mul, net.minecraft.world.damagesource.DamageSource src) { return false; } }")
         put(api, "net/minecraft/world/entity/LivingEntity.java", "package net.minecraft.world.entity; public class LivingEntity extends Entity { public boolean isInvulnerableTo(net.minecraft.world.damagesource.DamageSource src) { return false; } protected boolean shouldDropLoot() { return true; } }")
         put(api, "net/minecraft/world/entity/item/ItemEntity.java", "package net.minecraft.world.entity.item; public class ItemEntity {}")
-        put(api, "net/minecraft/world/entity/Mob.java", "package net.minecraft.world.entity; public class Mob extends LivingEntity { protected void customServerAiStep() {} protected void pickUpItem(net.minecraft.world.entity.item.ItemEntity e) {} }")
+        put(api, "net/minecraft/world/entity/Mob.java", "package net.minecraft.world.entity; public class Mob extends LivingEntity { protected void customServerAiStep() {} protected void pickUpItem(net.minecraft.world.entity.item.ItemEntity e) {} public boolean wantsToPickUp(net.minecraft.world.item.ItemStack stack) { return true; } }")
+        put(api, "net/minecraft/world/entity/ai/goal/Goal.java", "package net.minecraft.world.entity.ai.goal; public class Goal { public void tick() {} }")
+        put(api, "net/minecraft/world/entity/npc/InventoryCarrier.java", """
+            package net.minecraft.world.entity.npc;
+            public interface InventoryCarrier {
+                static void pickUpItem(net.minecraft.world.entity.Mob mob, InventoryCarrier storage, net.minecraft.world.entity.item.ItemEntity item) {}
+            }
+        """)
         put(api, "net/minecraft/world/entity/player/Player.java", "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.LivingEntity { public net.minecraft.world.item.ItemStack getMainHandItem() { return null; } }")
         put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item { public static class Properties { public <T> Properties delayedComponent(Object d, Object f) { return this; } } public Item(Properties p) {} }")
         put(api, "net/minecraft/world/item/BannerPatternItem.java", "package net.minecraft.world.item; public class BannerPatternItem extends Item { public BannerPatternItem(net.minecraft.tags.TagKey<?> tag, Properties p) { super(p); } }")
@@ -402,9 +410,17 @@ class Neo2612WeightedRandomAndWorldgenTest {
                 public interface LiquidCheck extends LiquidBlockContainer {
                     @Override boolean canPlaceLiquid(Player p, BlockGetter g, BlockPos pos, BlockState s, Fluid f);
                 }
-                public static class MyMob extends Mob {
+                public static class MyMob extends Mob implements net.minecraft.world.entity.npc.InventoryCarrier {
+                    @Override public boolean wantsToPickUp(net.minecraft.world.item.ItemStack stack) { return super.wantsToPickUp(stack); }
+                    @Override protected void pickUpItem(net.minecraft.world.entity.item.ItemEntity item) {
+                        net.minecraft.world.entity.npc.InventoryCarrier.pickUpItem(this, this, item);
+                    }
                     @Override protected void customServerAiStep() { super.customServerAiStep(); }
                     @Override public boolean isInvulnerableTo(DamageSource src) { return super.isInvulnerableTo(src); }
+                }
+                public static class Fetch extends net.minecraft.world.entity.ai.goal.Goal {
+                    final Mob subject = null;
+                    @Override public void tick() { subject.wantsToPickUp(null); }
                 }
                 public static class MyBlock extends Block {
                     @Override public int getLightBlock(BlockState s, BlockGetter g, BlockPos p) { return 15; }
@@ -452,6 +468,9 @@ class Neo2612WeightedRandomAndWorldgenTest {
         assertTrue(bText.contains("addParticle(opts, true, false, 0, 1, 2, 0, 0, 0)"), bText)
         assertTrue(bText.contains("canPlaceLiquid(net.minecraft.world.entity.LivingEntity"), bText)
         assertTrue(bText.contains("customServerAiStep(net.minecraft.server.level.ServerLevel modporterLevel)"), bText)
+        assertContains(bText, "super.wantsToPickUp(modporterLevel, stack)")
+        assertContains(bText, "InventoryCarrier.pickUpItem(modporterLevel, this, this, item)")
+        assertContains(bText, "subject.wantsToPickUp(getServerLevel(subject), null)")
         assertTrue(bText.contains("isInvulnerableTo(net.minecraft.server.level.ServerLevel modporterLevel, DamageSource src)"), bText)
         assertTrue(bText.contains("getLightDampening(BlockState s)"), bText)
         assertTrue(bText.contains("getEnchantPowerBonus(BlockState s, net.minecraft.world.level.BlockGetter r, BlockPos p)"), bText)

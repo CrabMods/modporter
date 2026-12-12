@@ -367,6 +367,39 @@ class Neo2612BatchA26ClientAndCompatContracts {
             }
         }
 
+        // The old Jade icon type was an interface, the new one an abstract
+        // class. Only transfer the provider signature, never an implementation
+        // of IElement or a different overlay API's type with the same spelling.
+        val iconType = "snownee.jade.api.ui.IElement"
+        val oldImport = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == iconType }
+        if (oldImport != null || unit.imports.any { it.isAsterisk && it.nameAsString == "snownee.jade.api.ui" } ||
+            unit.toString().contains(iconType)) {
+            val icons = unit.findAll(ClassOrInterfaceType::class.java).filter {
+                it.nameAsString == "IElement" && resolveTypeFqn(it) == iconType
+            }
+            val mapped = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceType, Boolean>())
+            for (method in unit.findAll(MethodDeclaration::class.java)) {
+                if (method.nameAsString != "getIcon" || method.isStatic || method.parameters.size != 3) continue
+                val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: continue
+                val receiver = runCatching { owner.resolve() }.getOrNull() ?: continue
+                if (!isSubtype(receiver, "snownee.jade.api.IComponentProvider")) continue
+                val result = method.type as? ClassOrInterfaceType ?: continue
+                val current = method.getParameter(2).type as? ClassOrInterfaceType ?: continue
+                if (resolveTypeFqn(result) != iconType || resolveTypeFqn(current) != iconType ||
+                    runCatching { method.getParameter(1).type.resolve().describe() }.getOrNull() != "snownee.jade.api.config.IPluginConfig") continue
+                mapped += result
+                mapped += current
+            }
+            for (type in mapped) actions += type to {
+                type.setScope(StaticJavaParser.parseClassOrInterfaceType(JADE_ELEMENT.substringBeforeLast('.')))
+                type.setName("Element")
+            }
+            if (oldImport != null && icons.all { it in mapped } &&
+                unit.findAll(NameExpr::class.java).none { it.nameAsString == "IElement" } &&
+                unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "IElement" && resolveTypeFqn(it) == null }) {
+                actions += oldImport to { oldImport.remove() }
+            }
+        }
         // 5. Jade IElementHelper import cleanup + unused Vec2 cleanup tracking
         val hasJadeHelper = unit.imports.any { !it.isStatic && it.nameAsString == JADE_ELEMENT_HELPER }
         for (imp in unit.imports.toList()) {

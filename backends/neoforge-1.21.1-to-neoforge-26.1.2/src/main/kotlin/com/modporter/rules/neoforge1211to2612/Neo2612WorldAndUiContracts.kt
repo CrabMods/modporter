@@ -122,6 +122,7 @@ internal object Neo2612WorldAndUiContracts {
         BANNER_PATTERN_ITEM,
         "customServerAiStep",
         "pickUpItem",
+        "wantsToPickUp",
         "isInvulnerableTo",
         "shouldDropLoot",
         "causeFallDamage",
@@ -1045,6 +1046,22 @@ internal object Neo2612WorldAndUiContracts {
             val isLiving = implementsOrExtends(decl, LIVING_ENTITY)
             val isMob = implementsOrExtends(decl, MOB)
             val isBlock = implementsOrExtends(decl, BLOCK_BEHAVIOUR) || implementsOrExtends(decl, I_BLOCK_EXTENSION)
+            if (!isMixin && implementsOrExtends(decl, "net.minecraft.world.entity.ai.goal.Goal")) {
+                for (tick in type.getMethodsByName("tick").filter { !it.isStatic && it.parameters.isEmpty() }) {
+                    for (call in tick.findAll(MethodCallExpr::class.java)) {
+                        if (call.nameAsString != "wantsToPickUp" || call.arguments.size != 1) continue
+                        val receiver = call.scope.orElse(null) as? NameExpr ?: continue
+                        val field = type.fields.singleOrNull { it.isFinal && !it.isStatic &&
+                            it.variables.any { variable -> variable.nameAsString == receiver.nameAsString } } ?: continue
+                        if (field.variables.size != 1 || !runCatching { receiver.resolve().isField }.getOrDefault(false)) continue
+                        val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+                        if (method.declaringType().qualifiedName != MOB || method.getParam(0).type.describe() != ITEM_STACK) continue
+                        actions += call to {
+                            call.arguments.addFirst(MethodCallExpr("getServerLevel").addArgument(receiver.clone()))
+                        }
+                    }
+                }
+            }
             if (!isEntity && !isBlock) continue
 
             for (method in type.methods.filter { !it.isStatic }) {
@@ -1063,11 +1080,28 @@ internal object Neo2612WorldAndUiContracts {
                             }
                         }
                     }
-                    !isMixin && isMob && name == "pickUpItem" && pCount == 1 &&
-                        describe(method.getParameter(0).type) == "net.minecraft.world.entity.item.ItemEntity" -> {
+                    !isMixin && isMob && name == "wantsToPickUp" && pCount == 1 &&
+                        describe(method.getParameter(0).type) == ITEM_STACK && method.type.asString() == "boolean" -> {
                         val levelName = uniqueName(usedNames(method), "modporterLevel")
                         actions += method to {
                             method.parameters.addFirst(Parameter(StaticJavaParser.parseType(SERVER_LEVEL), levelName))
+                            rewriteSuperCalls(method, "wantsToPickUp", 1) { call ->
+                                call.arguments.addFirst(NameExpr(levelName))
+                            }
+                        }
+                    }
+                    !isMixin && isMob && name == "pickUpItem" && pCount == 1 &&
+                        describe(method.getParameter(0).type) == "net.minecraft.world.entity.item.ItemEntity" -> {
+                        val levelName = uniqueName(usedNames(method), "modporterLevel")
+                        val carriers = method.findAll(MethodCallExpr::class.java).filter { call ->
+                            call.nameAsString == "pickUpItem" && call.arguments.size == 3 &&
+                                call.getArgument(0) is ThisExpr && call.getArgument(1) is ThisExpr &&
+                                runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() ==
+                                "net.minecraft.world.entity.npc.InventoryCarrier"
+                        }
+                        actions += method to {
+                            method.parameters.addFirst(Parameter(StaticJavaParser.parseType(SERVER_LEVEL), levelName))
+                            carriers.forEach { it.arguments.addFirst(NameExpr(levelName)) }
                             rewriteSuperCalls(method, "pickUpItem", 1) { call ->
                                 call.arguments.addFirst(NameExpr(levelName))
                             }

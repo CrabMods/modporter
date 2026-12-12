@@ -227,6 +227,31 @@ class Neo2612GuiContractsTest {
         assertFalse("offsetSign" in output)
     }
 
+    @Test fun `disabling blur and drawing a transparent screen keep separate extraction hooks`() {
+        val input = project("no-blur", mapOf("Book.java" to """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.screens.Screen;
+            class Book extends Screen {
+                @Override protected void renderBlurredBackground(float tick) { }
+                public void draw(GuiGraphics graphics) { renderTransparentBackground(graphics); }
+            }
+            class Other { protected void renderBlurredBackground(float tick) {} }
+        """))
+        val result = pass(input, mapOf("net/minecraft/client/gui/screens/Screen.java" to """
+            package net.minecraft.client.gui.screens;
+            public class Screen {
+                protected void renderBlurredBackground(float tick) {}
+                public void renderTransparentBackground(net.minecraft.client.gui.GuiGraphics graphics) {}
+            }
+        """))
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = input.resolve("src/main/java/example/Book.java").readText()
+        assertContains(output, "extractBlurredBackground(net.minecraft.client.gui.GuiGraphicsExtractor modporterGraphics)")
+        assertContains(output, "extractTransparentBackground(graphics)")
+        assertContains(output, "class Other { protected void renderBlurredBackground(float tick)")
+    }
+
     @Test fun `legacy character shortcut guards receive a snapshot and synthetic events keep their flags`() {
         val source = project("character-modifiers", mapOf("Editor.java" to """
             package example;

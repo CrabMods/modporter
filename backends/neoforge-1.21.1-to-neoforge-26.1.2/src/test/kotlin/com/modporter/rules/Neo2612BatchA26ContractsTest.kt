@@ -171,6 +171,13 @@ class Neo2612BatchA26ContractsTest {
             }
         """)
         put(api, "snownee/jade/api/ui/IElement.java", "package snownee.jade.api.ui; public interface IElement {}")
+        put(api, "snownee/jade/api/config/IPluginConfig.java", "package snownee.jade.api.config; public interface IPluginConfig {}")
+        put(api, "snownee/jade/api/IComponentProvider.java", """
+            package snownee.jade.api;
+            public interface IComponentProvider<T> {
+                snownee.jade.api.ui.IElement getIcon(T accessor, snownee.jade.api.config.IPluginConfig config, snownee.jade.api.ui.IElement previous);
+            }
+        """)
         put(api, "snownee/jade/api/ui/Element.java", "package snownee.jade.api.ui; public class Element { public Element size(net.minecraft.world.phys.Vec2 v) { return this; } }")
         put(api, "snownee/jade/api/ui/IElementHelper.java", "package snownee.jade.api.ui; public interface IElementHelper { static IElementHelper get() { return null; } Element smallItem(Object o); }")
         put(api, "net/minecraft/world/phys/Vec2.java", "package net.minecraft.world.phys; public class Vec2 { public Vec2(float x, float y) {} }")
@@ -201,9 +208,15 @@ class Neo2612BatchA26ContractsTest {
             import net.neoforged.neoforge.client.DimensionSpecialEffectsManager;
             import net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent;
             import snownee.jade.api.ui.IElementHelper;
+            import snownee.jade.api.ui.IElement;
             import top.theillusivec4.curios.api.type.capability.ICurio;
 
             public class SampleClientCompat extends TextureAtlasHolder {
+                public static class Overlay implements snownee.jade.api.IComponentProvider<Object> {
+                    @Override public IElement getIcon(Object accessor, snownee.jade.api.config.IPluginConfig config, IElement previous) {
+                        return previous;
+                    }
+                }
                 private static final ResourceLocation ATLAS = ResourceLocation.parse("example:textures/atlas/paint.png");
                 public SampleClientCompat(TextureManager m) { super(m, ATLAS, ResourceLocation.parse("example:paint")); }
                 public static class MyFx extends DimensionSpecialEffects {
@@ -233,6 +246,9 @@ class Neo2612BatchA26ContractsTest {
         val result = run(project, api)
         assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
         val text = project.resolve("src/main/java/com/example/SampleClientCompat.java").readText()
+        assertFalse("import snownee.jade.api.ui.IElement;" in text, text)
+        assertTrue("snownee.jade.api.ui.Element getIcon" in text && "snownee.jade.api.ui.Element previous" in text, text)
+        assertTrue("implements mcjty.theoneprobe.api.IElement" in text, text)
         assertTrue(text.contains("extends LegacyTextureAtlasHolder"), text)
         assertTrue(text.contains("public Identifier ATLAS ="), text)
         assertTrue(text.contains("extends LegacyCustomDimensionEffects"), text)
