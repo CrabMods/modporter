@@ -20,13 +20,14 @@ internal object ForgeTypedStackCountPlanner {
     private data class Edit(val from: Int, val to: Int, val after: String)
     private data class Audit(val text: String, val lines: List<Int>, val bindings: List<String>)
 
-    fun prepare(sources: Map<Path, String>, old: List<Path>, target: List<Path>): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+    fun prepare(sources: Map<Path, String>, old: List<Path>, target: List<Path>,
+                inventorySetter: Boolean = false): List<ForgeTypedRegistryFieldPlanner.Prepared> {
         require(sources.values.none { "\\u" in it || "modporter_legacy_runtime_1122" in it }) {
             "Unexpected Unicode escape or competing runtime in count graph"
         }
         fun graph(body: Map<Path, String>, current: Boolean) =
             compiler.analyze(body, if (current) target else old, if (current) "target" else "old") { units ->
-                units.associate { it.file to inspect(it, body.getValue(it.file), current) }
+                units.associate { it.file to inspect(it, body.getValue(it.file), current, inventorySetter) }
             }
         var reverse = false
         val first = try {
@@ -52,7 +53,7 @@ internal object ForgeTypedStackCountPlanner {
         }
     }
 
-    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String, current: Boolean): Audit {
+    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String, current: Boolean, inventorySetter: Boolean): Audit {
         val (file, unit, trees, elements) = scope
         val pkg = unit.packageName?.toString().orEmpty()
         require(listOf("java", "javax", "com.modporter").none { pkg == it || pkg.startsWith("$it.") }) {
@@ -61,6 +62,13 @@ internal object ForgeTypedStackCountPlanner {
         val changes = mutableListOf<Edit>()
         val lines = mutableListOf<Int>()
         val bindings = mutableListOf<String>()
+        val ingress = if (!inventorySetter) null else ForgeTypedInventoryIngress(scope, text, current) { node, a, b, after, tag ->
+            changes += Edit(a, b, after)
+            if (tag != null) {
+                lines += unit.lineMap.getLineNumber(trees.sourcePositions.getStartPosition(unit, node)).toInt().coerceAtLeast(1)
+                bindings += "nullable-setter:$tag"
+            }
+        }
         fun start(t: Tree) = trees.sourcePositions.getStartPosition(unit, t).toInt()
         fun end(t: Tree) = trees.sourcePositions.getEndPosition(unit, t).toInt()
         fun line(t: Tree) = unit.lineMap.getLineNumber(start(t).toLong()).toInt().coerceAtLeast(1)
@@ -72,6 +80,7 @@ internal object ForgeTypedStackCountPlanner {
                 Modifier.FINAL in kind.asElement().modifiers
         }
         fun binding(kind: String, e: Element, p: TreePath) {
+            ingress?.boundary(kind, p, e)
             val host = e.enclosingElement as? TypeElement ?: return
             if (binary(host, owner)) hold(p.leaf, "Other native stack operations, including splitting, require a separate proof")
             if (binary(host, helper)) hold(p.leaf, "Unrecognized use of the signed count ABI")
@@ -97,6 +106,7 @@ internal object ForgeTypedStackCountPlanner {
             if (trees.getTypeMirror(path)?.kind != TypeKind.INT || !stack(recv))
                 hold(node, "Expected the native signed int slot and an exact ItemStack receiver")
             readOnly(path)
+            ingress?.read(path, receiver)
             var p = recv
             while (p.leaf is ParenthesizedTree) p = TreePath(p, (p.leaf as ParenthesizedTree).expression)
             val role = trees.getElement(p)
@@ -133,12 +143,38 @@ internal object ForgeTypedStackCountPlanner {
             override fun visitMethod(node: MethodTree, u: Unit?) {
                 val e = trees.getElement(currentPath) as? ExecutableElement ?: hold(node, "Unknown method declaration")
                 binding("declaration", e, currentPath)
+                val selected = ingress?.enter(node, e) == true
                 super.visitMethod(node, u)
+                if (selected) ingress?.finish(node)
+            }
+
+            override fun visitIf(node: IfTree, u: Unit?) {
+                if (ingress?.isGuard(node) != true) super.visitIf(node, u)
+            }
+
+            override fun visitAssignment(node: AssignmentTree, u: Unit?) {
+                if (ingress?.write(currentPath, node.variable, node.expression) == true) scan(node.expression, u)
+                else super.visitAssignment(node, u)
+            }
+
+            override fun visitCompoundAssignment(node: CompoundAssignmentTree, u: Unit?) {
+                if (ingress?.write(currentPath, node.variable, node.expression) == true) scan(node.expression, u)
+                else super.visitCompoundAssignment(node, u)
+            }
+
+            override fun visitUnary(node: UnaryTree, u: Unit?) {
+                if (node.kind in setOf(Tree.Kind.POSTFIX_INCREMENT, Tree.Kind.POSTFIX_DECREMENT) &&
+                    ingress?.write(currentPath, node.expression, null) == true) return
+                super.visitUnary(node, u)
             }
 
             override fun visitMethodInvocation(node: MethodInvocationTree, u: Unit?) {
                 val e = trees.getElement(currentPath) as? ExecutableElement ?: hold(node, "Unknown count graph invocation")
                 val selected = TreePath(currentPath, node.methodSelect)
+                if (ingress?.call(currentPath, node, e) == true) {
+                    scan(node.arguments.single(), u)
+                    return
+                }
                 if (binary(e.enclosingElement, helper)) {
                     val select = node.methodSelect as? MemberSelectTree ?: hold(node, "Unqualified count helper")
                     if (!current || !binary(trees.getElement(TreePath(selected, select.expression)), helper) ||
@@ -147,9 +183,10 @@ internal object ForgeTypedStackCountPlanner {
                         node.arguments.size != 2 || (node.arguments.first() as? LiteralTree)?.value != token) {
                         hold(node, "Wrong signed stack count owner, token or descriptor")
                     }
+                    if (ingress?.capture(node) == true) return
                     val receiver = node.arguments.last()
                     slot(currentPath, receiver)
-                    scan(receiver, u)
+                    if (ingress == null) scan(receiver, u)
                     return
                 }
                 binding("invocation", e, selected)
@@ -170,6 +207,7 @@ internal object ForgeTypedStackCountPlanner {
 
             override fun visitIdentifier(node: IdentifierTree, u: Unit?) {
                 val e = trees.getElement(currentPath)
+                ingress?.argument(currentPath, e)
                 if (e is VariableElement && e.kind.isField) binding("field", e, currentPath)
                 super.visitIdentifier(node, u)
             }
@@ -181,7 +219,7 @@ internal object ForgeTypedStackCountPlanner {
                         if (current || e.kind != ElementKind.FIELD || e.asType().kind != TypeKind.INT ||
                             e.modifiers != setOf(Modifier.PUBLIC)) hold(node, "Unexpected native count field")
                         slot(currentPath, node.expression)
-                        scan(node.expression, u)
+                        if (ingress == null) scan(node.expression, u)
                         return
                     }
                     binding("field", e, currentPath)

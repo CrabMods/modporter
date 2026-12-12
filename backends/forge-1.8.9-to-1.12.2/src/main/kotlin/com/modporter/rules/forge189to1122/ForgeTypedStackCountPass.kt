@@ -11,8 +11,9 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** A read-only slot migration. Deployment and inventory/null ownership are separate contracts. */
-internal class ForgeTypedStackCountPass(private val manifest: Path, private val pin: PinnedPortCandidate) : Pass {
+/** Signed reads and nullable inventory ingress have separate explicit selectors. */
+internal class ForgeTypedStackCountPass(private val manifest: Path, private val pin: PinnedPortCandidate,
+                                        private val inventorySetter: Boolean = false) : Pass {
     companion object {
         const val profile = "forge1122-typed-signed-stack-count-v1"
         const val version = "2.3.0"
@@ -21,16 +22,21 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
         const val abi = "forge1122-native-stack-count/2"
     }
 
-    override val name = "Forge signed stack count reads"
+    private val selector = if (inventorySetter) ForgeTypedInventoryIngress.profile else profile
+    override val name = if (inventorySetter) "Forge nullable inventory setter" else "Forge signed stack count reads"
     override val order = Int.MIN_VALUE
-    override val registeredRuleIds = setOf(profile)
+    override val registeredRuleIds = setOf(selector)
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
     private fun run(path: Path, write: Boolean): PassResult {
         val decisions = RuleExecution()
         val changes = mutableListOf<Change>()
-        val notes = listOf(ReportNote("Signed stack count deployment",
+        val notes = if (inventorySetter) listOf(ReportNote("Nullable inventory ingress only",
+            "Install $coordinate on both sides; the AT widens mutable field visibility globally. " +
+                "Only canonical EMPTY enters the legacy array as null. Count updates use native setters, not the AT. " +
+                "Inventory reads back to Minecraft, other stack operations and container integration are not adapted."))
+        else listOf(ReportNote("Signed stack count deployment",
             "Compile and install the exact $coordinate on both sides. Its AT widens visibility of a mutable field " +
                 "globally. This pass installs nothing. Supply the same receiver including null semantics; cached " +
                 "emptiness, inventory ownership, splitting, and updates are not adapted."))
@@ -42,7 +48,7 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
             require(!external.startsWith(root) && Files.size(external) <= 16384) { "Expected an external count profile" }
             val spec = Forge189SourcePreimage.capture(external)
             val rows = spec.text.removeSuffix("\n").split('\n')
-            val pair = Forge189PinnedSourceCohort.compilerPair(rows, profile)
+            val pair = Forge189PinnedSourceCohort.compilerPair(rows, selector)
             require((pair.first + pair.second + listOf(pin.artifact, pin.receipt)).none { it.startsWith(root) }) {
                 "The count runtime, its proof and both SDKs must be external"
             }
@@ -50,7 +56,7 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
                 val current = Forge189SourcePreimage.capture(external)
                 require(current.key == spec.key && current.parentKey == spec.parentKey &&
                     current.bytes.contentEquals(spec.bytes)) { "Signed count manifest changed" }
-                require(Forge189PinnedSourceCohort.compilerPair(rows, profile) == pair) { "Changed count compiler inputs" }
+                require(Forge189PinnedSourceCohort.compilerPair(rows, selector) == pair) { "Changed count compiler inputs" }
                 ForgeNativeEventSlots.verifyCount(pin)
             }
             fun inventory(): Pair<Map<Path, String>, Map<Path, String>> {
@@ -69,7 +75,7 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
             val snapshots = before.mapValues { (p, body) ->
                 Forge189SourcePreimage.capture(p).also { require(it.text == body) { "Changed count source" } }
             }
-            val plan = ForgeTypedStackCountPlanner.prepare(before, pair.first, pair.second + listOf(pin.artifact))
+            val plan = ForgeTypedStackCountPlanner.prepare(before, pair.first, pair.second + listOf(pin.artifact), inventorySetter)
             inputs()
             fun verify(expected: Map<Path, String>) {
                 require(inventory() == (expected to controls)) { "Signed count source graph changed" }
@@ -84,13 +90,15 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
                 }
             }
             for (edit in plan) {
-                edit.lines.forEach { decisions.match(profile, edit.file, it).accept() }
-                changes += Change(edit.file, edit.lines.first(), "Read the raw signed ItemStack count exactly once",
-                    before.getValue(edit.file), edit.text, Confidence.HIGH, profile)
+                edit.lines.forEach { decisions.match(selector, edit.file, it).accept() }
+                val message = if (inventorySetter) "Preserve nullable inventory input and signed update order"
+                    else "Read the raw signed ItemStack count exactly once"
+                changes += Change(edit.file, edit.lines.first(), message,
+                    before.getValue(edit.file), edit.text, Confidence.HIGH, selector)
             }
             result()
         } catch (e: ForgeTypedRegistryFieldPlanner.HeldField) {
-            decisions.match(profile, e.file, e.line).refuse(requireNotNull(e.message))
+            decisions.match(selector, e.file, e.line).refuse(requireNotNull(e.message))
             result()
         } catch (e: IOException) {
             result(listOf(e.message ?: "Could not read or publish count sources"))
