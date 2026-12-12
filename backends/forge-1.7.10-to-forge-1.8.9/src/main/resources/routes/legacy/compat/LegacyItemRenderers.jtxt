@@ -1,0 +1,533 @@
+package $C;
+
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Random;
+import javax.vecmath.Matrix4f;
+import net.minecraft.block.Block;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.ItemMeshDefinition;
+import net.minecraft.client.renderer.block.model.ItemCameraTransforms.TransformType;
+import net.minecraft.client.renderer.entity.Render;
+import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.client.renderer.tileentity.TileEntityItemStackRenderer;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.client.resources.model.IBakedModel;
+import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.entity.item.EntityItem;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.IRegistry;
+import net.minecraft.util.MathHelper;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.client.ForgeHooksClient;
+import net.minecraftforge.client.event.ModelBakeEvent;
+import net.minecraftforge.client.model.IFlexibleBakedModel;
+import net.minecraftforge.client.model.IPerspectiveAwareModel;
+import net.minecraftforge.client.model.ISmartItemModel;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import org.apache.commons.lang3.tuple.Pair;
+import $C.IItemRenderer.ItemRenderType;
+import $C.IItemRenderer.ItemRendererHelper;
+
+/** Routes the source renderer through the target model's native draw call. */
+public final class LegacyItemRenderers {
+    private static final Map<Item, IItemRenderer> RENDERERS = new IdentityHashMap<>();
+    private static final ThreadLocal<DrawModel> PENDING = new ThreadLocal<>();
+    private static final LegacyItemRenderers INSTANCE = new LegacyItemRenderers();
+    private IRegistry<ModelResourceLocation, IBakedModel> models;
+    private boolean registered;
+    private boolean installed;
+
+    private LegacyItemRenderers() {
+    }
+
+    public static void registerItemRenderer(Item item, IItemRenderer renderer) {
+        if (renderer == null) {
+            RENDERERS.remove(item);
+            return;
+        }
+        RENDERERS.put(item, renderer);
+        if (!INSTANCE.registered) {
+            MinecraftForge.EVENT_BUS.register(INSTANCE);
+            INSTANCE.registered = true;
+        }
+        if (INSTANCE.models != null && Item.itemRegistry.getNameForObject(item) != null) {
+            INSTANCE.bind(item);
+        }
+    }
+
+    /** Turns the draw hooks on for renderers the port supplies itself, such as source block render handlers. */
+    static void activate() {
+        if (!INSTANCE.registered) {
+            MinecraftForge.EVENT_BUS.register(INSTANCE);
+            INSTANCE.registered = true;
+        }
+    }
+
+    /** The item model of a legacy block that its source block render handler draws as a 3D block. */
+    static IBakedModel blockItem(IBakedModel fallback, ItemStack stack, Block block) {
+        return new DrawModel(fallback, stack, new BlockItem(block));
+    }
+
+    /** The renderer drawing [stack] for [type]: a registered source renderer, else a 3D block's handler. */
+    private static IItemRenderer drawRenderer(ItemStack stack, ItemRenderType type) {
+        IItemRenderer renderer = getItemRenderer(stack, type);
+        if (renderer != null) {
+            return renderer;
+        }
+        Item item = stack.getItem();
+        if (item instanceof ItemBlock && ((ItemBlock) item).getBlock() instanceof LegacyBlock) {
+            Block block = ((ItemBlock) item).getBlock();
+            int legacyType = ((LegacyBlock) block).legacyRenderType();
+            if (LegacyRenderingRegistry.renderItemAsFull3DBlock(legacyType)) {
+                return new BlockItem(block);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * RenderItem's 3D block path for a block with a source block render handler: the block draws itself in the
+     * source item frames, which equal the frames of a renderer using every block helper.
+     */
+    private static final class BlockItem implements IItemRenderer {
+        private static LegacyRenderBlocks renderer;
+        private final Block block;
+
+        BlockItem(Block block) {
+            this.block = block;
+        }
+
+        @Override
+        public boolean handleRenderType(ItemStack stack, ItemRenderType type) {
+            return type != ItemRenderType.FIRST_PERSON_MAP;
+        }
+
+        @Override
+        public boolean shouldUseRenderHelper(ItemRenderType type, ItemStack stack, ItemRendererHelper helper) {
+            return true;
+        }
+
+        @Override
+        public void renderItem(ItemRenderType type, ItemStack stack, Object... data) {
+            if (renderer == null) {
+                renderer = new LegacyRenderBlocks();
+            }
+            // The source held block was drawn without the equipped-block helper's half-block offset.
+            boolean held = type == ItemRenderType.EQUIPPED || type == ItemRenderType.EQUIPPED_FIRST_PERSON;
+            if (held) {
+                GlStateManager.translate(0.5F, 0.5F, 0.5F);
+            }
+            renderer.useInventoryTint = true;
+            renderer.renderBlockAsItem(block, stack.getItemDamage(), 1.0F);
+            if (held) {
+                GlStateManager.translate(-0.5F, -0.5F, -0.5F);
+            }
+        }
+    }
+
+    /** The living entity being drawn, whose held items the source renderer received as its holder. */
+    private static net.minecraft.entity.EntityLivingBase holder;
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void livingPre(net.minecraftforge.client.event.RenderLivingEvent.Pre<?> event) {
+        holder = event.entity;
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void livingPost(net.minecraftforge.client.event.RenderLivingEvent.Post<?> event) {
+        if (holder == event.entity) holder = null;
+    }
+
+    /** The source callback data: the block renderer, then the holder or the item entity where there was one. */
+    private static Object[] data(ItemRenderType type, ItemStack stack) {
+        LegacyRenderBlocks blocks = LegacyRenderBlocks.getInstance();
+        switch (type) {
+            case EQUIPPED: return new Object[] {blocks, holder};
+            case EQUIPPED_FIRST_PERSON: return new Object[] {blocks, Minecraft.getMinecraft().thePlayer};
+            case ENTITY: {
+                // An item frame drew its item as a still item entity.
+                EntityItem item = new EntityItem(Minecraft.getMinecraft().theWorld, 0, 0, 0, stack);
+                item.hoverStart = 0.0F;
+                return new Object[] {blocks, item};
+            }
+            default: return new Object[] {blocks};
+        }
+    }
+
+    /** The source hook for drawing an item entity with its custom renderer; false when the item has none. */
+    public static boolean renderEntityItem(EntityItem entity, ItemStack item, float bobbing, float rotation, Random random,
+                                           net.minecraft.client.renderer.texture.TextureManager engine,
+                                           LegacyRenderBlocks renderBlocks, int count) {
+        IItemRenderer renderer = getItemRenderer(item, ItemRenderType.ENTITY);
+        if (renderer == null) {
+            return false;
+        }
+        if (renderer.shouldUseRenderHelper(ItemRenderType.ENTITY, item, ItemRendererHelper.ENTITY_ROTATION)) {
+            GlStateManager.rotate(rotation, 0.0F, 1.0F, 0.0F);
+        }
+        if (!renderer.shouldUseRenderHelper(ItemRenderType.ENTITY, item, ItemRendererHelper.ENTITY_BOBBING)) {
+            GlStateManager.translate(0.0F, -bobbing, 0.0F);
+        }
+        boolean is3D = renderer.shouldUseRenderHelper(ItemRenderType.ENTITY, item, ItemRendererHelper.BLOCK_3D);
+        engine.bindTexture(TextureMap.locationBlocksTexture);
+        Block block = item.getItem() instanceof ItemBlock ? ((ItemBlock) item.getItem()).getBlock() : null;
+        int oldType = block instanceof LegacyBlock ? ((LegacyBlock) block).legacyRenderType() : 1;
+        if (is3D || block != null && LegacyClient.itemIn3d(oldType)) {
+            int renderType = block != null ? oldType : 1;
+            float scale = renderType != 1 && renderType != 19 && renderType != 12 && renderType != 2 ? 0.25F : 0.5F;
+            boolean blend = block != null && block.getBlockLayer() == net.minecraft.util.EnumWorldBlockLayer.TRANSLUCENT;
+            if (blend) {
+                GlStateManager.alphaFunc(516, 0.1F);
+                GlStateManager.enableBlend();
+                net.minecraft.client.renderer.OpenGlHelper.glBlendFunc(770, 771, 1, 0);
+            }
+            GlStateManager.scale(scale, scale, scale);
+            for (int j = 0; j < count; ++j) {
+                GlStateManager.pushMatrix();
+                if (j > 0) {
+                    GlStateManager.translate((random.nextFloat() * 2.0F - 1.0F) * 0.2F / scale,
+                            (random.nextFloat() * 2.0F - 1.0F) * 0.2F / scale, (random.nextFloat() * 2.0F - 1.0F) * 0.2F / scale);
+                }
+                renderer.renderItem(ItemRenderType.ENTITY, item, renderBlocks, entity);
+                GlStateManager.popMatrix();
+            }
+            if (blend) {
+                GlStateManager.disableBlend();
+            }
+        } else {
+            GlStateManager.scale(0.5F, 0.5F, 0.5F);
+            renderer.renderItem(ItemRenderType.ENTITY, item, renderBlocks, entity);
+        }
+        return true;
+    }
+
+    public static boolean renderInventoryItem(LegacyRenderBlocks blocks,
+            net.minecraft.client.renderer.texture.TextureManager textures, ItemStack stack, boolean tint, float z, float x, float y) {
+        IItemRenderer renderer = getItemRenderer(stack, ItemRenderType.INVENTORY);
+        if (renderer == null) return false;
+        textures.bindTexture(net.minecraft.client.renderer.texture.TextureMap.locationBlocksTexture);
+        boolean cube = renderer.shouldUseRenderHelper(ItemRenderType.INVENTORY, stack, ItemRendererHelper.INVENTORY_BLOCK);
+        boolean previous = blocks.useInventoryTint;
+        boolean lighting = org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_LIGHTING);
+        GlStateManager.pushMatrix();
+        try {
+            if (cube) {
+                GlStateManager.translate(x - 2, y + 3, z - 3);
+                GlStateManager.scale(10, 10, 10);
+                GlStateManager.translate(1.0F, 0.5F, 1.0F);
+                GlStateManager.scale(1, 1, -1);
+                GlStateManager.rotate(210, 1, 0, 0);
+                GlStateManager.rotate(45, 0, 1, 0);
+                GlStateManager.rotate(-90, 0, 1, 0);
+            } else {
+                GlStateManager.disableLighting();
+                GlStateManager.translate(x, y, z - 3);
+            }
+            if (tint) {
+                int color = stack.getItem().getColorFromItemStack(stack, 0);
+                GlStateManager.color((color >> 16 & 255) / 255F, (color >> 8 & 255) / 255F, (color & 255) / 255F, 1F);
+            }
+            blocks.useInventoryTint = tint;
+            renderer.renderItem(ItemRenderType.INVENTORY, stack, blocks);
+        } finally {
+            blocks.useInventoryTint = previous;
+            GlStateManager.popMatrix();
+            if (lighting) GlStateManager.enableLighting(); else GlStateManager.disableLighting();
+        }
+        return true;
+    }
+
+    public static IItemRenderer getItemRenderer(ItemStack stack, ItemRenderType type) {
+        IItemRenderer renderer = RENDERERS.get(stack.getItem());
+        return renderer != null && renderer.handleRenderType(stack, type) ? renderer : null;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void bake(ModelBakeEvent event) {
+        models = event.modelRegistry;
+        for (Item item : RENDERERS.keySet()) {
+            if (Item.itemRegistry.getNameForObject(item) != null) {
+                bind(item);
+            }
+        }
+        if (!installed) {
+            install();
+        }
+    }
+
+    private void bind(Item item) {
+        Minecraft minecraft = Minecraft.getMinecraft();
+        ModelResourceLocation location = new ModelResourceLocation(Item.itemRegistry.getNameForObject(item), "inventory");
+        IBakedModel current = models.getObject(location);
+        if (!(current instanceof Selection)) {
+            IBakedModel fallback = current == null ? minecraft.getRenderItem().getItemModelMesher()
+                    .getModelManager().getMissingModel() : current;
+            models.putObject(location, new Selection(fallback));
+        }
+        ItemMeshDefinition mesh = stack -> location;
+        minecraft.getRenderItem().getItemModelMesher().register(item, mesh);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void install() {
+        RenderManager manager = Minecraft.getMinecraft().getRenderManager();
+        Render<EntityItem> previous = (Render<EntityItem>) manager.entityRenderMap.get(EntityItem.class);
+        if (previous == null) {
+            throw new IllegalStateException("The native dropped-item renderer is unavailable");
+        }
+        manager.entityRenderMap.put(EntityItem.class, new DroppedItems(manager, previous));
+        TileEntityItemStackRenderer.instance = new BuiltInItems(TileEntityItemStackRenderer.instance);
+        installed = true;
+    }
+
+    private static ItemRenderType legacyPerspective(TransformType type) {
+        switch (type) {
+            case GUI: return ItemRenderType.INVENTORY;
+            case FIRST_PERSON: return ItemRenderType.EQUIPPED_FIRST_PERSON;
+            case THIRD_PERSON:
+            case HEAD: return ItemRenderType.EQUIPPED;
+            case GROUND:
+            case FIXED: return ItemRenderType.ENTITY;
+            default: return null;
+        }
+    }
+
+    private static IFlexibleBakedModel flexible(IBakedModel model) {
+        return model instanceof IFlexibleBakedModel ? (IFlexibleBakedModel) model
+                : new IFlexibleBakedModel.Wrapper(model, DefaultVertexFormats.ITEM);
+    }
+
+    private static final class Selection extends IFlexibleBakedModel.Wrapper implements ISmartItemModel {
+        private final IBakedModel fallback;
+
+        private Selection(IBakedModel fallback) {
+            super(fallback, DefaultVertexFormats.ITEM);
+            this.fallback = fallback;
+        }
+
+        @Override
+        public IBakedModel handleItemState(ItemStack stack) {
+            IBakedModel selected = fallback instanceof ISmartItemModel
+                    ? ((ISmartItemModel) fallback).handleItemState(stack) : fallback;
+            IItemRenderer renderer = RENDERERS.get(stack.getItem());
+            return renderer == null ? selected : new DrawModel(selected, stack, renderer);
+        }
+    }
+
+    private static final class DrawModel extends IFlexibleBakedModel.Wrapper implements IPerspectiveAwareModel {
+        private final IBakedModel fallback;
+        private final ItemStack stack;
+        private final IItemRenderer renderer;
+        private ItemRenderType perspective;
+        private Boolean inventoryBlock;
+
+        private DrawModel(IBakedModel fallback, ItemStack stack, IItemRenderer renderer) {
+            super(fallback, DefaultVertexFormats.ITEM);
+            this.fallback = fallback;
+            this.stack = stack;
+            this.renderer = renderer;
+        }
+
+        @Override
+        public boolean isGui3d() {
+            if (!renderer.handleRenderType(stack, ItemRenderType.INVENTORY)) {
+                return fallback.isGui3d();
+            }
+            if (inventoryBlock == null) {
+                inventoryBlock = renderer.shouldUseRenderHelper(ItemRenderType.INVENTORY, stack,
+                        ItemRendererHelper.INVENTORY_BLOCK);
+            }
+            return inventoryBlock;
+        }
+
+        @Override
+        public Pair<? extends IFlexibleBakedModel, Matrix4f> handlePerspective(TransformType type) {
+            perspective = legacyPerspective(type);
+            if (perspective == null || !renderer.handleRenderType(stack, perspective)) {
+                PENDING.remove();
+                return Pair.of(flexible(ForgeHooksClient.handleCameraTransforms(fallback, type)), null);
+            }
+            PENDING.set(this);
+            return Pair.of(this, null);
+        }
+
+        @Override
+        public boolean isBuiltInRenderer() {
+            return perspective != null && PENDING.get() == this;
+        }
+
+        // In 1.7.10 RenderPlayer applied the hand pose before calling ForgeHooksClient.
+        // In 1.8.9 the model supplies it, except for the built-in tile renderer pose.
+        private void applyHeldPose() {
+            Item item = stack.getItem();
+            Block block = item instanceof ItemBlock ? ((ItemBlock) item).getBlock() : null;
+            if (block != null && block.getRenderType() == 2) return;
+            if (renderer.shouldUseRenderHelper(perspective, stack, ItemRendererHelper.BLOCK_3D)
+                    || block instanceof LegacyBlock && LegacyClient.itemIn3d(((LegacyBlock) block).legacyRenderType())) {
+                GlStateManager.translate(0, 0.1875F, -0.3125F);
+                GlStateManager.rotate(20, 1, 0, 0);
+                GlStateManager.rotate(45, 0, 1, 0);
+                GlStateManager.scale(-0.375F, -0.375F, 0.375F);
+            } else if (item.isFull3D()) {
+                if (item.shouldRotateAroundWhenRendering()) {
+                    GlStateManager.rotate(180, 0, 0, 1);
+                    GlStateManager.translate(0, -0.125F, 0);
+                }
+                GlStateManager.translate(0, 0.1875F, 0);
+                GlStateManager.scale(0.625F, -0.625F, 0.625F);
+                GlStateManager.rotate(-100, 1, 0, 0);
+                GlStateManager.rotate(45, 0, 1, 0);
+            } else {
+                GlStateManager.translate(0.25F, 0.1875F, -0.1875F);
+                GlStateManager.scale(0.375F, 0.375F, 0.375F);
+                GlStateManager.rotate(60, 0, 0, 1);
+                GlStateManager.rotate(-90, 1, 0, 0);
+                GlStateManager.rotate(20, 0, 0, 1);
+            }
+        }
+
+        private void draw() {
+            GlStateManager.pushMatrix();
+            try {
+                // Undo RenderItem's built-in translation and align with the source callback's local axes.
+                GlStateManager.translate(0.5F, 0.5F, 0.5F);
+                if (perspective == ItemRenderType.INVENTORY) {
+                    if (isGui3d()) {
+                        GlStateManager.rotate(-90, 0, 1, 0);
+                    } else {
+                        GlStateManager.rotate(-180, 0, 1, 0);
+                        GlStateManager.rotate(-180, 1, 0, 0);
+                        GlStateManager.scale(1F / 16, 1F / 16, -1F / 16);
+                        GlStateManager.translate(-8, -8, 0);
+                    }
+                    int color = stack.getItem().getColorFromItemStack(stack, 0);
+                    GlStateManager.color((color >> 16 & 255) / 255F, (color >> 8 & 255) / 255F, (color & 255) / 255F);
+                } else {
+                    GlStateManager.rotate(-180, 0, 1, 0);
+                    if (perspective != ItemRenderType.ENTITY) {
+                        // RenderItem halves built-in models. ItemRenderer already doubles 3D models.
+                        if (!Minecraft.getMinecraft().getRenderItem().shouldRenderItemIn3D(stack)) {
+                            GlStateManager.scale(2, 2, 2);
+                        }
+                        if (perspective == ItemRenderType.EQUIPPED) applyHeldPose();
+                        if (renderer.shouldUseRenderHelper(perspective, stack, ItemRendererHelper.EQUIPPED_BLOCK)) {
+                            GlStateManager.translate(-0.5F, -0.5F, -0.5F);
+                        } else {
+                            GlStateManager.translate(0, -0.3F, 0);
+                            GlStateManager.scale(1.5F, 1.5F, 1.5F);
+                            GlStateManager.rotate(50, 0, 1, 0);
+                            GlStateManager.rotate(335, 0, 0, 1);
+                            GlStateManager.translate(-0.9375F, -0.0625F, 0);
+                        }
+                    }
+                }
+                renderer.renderItem(perspective, stack, data(perspective, stack));
+            } finally {
+                GlStateManager.color(1, 1, 1, 1);
+                GlStateManager.popMatrix();
+            }
+        }
+    }
+
+    private static final class BuiltInItems extends TileEntityItemStackRenderer {
+        private final TileEntityItemStackRenderer fallback;
+
+        private BuiltInItems(TileEntityItemStackRenderer fallback) {
+            this.fallback = fallback;
+        }
+
+        @Override
+        public void renderByItem(ItemStack stack) {
+            DrawModel pending = PENDING.get();
+            PENDING.remove();
+            if (pending != null && pending.stack == stack) {
+                pending.draw();
+            } else {
+                fallback.renderByItem(stack);
+            }
+        }
+    }
+
+    private static final class DroppedItems extends Render<EntityItem> {
+        private final Render<EntityItem> fallback;
+
+        private DroppedItems(RenderManager manager, Render<EntityItem> fallback) {
+            super(manager);
+            this.fallback = fallback;
+        }
+
+        @Override
+        public void doRender(EntityItem entity, double x, double y, double z, float yaw, float partialTicks) {
+            ItemStack stack = entity.getEntityItem();
+            ItemRenderType type = ItemRenderType.ENTITY;
+            IItemRenderer renderer = stack == null ? null : drawRenderer(stack, type);
+            if (renderer == null) {
+                fallback.doRender(entity, x, y, z, yaw, partialTicks);
+                return;
+            }
+            float time = (entity.getAge() + partialTicks) / 20F + entity.hoverStart;
+            float bob = renderer.shouldUseRenderHelper(type, stack, ItemRendererHelper.ENTITY_BOBBING)
+                    ? MathHelper.sin(time) * 0.1F + 0.1F : 0;
+            GlStateManager.pushMatrix();
+            try {
+                bindEntityTexture(entity);
+                GlStateManager.translate(x, y + bob, z);
+                if (renderer.shouldUseRenderHelper(type, stack, ItemRendererHelper.ENTITY_ROTATION)) {
+                    GlStateManager.rotate(time * 180F / (float) Math.PI, 0, 1, 0);
+                }
+                Block block = stack.getItem() instanceof ItemBlock ? ((ItemBlock) stack.getItem()).getBlock() : null;
+                int oldType = block instanceof LegacyBlock ? ((LegacyBlock) block).legacyRenderType() : 1;
+                boolean threeDimensional = renderer.shouldUseRenderHelper(type, stack, ItemRendererHelper.BLOCK_3D)
+                        || block != null && LegacyClient.itemIn3d(oldType);
+                float scale = !threeDimensional || oldType == 1 || oldType == 19 || oldType == 12 || oldType == 2
+                        ? 0.5F : 0.25F;
+                GlStateManager.scale(scale, scale, scale);
+                Random spread = new Random(187);
+                int copies = threeDimensional ? copyCount(stack.stackSize) : 1;
+                for (int index = 0; index < copies; index++) {
+                    GlStateManager.pushMatrix();
+                    try {
+                        if (index != 0) {
+                            GlStateManager.translate(offset(spread, scale), offset(spread, scale), offset(spread, scale));
+                        }
+                        renderer.renderItem(type, stack, LegacyRenderBlocks.getInstance(), entity);
+                    } finally {
+                        GlStateManager.popMatrix();
+                    }
+                }
+            } finally {
+                GlStateManager.popMatrix();
+            }
+            super.doRender(entity, x, y, z, yaw, partialTicks);
+        }
+
+        private static int copyCount(int size) {
+            if (size > 40) return 5;
+            if (size > 20) return 4;
+            if (size > 5) return 3;
+            return size > 1 ? 2 : 1;
+        }
+
+        private static float offset(Random random, float scale) {
+            return (random.nextFloat() * 2 - 1) * 0.2F / scale;
+        }
+
+        @Override
+        public void doRenderShadowAndFire(net.minecraft.entity.Entity entity, double x, double y, double z,
+                                           float yaw, float partialTicks) {
+            fallback.doRenderShadowAndFire(entity, x, y, z, yaw, partialTicks);
+        }
+
+        @Override
+        protected ResourceLocation getEntityTexture(EntityItem entity) {
+            return TextureMap.locationBlocksTexture;
+        }
+    }
+}

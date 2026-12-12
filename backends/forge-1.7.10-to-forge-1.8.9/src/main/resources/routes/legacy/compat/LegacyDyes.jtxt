@@ -1,0 +1,13 @@
+package $C;
+
+import net.minecraft.item.EnumDyeColor;
+
+/** Source colour enums ordered by dye damage (black first), as the target's dye colours are not. */
+public final class LegacyDyes {
+    private LegacyDyes() {
+    }
+
+    public static EnumDyeColor byDyeOrdinal(Enum<?> color) {
+        return color == null ? null : EnumDyeColor.byDyeDamage(color.ordinal());
+    }
+}

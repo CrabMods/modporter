@@ -1,0 +1,51 @@
+{
+  "schema": "modporter.dimension-visits.v1",
+  "minimumServerTicks": 120,
+  "minimumMobTicks": 40,
+  "timeoutServerTicks": 1400,
+  "companionMobs": {
+    "twilightforest:lich_minion": "twilightforest:lich"
+  },
+  "summonItems": {
+    "aether:cloud_minion": "aether:cloud_staff"
+  },
+  "naturalMobs": {
+    "aether:the_aether": [
+      "aether:sheepuff"
+    ]
+  },
+  "consumedPlacements": {
+    "twilightforest:alpha_yeti_boss_spawner": {
+      "entity": "twilightforest:alpha_yeti",
+      "count": 1
+    },
+    "twilightforest:hydra_boss_spawner": {
+      "entity": "twilightforest:hydra",
+      "count": 1
+    },
+    "twilightforest:knight_phantom_boss_spawner": {
+      "entity": "twilightforest:knight_phantom",
+      "count": 6
+    },
+    "twilightforest:lich_boss_spawner": {
+      "entity": "twilightforest:lich",
+      "count": 1
+    },
+    "twilightforest:minoshroom_boss_spawner": {
+      "entity": "twilightforest:minoshroom",
+      "count": 1
+    },
+    "twilightforest:naga_boss_spawner": {
+      "entity": "twilightforest:naga",
+      "count": 1
+    },
+    "twilightforest:snow_queen_boss_spawner": {
+      "entity": "twilightforest:snow_queen",
+      "count": 1
+    },
+    "twilightforest:ur_ghast_boss_spawner": {
+      "entity": "twilightforest:ur_ghast",
+      "count": 1
+    }
+  }
+}

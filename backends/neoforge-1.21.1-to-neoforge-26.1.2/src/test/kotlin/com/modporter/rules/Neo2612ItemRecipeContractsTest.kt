@@ -784,11 +784,41 @@ class Neo2612ItemRecipeContractsTest {
         assertTrue(source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyDynamicItemName.java").exists())
     }
 
-    @Test fun `repeated block operands and dynamic descriptions refuse atomically`() {
+    @Test fun `block item operand factory retains the two original evaluations`() {
+        val (source, api) = fixture("description-once")
+        val file = put(source, "src/main/java/example/Factory.java", """
+            package example;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+
+            class Factory {
+                Block nextBlock() { return new Block(); }
+                Item.Properties nextProperties() { return new Item.Properties(); }
+                BlockItem item() { return new BlockItem(nextBlock(), nextProperties()); }
+                java.util.function.Supplier<BlockItem> supplier() {
+                    return () -> new BlockItem(nextBlock(), nextProperties()) {
+                        @Override public String toString() { return "anonymous"; }
+                    };
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertContains(output, "LegacyBlockItemDescriptions.create(nextBlock(), nextProperties())")
+        assertContains(output, "final net.minecraft.world.level.block.Block modporterBlock = nextBlock();")
+        assertContains(output, "return new BlockItem(modporterBlock, nextProperties().overrideDescription(modporterBlock.getDescriptionId()))")
+        assertContains(output, "return \"anonymous\";")
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/items/LegacyBlockItemDescriptions.java")
+        assertContains(generated.readText(), "new BlockItem(block, properties.overrideDescription(block.getDescriptionId()))")
+    }
+
+    @Test fun `anonymous block operands and dynamic descriptions refuse atomically`() {
         val cases = listOf(
             "Fresh.java" to """
                 package example;
-                class Fresh { Object item() { return new net.minecraft.world.item.BlockItem(new net.minecraft.world.level.block.Block(), new net.minecraft.world.item.Item.Properties()); } }
+                class Fresh { Object item() { return new net.minecraft.world.item.BlockItem(new net.minecraft.world.level.block.Block(), new net.minecraft.world.item.Item.Properties()) {}; } }
             """ to "block operand twice",
             "Dynamic.java" to """
                 package example;

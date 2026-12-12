@@ -1,0 +1,183 @@
+package $C;
+
+import java.lang.reflect.Field;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/**
+ * SDK fields the source version exposed and the target keeps behind tighter access. Each is found once under its
+ * development (MCP) name or its production (SRG) name; writes return the stored value like an assignment does.
+ */
+public final class LegacyFields {
+    private static final ConcurrentHashMap<String, Field> FIELDS = new ConcurrentHashMap<String, Field>();
+
+    private LegacyFields() {
+    }
+
+    private static Field field(Class<?> owner, String name, String srg) {
+        String key = owner.getName() + '#' + name;
+        Field found = FIELDS.get(key);
+        if (found == null) {
+            found = ReflectionHelper.findField(owner, name, srg);
+            FIELDS.put(key, found);
+        }
+        return found;
+    }
+
+    private static IllegalStateException inaccessible(Class<?> owner, String name, Exception cause) {
+        return new IllegalStateException("Cannot access " + owner.getName() + "." + name, cause);
+    }
+
+    public static Object get(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).get(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static <T> T set(Object instance, Class<?> owner, String name, String srg, T value) {
+        try {
+            field(owner, name, srg).set(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static int getInt(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getInt(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static int setInt(Object instance, Class<?> owner, String name, String srg, int value) {
+        try {
+            field(owner, name, srg).setInt(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static long getLong(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getLong(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static long setLong(Object instance, Class<?> owner, String name, String srg, long value) {
+        try {
+            field(owner, name, srg).setLong(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static float getFloat(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getFloat(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static float setFloat(Object instance, Class<?> owner, String name, String srg, float value) {
+        try {
+            field(owner, name, srg).setFloat(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static double getDouble(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getDouble(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static double setDouble(Object instance, Class<?> owner, String name, String srg, double value) {
+        try {
+            field(owner, name, srg).setDouble(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static boolean getBoolean(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getBoolean(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static boolean setBoolean(Object instance, Class<?> owner, String name, String srg, boolean value) {
+        try {
+            field(owner, name, srg).setBoolean(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static byte getByte(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getByte(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static byte setByte(Object instance, Class<?> owner, String name, String srg, byte value) {
+        try {
+            field(owner, name, srg).setByte(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static short getShort(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getShort(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static short setShort(Object instance, Class<?> owner, String name, String srg, short value) {
+        try {
+            field(owner, name, srg).setShort(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static char getChar(Object instance, Class<?> owner, String name, String srg) {
+        try {
+            return field(owner, name, srg).getChar(instance);
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+
+    public static char setChar(Object instance, Class<?> owner, String name, String srg, char value) {
+        try {
+            field(owner, name, srg).setChar(instance, value);
+            return value;
+        } catch (IllegalAccessException e) {
+            throw inaccessible(owner, name, e);
+        }
+    }
+}

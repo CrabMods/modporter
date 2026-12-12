@@ -1,0 +1,18 @@
+package $C;
+
+import net.minecraft.util.ResourceLocation;
+
+/** Loads source SDK custom models; Wavefront OBJ is the format the source SDK shipped. */
+public final class AdvancedModelLoader {
+    private AdvancedModelLoader() {
+    }
+
+    public static IModelCustom loadModel(ResourceLocation resource) {
+        String path = resource.getResourcePath();
+        String suffix = path.substring(path.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
+        if (!"obj".equals(suffix)) {
+            throw new IllegalArgumentException("The resource name is not supported: " + resource);
+        }
+        return new LegacyObjModel(resource);
+    }
+}

@@ -1,0 +1,49 @@
+package $C;
+
+import java.util.Objects;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.StatCollector;
+import net.minecraftforge.fluids.Fluid;
+
+/** A fluid whose sprites are still assigned by the source texture-stitch listener. */
+public class LegacyFluid extends Fluid {
+    private IIcon stillIcon;
+    private IIcon flowingIcon;
+
+    public LegacyFluid(String name) {
+        super(name, null, null);
+    }
+
+    void setIcons(IIcon still, IIcon flowing) {
+        stillIcon = still;
+        flowingIcon = flowing;
+    }
+
+    IIcon stillIcon() {
+        return stillIcon;
+    }
+
+    IIcon flowingIcon() {
+        return flowingIcon;
+    }
+
+    @Override
+    public ResourceLocation getStill() {
+        return stillIcon == null ? null : new ResourceLocation(stillIcon.getIconName());
+    }
+
+    @Override
+    public ResourceLocation getFlowing() {
+        return flowingIcon == null ? null : new ResourceLocation(flowingIcon.getIconName());
+    }
+
+    public static int spriteNumber(Fluid fluid) {
+        Objects.requireNonNull(fluid);
+        return 0;
+    }
+
+    public static String localizedName(Fluid fluid) {
+        String name = fluid.getUnlocalizedName();
+        return name == null ? "" : StatCollector.translateToLocal(name);
+    }
+}

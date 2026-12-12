@@ -26,6 +26,9 @@ mod (own or jar-in-jar), shares no class with the dependency JAR (not shipped) a
                      this audit that re-derives from the candidate run, its plan, the generated project and the
                      control run's own log, and only as often as the control run logged it.
 
+The NeoGradle DEV JarSelector warning for MixinExtras also requires proof that the logged external JAR is the
+loaded platform library and byte-identical to NeoForge's embedded copy. The candidate JAR must ship no copy.
+
 Usage:
   python -B -I datagen_log_audit.py --candidate <project root> [--module <relative dir>] --runtime-log <latest.log>
                                     [--control-run <datagen-control.json>] --output <audit.json>
@@ -72,6 +75,11 @@ CONTROL_MOD_ID = 'modporter_datagen_control'
 # Directories the control project's own Gradle build writes; everything else in it is a generated file.
 CONTROL_OUTPUT_DIRECTORIES = ('.gradle', 'build')
 EXTERNAL_MIXIN_REFMAP_RULE = 'modporter.external-dependency-dev-mixin-refmap.v1'
+PLATFORM_MIXINEXTRAS_RULE = 'modporter.datagen-platform-mixinextras-duplicate.v1'
+PLATFORM_MIXINEXTRAS_LINE = re.compile(
+    r'^\[main/WARN\] \[net\.neoforged\.jarjar\.selection\.JarSelector/\]: Attempted to select a dependency jar '
+    r'for JarJar which was passed in as source: library:mixinextras\.neoforge\. Using jar\(([^()]+)\)$'
+)
 MISSING_REFMAP_LINE = re.compile(
     r"^\[main/WARN\] \[mixin/\]: Reference map '([A-Za-z0-9_./-]+)' for ([A-Za-z0-9_./-]+) "
     r"could not be read\. If this is a development environment you can ignore this message$"
@@ -745,6 +753,41 @@ def _verify_dep_missing_refmap_archive(archive_bytes, dep_mod_id, config_name, r
         return False
 
 
+def _match_platform_mixinextras(path, lines, context):
+    """NeoGradle can pass the same MixinExtras JAR as the one NeoForge embeds."""
+    try:
+        facts = run_facts(lines)
+        if (facts['fml']['environment'] != 'DEV'
+                or facts['neoForge']['version'] != context.get('neoForgeVersion')
+                or facts['neoForge']['minecraft'] != context.get('minecraftVersion')):
+            return None
+        loaded = facts['listing'].get('mixinextras.neoforge')
+        if not loaded or loaded['folders'] or loaded['jars'] != [(path, None)]:
+            return None
+        external = Path(path).resolve(strict=True)
+        platform = Path(_platform_jar(facts['listing'])).resolve(strict=True)
+        if platform == external:
+            return None
+        with zipfile.ZipFile(platform) as archive:
+            metadata = json.loads(archive.read('META-INF/jarjar/metadata.json'))
+            matches = [entry for entry in metadata['jars'] if entry['identifier'] == {
+                'group': 'io.github.llamalad7', 'artifact': 'mixinextras-neoforge'
+            }]
+            if len(matches) != 1:
+                return None
+            nested = matches[0]['path']
+            if nested != f'META-INF/jarjar/{external.name}':
+                return None
+            embedded = archive.read(nested)
+        if embedded != external.read_bytes():
+            return None
+        return dict(kind='platform-mixinextras-duplicate', rule=PLATFORM_MIXINEXTRAS_RULE,
+                    platform=str(platform), platformSha256=sha256(platform), embeddedEntry=nested,
+                    jar=str(external), jarSha256=sha256_bytes(embedded), classloaderLogLine=loaded['line'])
+    except (ValueError, TypeError, KeyError, OSError, zipfile.BadZipFile):
+        return None
+
+
 def _match_external_dev_mixin_refmap(refmap_name, config_name, lines, candidate, candidate_root, candidate_tomls):
     """Attribute a DEV-only missing Mixin refmap WARN to an external loaded dependency JAR."""
     if not _is_dev_environment(lines):
@@ -1010,7 +1053,15 @@ def audit(candidate, module, runtime_log, policy_path=POLICY, control_run=None, 
                 continue
             refused_reasons = reasons
         if not fatal:
-            refmap_match = MISSING_REFMAP_LINE.match(verbatim(line))
+            message = verbatim(line)
+            platform_match = PLATFORM_MIXINEXTRAS_LINE.fullmatch(message)
+            if platform_match and occurrences[message] == 1:
+                platform_evidence = _match_platform_mixinextras(platform_match[1], lines, policy.get('context', {}))
+                if platform_evidence:
+                    allowed.append(dict(line=number, conditionId='datagen-platform-mixinextras-duplicate',
+                                        text=line.strip(), evidence=platform_evidence))
+                    continue
+            refmap_match = MISSING_REFMAP_LINE.match(message)
             if refmap_match is not None:
                 refmap_name, config_name = refmap_match.groups()
                 cache_key = (refmap_name, config_name)
@@ -1149,6 +1200,19 @@ def verify_not_shipped(result, jars, policy_path=POLICY):
     seen_ext = set()
     for item in result['allowedConditions']:
         ev = item.get('evidence') if isinstance(item, dict) else None
+        if isinstance(ev, dict) and ev.get('kind') == 'platform-mixinextras-duplicate':
+            dep = Path(ev['jar'])
+            if sha256(dep) != ev['jarSha256'] or sha256(Path(ev['platform'])) != ev['platformSha256']:
+                raise ValueError(f"Platform duplicate JAR proof changed: {dep}")
+            dep_classes = _class_entries(dep.read_bytes())
+            for jar in jars:
+                _verify_archive_excludes_dep(Path(jar).read_bytes(), 'mixinextras.neoforge', None,
+                                             dep_classes, None, str(jar))
+            records.append(dict(conditionId=item['conditionId'], modId='mixinextras.neoforge',
+                                dependencyClassCount=len(dep_classes),
+                                candidateJars=[dict(path=str(Path(j).resolve()), sha256=sha256(j)) for j in jars],
+                                notProvided=True, notShipped=True))
+            continue
         if not isinstance(ev, dict) or ev.get('kind') != 'external-dependency-dev-mixin-refmap':
             continue
         if item['conditionId'] in seen_ext:

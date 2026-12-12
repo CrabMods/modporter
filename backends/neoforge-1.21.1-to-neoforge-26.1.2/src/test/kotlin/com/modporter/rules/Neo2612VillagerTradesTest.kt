@@ -47,11 +47,11 @@ class Neo2612VillagerTradesTest {
     }
 
     private fun fixture(name: String, handler: String = standardHandler(), extraSource: Map<String, String> = emptyMap(),
-                        registryTransform: (String) -> String = { it }): Fixture {
+                        registryTransform: (String) -> String = { it }, extraApi: Map<String, String> = emptyMap()): Fixture {
         val root = temp.resolve(name).createDirectories()
         put(root, "gradle.properties", "mod_id=example\n")
         val api = root.resolve("api")
-        apiSources().forEach { (path, source) ->
+        (apiSources() + extraApi).forEach { (path, source) ->
             val parsed = JavaParser().parse(source)
             assertTrue(parsed.isSuccessful, "Invalid API fixture $path: ${parsed.problems}")
             put(api, path, source)
@@ -299,6 +299,195 @@ class Neo2612VillagerTradesTest {
         val f = fixture("dynamic-lambda", dynamicLambda)
         val failure = assertFailsWith<IllegalArgumentException> { Neo2612VillagerTrades(f.root, f.units) }
         assertTrue("entity/random" in failure.message.orEmpty(), failure.message)
+    }
+
+    @Test fun `wrapper registrations parameterized properties key path guards and helper listings migrate cleanly`() {
+        val registryWithWrappers = """
+            package example;
+            import java.util.LinkedHashSet;
+            import java.util.Set;
+            import java.util.function.Supplier;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.registries.*;
+            public class ItemRegistry {
+                public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(Registries.ITEM, ExampleMod.MODID);
+                public static final Set<Supplier<Item>> TAB = new LinkedHashSet<>();
+                public static Supplier<Item> registerWithTab(String name, Supplier<Item> sup) {
+                    Supplier<Item> entry = ITEMS.register(name, sup);
+                    TAB.add(entry);
+                    return entry;
+                }
+                private static Item.Properties foodBuilder(Object tag) { return new Item.Properties().food(tag); }
+                private static Item.Properties stackedBuilder(int count) { return new Item.Properties().stacksTo(count); }
+                public static final Supplier<Item> KNIFE = registerWithTab("knife", () -> new Item(foodBuilder(new Object())));
+                public static final Supplier<Item> CLEAVER = registerWithTab("cleaver", () -> new Item(stackedBuilder(16)) { void marker() {} });
+            }
+        """.trimIndent()
+        val handler = """
+            package example;
+            import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+            import java.util.List;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.entity.npc.VillagerTrades;
+            import net.minecraft.world.entity.npc.villager.VillagerProfession;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.level.ItemLike;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.neoforge.common.BasicItemListing;
+            import net.neoforged.neoforge.event.village.VillagerTradesEvent;
+            import net.neoforged.neoforge.event.village.WandererTradesEvent;
+            import example.ExampleConfig;
+            @EventBusSubscriber(modid = ExampleMod.MODID)
+            class TradeEvents {
+                @SubscribeEvent
+                public static void onVillager(VillagerTradesEvent event) {
+                    if (!ExampleConfig.ENABLE_VILLAGER.get()) return;
+                    Int2ObjectMap<List<VillagerTrades.ItemListing>> trades = event.getTrades();
+                    VillagerProfession profession = event.getType();
+                    ResourceLocation key = BuiltInRegistries.VILLAGER_PROFESSION.getKey(profession);
+                    if (key == null) return;
+                    if (key.getPath().equals("farmer")) {
+                        trades.get(1).add(emeraldForItems(ItemRegistry.KNIFE.get(), 26, 16, 2));
+                        trades.get(2).add(emeraldForItems(ItemRegistry.CLEAVER.get(), 8, 12, 5));
+                    }
+                }
+                @SubscribeEvent
+                public static void onWanderer(WandererTradesEvent event) {
+                    if (ExampleConfig.ENABLE_WANDERER.get()) {
+                        event.getGenericTrades().add(itemForEmerald(ItemRegistry.KNIFE.get(), 4, 3));
+                    }
+                }
+                public static BasicItemListing emeraldForItems(ItemLike item, int count, int maxTrades, int xp) {
+                    return new BasicItemListing(new ItemStack(item, count), new ItemStack(Items.EMERALD), maxTrades, xp, 0.05F);
+                }
+                public static BasicItemListing itemForEmerald(ItemLike item, int maxTrades, int xp) {
+                    return new BasicItemListing(1, new ItemStack(item), maxTrades, xp, 0.05F);
+                }
+            }
+        """.trimIndent()
+        val extraSources = mapOf(
+            "example/ExampleConfig.java" to """
+                package example;
+                import java.util.function.Supplier;
+                public class ExampleConfig {
+                    public static Supplier<Boolean> ENABLE_VILLAGER = () -> true;
+                    public static Supplier<Boolean> ENABLE_WANDERER = () -> true;
+                }
+            """.trimIndent()
+        )
+        val extraApi = mapOf(
+            "net/minecraft/resources/ResourceLocation.java" to """
+                package net.minecraft.resources; public class ResourceLocation {
+                public String getPath(){return "";}
+                public static ResourceLocation withDefaultNamespace(String p){return new ResourceLocation();}
+                public static ResourceLocation fromNamespaceAndPath(String ns, String p){return new ResourceLocation();}
+                public static ResourceLocation parse(String id){return new ResourceLocation();} }
+            """.trimIndent(),
+            "net/minecraft/core/Registry.java" to "package net.minecraft.core; public interface Registry<T> { net.minecraft.resources.ResourceLocation getKey(T v); }",
+            "net/minecraft/core/registries/BuiltInRegistries.java" to "package net.minecraft.core.registries; public class BuiltInRegistries { public static final net.minecraft.core.Registry<net.minecraft.world.entity.npc.villager.VillagerProfession> VILLAGER_PROFESSION = null; }",
+            "net/neoforged/neoforge/common/BasicItemListing.java" to """
+                package net.neoforged.neoforge.common; public class BasicItemListing implements net.minecraft.world.entity.npc.VillagerTrades.ItemListing {
+                public BasicItemListing(net.minecraft.world.item.ItemStack a, net.minecraft.world.item.ItemStack b, net.minecraft.world.item.ItemStack c, int uses, int xp, float multiplier) {}
+                public BasicItemListing(net.minecraft.world.item.ItemStack a, net.minecraft.world.item.ItemStack b, int uses, int xp, float multiplier) {}
+                public BasicItemListing(int emeralds, net.minecraft.world.item.ItemStack a, int uses, int xp, float multiplier) {} }
+            """.trimIndent()
+        )
+        val f = fixture("wrapper-guards", handler, extraSources, registryTransform = { registryWithWrappers }, extraApi = extraApi)
+        val migration = Neo2612VillagerTrades(f.root, f.units)
+        val generated = migration.generated()
+        val guardJavaEntry = generated.entries.single { it.key.toString().replace('\\', '/').endsWith("/villagertrades/LegacyVillagerTradeGuards.java") }
+        assertTrue(JavaParser().parse(guardJavaEntry.value).isSuccessful, guardJavaEntry.value)
+        assertTrue("example.TradeEvents.modporterVillagerTradeGuard_0()" in guardJavaEntry.value, guardJavaEntry.value)
+        assertTrue("example.TradeEvents.modporterVillagerTradeGuard_1()" in guardJavaEntry.value, guardJavaEntry.value)
+
+        val knifeTrade = Json.parseToJsonElement(
+            generated.entries.single { it.key.toString().replace('\\', '/').endsWith("/farmer/level_1/emerald.json") }.value
+        ).jsonObject
+        val pred0 = knifeTrade.getValue("merchant_predicate").jsonObject
+        assertEquals("example:modporter_legacy_villager_trade_guard", pred0.getValue("condition").jsonPrimitive.content)
+        assertEquals("0", pred0.getValue("guard").jsonPrimitive.content)
+
+        val wandererTrade = Json.parseToJsonElement(
+            generated.entries.single { it.key.toString().replace('\\', '/').endsWith("/wandering_trader/common/knife.json") }.value
+        ).jsonObject
+        val pred1 = wandererTrade.getValue("merchant_predicate").jsonObject
+        assertEquals("1", pred1.getValue("guard").jsonPrimitive.content)
+
+        migration.plan(f.trades).forEach { it() }
+        val printed = LexicalPreservingPrinter.print(f.trades)
+        assertTrue("public class TradeEvents" in printed, printed)
+        assertTrue("modporterVillagerTradeGuard_0" in printed, printed)
+        assertTrue("modporterVillagerTradeGuard_1" in printed, printed)
+        assertTrue("ExampleConfig" in printed, printed)
+        assertFalse("BasicItemListing" in printed, printed)
+        assertFalse("VillagerTradesEvent" in printed, printed)
+        assertFalse("WandererTradesEvent" in printed, printed)
+        assertFalse("emeraldForItems" in printed, printed)
+        assertTrue(f.parser.parse(printed).isSuccessful, printed)
+    }
+
+    @Test fun `escaped listing helper and event-dependent guard refuse atomically`() {
+        val extraApi = mapOf(
+            "net/neoforged/neoforge/common/BasicItemListing.java" to """
+                package net.neoforged.neoforge.common; public class BasicItemListing implements net.minecraft.world.entity.npc.VillagerTrades.ItemListing {
+                public BasicItemListing(net.minecraft.world.item.ItemStack a, net.minecraft.world.item.ItemStack b, net.minecraft.world.item.ItemStack c, int uses, int xp, float multiplier) {}
+                public BasicItemListing(int emeralds, net.minecraft.world.item.ItemStack a, int uses, int xp, float multiplier) {} }
+            """.trimIndent()
+        )
+        val escapedHelperHandler = """
+            package example;
+            import net.minecraft.world.entity.npc.villager.VillagerProfession;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.ItemLike;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.neoforge.common.BasicItemListing;
+            import net.neoforged.neoforge.event.village.VillagerTradesEvent;
+            @EventBusSubscriber
+            public class TradeEvents {
+                @SubscribeEvent
+                public static void onVillager(VillagerTradesEvent event) {
+                    if (event.getType() == VillagerProfession.FARMER) {
+                        event.getTrades().get(1).add(helperTrade(ItemRegistry.KNIFE.get()));
+                    }
+                }
+                public static BasicItemListing helperTrade(ItemLike item) {
+                    return new BasicItemListing(1, new ItemStack(item), 12, 2, 0.05F);
+                }
+            }
+        """.trimIndent()
+        val f1 = fixture("escaped-helper", escapedHelperHandler,
+            extraSource = mapOf("example/Caller.java" to "package example; class Caller { Object x() { return TradeEvents.helperTrade(ItemRegistry.KNIFE.get()); } }"),
+            extraApi = extraApi)
+        val err1 = assertFailsWith<IllegalArgumentException> { Neo2612VillagerTrades(f1.root, f1.units) }
+        assertTrue("outside the planned pure trade listeners" in err1.message.orEmpty(), err1.message)
+
+        val impureGuardHandler = """
+            package example;
+            import net.minecraft.world.entity.npc.villager.VillagerProfession;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Items;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.neoforge.common.BasicItemListing;
+            import net.neoforged.neoforge.event.village.VillagerTradesEvent;
+            @EventBusSubscriber
+            public class TradeEvents {
+                @SubscribeEvent
+                public static void onVillager(VillagerTradesEvent event) {
+                    if (event.getTrades() == null) return;
+                    if (event.getType() == VillagerProfession.FARMER) {
+                        event.getTrades().get(1).add(new BasicItemListing(1, new ItemStack(ItemRegistry.KNIFE.get()), 12, 2, 0.05F));
+                    }
+                }
+            }
+        """.trimIndent()
+        val f2 = fixture("impure-guard", impureGuardHandler, extraApi = extraApi)
+        assertFailsWith<IllegalArgumentException> { Neo2612VillagerTrades(f2.root, f2.units) }
     }
 
     private fun itemRegistry() = """

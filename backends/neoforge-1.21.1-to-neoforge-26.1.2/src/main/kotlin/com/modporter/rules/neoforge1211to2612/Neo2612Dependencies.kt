@@ -21,7 +21,7 @@ import kotlin.io.path.*
 @Serializable private data class RuntimeExclusion(val group: String, val module: String, val reason: String)
 @Serializable private data class DependencyPin(val module: String, val coordinate: String, val repository: String, val evidence: String,
     val stability: String = "release", val note: String = "", val runtimeExclusions: List<RuntimeExclusion> = emptyList(),
-    val runtimeDependencies: List<String> = emptyList())
+    val runtimeDependencies: List<String> = emptyList(), val apiInMainArtifact: Boolean = false)
 /** A surveyed module with no NeoForge 26.1.2 build: the evidence of the survey, never a rewrite rule. */
 @Serializable private data class UnavailableModule(val module: String, val checked: String, val evidence: List<String>, val note: String = "")
 
@@ -33,7 +33,8 @@ import kotlin.io.path.*
 internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortCandidateCatalog) {
     class Pin(val module: String, val coordinate: String, val repository: String, val transitive: Boolean = true,
         internal val runtimeExclusions: List<Pair<String, String>> = emptyList(), internal val runtimeDependencies: List<String> = emptyList(),
-        val evidence: String, val stability: String, val note: String, val candidate: Boolean)
+        val evidence: String, val stability: String, val note: String, val candidate: Boolean,
+        val apiInMainArtifact: Boolean = false)
     private class Unavailable(val module: String, val checked: String, val evidence: List<String>, val note: String)
 
     private val pins: Map<String, Pin>
@@ -50,10 +51,12 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
             require(pin.evidence.startsWith("https://") && pin.repository.startsWith("https://"))
             require(pin.stability in setOf("release", "beta", "alpha", "snapshot"))
             require(pin.coordinate.split(':').size in 3..4)
+            require(!pin.apiInMainArtifact || pin.coordinate.split(':').size == 3)
             require(pin.runtimeExclusions.all { it.group.matches(Regex("[A-Za-z0-9_.-]+")) && it.module.matches(Regex("[A-Za-z0-9_.+-]+")) && it.reason.isNotBlank() })
             pin.module to Pin(pin.module, pin.coordinate, pin.repository, runtimeExclusions = pin.runtimeExclusions.map { it.group to it.module },
                 runtimeDependencies = pin.runtimeDependencies,
-                evidence = pin.evidence, stability = pin.stability, note = pin.note, candidate = false)
+                evidence = pin.evidence, stability = pin.stability, note = pin.note, candidate = false,
+                apiInMainArtifact = pin.apiInMainArtifact)
         }
         val explicit = candidates.verifyFor(target).associate { pin ->
             pin.entry.sourceModule to Pin(pin.entry.sourceModule, pin.entry.coordinate, pin.repository.toUri().toASCIIString(), pin.entry.transitive,
@@ -383,6 +386,9 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                 errors += "the pin ${pin.coordinate} and the declaration select different classifiers"; null
             }
             target.size == 4 -> target[3]
+            pin.apiInMainArtifact && sourceClassifier != null && value(sourceClassifier, properties) == "api" &&
+                declaration.configurations.all { it.endsWith("CompileOnly") || it.endsWith("CompileOnlyApi") ||
+                    it in setOf("compileOnly", "compileOnlyApi") } -> null
             sourceClassifier != null -> sourceClassifier.joinToString("") { it.raw }
             else -> null
         }

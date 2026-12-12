@@ -24,7 +24,11 @@ import kotlin.io.path.*
 // Rules are `internal fun StructuralRefactorPass.<name>` extensions; a rule is followed by the helpers it uses.
 // Entry points called from processFiles: migrateCommonNeoForge121Apis, migrateLegacyRarityEnumExtensions, migrateLegacyRecipeBookCategoryEnumExtensions, migrateLegacyRecipeBookTypeEnumExtensions, migrateCustomRecipeBookCategoryFinders, migrateLegacyMobCategoryEnumExtensions, migrateLegacyPathTypeCreateConstants, migrateLegacyImageButtonConstructors, migrateLegacyStateSwitchingButtonTextures, migrateCuriosClientApi, migrateLegacyGrassColorModifierEnumExtensions, migrateDeferredRegisterListenerReferences, registerMissingDeferredRegisterFields.
 
-internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Path, dryRun: Boolean): List<Change> {
+internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
+    projectDir: Path,
+    dryRun: Boolean,
+    notes: MutableList<ReportNote> = mutableListOf()
+): List<Change> {
     val changes = mutableListOf<Change>()
     val srcDir = projectDir.resolve("src/main/java")
     if (!srcDir.exists()) return changes
@@ -145,6 +149,32 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Pat
             exactHook("struct-gui-overlay-layer", "Preserve the legacy overlay callback through a target GUI layer", this::migrateLegacyGuiOverlayLayer)
             exactHook("struct-neoforge-subscriber-bus", "Use the target game event bus for proven subscriber annotations", this::migrateNeoForgeSubscriberBus)
             exactHook("struct-transient-step-height", "Preserve temporary entity step height through the target attribute", this::migrateTransientStepHeightOverride)
+            exactHook(NativeDamageSourceDirectness.RULE_ID, "Use the complementary native DamageSource identity predicate") {
+                NativeDamageSourceDirectness.migrate(it) {
+                    projectSourceDeclarations.declares(NativeDamageSourceDirectness.OWNER)
+                }
+            }
+            exactHook(NativeGolemCrackinessLevel.RULE_ID, "Relocate the proven stock iron golem crackiness enum") {
+                NativeGolemCrackinessLevel.migrate(it) {
+                    projectSourceDeclarations.declares(NativeGolemCrackinessLevel.OLD_OWNER) ||
+                        projectSourceDeclarations.declares(NativeGolemCrackinessLevel.TARGET_OWNER) ||
+                        projectSourceDeclarations.declares(NativeGolemCrackinessLevel.STOCK_RENDER_LAYER)
+                }
+            }
+            exactHook(NativeIntegerBoundEndpoints.RULE_ID, "Preserve nullable values of native integer bounds endpoints") {
+                NativeIntegerBoundEndpoints.migrate(it) {
+                    NativeIntegerBoundEndpoints.platformShimsPresent(projectSourceDeclarations)
+                }
+            }
+            exactHook(LegacyBuiltinTagKeyCreation.RULE_ID, "Preserve creation of a stock registry tag key") {
+                LegacyBuiltinTagKeyCreation.migrate(it, projectSourceDeclarations)
+            }
+            exactHook(LegacyBuiltinRegistryKey.RULE_ID, "Preserve the key of a proven stock item or block registry") {
+                LegacyBuiltinRegistryKey.migrate(it, projectSourceDeclarations)
+            }
+            exactHook(LegacyRawAttributeMapKeys.RULE_ID, "Preserve native attribute values in proven raw map key slots") {
+                LegacyRawAttributeMapKeys.migrate(it, projectSourceDeclarations)
+            }
             if (cachedRenderBoundsType != null) {
                 exactHook("struct-cached-render-bounds-base", "Preserve the cached block-entity render bounds fallback", this::migrateLegacyCachedRenderBoundsBase)
                 exactHook("struct-cached-render-bounds-bridge", "Connect cached block-entity bounds to target renderer culling") {
@@ -627,6 +657,23 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(projectDir: Pat
                 "Migrate registry receivers and generic positions from their source declarations",
                 this::migrateRegistrySourceBoundaries
             )
+
+            val scroll = LegacyGuiScrollDispatch.rewrite(text, projectSourceDeclarations)
+            if (scroll.changedLines.isNotEmpty() && notes.none { it.text == LegacyGuiScrollDispatch.POLICY }) {
+                notes.add(ReportNote("Legacy GUI scroll policy", LegacyGuiScrollDispatch.POLICY))
+            }
+            for (line in scroll.changedLines) {
+                changes.add(Change(javaFile, line, "Preserve the legacy body's projected vertical scroll",
+                    "three-argument call of a proven legacy GUI listener",
+                    "target listener with a typed zero horizontal argument",
+                    Confidence.HIGH, LegacyGuiScrollDispatch.RULE_ID))
+            }
+            for (line in scroll.unresolvedLines) {
+                val path = projectDir.relativize(javaFile).toString()
+                notes.add(ReportNote("Unresolved GUI scroll call",
+                    "${LegacyGuiScrollDispatch.RULE_ID}: $path:$line (provider, listener signature or dispatch shape not proven)"))
+            }
+            text = scroll.source
 
             val vanilla121Migrated = migrateVanilla121ApiSource(
                 text,
@@ -5426,14 +5473,7 @@ internal fun StructuralRefactorPass.migrateLegacyTickEventSource(
     if (needsEntityTickImport) {
         result = addImportIfMissing(result, "net.neoforged.neoforge.event.tick.EntityTickEvent")
     }
-    if (!Regex("""(?<![\w$.])LivingTickEvent(?![\w$])""").containsMatchIn(result.replace(Regex("""(?m)^import .*$"""), ""))) {
-        result = removeImport(result, "net.neoforged.neoforge.event.entity.living.LivingEvent.LivingTickEvent")
-        result = removeImport(result, "net.minecraftforge.event.entity.living.LivingEvent.LivingTickEvent")
-    }
-    if (!result.contains("LivingEvent.")) {
-        result = removeImport(result, "net.neoforged.neoforge.event.entity.living.LivingEvent")
-        result = removeImport(result, "net.minecraftforge.event.entity.living.LivingEvent")
-    }
+    result = LegacyLivingTickImports.cleanup(result)
 
     result = guardMigratedLivingTickEntityHandlers(result, migratedEntityTickHandlers)
 

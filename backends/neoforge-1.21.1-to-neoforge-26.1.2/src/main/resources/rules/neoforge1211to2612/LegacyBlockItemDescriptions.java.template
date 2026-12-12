@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Block;
+
+public final class LegacyBlockItemDescriptions {
+    private LegacyBlockItemDescriptions() {}
+
+    public static BlockItem create(Block block, Item.Properties properties) {
+        return new BlockItem(block, properties.overrideDescription(block.getDescriptionId()));
+    }
+}

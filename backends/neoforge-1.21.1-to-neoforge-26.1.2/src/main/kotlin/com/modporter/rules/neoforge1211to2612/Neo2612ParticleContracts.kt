@@ -285,6 +285,9 @@ class Neo2612ParticleContracts(private val project: Path, units: List<Compilatio
                 customKey(field)?.let { quadKeys += it }
                 val sdkLayer = field?.isField == true && field.asField().declaringType().qualifiedName == data.renderOwner
                 val spriteLayer = if (sdkLayer) data.spriteAtlasLayers[field!!.name] else null
+                // The 1.21.1 engine binds the same particle shader before both opaque begin calls.
+                // AttackSweepParticle, GustParticle and HugeExplosionParticle carry the lit sheet
+                // to SingleQuadParticle.Layer.OPAQUE in 26.1.2, keeping their own light-colour logic.
                 require(custom || (sdkLayer && (field!!.name in data.layers || spriteLayer != null))) {
                     "Particle layer needs a source-bound target pipeline: $method"
                 }

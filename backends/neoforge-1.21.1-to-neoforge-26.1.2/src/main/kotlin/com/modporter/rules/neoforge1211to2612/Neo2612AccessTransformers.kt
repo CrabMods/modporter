@@ -81,6 +81,22 @@ internal object Neo2612AccessTransformers {
         }
     }
 
+    private val targetSupertypes: Map<String, List<String>> by lazy {
+        rows.filter { it.size >= 4 && it[0] == "S" }.groupBy({ it[1] }, { it[2] })
+    }
+
+    /** The 26.1.2 owner and its known class/interface hierarchy, nearest type first. */
+    fun targetHierarchy(owner: String): Set<String> {
+        require(owner in classes) { "The 26.1.2 member table does not bind $owner" }
+        val visited = linkedSetOf<String>()
+        val pending = ArrayDeque(listOf(owner))
+        while (pending.isNotEmpty()) {
+            val type = pending.removeFirst()
+            if (visited.add(type)) pending.addAll(targetSupertypes[type].orEmpty())
+        }
+        return visited
+    }
+
     /** The access transformer files of a module: the default path and the ones its mods.toml declares. */
     fun files(module: Path): List<Path> {
         val resources = module.resolve("src/main/resources")

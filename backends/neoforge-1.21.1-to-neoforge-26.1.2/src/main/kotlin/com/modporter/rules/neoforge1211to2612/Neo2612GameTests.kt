@@ -57,6 +57,9 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
     private val untypedBlockLookups = linkedSetOf<Path>()
     private val modIds = linkedMapOf<Path, String>()
     private val reflective = Neo2612ReflectiveGameTests(project, units, mixins)
+    private val selectionMixins = IdentityHashMap<CompilationUnit, String>()
+    private val frameworkScopes = IdentityHashMap<Node, Boolean>()
+    private val frameworkStaticOwners = mutableMapOf<String, Boolean>()
 
     init {
         val errors = mutableListOf<String>()
@@ -76,6 +79,11 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         val names = frameworkSubtypes.map { Regex("\\b${Regex.escape(it)}\\b") }
         for ((unit, root) in units) {
             if (reflective.replacement(unit) != null) continue
+            val selection = gameTestServerSelection(unit)
+            if (selection != null) {
+                selectionMixins[unit] = selection
+                continue
+            }
             val text = unit.toString()
             if (!text.contains("gametest", ignoreCase = true) && names.none { it.containsMatchIn(text) }) continue
             fun fail(node: Node, message: String) { errors += "$message: ${describe(node)}" }
@@ -464,8 +472,52 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         return true
     }
 
+    private fun isFrameworkOwner(type: ResolvedReferenceTypeDeclaration): Boolean =
+        type.packageName in data.frameworkPackages || type.qualifiedName == data.registerEvent
+
+    private fun mayInheritFrameworkMember(type: ResolvedReferenceTypeDeclaration): Boolean =
+        isFrameworkOwner(type) || type.allAncestors.any { ancestor ->
+            ancestor.typeDeclaration.map(::isFrameworkOwner).orElse(true)
+        }
+
+    /** An unqualified invocation can only use an enclosing type or a matching static import. */
+    private fun mayCallFrameworkWithoutReceiver(call: MethodCallExpr): Boolean {
+        val unit = call.findCompilationUnit().orElse(null) ?: return true
+        for (imported in unit.imports) {
+            if (!imported.isStatic || !imported.isAsterisk && imported.name.identifier != call.nameAsString) continue
+            val owner = if (imported.isAsterisk) imported.nameAsString else imported.nameAsString.substringBeforeLast('.')
+            val mayReach = frameworkStaticOwners.getOrPut(owner) {
+                runCatching { mayInheritFrameworkMember(types.solveType(owner)) }.getOrDefault(true)
+            }
+            if (mayReach) return true
+        }
+        for (scope in generateSequence(call.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
+            val mayReach = when (scope) {
+                is TypeDeclaration<*> -> frameworkScopes.getOrPut(scope) {
+                    runCatching { mayInheritFrameworkMember(scope.resolve()) }.getOrDefault(true)
+                }
+                is ObjectCreationExpr -> scope.anonymousClassBody.isPresent && frameworkScopes.getOrPut(scope) {
+                    runCatching {
+                        val parent = scope.type.resolve().asReferenceType().typeDeclaration.orElseThrow()
+                        mayInheritFrameworkMember(parent)
+                    }.getOrDefault(true)
+                }
+                is EnumConstantDeclaration -> scope.classBody.isNotEmpty()
+                else -> false
+            }
+            if (mayReach) return true
+        }
+        return false
+    }
+
     /** A framework member resolved in 1.21.1 must exist with the same name and erased parameters in 26.1.2. */
     private fun checkTargetMember(node: Node): String? {
+        if (node is MethodCallExpr && node.scope.isEmpty && !mayCallFrameworkWithoutReceiver(node)) return null
+        if (node is ObjectCreationExpr) {
+            // Constructors always belong to the constructed type, independent of overload resolution.
+            val owner = runCatching { node.type.resolve().asReferenceType().typeDeclaration.orElse(null) }.getOrNull()
+            if (owner != null && !isFrameworkOwner(owner)) return null
+        }
         val resolved: ResolvedMethodLikeDeclaration = runCatching {
             when (node) {
                 is MethodCallExpr -> node.resolve()
@@ -475,7 +527,7 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
             }
         }.getOrNull() ?: return null
         val owner = resolved.declaringType()
-        if (data.frameworkPackages.none { owner.packageName == it } && owner.qualifiedName != data.registerEvent) return null
+        if (!isFrameworkOwner(owner)) return null
         val name = if (node is ObjectCreationExpr) "<init>" else resolved.name
         val parameters = runCatching { "(" + (0 until resolved.numberOfParams).joinToString("") { jvm(resolved.getParam(it).type) } + ")" }
             .getOrElse { return "Cannot describe GameTest framework member ${resolved.qualifiedSignature}: ${it.message}" }
@@ -517,7 +569,89 @@ class Neo2612GameTests(private val project: Path, units: List<Pair<CompilationUn
         return actions[unit].orEmpty() + reflective.plan(unit, reprints)
     }
 
-    fun replacement(unit: CompilationUnit): String? = reflective.replacement(unit)
+    /**
+     * GameTestServer#create formerly took the selected collection of TestFunctions. With registry-bound tests,
+     * evaluateTestsToRun passes the eligible Holder references to divideIntoBatches. Keep the project's original
+     * filtering and order, translate legacy TestFunction.testName to the registered path, and intercept that collection.
+     * The target invocation is from NeoForge 26.1.2.126 GameTestServer.java (SHA-256 bd39c7a6720d633360d4461d7e9cd5ecdc09e8f7dbcb25e55d1bda854ed719ba).
+     */
+    private fun gameTestServerSelection(unit: CompilationUnit): String? {
+        val testFunction = "net.minecraft.gametest.framework.TestFunction"
+        if (unit.imports.none { !it.isStatic && it.nameAsString == testFunction }) return null
+        fun named(annotation: AnnotationExpr, type: String) =
+            annotation.nameAsString.substringAfterLast('.') == type.substringAfterLast('.') &&
+                runCatching { annotation.resolve().qualifiedName }.getOrNull() == type
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val mixin = type.annotations.singleOrNull { named(it, "org.spongepowered.asm.mixin.Mixin") } ?: return null
+        val target = annotationValue(mixin, "value") as? ClassExpr ?: return null
+        if (runCatching { target.type.resolve().describe() }.getOrNull() != "net.minecraft.gametest.framework.GameTestServer") return null
+        val method = type.members.singleOrNull() as? MethodDeclaration ?: return null
+        val injected = method.annotations.singleOrNull {
+            named(it, "org.spongepowered.asm.mixin.injection.ModifyVariable")
+        } as? NormalAnnotationExpr ?: return null
+        val at = annotationValue(injected, "at") as? AnnotationExpr ?: return null
+        val collection = "java.util.Collection<$testFunction>"
+        require(injected.pairs.map { it.nameAsString }.toSet() == setOf("method", "at", "argsOnly") &&
+            (annotationValue(injected, "method") as? StringLiteralExpr)?.value == "create" &&
+            (annotationValue(injected, "argsOnly") as? BooleanLiteralExpr)?.value == true &&
+            named(at, "org.spongepowered.asm.mixin.injection.At") &&
+            (annotationValue(at, "value") as? StringLiteralExpr)?.value == "HEAD" &&
+            method.isStatic && method.type.resolve().describe() == collection &&
+            method.parameters.singleOrNull()?.type?.resolve()?.describe() == collection
+        ) { "Unsupported legacy GameTestServer selection hook: ${describe(method)}" }
+        val originals = method.findAll(ClassOrInterfaceType::class.java)
+        val references = originals.indices.filter { index -> originals[index].nameAsString == "TestFunction" }
+        require(references.all { runCatching { originals[it].resolve().describe() }.getOrNull() == testFunction }) {
+            "Cannot bind the source TestFunction selection type: ${describe(method)}"
+        }
+        val calls = method.findAll(MethodCallExpr::class.java)
+        val nameCalls = calls.indices.filter { calls[it].nameAsString == "testName" }
+        require(nameCalls.all { index ->
+            val call = calls[index]
+            call.scope.isPresent && call.arguments.isEmpty() &&
+                runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == testFunction
+        }) { "Cannot bind the legacy GameTest name query: ${describe(method)}" }
+        val methods = method.findAll(MethodReferenceExpr::class.java)
+        val nameReferences = methods.indices.filter { methods[it].identifier == "testName" }
+        require(nameReferences.all { index ->
+            runCatching { methods[index].resolve().declaringType().qualifiedName }.getOrNull() == testFunction
+        }) { "Cannot bind the legacy GameTest name method reference: ${describe(method)}" }
+
+        val clone = unit.clone()
+        val newMethod = (clone.types.single() as ClassOrInterfaceDeclaration).methods.single()
+        val clonedTypes = newMethod.findAll(ClassOrInterfaceType::class.java)
+        val clonedCalls = newMethod.findAll(MethodCallExpr::class.java)
+        val clonedReferences = newMethod.findAll(MethodReferenceExpr::class.java)
+        for (index in references) check(clonedTypes[index].replace(StaticJavaParser.parseClassOrInterfaceType(
+            "net.minecraft.core.Holder.Reference<net.minecraft.gametest.framework.GameTestInstance>"
+        )))
+        for (index in nameCalls) {
+            val call = clonedCalls[index]
+            val receiver = call.scope.orElseThrow().clone()
+            call.setScope(MethodCallExpr(MethodCallExpr(receiver, "key"), "identifier"))
+            call.setName("getPath")
+        }
+        val used = newMethod.findAll(SimpleName::class.java).map { it.identifier }.toSet()
+        val parameter = generateSequence(0) { it + 1 }.map { "modporterTest$it" }.first { it !in used }
+        for (index in nameReferences) check(clonedReferences[index].replace(StaticJavaParser.parseExpression<Expression>(
+            "$parameter -> $parameter.key().identifier().getPath()"
+        )))
+        newMethod.annotations.single { it.nameAsString == injected.nameAsString }.replace(StaticJavaParser.parseAnnotation(
+            """
+            @org.spongepowered.asm.mixin.injection.ModifyArg(
+                method = "evaluateTestsToRun(Lnet/minecraft/server/level/ServerLevel;)Ljava/util/List;",
+                at = @org.spongepowered.asm.mixin.injection.At(value = "INVOKE", target = "Lnet/minecraft/gametest/framework/GameTestBatchFactory;divideIntoBatches(Ljava/util/Collection;Lnet/minecraft/gametest/framework/GameTestBatchFactory${'$'}TestDecorator;Lnet/minecraft/server/level/ServerLevel;)Ljava/util/List;"),
+                index = 0, require = 1
+            )
+            """.trimIndent()
+        ))
+        clone.imports.removeIf { imported -> imported.nameAsString in setOf(
+            testFunction, "org.spongepowered.asm.mixin.injection.ModifyVariable"
+        ) }
+        return clone.toString()
+    }
+
+    fun replacement(unit: CompilationUnit): String? = reflective.replacement(unit) ?: selectionMixins[unit]
 
     fun generated(): Map<Path, String> {
         val output = linkedMapOf<Path, String>()

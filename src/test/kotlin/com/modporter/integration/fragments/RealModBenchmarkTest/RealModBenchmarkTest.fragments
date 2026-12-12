@@ -2,6 +2,7 @@
 001-runtime-log-audit-external-dependencies.ktfrag
 002-runtime-log-audit-allowlists-source-inherited-slow-deferred-work.ktfrag
 003-converted-project-validation-rejects-commented-out-source-logic.ktfrag
+003-benchmark-gradle-offline-args.ktfrag
 004-run-started-runtime-process.ktfrag
 005-stage-client-world-harness.ktfrag
 006-source-inherited-malformed-loot-entry-evidence.ktfrag

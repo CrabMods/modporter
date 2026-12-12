@@ -488,4 +488,26 @@ class Neo2612ConstructorIdentitiesTest {
         assertTrue(failed.errors.any { "Registry supplier wrapper needs private static source ownership" in it }, failed.errors.joinToString() +
             source.resolve("src/main/java/example/Registrations.java").readText() + source.resolve("src/main/java/example/Other.java").readText())
     }
+
+    @Test fun `inherited Block Properties type resolves constructor identity cleanly`() {
+        prepare()
+        put(source, "src/main/java/example/Registrations.java", """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.state.BlockBehaviour;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            class Registrations {
+                static DeferredRegister<Block> BLOCKS = new DeferredRegister<>();
+                static Block DOOR = registerDoor();
+                static Block registerDoor() {
+                    final Block.Properties props = BlockBehaviour.Properties.of().strength(1.0F);
+                    return BLOCKS.register("door", () -> new Block(props));
+                }
+            }
+        """)
+        val result = run()
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val out = source.resolve("src/main/java/example/Registrations.java").readText()
+        assertTrue(out.contains("setId("), out)
+    }
 }

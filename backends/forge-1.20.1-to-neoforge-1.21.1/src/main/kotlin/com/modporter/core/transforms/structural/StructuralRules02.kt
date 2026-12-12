@@ -2761,6 +2761,10 @@ internal fun StructuralRefactorPass.migrateLegacyPackResourceApis(projectDir: Pa
         val accessorMigrated = migratePackMetadataSectionAccessors(modified)
         modified = accessorMigrated
 
+        modified = LegacyLocalServerPackInfo.migrate(modified) { sourcePackage ->
+            LegacyLocalServerPackInfo.platformShimsPresent(projectSourceDeclarations, sourcePackage)
+        }
+
         val createRewrite = rewriteLegacyPackCreateCalls(modified) { compatPackage() }
         modified = createRewrite.first
         needsLegacyResourcesSupplier = needsLegacyResourcesSupplier || createRewrite.second

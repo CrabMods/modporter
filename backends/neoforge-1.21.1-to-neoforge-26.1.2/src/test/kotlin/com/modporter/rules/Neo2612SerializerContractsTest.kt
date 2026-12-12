@@ -401,8 +401,14 @@ class Neo2612SerializerContractsTest {
         }
     }
 
-    @Test fun `nested serializer with static codecs registered by constructor reference keeps codec identity`() {
-        val (root, api) = fixture("static-reference")
+    @Test fun `nested serializer with static codecs registered by constructor reference keeps codec identity`() =
+        staticReference(false)
+
+    @Test fun `SDK serializer supplier still exposes the exact registered native serializer`() =
+        staticReference(true)
+
+    private fun staticReference(supplierView: Boolean) {
+        val (root, api) = fixture("static-reference-$supplierView")
         // Replace the generic helper registration with a nested static helper registered by `Helper::new`.
         put(api, "net/neoforged/neoforge/registries/DeferredRegister.java", """
             package net.neoforged.neoforge.registries;
@@ -440,7 +446,7 @@ class Neo2612SerializerContractsTest {
             import example.recipe.ExampleRecipe;
             public class Registry {
                 static final DeferredRegister<RecipeSerializer<?>> REG = new DeferredRegister<>();
-                public static final DeferredHolder<RecipeSerializer<?>, ExampleRecipe.Serializer> VALUE = REG.register("example", ExampleRecipe.Serializer::new);
+                public static final ${if (supplierView) "java.util.function.Supplier<RecipeSerializer<?>>" else "DeferredHolder<RecipeSerializer<?>, ExampleRecipe.Serializer>"} VALUE = REG.register("example", ExampleRecipe.Serializer::new);
                 public static RecipeSerializer<?> value() { return VALUE.get(); }
                 public static Object key() { return net.minecraft.core.registries.BuiltInRegistries.RECIPE_SERIALIZER.getKey(VALUE.get()); }
             }
@@ -454,7 +460,9 @@ class Neo2612SerializerContractsTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val registry = root.resolve("src/main/java/example/Registry.java").readText()
         assertTrue(registry.contains("() -> new ExampleRecipe.Serializer().modporterNativeSerializer()"), registry)
-        assertTrue(registry.contains("DeferredHolder<RecipeSerializer<?>, net.minecraft.world.item.crafting.RecipeSerializer<example.recipe.ExampleRecipe>>"), registry)
+        val holder = if (supplierView) "java.util.function.Supplier<RecipeSerializer<?>>"
+                     else "DeferredHolder<RecipeSerializer<?>, net.minecraft.world.item.crafting.RecipeSerializer<example.recipe.ExampleRecipe>>"
+        assertTrue(registry.contains(holder), registry)
         put(api, "net/minecraft/world/item/crafting/RecipeSerializer.java", """
             package net.minecraft.world.item.crafting;
             public record RecipeSerializer<T extends Recipe<?>>(com.mojang.serialization.MapCodec<T> codec,

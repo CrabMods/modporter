@@ -193,8 +193,14 @@ class Neo2612BlockEntityContracts {
         val (connection, packet, registries) = method.parameters.toList()
         val body = method.body.orElseThrow()
         require(!reassigned(method, packet.nameAsString)) { "Block entity data packet is reassigned: ${method.declarationAsString}" }
-        require(body.findAll(MethodCallExpr::class.java).none { it.scope.orElse(null) is SuperExpr && it.nameAsString == "onDataPacket" }) {
-            "Block entity data packet super call needs the 1.21.1 empty-tag guard: ${method.declarationAsString}"
+        val superCalls = body.findAll(MethodCallExpr::class.java).filter { it.scope.orElse(null) is SuperExpr && it.nameAsString == "onDataPacket" }
+        val delegate = superCalls.singleOrNull()
+        require(superCalls.isEmpty() || delegate != null &&
+            (body.statements.firstOrNull() as? ExpressionStmt)?.expression === delegate &&
+            delegate.scope.orElseThrow().asSuperExpr().typeName.isEmpty &&
+            delegate.arguments.map { (it as? NameExpr)?.nameAsString } == method.parameters.map { it.nameAsString } &&
+            runCatching { delegate.resolve().declaringType().qualifiedName }.getOrNull() == EXTENSION) {
+            "Block entity data packet super call must delegate the untouched packet to the platform default: ${method.declarationAsString}"
         }
         // The only 1.21.1 caller, ClientPacketListener#handleBlockEntityData, passes the packet it is handling, which it has
         // already dereferenced: a null test of the packet is decided. A source call with the old signature no longer compiles.
@@ -204,6 +210,7 @@ class Neo2612BlockEntityContracts {
                 listOf(test.left, test.right).any { it is NameExpr && it.nameAsString == packet.nameAsString }
         }
         val reads = body.findAll(NameExpr::class.java).filter { it.nameAsString == packet.nameAsString }
+            .filter { it.parentNode.orElse(null) !== delegate }
             .filter { use -> nullTests.none { test -> test.left === use || test.right === use } }.map { use ->
             (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === use && it.nameAsString == "getTag" && it.arguments.isEmpty() }
                 ?: throw IllegalArgumentException("Block entity data packet is read beyond its tag: ${use.parentNode.orElse(use)}")
@@ -213,12 +220,20 @@ class Neo2612BlockEntityContracts {
         fun unique(base: String): String { var candidate = base; var index = 0; while (candidate in used) candidate = base + ++index; return candidate }
         val input = unique("input")
         val tag = unique("packetTag")
-        val registriesUsed = body.findAll(NameExpr::class.java).any { it.nameAsString == registries.nameAsString }
+        val registriesUsed = body.findAll(NameExpr::class.java).any {
+            it.nameAsString == registries.nameAsString && it.parentNode.orElse(null) !== delegate
+        }
         actions += {
             val header = mutableListOf(StaticJavaParser.parseStatement("$TAG $tag = ${io.value}.tag($input);"))
             if (registriesUsed) header += StaticJavaParser.parseStatement("${registries.type} ${registries.nameAsString} = ${io.value}.registries($input);")
             reads.forEach { it.replace(NameExpr(tag)) }
             nullTests.forEach { it.replace(BooleanLiteralExpr(it.operator == BinaryExpr.Operator.NOT_EQUALS)) }
+            if (delegate != null) {
+                // 1.21.1 IBlockEntityExtension skipped an empty packet tag. The 26.1.2 default loads even an empty input.
+                delegate.parentNode.orElseThrow().replace(StaticJavaParser.parseStatement(
+                    "if (!$tag.isEmpty()) super.onDataPacket(${connection.nameAsString}, $input);"
+                ))
+            }
             method.setParameters(NodeList(StaticJavaParser.parseParameter(connection.toString()),
                 Parameter(StaticJavaParser.parseClassOrInterfaceType("net.minecraft.world.level.storage.ValueInput"), input)))
             header.asReversed().forEach { body.statements.addFirst(it) }

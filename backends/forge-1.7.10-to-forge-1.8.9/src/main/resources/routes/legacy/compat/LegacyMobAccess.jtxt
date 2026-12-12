@@ -1,0 +1,25 @@
+package $C;
+
+import net.minecraft.entity.monster.EntitySlime;
+import net.minecraft.entity.monster.EntityZombie;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+public final class LegacyMobAccess {
+    private LegacyMobAccess() {}
+    public static void convert(EntityZombie zombie, int ticks) {
+        try {
+            ReflectionHelper.findMethod(EntityZombie.class, zombie, new String[]{"startConversion","func_82228_a"}, int.class)
+                .invoke(zombie, ticks);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot start conversion", error);
+        }
+    }
+    public static void resize(EntitySlime slime, int size) {
+        try {
+            ReflectionHelper.findMethod(EntitySlime.class, slime, new String[]{"setSlimeSize","func_70799_a"}, int.class)
+                .invoke(slime, size);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot resize slime", error);
+        }
+    }
+}

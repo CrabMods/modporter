@@ -170,6 +170,7 @@
     ): BenchmarkOutcome {
         val inputProject = checkNotNull(prepared.path)
         val outputDir = workRoot.resolve(case.id)
+        var runtimeCache: LegacyBenchmarkReceiptCache? = null
         return try {
             resetDirectory(outputDir, workRoot)
             copyProjectFiltered(inputProject, outputDir)
@@ -312,6 +313,39 @@
             if (structureIssues.isEmpty() && options.compile && publishArtifacts &&
                 compile.status == CheckStatus.PASS && dataGeneration.check.passedOrNotRun) {
                 artifactPublish = publishBenchmarkArtifacts(case, outputDir, artifactRoot, reportsDir, options.timeoutSeconds)
+            }
+
+            val requestedRuns = buildSet {
+                if (options.runServer) add("runServer")
+                if (options.runGameTestServer) add("runGameTestServer")
+                if (options.runClient) add("runClient")
+                if (options.runClientWorld) add("runClientWorld")
+            }
+            if (structureIssues.isEmpty() && compile.status == CheckStatus.PASS &&
+                dataGeneration.check.passedOrNotRun && artifactPublish.passedOrNotRun &&
+                requestedRuns.isNotEmpty() &&
+                (!options.runClientWorld || (clientSmokeWorldFixture.path != null &&
+                    clientSmokeWorldFixture.result.status == CheckStatus.PASS)) &&
+                System.getenv("MODPORTER_BENCHMARK_FRESH") != "true") {
+                runtimeCache = openLegacyRuntimeCache(
+                    repoRoot, case.id, inputProject, prepared.sourceLabel, outputDir, modDir,
+                    clientSmokeWorldFixture.path, reportsDir, options, requestedRuns
+                )
+                val cached = runtimeCache?.lookup(reportsDir, case.id)
+                if (cached != null) {
+                    println("Reused sealed 1.21.1 runtime receipts for ${case.id}")
+                    return BenchmarkOutcome(
+                        case = case, source = prepared.sourceLabel, outputDir = outputDir.toString(),
+                        status = Status.PASS, note = "Reused sealed strict runtime receipts",
+                        pipelineResult = pipelineResult, compile = compile, dataGeneration = dataGeneration,
+                        runServer = cached.server, runGameTestServer = cached.gameTest, runClient = cached.client,
+                        runClientWorld = cached.clientWorld, strictReviewValidation = cached.review,
+                        nativeCapabilityValidation = cached.capability,
+                        reusedRuntimeReceiptSha256 = LegacyBenchmarkReceiptCache.hash(
+                            reportsDir.resolve("${case.id}-reused-runtime.json")
+                        )
+                    )
+                }
             }
 
             var runServer = CheckResult.notRun("MODPORTER_BENCHMARK_RUNSERVER=false")
@@ -480,6 +514,18 @@
             } else {
                 failedChecks.joinToString("; ")
             }
+            if (status == Status.PASS) {
+                try {
+                    runtimeCache?.remember(
+                        reportsDir, case.id, LegacyBenchmarkReceiptCache.Verdict(
+                            runServer, runGameTestServer, runClient, runClientWorld,
+                            strictReviewValidation, nativeCapabilityValidation
+                        ), outputDir.takeIf { options.keepWork }
+                    )
+                } catch (failure: Exception) {
+                    println("1.21.1 receipt was not cached for ${case.id}: ${failure.message}")
+                }
+            }
 
             BenchmarkOutcome(
                 case = case,
@@ -498,7 +544,116 @@
                 nativeCapabilityValidation = nativeCapabilityValidation
             )
         } finally {
+            runtimeCache?.close()
             terminateScopedJavaProcesses(outputDir)
+        }
+    }
+
+    private fun openLegacyRuntimeCache(
+        repo: Path,
+        caseId: String,
+        input: Path,
+        sourceLabel: String,
+        output: Path,
+        module: Path,
+        world: Path?,
+        reports: Path,
+        options: BenchmarkOptions,
+        requestedRuns: Set<String>
+    ): LegacyBenchmarkReceiptCache? {
+        return try {
+            val command = gradleCommand(output) ?: return null
+            val modulePath = ":" + output.relativize(module).joinToString(":")
+            val init = reports.resolve("$caseId-runtime-cache.init.gradle")
+            checkNotNull(javaClass.getResourceAsStream("/benchmark-process/runtime-cache.init.gradle")).use {
+                Files.copy(it, init)
+            }
+            val inventory = reports.resolve("$caseId-runtime-inventory.json")
+            val launchers = requestedRuns.map { if (it == "runClientWorld") "runClient" else it }.distinct().sorted()
+            val resolved = runProcess(
+                command + listOf(
+                    "modporterLegacyRuntimeInventory", "--no-daemon", "--console=plain", "--no-configuration-cache",
+                    "--init-script", init.toString(), "-PmodporterRuntimeInventoryModule=$modulePath",
+                    "-PmodporterRuntimeInventoryRuns=${launchers.joinToString(",")}",
+                    "-PmodporterRuntimeInventoryOutput=$inventory"
+                ) + benchmarkGradleOfflineArgs(),
+                output, reports.resolve("$caseId-runtime-inventory.log"), options.timeoutSeconds
+            )
+            if (resolved.status != CheckStatus.PASS) {
+                println("1.21.1 receipt reuse unavailable for $caseId: ${resolved.note}")
+                return null
+            }
+            val doc = Json.parseToJsonElement(inventory.readText()).jsonObject
+            val hash = LegacyBenchmarkReceiptCache.Companion::hash
+            val treeHash = LegacyBenchmarkReceiptCache.Companion::treeHash
+            val scratch = setOf(".git", ".gradle", ".modporter", "build", "__pycache__")
+            val classpathHashes = mutableMapOf<Path, String>()
+            val immutableRoots = (listOf(input, repo.resolve("src/test"), repo.resolve("src/main"),
+                repo.resolve("backends/forge-1.20.1-to-neoforge-1.21.1")) + listOfNotNull(world)).associateWith {
+                treeHash(it, if (it == world) emptySet() else scratch)
+            }
+            val keyParts = mutableListOf(
+                caseId, sourceLabel, modulePath, options.scope, options.strictRuntime.toString(),
+                options.strict.toString(), options.handsOff.toString(), options.keepWork.toString(),
+                options.logClean.toString(), options.timeoutSeconds.toString(), options.progressGraceSeconds.toString(),
+                System.getProperty("os.name"), System.getProperty("os.arch"), System.getenv("COMPUTERNAME").orEmpty(),
+                treeHash(output, scratch)
+            )
+            keyParts += immutableRoots.values
+            keyParts += hash(LegacyDimensionVisits.verifier(repo))
+            keyParts += hash(repo.resolve("scripts/verify_world_content.py"))
+            keyParts += hash(repo.resolve("scripts/vanilla_sound_evidence.py"))
+            keyParts += requestedRuns.sorted()
+            for ((task, value) in doc.getValue("runs").jsonObject.toSortedMap()) {
+                keyParts += task
+                val run = value.jsonObject
+                val java = Path.of(run.getValue("java").jsonPrimitive.content)
+                val paths = listOf(java, java.parent.parent.resolve("lib/modules")) +
+                    run.getValue("files").jsonArray.map { Path.of(it.jsonPrimitive.content) }
+                for (path in paths) {
+                    keyParts += path.fileName.toString()
+                    keyParts += classpathHashes.getOrPut(path) {
+                        if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) treeHash(path, emptySet()) else hash(path)
+                    }
+                }
+            }
+            val assetRoot = Path.of(doc.getValue("assetRoot").jsonPrimitive.content)
+            val assetName = doc.getValue("assetIndex").jsonPrimitive.content
+            require(assetName.matches(Regex("[A-Za-z0-9._-]+")) && assetName !in setOf(".", ".."))
+            val index = assetRoot.resolve("indexes/$assetName.json")
+            keyParts += hash(index)
+            val objects = Json.parseToJsonElement(index.readText()).jsonObject.getValue("objects").jsonObject
+            for (objectId in objects.values.map { it.jsonObject.getValue("hash").jsonPrimitive.content }.toSortedSet()) {
+                require(objectId.matches(Regex("[a-f0-9]{40}")))
+                keyParts += hash(assetRoot.resolve("objects/${objectId.take(2)}/$objectId"))
+            }
+            for (name in listOf("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GRADLE_OPTS")) {
+                keyParts += "$name=${System.getenv(name).orEmpty()}"
+            }
+            val privateFramework = System.getenv("MODPORTER_PRIVATE_FRAMEWORK_ROOT")?.takeIf { it.isNotBlank() }
+            if (privateFramework != null) {
+                val root = Path.of(privateFramework).toRealPath()
+                val install = root.resolve(".minecraft-mod-testing/install.json")
+                val managed = Json.parseToJsonElement(install.readText()).jsonObject.getValue("managed_files").jsonObject
+                require(managed.isNotEmpty())
+                keyParts += hash(install)
+                for ((relative, expected) in managed.toSortedMap()) {
+                    val file = root.resolve(relative).normalize()
+                    require(file.startsWith(root) && hash(file) == expected.jsonPrimitive.content)
+                    keyParts += "$relative=${expected.jsonPrimitive.content}"
+                }
+            }
+            val privateManifest = System.getProperty("modporter.benchmark.privateManifest")
+            val cacheRoot = privateManifest?.let { Path.of(it).toRealPath().parent.resolve("strict-case-cache") }
+                ?: repo.resolve("build/strict-case-cache/legacy")
+            val immutableFiles = classpathHashes.filterKeys { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
+            LegacyBenchmarkReceiptCache.open(cacheRoot, LegacyBenchmarkReceiptCache.digest(keyParts), requestedRuns) {
+                immutableFiles.all { (path, expected) -> hash(path) == expected } &&
+                    immutableRoots.all { (root, expected) -> treeHash(root, if (root == world) emptySet() else scratch) == expected }
+            }
+        } catch (failure: Exception) {
+            println("1.21.1 receipt reuse unavailable for $caseId: ${failure.message}")
+            null
         }
     }
 
@@ -1009,181 +1164,3 @@
             .joinToString("\n")
 
     // Use a populated dependency cache without changing the requested build or runtime checks.
-    private fun benchmarkGradleOfflineArgs(): List<String> =
-        if (System.getenv("MODPORTER_BENCHMARK_OFFLINE").equals("true", ignoreCase = true)) listOf("--offline")
-        else emptyList()
-
-    private fun runGradleTask(
-        projectDir: Path,
-        reportsDir: Path,
-        caseId: String,
-        task: String,
-        timeoutSeconds: Long,
-        additionalArguments: List<String> = emptyList()
-    ): CheckResult {
-        val command = gradleCommand(projectDir)
-            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
-        val logFile = reportsDir.resolve("$caseId-$task.log")
-
-        return runProcess(
-            command + listOf(task) + additionalArguments + listOf("--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs(),
-            projectDir,
-            logFile,
-            timeoutSeconds,
-            scopedProcessDir = projectDir
-        )
-    }
-
-    private fun runLeasedGradleTask(
-        projectDir: Path,
-        reportsDir: Path,
-        caseId: String,
-        task: String,
-        timeoutSeconds: Long,
-        runtimeDirectory: Path,
-        sessionReceipt: Path
-    ): CheckResult {
-        val command = gradleCommand(projectDir)
-            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
-        val logFile = reportsDir.resolve("$caseId-$task.log")
-        if (Files.exists(sessionReceipt, LinkOption.NOFOLLOW_LINKS)) {
-            return CheckResult(
-                CheckStatus.FAIL,
-                "Refusing to overwrite runtime lease receipt: $sessionReceipt"
-            )
-        }
-        val normalizedRuntimeDirectory = runtimeDirectory.toAbsolutePath().normalize()
-        val guarded = MinecraftRuntimeLease.guard(
-            projectDir,
-            command + listOf(
-                task,
-                "--no-daemon",
-                "--stacktrace",
-                "--console=plain",
-                "-PminecraftModTestingRuntimeDirectory=$normalizedRuntimeDirectory"
-            ) + benchmarkGradleOfflineArgs(),
-            MinecraftRuntimeLease.kindForTask(task),
-            sessionReceipt = MinecraftRuntimeLease.SessionReceiptContract(
-                runtimeDirectory = normalizedRuntimeDirectory,
-                receiptPath = sessionReceipt
-            )
-        )
-        return runProcess(
-            guarded,
-            projectDir,
-            logFile,
-            timeoutSeconds,
-            scopedProcessDir = projectDir
-        )
-    }
-
-    private fun runRuntimeGradleTask(
-        projectDir: Path,
-        reportsDir: Path,
-        caseId: String,
-        task: String,
-        timeoutSeconds: Long,
-        runtimeLogPolicy: RuntimeLogPolicy,
-        inputSourceDir: Path? = null,
-        strictReviewRequest: StrictReviewRuntimeRequest? = null
-    ): CheckResult {
-        val command = gradleCommand(projectDir)
-            ?: return CheckResult(CheckStatus.FAIL, "No Gradle wrapper found in converted output")
-        val logFile = reportsDir.resolve("$caseId-$task.log")
-        val gameTestWorld = if (task == "runGameTestServer") {
-            try {
-                GameTestWorldIsolation.prepare(projectDir, reportsDir, caseId)
-            } catch (failure: Exception) {
-                return CheckResult(CheckStatus.FAIL, "GameTest world isolation failed: ${failure.message}")
-            }
-        } else null
-        val harnessReceipt = strictReviewRequest?.let { request ->
-            MinecraftRuntimeLease.HarnessReceiptContract(
-                runtimeDirectory = request.runtimeDirectory,
-                receiptPath = request.wrapperReceiptPath,
-                harnessReceiptPath = if (request.stationMapRequired) {
-                    request.coordinatorReceiptPath
-                } else {
-                    request.receiptPath
-                },
-                expectedScenarioCount = if (request.stationMapRequired) {
-                    StrictSpawnValidationContract.scenarioIds.size + 1
-                } else {
-                    StrictSpawnValidationContract.scenarioIds.size
-                }
-            )
-        }
-        val result = runRuntimeProcess(
-            MinecraftRuntimeLease.guard(
-                projectDir,
-                command + listOf(task, "--no-daemon", "--stacktrace") + benchmarkGradleOfflineArgs() + gameTestWorld?.gradleArguments.orEmpty(),
-                MinecraftRuntimeLease.kindForTask(task),
-                harnessReceipt
-            ),
-            projectDir,
-            logFile,
-            timeoutSeconds,
-            runtimeLogPolicy,
-            inputSourceDir
-        )
-        return if (gameTestWorld == null) result else result.copy(note = "${result.note}; ${gameTestWorld.note}")
-    }
-
-    private fun runProcess(
-        command: List<String>,
-        workingDir: Path,
-        logFile: Path,
-        timeoutSeconds: Long,
-        scopedProcessDir: Path? = null
-    ): CheckResult {
-        logFile.parent?.createDirectories()
-        val processBuilder = ProcessBuilder(command)
-            .directory(workingDir.toFile())
-            .redirectErrorStream(true)
-            .redirectOutput(logFile.toFile())
-        configureJavaHome(processBuilder)
-
-        return BenchmarkOwnedProcesses.use(processBuilder) { process ->
-            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-            if (!finished) {
-                terminateProcessTree(process, forcibly = true)
-                val terminated = scopedProcessDir?.let(::terminateScopedJavaProcesses).orEmpty()
-                settleRuntimeProcess(process, logFile)
-                CheckResult(CheckStatus.FAIL,
-                    "Timed out after ${timeoutSeconds}s; log=$logFile${scopedCleanupNote(terminated)}")
-            } else {
-                settleRuntimeProcess(process, logFile)
-                val terminated = scopedProcessDir?.let(::terminateScopedJavaProcesses).orEmpty()
-                val exitCode = process.exitValue()
-                if (exitCode == 0) {
-                    CheckResult(CheckStatus.PASS, "Passed; log=$logFile${scopedCleanupNote(terminated)}")
-                } else {
-                    CheckResult(CheckStatus.FAIL,
-                        "Exited $exitCode; log=$logFile${scopedCleanupNote(terminated)}; tail=${logTail(logFile)}")
-                }
-            }
-        }
-    }
-
-    private fun runRuntimeProcess(
-        command: List<String>,
-        workingDir: Path,
-        logFile: Path,
-        timeoutSeconds: Long,
-        runtimeLogPolicy: RuntimeLogPolicy,
-        inputSourceDir: Path? = null,
-        requiresScopedJavaCleanup: Boolean = true
-    ): CheckResult {
-        logFile.parent?.createDirectories()
-        Files.deleteIfExists(logFile)
-        val processBuilder = ProcessBuilder(command)
-            .directory(workingDir.toFile())
-            .redirectErrorStream(true)
-            .redirectOutput(logFile.toFile())
-        configureJavaHome(processBuilder)
-
-        return BenchmarkOwnedProcesses.use(processBuilder) { process ->
-            runStartedRuntimeProcess(process, workingDir, logFile, timeoutSeconds, runtimeLogPolicy,
-                inputSourceDir, requiresScopedJavaCleanup)
-        }
-    }

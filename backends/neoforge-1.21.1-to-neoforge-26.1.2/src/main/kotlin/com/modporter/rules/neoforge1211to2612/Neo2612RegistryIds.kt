@@ -74,10 +74,8 @@ internal class Neo2612RegistryIds(private val project: Path, private val units: 
         }
         for (unit in units) for (variable in unit.findAll(VariableDeclarator::class.java)) {
             val call = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
-            if (call.nameAsString != "register" || call.arguments.size != 2) continue
-            // Binding the receiver to a source field initialized by DeferredRegister.create is the API proof.
-            // Resolving the whole generic register call is brittle when its second argument is an inferred lambda.
-            val namespace = call.scope.orElse(null)?.let(::qualifiedField)?.let(registers::get) ?: continue
+            if (call.arguments.size != 2) continue
+            val namespace = registerNamespace(call, registers) ?: continue
             val path = stringValue(call.getArgument(0)) ?: continue
             require(path.matches(PATH)) { "Item registration path is not a literal resource path: $path" }
             val lambda = call.getArgument(1) as? LambdaExpr
@@ -93,6 +91,42 @@ internal class Neo2612RegistryIds(private val project: Path, private val units: 
                 "Item holder has more than one source registration: $key"
             }
         }
+    }
+
+    private fun registerNamespace(call: MethodCallExpr, registers: Map<String, String>): String? {
+        fun direct(registration: MethodCallExpr): String? =
+            if (registration.nameAsString == "register" && registration.arguments.size == 2) {
+                registration.scope.orElse(null)?.let(::qualifiedField)?.let(registers::get)
+            } else null
+        direct(call)?.let { return it }
+
+        val wrapper = sourceMethod(call) ?: return null
+        if (!wrapper.isStatic || wrapper.parameters.size != 2) return null
+        val statements = wrapper.body.orElse(null)?.statements ?: return null
+        val returned = (statements.lastOrNull() as? ReturnStmt)?.expression?.orElse(null)?.let(::unwrap)
+        val forwarded = when (returned) {
+            is MethodCallExpr -> returned.takeIf { statements.size == 1 }
+            is NameExpr -> {
+                val assignment = (statements.firstOrNull() as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+                val variable = assignment?.variables?.singleOrNull() ?: return null
+                if (variable.nameAsString != returned.nameAsString || statements.size !in 2..3) return null
+                if (statements.size == 3) {
+                    val add = (statements[1] as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
+                    val receiver = add.scope.orElse(null)?.let(::qualifiedField) ?: return null
+                    val owner = wrapper.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        ?.fullyQualifiedName?.orElse(null) ?: return null
+                    if (!receiver.startsWith("$owner.") || add.nameAsString != "add" ||
+                        (add.arguments.singleOrNull() as? NameExpr)?.nameAsString != variable.nameAsString) return null
+                    val type = runCatching { add.resolve().declaringType().qualifiedName }.getOrNull()
+                    if (type !in SET_ADD_OWNERS) return null
+                }
+                variable.initializer.orElse(null) as? MethodCallExpr
+            }
+            else -> null
+        } ?: return null
+        if (forwarded.arguments.map { (unwrap(it) as? NameExpr)?.nameAsString } !=
+            wrapper.parameters.map { it.nameAsString }) return null
+        return direct(forwarded)
     }
 
     private fun maxStack(factory: Expression, where: Any): Int {
@@ -114,7 +148,12 @@ internal class Neo2612RegistryIds(private val project: Path, private val units: 
         return runCatching { helper.type.resolve().describe() }.getOrNull() == ITEM_PROPERTIES
     }
 
-    private fun propertiesMax(expression: Expression, visited: MutableSet<MethodDeclaration>, where: Any): Int {
+    private fun propertiesMax(
+        expression: Expression,
+        visited: MutableSet<MethodDeclaration>,
+        where: Any,
+        values: Map<String, Int?> = emptyMap()
+    ): Int {
         val value = unwrap(expression)
         if (value is ObjectCreationExpr) {
             require(runCatching { value.type.resolve().asReferenceType().qualifiedName }.getOrNull() == ITEM_PROPERTIES && value.arguments.isEmpty()) {
@@ -128,34 +167,40 @@ internal class Neo2612RegistryIds(private val project: Path, private val units: 
         if (owner == ITEM_PROPERTIES) {
             val scope = call.scope.orElse(null)
                 ?: throw IllegalArgumentException("Item.Properties call has no receiver: $call ($where)")
-            val inherited = propertiesMax(scope, visited, where)
+            val inherited = propertiesMax(scope, visited, where, values)
             return when (call.nameAsString) {
                 "stacksTo" -> {
                     require(call.arguments.size == 1) { "Item.Properties#stacksTo has dynamic arguments: $call ($where)" }
-                    literalPositiveInt(call.getArgument(0), "item maximum stack size", 99)
+                    literalPositiveInt(call.getArgument(0), "item maximum stack size", values, 99)
                 }
                 "durability" -> {
                     require(call.arguments.size == 1) { "Item.Properties#durability has dynamic arguments: $call ($where)" }
-                    literalPositiveInt(call.getArgument(0), "item durability")
+                    literalPositiveInt(call.getArgument(0), "item durability", values)
                     1
                 }
                 in STACK_NEUTRAL_PROPERTIES -> inherited
                 else -> throw IllegalArgumentException("Item.Properties#${call.nameAsString} has no audited stack-size contract: $call ($where)")
             }
         }
-        require(call.scope.isEmpty && call.arguments.isEmpty()) {
-            "Trade item properties helper is not a zero-argument source method: $call ($where)"
-        }
         val method = sourceMethod(call)
             ?: throw IllegalArgumentException("Trade item properties helper cannot be bound to source: $call ($where)")
         require(method.isStatic && visited.add(method)) { "Trade item properties helper is recursive or non-static: $call ($where)" }
         val returned = (method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt)?.expression?.orElse(null)
             ?: throw IllegalArgumentException("Trade item properties helper is not one return expression: $method ($where)")
-        return propertiesMax(returned, visited, where).also { visited.remove(method) }
+        val arguments = method.parameters.zip(call.arguments).associate { (parameter, argument) ->
+            parameter.nameAsString to intValue(argument, values)
+        }
+        return propertiesMax(returned, visited, where, arguments).also { visited.remove(method) }
     }
 
-    private fun literalPositiveInt(expression: Expression, label: String, maximum: Int? = null): Int {
-        val value = (unwrap(expression) as? IntegerLiteralExpr)?.asNumber()?.toInt()
+    private fun intValue(expression: Expression, values: Map<String, Int?>): Int? = when (val value = unwrap(expression)) {
+        is IntegerLiteralExpr -> value.asNumber().toInt()
+        is NameExpr -> values[value.nameAsString]
+        else -> null
+    }
+
+    private fun literalPositiveInt(expression: Expression, label: String, values: Map<String, Int?>, maximum: Int? = null): Int {
+        val value = intValue(expression, values)
             ?: throw IllegalArgumentException("$label is not a decimal integer literal: $expression")
         require(value >= 1 && (maximum == null || value <= maximum)) {
             if (maximum == null) "$label is not positive: $value" else "$label is outside 1..$maximum: $value"
@@ -181,12 +226,10 @@ internal class Neo2612RegistryIds(private val project: Path, private val units: 
 
     private fun sourceMethod(call: MethodCallExpr): MethodDeclaration? {
         runCatching { call.resolve().toAst().orElse(null) as? MethodDeclaration }.getOrNull()?.let { return it }
-        // The enclosing generic registration lambda can prevent JavaParser from typing even a parameter-free
-        // unqualified helper. One declared zero-argument method in the lexical class is still the source binding;
-        // propertiesMax separately proves that it is static, nonrecursive and a single audited return expression.
-        if (call.scope.isPresent || call.arguments.isNotEmpty()) return null
+        // Generic lambda inference can hide the call binding. Require a unique lexical source declaration.
+        if (call.scope.isPresent) return null
         val owner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
-        return owner.methods.filter { it.nameAsString == call.nameAsString && it.parameters.isEmpty() }.singleOrNull()
+        return owner.methods.filter { it.nameAsString == call.nameAsString && it.parameters.size == call.arguments.size }.singleOrNull()
     }
 
     private fun methodOwner(call: MethodCallExpr): String? =
@@ -212,6 +255,7 @@ internal class Neo2612RegistryIds(private val project: Path, private val units: 
         const val ITEM_PROPERTIES = "net.minecraft.world.item.Item.Properties"
         val PATH = Regex("[a-z0-9/._-]+")
         val STACK_NEUTRAL_PROPERTIES = setOf("food", "rarity", "fireResistant", "craftRemainder", "requiredFeatures", "jukeboxPlayable", "component", "attributes")
+        val SET_ADD_OWNERS = setOf("java.util.Set", "java.util.HashSet", "java.util.LinkedHashSet", "java.util.SequencedSet")
 
         /** 1.21.1 Items.java registers EMERALD with new Item(new Item.Properties()); target keeps the same default 64. */
         val VANILLA_MAX_STACKS = mapOf("EMERALD" to 64)
