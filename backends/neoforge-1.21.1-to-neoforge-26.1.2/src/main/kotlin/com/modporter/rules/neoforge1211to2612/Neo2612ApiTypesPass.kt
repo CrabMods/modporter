@@ -504,6 +504,7 @@ class Neo2612ApiTypesPass(
         // Project call sites for constant-argument proofs; a method reference hides its arguments.
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
+        val ownedContainers by lazy { Neo2612OwnedContainers(projectUnits) }
         val clientEventWiring = Neo2612ClientEventWiring(projectUnits)
         val uiResources = Neo2612UiResources()
         val clientSends by lazy { Neo2612PayloadContracts.clientOnlySends(callsByName, types()) }
@@ -1407,7 +1408,7 @@ class Neo2612ApiTypesPass(
                     actions += tags.plan(project, unit)
                     actions += legacyTagAppenders.plan(unit, tagAppenderBase)
                     actions += nbt.plan(project, unit, types(), projectUnits)
-                    actions += transfers.plan(project, unit)
+                    actions += transfers.plan(project, unit, ownedContainers)
                     actions += Neo2612Resolution.memoized {
                         fluidStorage.plan(project, unit, types(), reprintExpressions)
                     }

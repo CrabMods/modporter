@@ -269,6 +269,35 @@ public interface LegacyItemHandler extends net.neoforged.neoforge.items.IItemHan
         }
     }
 
+    /** Only for containers whose slots belong to the registered block entity.
+     * Native operations dispatch through the overrides before committing. */
+    class OwnedContainer extends InvWrapper implements LegacyItemHandler {
+        private final ResourceHandler<ItemResource> resources;
+
+        public OwnedContainer(Container container) {
+            super(container);
+            this.resources = VanillaContainerWrapper.of(container);
+        }
+
+        @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+            TransactionContext tx = currentTransaction();
+            return tx == null ? super.insertItem(slot, stack, simulate)
+                : ItemUtil.insertItemReturnRemaining(resources, slot, stack, simulate, tx);
+        }
+
+        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+            TransactionContext tx = currentTransaction();
+            return tx == null ? super.extractItem(slot, amount, simulate)
+                : extractFromResources(resources, slot, amount, simulate, tx);
+        }
+
+        @Override public void setStackInSlot(int slot, ItemStack stack) {
+            TransactionContext tx = currentTransaction();
+            if (tx == null) super.setStackInSlot(slot, stack);
+            else setStackTransactionally(resources, slot, stack, tx);
+        }
+    }
+
     final class CartInventory extends InvWrapper implements LegacyItemHandler {
         private final ResourceHandler<ItemResource> resources;
 
