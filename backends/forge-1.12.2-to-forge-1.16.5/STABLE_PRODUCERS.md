@@ -328,3 +328,14 @@ On the wire a boolean always comes first; only the true branch sends the immutab
 this custom payload with either generation's convenience UUID method changes the schema. Preserve
 the existing getter calls, null behavior and dirty notifications. Other optional object, container
 or self-referential tag graphs are outside this proof.
+
+### Closed integral codecs require fixed native receivers
+
+The opt-in `integral-tag-frames` profile validates source subclasses of the native
+compound and packet classes across the entire attributed Java graph. This includes
+member, local and anonymous declarations, even in a file with no reference to the
+selected codec. A subclass can override a single-byte read to advance the packet by
+two bytes, invalidating the fixed-width proof. The profile rejects such a graph
+before committing Java or resource changes. An unrelated class with a method of
+the same name is not a subclass. Visiting a declaration for this check does not
+authorize it as a producer; the allowed declarations remain top-level.

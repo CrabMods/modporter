@@ -1,6 +1,7 @@
 package com.modporter.rules.forge1122to1165;
 
 import com.sun.source.tree.*;
+import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.TreeScanner;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -31,13 +32,22 @@ final class IntegralFrameAttribution {
             (u, ignored) -> { throw new IllegalArgumentException("Unexpected selected carrier"); }, (u, old) -> {
                 var tag = u.binary(old ? NBT + "NBTTagCompound" : TARGET);
                 var buf = u.binary(BUFFER);
-                for (var tree : u.declarations().getTypeDecls()) if (tree instanceof ClassTree) {
-                    var e = (TypeElement) u.element(tree);
-                    var model = u.task().getTypes();
-                    require(!model.isSubtype(e.asType(), tag.asType()) && !model.isSubtype(e.asType(), buf.asType()),
-                        "Cannot establish a closed native codec with source-defined tag or packet subclasses");
-                    types.put(e, Path.of(u.declarations().getSourceFile().toUri()));
-                }
+                // Dispatch uses the runtime receiver. A member, local or anonymous subclass can
+                // override native reads without spelling the tag type or naming a selected owner.
+                // Inspect every attributed class, but authorize only the original top-level graph.
+                var model = u.task().getTypes();
+                new TreePathScanner<Void, Void>() {
+                    @Override public Void visitClass(ClassTree tree, Void unused) {
+                        var symbol = u.trees().getElement(getCurrentPath());
+                        require(symbol instanceof TypeElement, "Unattributed source class in native codec graph");
+                        var type = (TypeElement) symbol;
+                        require(!model.isSubtype(type.asType(), tag.asType()) && !model.isSubtype(type.asType(), buf.asType()),
+                            "Cannot establish a closed native codec with source-defined tag or packet subclasses");
+                        if (type.getNestingKind() == NestingKind.TOP_LEVEL)
+                            types.put(type, Path.of(u.declarations().getSourceFile().toUri()));
+                        return super.visitClass(tree, unused);
+                    }
+                }.scan(u.declarations(), null);
             });
         var closure = new LinkedHashSet<>(selected);
         boolean added;
