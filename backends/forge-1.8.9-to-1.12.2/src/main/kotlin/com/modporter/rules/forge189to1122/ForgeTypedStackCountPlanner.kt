@@ -22,14 +22,15 @@ internal object ForgeTypedStackCountPlanner {
 
     fun prepare(sources: Map<Path, String>, old: List<Path>, target: List<Path>,
                 inventorySetter: Boolean = false, projectStorage: Boolean = false,
-                slotPresence: Boolean = false): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+                slotPresence: Boolean = false, snapshots: Boolean = false): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+        require(!snapshots || slotPresence) { "Snapshots require inventory presence" }
         require(!slotPresence || (!inventorySetter && !projectStorage)) { "Separate inventory presence profile required" }
         require(sources.values.none { "\\u" in it || "modporter_legacy_runtime_1122" in it }) {
             "Unexpected Unicode escape or competing runtime in count graph"
         }
         fun graph(body: Map<Path, String>, current: Boolean) =
             compiler.analyze(body, if (current) target else old, if (current) "target" else "old") { units ->
-                units.associate { it.file to inspect(it, body.getValue(it.file), current, inventorySetter, projectStorage, slotPresence) }
+                units.associate { it.file to inspect(it, body.getValue(it.file), current, inventorySetter, projectStorage, slotPresence, snapshots) }
             }
         var reverse = false
         val first = try {
@@ -56,7 +57,8 @@ internal object ForgeTypedStackCountPlanner {
     }
 
     private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String, current: Boolean,
-                        inventorySetter: Boolean, projectStorage: Boolean, slotPresence: Boolean): Audit {
+                        inventorySetter: Boolean, projectStorage: Boolean, slotPresence: Boolean,
+                        snapshots: Boolean): Audit {
         val (file, unit, trees, elements) = scope
         val pkg = unit.packageName?.toString().orEmpty()
         require(listOf("java", "javax", "com.modporter").none { pkg == it || pkg.startsWith("$it.") }) {
@@ -90,7 +92,7 @@ internal object ForgeTypedStackCountPlanner {
             bindings += "nullable-storage:$tag"
         }
         val presence = if (!slotPresence) null else ForgeTypedInventoryPresence(
-            scope, text, current, requireNotNull(storage)
+            scope, text, current, requireNotNull(storage), snapshots
         ) { node, a, b, after, tag ->
             changes += Edit(a, b, after)
             if (tag != null) {

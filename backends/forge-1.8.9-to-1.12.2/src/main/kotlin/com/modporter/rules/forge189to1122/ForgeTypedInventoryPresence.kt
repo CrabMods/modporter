@@ -15,10 +15,12 @@ internal class ForgeTypedInventoryPresence(
     private val text: String,
     private val target: Boolean,
     private val contract: ForgeTypedInventoryProjection,
+    private val allowSnapshots: Boolean,
     private val edit: (Tree, Int, Int, String, String?) -> Unit,
 ) {
     companion object {
         const val profile = "forge1122-typed-inventory-slot-presence-v1"
+        const val snapshots = "forge1122-typed-inventory-slot-snapshots-v1"
         private const val local = "modporter\$slotPresence"
         private const val stack = "net.minecraft.item.ItemStack"
         private const val empty = "$stack.EMPTY"
@@ -66,6 +68,11 @@ internal class ForgeTypedInventoryPresence(
         val returns = statement is ReturnTree && statement.expression === p.leaf
         if (!returns && !(statement is IfTree && statement.condition === p.leaf))
             hold(path.leaf, "A slot test must guard an if or a direct boolean return")
+        return methodBody(path, returns)
+    }
+
+    private fun methodBody(path: TreePath, returns: Boolean): BlockTree {
+        var p = path
         while (true) {
             p = p.parentPath ?: hold(path.leaf, "No method body for slot test")
             when (val owner = p.leaf) {
@@ -96,6 +103,61 @@ internal class ForgeTypedInventoryPresence(
         return symbol(first)
     }
 
+    private fun guarded(declaration: VariableTree, path: TreePath): String {
+        val block = path.parentPath.leaf as? BlockTree ?: hold(declaration, "Expected a block-local slot snapshot")
+        val index = block.statements.indexOfFirst { it === declaration }
+        val localElement = symbol(declaration)
+        if (index < 0 || localElement.kind != ElementKind.LOCAL_VARIABLE || localElement.asType().toString() != stack ||
+            !code(declaration).trimEnd().endsWith(';') ||
+            index > 0 && start(block.statements[index - 1]) == start(declaration))
+            hold(declaration, "Expected a single native stack local")
+        val guard = block.statements.getOrNull(index + 1) as? IfTree
+            ?: hold(declaration, "A slot snapshot needs an immediate if guard")
+        var test: ExpressionTree = guard.condition
+        while (test is ParenthesizedTree) test = test.expression
+        val binary = test as? BinaryTree ?: hold(guard, "Expected an immediate null test")
+        if (binary.kind !in setOf(Tree.Kind.EQUAL_TO, Tree.Kind.NOT_EQUAL_TO))
+            hold(binary, "Expected a slot snapshot null comparison")
+        val first = binary.rightOperand.kind == Tree.Kind.NULL_LITERAL
+        val user = if (first) binary.leftOperand else binary.rightOperand
+        if ((!first && binary.leftOperand.kind != Tree.Kind.NULL_LITERAL) ||
+            user !is IdentifierTree || symbol(user) != localElement)
+            hold(guard, "The null test must bind to the captured slot value")
+        return "local:${declaration.name}:${binary.kind}:$first"
+    }
+
+    private fun snapshot(path: TreePath, call: MethodInvocationTree, captured: AssignmentTree?): Boolean {
+        val outer = if (!target) path else {
+            // (capture == null || tmp == EMPTY ? null : tmp)
+            val branch = path.parentPath?.parentPath?.parentPath ?: return false
+            if (branch.leaf !is ConditionalExpressionTree) return false
+            branch.parentPath ?: hold(call, "Detached snapshot expression")
+        }
+        val parent = outer.parentPath ?: return false
+        val variable = parent.leaf as? VariableTree ?: return false
+        if (!allowSnapshots || variable.initializer !== outer.leaf)
+            hold(variable, "Local slot snapshots require the guarded selector")
+        val tag = guarded(variable, parent)
+        val binding = temp(methodBody(parent, false))
+        val generated = "(($local = ${code(call)}) == null || $local == $empty ? null : $local)"
+        if (!target) {
+            edit(call, start(call), end(call), generated, tag)
+        } else {
+            val group = outer.leaf as? ParenthesizedTree ?: hold(call, "Missing snapshot parentheses")
+            val test = group.expression as? ConditionalExpressionTree ?: hold(call, "Missing snapshot test")
+            val condition = test.condition as? BinaryTree ?: hold(call, "Missing snapshot condition")
+            val right = condition.rightOperand as? BinaryTree ?: hold(call, "Missing snapshot marker comparison")
+            val literal = right.rightOperand as? MemberSelectTree ?: hold(call, "Missing snapshot marker")
+            if (captured == null || code(group) != generated || symbol(captured.variable) != binding ||
+                symbol(test.falseExpression) != binding || symbol(right.leftOperand) != binding)
+                hold(call, "Slot snapshot binding changed")
+            contract.sentinel(literal)
+            markers.add(literal)
+            edit(call, start(group), end(group), code(call), tag)
+        }
+        return true
+    }
+
     fun observe(path: TreePath, call: MethodInvocationTree, e: ExecutableElement): Boolean {
         if (!e.simpleName.contentEquals("getStackInSlot")) return false
         if (!contract.isReader(call, e)) hold(call, "Unproven inventory getter")
@@ -105,6 +167,7 @@ internal class ForgeTypedInventoryPresence(
         val value = if (captured == null) path else path.parentPath.parentPath
         if (target && (value.leaf !is ParenthesizedTree || code(value.leaf) != "($local = " + code(call) + ")"))
             hold(call, "Changed getter capture")
+        if (allowSnapshots && snapshot(value, call, captured)) return true
         val test = value.parentPath
         val binary = test.leaf as? BinaryTree ?: hold(call, "Only direct null comparisons are supported")
         val (op, join) = when (binary.kind) {

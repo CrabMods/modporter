@@ -22,7 +22,8 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
         const val abi = "forge1122-native-stack-count/2"
     }
 
-    private val presence = selector == ForgeTypedInventoryPresence.profile
+    private val guardedSnapshots = selector == ForgeTypedInventoryPresence.snapshots
+    private val presence = guardedSnapshots || selector == ForgeTypedInventoryPresence.profile
     private val projection = selector == ForgeTypedInventoryProjection.plainProfile ||
         selector == ForgeTypedInventoryProjection.signedProfile
     private val inventorySetter = selector == ForgeTypedInventoryIngress.profile ||
@@ -36,6 +37,7 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
     }
 
     override val name = when {
+        guardedSnapshots -> "Forge guarded inventory snapshots"
         presence -> "Forge inventory slot presence comparisons"
         projection -> "Forge nullable inventory storage boundary"
         inventorySetter -> "Forge nullable inventory setter"
@@ -49,7 +51,11 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
     private fun run(path: Path, write: Boolean): PassResult {
         val decisions = RuleExecution()
         val changes = mutableListOf<Change>()
-        val notes = if (presence) listOf(ReportNote("Inventory presence comparisons only",
+        val notes = if (guardedSnapshots) listOf(ReportNote("Guarded inventory slot snapshots",
+            "Only use with a producer whose absent slot is null or the canonical EMPTY reference. " +
+                "An immediately guarded local sees legacy null; other stack identities are retained. " +
+                "This does not port producers, item operations, or storage."))
+        else if (presence) listOf(ReportNote("Inventory presence comparisons only",
             "Require a paired producer where legacy absence becomes the canonical EMPTY reference or null. " +
                 "Other references, even zero-count ones, mean present. This does not port storage or splitting."))
         else if (projection) listOf(ReportNote("Nullable inventory storage boundary",
@@ -100,7 +106,7 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
                 Forge189SourcePreimage.capture(p).also { require(it.text == body) { "Changed count source" } }
             }
             val plan = ForgeTypedStackCountPlanner.prepare(before, pair.first,
-                pair.second + listOfNotNull(pin?.artifact), inventorySetter, projection, presence)
+                pair.second + listOfNotNull(pin?.artifact), inventorySetter, projection, presence, guardedSnapshots)
             inputs()
             fun verify(expected: Map<Path, String>) {
                 require(inventory() == (expected to controls)) { "Signed count source graph changed" }
@@ -116,7 +122,8 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
             }
             for (edit in plan) {
                 edit.lines.forEach { decisions.match(selector, edit.file, it).accept() }
-                val message = if (presence) "Evaluate each inventory getter once at its original null test"
+                val message = if (guardedSnapshots) "Project slot absence at each direct guard or guarded initializer"
+                    else if (presence) "Evaluate each inventory getter once at its original null test"
                     else if (projection) "Preserve inventory storage, null projection and dispatch"
                     else if (inventorySetter) "Preserve nullable inventory input and signed update order"
                     else "Read the raw signed ItemStack count exactly once"
