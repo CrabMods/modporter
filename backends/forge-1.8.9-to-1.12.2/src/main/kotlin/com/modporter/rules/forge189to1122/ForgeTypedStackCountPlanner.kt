@@ -21,20 +21,20 @@ internal object ForgeTypedStackCountPlanner {
     private data class Audit(val text: String, val lines: List<Int>, val bindings: List<String>)
 
     fun prepare(sources: Map<Path, String>, old: List<Path>, target: List<Path>,
-                inventorySetter: Boolean = false): List<ForgeTypedRegistryFieldPlanner.Prepared> {
+                inventorySetter: Boolean = false, projectStorage: Boolean = false): List<ForgeTypedRegistryFieldPlanner.Prepared> {
         require(sources.values.none { "\\u" in it || "modporter_legacy_runtime_1122" in it }) {
             "Unexpected Unicode escape or competing runtime in count graph"
         }
         fun graph(body: Map<Path, String>, current: Boolean) =
             compiler.analyze(body, if (current) target else old, if (current) "target" else "old") { units ->
-                units.associate { it.file to inspect(it, body.getValue(it.file), current, inventorySetter) }
+                units.associate { it.file to inspect(it, body.getValue(it.file), current, inventorySetter, projectStorage) }
             }
         var reverse = false
         val first = try {
             graph(sources, false)
         } catch (error: ForgeTypedRegistryFieldPlanner.AttributionFailure) {
             // Validate an idempotent second application by reconstructing and rechecking the old graph.
-            if (sources.values.none { prefix in it }) throw error
+            if (sources.values.none { prefix in it || projectStorage && "$owner.EMPTY" in it }) throw error
             reverse = true
             graph(sources, true).also { if (it.values.none { file -> file.lines.isNotEmpty() }) throw error }
         }
@@ -53,7 +53,8 @@ internal object ForgeTypedStackCountPlanner {
         }
     }
 
-    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String, current: Boolean, inventorySetter: Boolean): Audit {
+    private fun inspect(scope: ForgeTypedRegistryFieldPlanner.Scope, text: String, current: Boolean,
+                        inventorySetter: Boolean, projectStorage: Boolean): Audit {
         val (file, unit, trees, elements) = scope
         val pkg = unit.packageName?.toString().orEmpty()
         require(listOf("java", "javax", "com.modporter").none { pkg == it || pkg.startsWith("$it.") }) {
@@ -79,7 +80,15 @@ internal object ForgeTypedStackCountPlanner {
             return kind.typeArguments.isEmpty() && binary(kind.asElement(), owner) &&
                 Modifier.FINAL in kind.asElement().modifiers
         }
+        val storage = if (!projectStorage) null else ForgeTypedInventoryProjection(
+            scope, text, current, inventorySetter
+        ) { first, last, after, tag ->
+            changes += Edit(start(first), end(last), after)
+            lines += line(first)
+            bindings += "nullable-storage:$tag"
+        }
         fun binding(kind: String, e: Element, p: TreePath) {
+            if (kind != "declaration") storage?.edge(p.leaf, e)
             ingress?.boundary(kind, p, e)
             val host = e.enclosingElement as? TypeElement ?: return
             if (binary(host, owner)) hold(p.leaf, "Other native stack operations, including splitting, require a separate proof")
@@ -106,6 +115,7 @@ internal object ForgeTypedStackCountPlanner {
             if (trees.getTypeMirror(path)?.kind != TypeKind.INT || !stack(recv))
                 hold(node, "Expected the native signed int slot and an exact ItemStack receiver")
             readOnly(path)
+            if (projectStorage && !inventorySetter) hold(receiver, "Signed stock reads require their paired profile")
             ingress?.read(path, receiver)
             var p = recv
             while (p.leaf is ParenthesizedTree) p = TreePath(p, (p.leaf as ParenthesizedTree).expression)
@@ -143,6 +153,7 @@ internal object ForgeTypedStackCountPlanner {
             override fun visitMethod(node: MethodTree, u: Unit?) {
                 val e = trees.getElement(currentPath) as? ExecutableElement ?: hold(node, "Unknown method declaration")
                 binding("declaration", e, currentPath)
+                if (storage?.method(node, e) == true) return
                 val selected = ingress?.enter(node, e) == true
                 super.visitMethod(node, u)
                 if (selected) ingress?.finish(node)
@@ -227,6 +238,7 @@ internal object ForgeTypedStackCountPlanner {
                 super.visitMemberSelect(node, u)
             }
         }.scan(unit, Unit)
+        storage?.finish()
         val result = StringBuilder(text)
         var edge = text.length
         for (patch in changes.sortedByDescending { it.from }) {
