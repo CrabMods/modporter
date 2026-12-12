@@ -43,6 +43,11 @@ import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
  * the typed arguments (or all such overloads return the same type).
  */
 internal object Neo2612Resolution {
+    /** Shadow relocates constant strings beginning with Guava's package,
+     * but source symbols belong to the input project's original classpath. */
+    private val sourceGuava = listOf("com", "google", "common").joinToString(".")
+    fun guavaOwner(relativeName: String): String = "$sourceGuava.$relativeName"
+
     fun method(call: MethodCallExpr, types: TypeSolver): ResolvedMethodDeclaration = try {
         call.resolve()
     } catch (failure: RuntimeException) {

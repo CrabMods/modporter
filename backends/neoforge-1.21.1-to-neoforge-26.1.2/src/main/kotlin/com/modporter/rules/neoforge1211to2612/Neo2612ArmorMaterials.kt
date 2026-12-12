@@ -115,7 +115,7 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
          * `...internal.guava`) and rewrites every string constant that starts with its package, so a literal would name the
          * relocated copy instead of the class the project's classpath resolves.
          */
-        private val GUAVA_MEMOIZE = listOf("com", "google", "common", "base", "Suppliers").joinToString(".") + "#memoize"
+        private val GUAVA_MEMOIZE = Neo2612Resolution.guavaOwner("base.Suppliers") + "#memoize"
         const val HUMANOID_ARMOR_LAYER = "net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer"
         /**
          * sha256 of net/minecraft/client/renderer/entity/layers/HumanoidArmorLayer.java in the 1.21.1 NeoForge 21.1 sources

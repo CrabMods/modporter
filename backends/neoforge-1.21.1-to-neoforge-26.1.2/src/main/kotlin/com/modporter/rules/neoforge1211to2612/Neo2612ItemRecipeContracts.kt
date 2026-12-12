@@ -1089,7 +1089,8 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         val local = append.scope.orElse(null) as? NameExpr
         val copy = assignment.value as? MethodCallExpr
         require(local != null && copy != null && copy.nameAsString == "copyOf" && copy.arguments.singleOrNull() == local &&
-            runCatching { copy.resolve().declaringType().qualifiedName }.getOrNull() == "com.google.common.collect.ImmutableSet") { failure() }
+            runCatching { copy.resolve().declaringType().qualifiedName }.getOrNull() ==
+                Neo2612Resolution.guavaOwner("collect.ImmutableSet")) { "${failure()}: the assignment must copy the same set" }
         val block = append.findAncestor(BlockStmt::class.java).orElseThrow()
         val index = block.statements.indexOfFirst { (it as? ExpressionStmt)?.expression === append }
         val variable = (block.statements.getOrNull(index - 1) as? ExpressionStmt)?.expression as? VariableDeclarationExpr
@@ -1097,8 +1098,10 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         val make = values?.initializer?.orElse(null) as? MethodCallExpr
         require(index > 0 && (block.statements.getOrNull(index + 1) as? ExpressionStmt)?.expression === assignment &&
             values != null && values.nameAsString == local.nameAsString && make != null && make.nameAsString == "newHashSet" &&
-            runCatching { make.resolve().declaringType().qualifiedName }.getOrNull() == "com.google.common.collect.Sets" &&
-            block.findAll(NameExpr::class.java).filter { it.nameAsString == local.nameAsString }.size == 2) { failure() }
+            runCatching { make.resolve().declaringType().qualifiedName }.getOrNull() == Neo2612Resolution.guavaOwner("collect.Sets") &&
+            block.findAll(NameExpr::class.java).count { it.nameAsString == local.nameAsString } == 2) {
+            "${failure()}: expected a new hash set with only the append and copy uses"
+        }
         val mixin = "LegacyVillagerPickupMixin"
         val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$mixin.java.template"))
             .bufferedReader().use { it.readText() }.replace("@ITEM_PACKAGE@", helperPackage)
