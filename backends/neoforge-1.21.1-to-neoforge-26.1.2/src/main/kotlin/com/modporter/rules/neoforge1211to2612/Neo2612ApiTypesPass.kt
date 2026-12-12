@@ -1676,6 +1676,7 @@ class Neo2612ApiTypesPass(
                 }
             }
             if (errors.isEmpty()) {
+                Neo2612SourceAssertions.plan(project, targetParser, sourceUnits, updates, changes)
                 val slotIcons = clientFluids.slotIconTextures()
                 for ((file, bytes) in slotIcons) {
                     val sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
