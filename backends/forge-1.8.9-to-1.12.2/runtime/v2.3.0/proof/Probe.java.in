@@ -1,0 +1,40 @@
+package check.entry;
+import java.io.PrintStream;
+import net.minecraft.init.Items;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+
+public final class Probe {
+    private Probe() {}
+    public static void run(PrintStream out) {
+        BEFORE
+        int i=0, directDivergence=0;
+        for (Item item : new Item[]{Items.DYE_KEY, Items.COAL_KEY}) {
+            for (int damage : new int[]{0, 1, 32767, 65535, 65536, -1}) {
+                for (int count : new int[]{Integer.MIN_VALUE,-65,-2,-1,0,1,2,63,64,65,127,128,255,256,65536,Integer.MAX_VALUE}) {
+                    ItemStack stack = new ItemStack(item, count, damage);
+                    int actual = RAW_READ;
+                    int direct = DIRECT_READ;
+                    if (actual != count) throw new AssertionError("count:" + count + ":" + actual);
+                    if (direct != actual) {
+                        directDivergence++;
+                        out.println("COUNT_DIRECT:" + i + ":" + actual + ":" + direct);
+                    }
+                    out.println("COUNT_RAW:" + i++ + ":" + damage + ":" + actual);
+                }
+            }
+        }
+        try {
+            ItemStack stack = null;
+            int unused = RAW_READ;
+            throw new AssertionError(unused);
+        } catch (NullPointerException expected) {
+            out.println("COUNT_NULL:1");
+        }
+        ItemStack left = new ItemStack(Items.DYE_KEY, 8, 0);
+        ANIMATE
+        ItemStack each = left.splitStack(3);
+        out.println("COUNT_SPLIT:" + LEFT + ":" + EACH + ":" + LEFT_ANIM + ":" + EACH_ANIM);
+        out.println("COUNT_TOTAL:" + i + ":" + directDivergence);
+    }
+}

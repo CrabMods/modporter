@@ -1,0 +1,14 @@
+if (FMLLaunchHandler.isDeobfuscatedEnvironment()) throw new AssertionError("expected SRG production");
+        net.minecraftforge.fml.server.FMLServerHandler.instance().beginServerLoading(null);
+        net.minecraftforge.fml.common.Loader loader = net.minecraftforge.fml.common.Loader.instance();
+        if (!net.minecraftforge.common.ForgeModContainer.disableVersionCheck) throw new AssertionError("online config");
+        String name = "modporter_legacy_runtime_1122";
+        net.minecraftforge.fml.common.ModContainer mod = loader.getIndexedModList().get(name);
+        if (!"2.3.0".equals(mod.getVersion())) throw new AssertionError(mod.getVersion());
+        if (loader.getModState(mod) != net.minecraftforge.fml.common.LoaderState.ModState.PREINITIALIZED)
+            throw new AssertionError(loader.getModState(mod));
+        net.minecraftforge.fml.server.FMLServerHandler.instance().finishServerLoading();
+        if (!loader.isInState(net.minecraftforge.fml.common.LoaderState.AVAILABLE) ||
+                loader.getModState(mod) != net.minecraftforge.fml.common.LoaderState.ModState.AVAILABLE)
+            throw new AssertionError(loader.getLoaderState());
+        out.println("COUNT_AVAILABLE:" + name + ":" + mod.getVersion() + ":" + loader.getModState(mod));

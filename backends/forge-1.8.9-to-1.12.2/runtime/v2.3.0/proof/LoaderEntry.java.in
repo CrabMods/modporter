@@ -1,0 +1,25 @@
+package check.entry;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import net.minecraft.init.Bootstrap;
+import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
+import net.minecraftforge.fml.relauncher.Side;
+
+public final class LoaderEntry {
+    public static void main(String[] args) throws Exception {
+        if (FMLLaunchHandler.side()!=Side.PROBE_SIDE) throw new AssertionError("wrong physical side");
+        PrintStream out=System.out;
+        Bootstrap.register();
+        PREPARE
+        ByteArrayOutputStream results = new ByteArrayOutputStream();
+        try (PrintStream sink = new PrintStream(results, true, "UTF-8")) {
+            Probe.run(sink);
+        }
+        Files.write(Paths.get("proof.out"), results.toByteArray(), StandardOpenOption.CREATE_NEW);
+        out.println("COUNT_VERIFIED:" + FMLLaunchHandler.side());
+    }
+}
