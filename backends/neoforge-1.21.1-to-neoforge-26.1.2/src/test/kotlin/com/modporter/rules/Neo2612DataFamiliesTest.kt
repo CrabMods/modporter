@@ -210,6 +210,7 @@ class Neo2612DataFamiliesTest {
                 }
             """.trimIndent(),
             "net/minecraft/core/HolderLookup.java" to "package net.minecraft.core; public interface HolderLookup { interface Provider {} }",
+            "net/minecraft/util/datafix/DataFixTypes.java" to "package net.minecraft.util.datafix; public enum DataFixTypes { LEVEL, UNKNOWN }",
             "net/minecraft/world/level/saveddata/SavedData.java" to """
                 package net.minecraft.world.level.saveddata;
                 public abstract class SavedData {
@@ -217,6 +218,7 @@ class Neo2612DataFamiliesTest {
                     public void setDirty() {}
                     public static class Factory<T extends SavedData> {
                         public Factory(java.util.function.Supplier<T> constructor, java.util.function.BiFunction<net.minecraft.nbt.CompoundTag, net.minecraft.core.HolderLookup.Provider, T> deserializer) {}
+                        public Factory(java.util.function.Supplier<T> constructor, java.util.function.BiFunction<net.minecraft.nbt.CompoundTag, net.minecraft.core.HolderLookup.Provider, T> deserializer, net.minecraft.util.datafix.DataFixTypes type) {}
                     }
                 }
             """.trimIndent(),
@@ -372,6 +374,24 @@ class Neo2612DataFamiliesTest {
         }
     }
 
+    @Test fun `saved data refuses a source-only data fix enum member`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/Unmapped.java", """
+            package example;
+            import net.minecraft.world.level.saveddata.SavedData;
+            import net.minecraft.util.datafix.DataFixTypes;
+            public abstract class Unmapped extends SavedData {
+                static SavedData.Factory<Unmapped> factory() {
+                    return new SavedData.Factory<>(() -> null, (tag, registries) -> null, DataFixTypes.UNKNOWN);
+                }
+            }
+        """.trimIndent())
+        val original = file.readText()
+        val result = pass(source, api)
+        assertTrue(result.errors.any { "saved data fix type" in it }, result.errors.joinToString())
+        assertEquals(original, file.readText())
+    }
+
     @Test fun `saved data keeps its 1_21_1 file and compound through the generated storage and mixin`() {
         val (source, api) = fixture()
         val data = put(source, "src/main/java/example/Data.java", """
@@ -382,6 +402,8 @@ class Neo2612DataFamiliesTest {
             public class Data extends SavedData {
                 private static final SavedData.Factory<Data> FACTORY = new SavedData.Factory<>(
                         Data::new, Data::load);
+                private static final SavedData.Factory<Data> LEVEL = new SavedData.Factory<>(
+                        Data::new, Data::load, net.minecraft.util.datafix.DataFixTypes.LEVEL);
                 int value;
                 static Data load(CompoundTag tag, HolderLookup.Provider registries) { Data data = new Data(); data.value = tag.getInt("value"); return data; }
                 @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) { tag.putInt("value", value); return tag; }
@@ -409,6 +431,7 @@ class Neo2612DataFamiliesTest {
         val pkg = "com.modporter.generated.example.v2612.saveddata"
         assertTrue(output.contains("public class Data extends $pkg.LegacySavedData {"), output)
         assertTrue(output.contains("$pkg.LegacySavedData.Factory<Data> FACTORY = new $pkg.LegacySavedData.Factory<>(Data::new, Data::load);"), output)
+        assertTrue(output.contains("Data::new, Data::load, net.minecraft.util.datafix.DataFixTypes.LEVEL)"), output)
         assertTrue(output.contains("return $pkg.LegacySavedDataStorage.computeIfAbsent(level.getDataStorage(), new $pkg.LegacySavedData.Factory<>(Data::new, Data::load), \"exampleData\");"), output)
         assertTrue(output.contains("$pkg.LegacySavedDataStorage.set(level.getDataStorage(), \"exampleData\", data);"), output)
         val backupOutput = backup.readText()

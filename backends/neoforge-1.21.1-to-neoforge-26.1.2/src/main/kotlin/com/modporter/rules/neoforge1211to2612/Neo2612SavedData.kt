@@ -310,7 +310,15 @@ internal class Neo2612SavedData(private val mixins: Neo2612GeneratedMixins, priv
     private fun fixType(argument: Expression, creation: ObjectCreationExpr) {
         if (argument is NullLiteralExpr) return
         val field = runCatching { (argument as com.github.javaparser.resolution.Resolvable<*>).resolve() as com.github.javaparser.resolution.declarations.ResolvedValueDeclaration }
-            .getOrNull()?.takeIf { it.isField && it.asField().declaringType().qualifiedName == DATA_FIX_TYPES }
+            .getOrNull()?.takeIf {
+                // JavaParser exposes enum members as enum constants with the source
+                // solver and can expose them as static fields with bytecode solvers.
+                when {
+                    it.isEnumConstant -> it.asEnumConstant().type.describe() == DATA_FIX_TYPES
+                    it.isField -> it.asField().isStatic && it.asField().declaringType().qualifiedName == DATA_FIX_TYPES
+                    else -> false
+                }
+            }
         require(field != null && Neo2612AccessTransformers.targetMembers('F', DATA_FIX_TYPES, field.name).isNotEmpty()) {
             "$CHANGED: a 1.21.1 saved data fix type needs a DataFixTypes constant that 26.1.2 declares (target-members-26.1.2.tsv.gz): $creation"
         }
