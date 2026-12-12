@@ -1,0 +1,184 @@
+package $C;
+
+import java.lang.reflect.Field;
+import java.util.Objects;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.client.renderer.texture.TextureMap;
+import net.minecraft.inventory.Slot;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+public final class LegacyTextures {
+    public interface SpriteLoad {
+        void read() throws java.io.IOException;
+    }
+
+    public static void loadSprite(SpriteLoad load, boolean anisotropic) {
+        try {
+            load.read();
+        } catch (java.io.IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+        }
+    }
+
+    /** This SDK removed the optional anisotropic border from the atlas. */
+    public static int anisotropy(net.minecraft.client.settings.GameSettings settings) {
+        java.util.Objects.requireNonNull(settings);
+        return 1;
+    }
+
+    public static int[] border(int[] pixels, int width, int height, int pad) {
+        int[] source = java.util.Arrays.copyOf(pixels, width * height);
+        int stride = width + pad * 2;
+        for (int y = 0; y < height + pad * 2; y++) {
+            for (int x = 0; x < stride; x++) {
+                pixels[y * stride + x] = source[Math.floorMod(y - pad, height) * width + Math.floorMod(x - pad, width)];
+            }
+        }
+        return pixels;
+    }
+
+    private LegacyTextures() {
+    }
+
+    public static ResourceLocation resourceLocation(TextureManager manager, int type) {
+        Objects.requireNonNull(manager);
+        return type == 0 || type == 1 ? TextureMap.locationBlocksTexture : null;
+    }
+
+    public static IIconRegister iconRegister(TextureMap map) {
+        return LegacyClient.iconRegister(map, LegacyTextureStitchEvent.type(map) == 1);
+    }
+
+    public static void setSlotBackground(Slot slot, IIcon icon) {
+        slot.setBackgroundName(icon == null ? null : icon.getIconName());
+    }
+
+    public static IIcon slotBackground(Slot slot) {
+        return wrapSprite(slot.getBackgroundSprite());
+    }
+
+    public static IIcon wrapSprite(TextureAtlasSprite sprite) {
+        return sprite == null ? null : new LegacyIcon(sprite);
+    }
+
+    public static TextureAtlasSprite[] nativeSprites(IIcon[] icons) {
+        if (icons == null) return null;
+        TextureAtlasSprite[] sprites = new TextureAtlasSprite[icons.length];
+        for (int i = 0; i < icons.length; i++) sprites[i] = nativeSprite(icons[i]);
+        return sprites;
+    }
+
+    public static TextureAtlasSprite nativeSprite(IIcon icon) {
+        if (icon == null) {
+            return null;
+        }
+        if (!(icon instanceof LegacyIcon)) {
+            throw new IllegalArgumentException("The particle renderer requires a native atlas sprite: " + icon.getIconName());
+        }
+        return ((LegacyIcon) icon).sprite();
+    }
+
+    private static final class Depth {
+        private static final Field GUI_DEPTH = ReflectionHelper.findField(Gui.class, "zLevel", "field_73735_i");
+
+        private static float of(Gui gui) {
+            try {
+                return GUI_DEPTH.getFloat(gui);
+            } catch (IllegalAccessException exception) {
+                throw new IllegalStateException("Cannot read the GUI drawing depth", exception);
+            }
+        }
+    }
+
+    public static void drawIcon(Gui gui, int x, int y, IIcon icon, int width, int height) {
+        float z = Depth.of(gui);
+        LegacyTessellator vertices = LegacyTessellator.instance;
+        vertices.startDrawingQuads();
+        vertices.addVertexWithUV(x, y + height, z, icon.getMinU(), icon.getMaxV());
+        vertices.addVertexWithUV(x + width, y + height, z, icon.getMaxU(), icon.getMaxV());
+        vertices.addVertexWithUV(x + width, y, z, icon.getMaxU(), icon.getMinV());
+        vertices.addVertexWithUV(x, y, z, icon.getMinU(), icon.getMinV());
+        vertices.draw();
+    }
+
+    public static Fluid setFluidIcons(Fluid fluid, IIcon icon) {
+        return setFluidIcons(fluid, icon, icon);
+    }
+
+    public static Fluid setFluidIcons(Fluid fluid, IIcon still, IIcon flowing) {
+        if (!(Objects.requireNonNull(fluid) instanceof LegacyFluid)) {
+            throw new IllegalArgumentException("Cannot replace sprites of a target-owned fluid: " + fluid.getName());
+        }
+        ((LegacyFluid) fluid).setIcons(still, flowing);
+        return fluid;
+    }
+
+    public static IIcon fluidIcon(Fluid fluid, FluidStack stack) {
+        if (fluid instanceof LegacyFluid) {
+            return ((LegacyFluid) fluid).stillIcon();
+        }
+        return fluidSprite(fluid.getStill(stack));
+    }
+
+    public static IIcon fluidIcon(Fluid fluid) {
+        if (fluid instanceof LegacyFluid) {
+            return ((LegacyFluid) fluid).stillIcon();
+        }
+        return fluidSprite(fluid.getStill());
+    }
+
+    public static IIcon fluidFlowingIcon(Fluid fluid) {
+        if (fluid instanceof LegacyFluid) {
+            return ((LegacyFluid) fluid).flowingIcon();
+        }
+        return fluidSprite(fluid.getFlowing());
+    }
+
+    /** An item's icon for a damage value: a legacy item's own, else the sprite the target draws the item with. */
+    public static IIcon itemIcon(net.minecraft.item.Item item, int damage) {
+        if (item instanceof LegacyItem) {
+            return ((LegacyItem) item).getIconFromDamage(damage);
+        }
+        return wrapSprite(Minecraft.getMinecraft().getRenderItem().getItemModelMesher().getParticleIcon(item, damage));
+    }
+
+    /** A block's icon for a side and metadata: a ported block's own, else the sprite the target draws its particles with. */
+    public static IIcon blockIcon(net.minecraft.block.Block block, int side, int meta) {
+        if (block instanceof LegacyBlock) {
+            return ((LegacyBlock) block).getIcon(side, meta);
+        }
+        return wrapSprite(Minecraft.getMinecraft().getBlockRendererDispatcher().getBlockModelShapes()
+            .getTexture(block.getStateFromMeta(meta)));
+    }
+
+    /** The sprite the target draws a block state's particles with. */
+    public static IIcon stateIcon(net.minecraft.block.state.IBlockState state) {
+        return wrapSprite(Minecraft.getMinecraft().getBlockRendererDispatcher().getBlockModelShapes().getTexture(state));
+    }
+
+    /** A block's icon for a side of a placed block: a ported block's own, else the one for the metadata there. */
+    public static IIcon blockIcon(net.minecraft.block.Block block, net.minecraft.world.IBlockAccess world, int x, int y, int z, int side) {
+        if (block instanceof LegacyBlock) {
+            return ((LegacyBlock) block).getIcon(world, x, y, z, side);
+        }
+        return blockIcon(block, side, LegacyWorld.getBlockMetadata(world, x, y, z));
+    }
+
+    /** The empty armor slot icon of a source armor type: 0 helmet, 1 chestplate, 2 leggings, 3 boots. */
+    public static IIcon armorSlotIcon(int armorType) {
+        return wrapSprite(Minecraft.getMinecraft().getTextureMapBlocks().getAtlasSprite(net.minecraft.item.ItemArmor.EMPTY_SLOT_NAMES[armorType]));
+    }
+
+    private static IIcon fluidSprite(ResourceLocation name) {
+        if (name == null) {
+            return null;
+        }
+        return new LegacyIcon(name);
+    }
+}

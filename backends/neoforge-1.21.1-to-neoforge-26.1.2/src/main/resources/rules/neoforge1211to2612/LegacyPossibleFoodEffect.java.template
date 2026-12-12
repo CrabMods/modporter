@@ -1,0 +1,15 @@
+package @PACKAGE@;
+
+import java.util.function.Supplier;
+import net.minecraft.world.effect.MobEffectInstance;
+
+/** The 1.21.1 effect value exposed to food-effect observers. Each read copies the supplied instance. */
+public record LegacyPossibleFoodEffect(Supplier<MobEffectInstance> effectSupplier, float probability) {
+    public LegacyPossibleFoodEffect(MobEffectInstance effect, float probability) {
+        this(() -> effect, probability);
+    }
+
+    public MobEffectInstance effect() {
+        return new MobEffectInstance(effectSupplier.get());
+    }
+}

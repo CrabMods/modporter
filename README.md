@@ -7,7 +7,7 @@ isolated versioned AST rules, Gradle toolchain rewrites, and resource/datagen
 transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
-**[Download v0.5.3](https://github.com/CrabMods/modporter/releases/tag/v0.5.3)** ·
+**[Download v0.5.5](https://github.com/CrabMods/modporter/releases/tag/v0.5.5)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
@@ -20,19 +20,30 @@ mod-specific behavior and testing.
 | **`1.20.1 -> 1.21.1`** | Forge `1.20.1` | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11 / 11** passed (`274` GameTests) |
 | **`1.21.1 -> 26.1.2`** | NeoForge `1.21.1` | NeoForge `26.1.2.126`, Java `25`, unobfuscated Minecraft, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11 / 11** passed (`33 / 33` exact-JAR lanes) |
 
+The experimental [Forge 1.7.10 to Forge 1.8.9 backend](docs/legacy-world-validation.md)
+uses a separate pair of verified Forge development SDKs. Run ModPorter on JDK 17
+or newer and the migrated Gradle project on JDK 8. The historical counts above
+apply to the two routes in the table.
+
+The [v0.5.5 Forge 1.8.9 results](docs/tested-mods.json) cover **7 / 7 Strict cases**
+on the Windows client and on Windows and Linux dedicated servers. The client
+tests placed 46 blocks, exercised 114 other items with six inputs each and
+checked two creature types. The route remains experimental. Some cases use
+reconstructed inputs or rebuilt dependencies.
+
 *For `Forge 1.20.1 -> NeoForge 26.1.2`, run the two routes sequentially
 (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`), validated end-to-end on
 ConstructionWand.*
 
 ## Quick Start
 
-### 1. Download & Verify `v0.5.3`
+### 1. Download & Verify `v0.5.5`
 
 *(Running the ModPorter CLI requires Java 17+.)*
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.3/modporter-0.5.3-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.3/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.5/modporter-0.5.5-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.5/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
@@ -47,9 +58,9 @@ used to launch the CLI. Keep any additional Java toolchains required by the
 input project's build available to Gradle.
 
 ```sh
-java -jar modporter-0.5.3-all.jar inspect --src ./my-forge-mod
-java -jar modporter-0.5.3-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
-java -jar modporter-0.5.3-all.jar port \
+java -jar modporter-0.5.5-all.jar inspect --src ./my-forge-mod
+java -jar modporter-0.5.5-all.jar plan --src ./my-forge-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar modporter-0.5.5-all.jar port \
   --src ./my-forge-mod \
   --out ./my-neoforge-1.21.1 \
   --from forge@1.20.1 \
@@ -61,7 +72,7 @@ java -jar modporter-0.5.3-all.jar port \
 
 ```sh
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
-java -jar modporter-0.5.3-all.jar port \
+java -jar modporter-0.5.5-all.jar port \
   --src ./my-neoforge-1.21.1 \
   --out ./my-neoforge-26.1.2 \
   --from neoforge@1.21.1 \

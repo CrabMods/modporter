@@ -23,6 +23,24 @@ import kotlin.test.*
 class Neo2612ItemOverrideModelsTest {
     @TempDir lateinit var temp: Path
     private fun model(id: String) = buildJsonObject { put("type", "minecraft:model"); put("model", id) }
+    @Test fun `increasing custom model data thresholds keep their native model precedence`() {
+        val overrides = Json.parseToJsonElement("""
+            [
+              {"predicate":{"custom_model_data":101},"model":"example:item/first"},
+              {"predicate":{"minecraft:custom_model_data":102},"model":"example:item/second"}
+            ]
+        """).jsonArray.map { it.jsonObject }
+        val fallback = model("example:item/default")
+        val result = assertNotNull(Neo2612ItemOverrideModels.customModelData(overrides, fallback, ::model))
+        assertEquals(JsonPrimitive("minecraft:range_dispatch"), result["type"])
+        assertEquals(JsonPrimitive(0), result["index"])
+        assertEquals(fallback, result["fallback"])
+        val entries = result.getValue("entries").jsonArray.map { it.jsonObject }
+        assertEquals(listOf(101f, 102f), entries.map { it.getValue("threshold").jsonPrimitive.float })
+        assertEquals(listOf(model("example:item/first"), model("example:item/second")), entries.map { it["model"] })
+        assertNull(Neo2612ItemOverrideModels.customModelData(overrides.reversed(), fallback, ::model))
+    }
+
     @Test fun `native predicate model and legacy baked overrides retain distinct generated API contracts`() {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
         fun type(name: String) = parser.parse(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template")!!.bufferedReader()

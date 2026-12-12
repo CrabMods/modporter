@@ -442,13 +442,13 @@
         val content = projectDir.resolve("build.gradle").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-resolve-dep" })
-        assertTrue(content.contains("""runtimeOnly "com.telepathicgrunt:CommandStructures-Neoforge:4.3.2+1.20.6""""))
-        assertTrue(content.contains("https://nexus.resourcefulbees.com/repository/maven-public/"))
+        assertTrue(content.contains("""runtimeOnly("maven.modrinth:WEfvvlnl:rTiLoxgs") { transitive = false }"""))
+        assertTrue(content.contains("https://api.modrinth.com/maven"))
         assertFalse(content.contains("team-twilight:crossdimcommands"))
     }
 
     @Test
-    fun `resolves and removes stale curse maven runtime dependencies by explicit mapping`() {
+    fun `resolves and pins Curse Maven runtime dependencies by explicit mapping`() {
         val projectDir = tempDir.resolve("p19-runtime-stale-removal")
         projectDir.createDirectories()
         projectDir.resolve("build.gradle").writeText("""
@@ -472,7 +472,7 @@
         val props = projectDir.resolve("gradle.properties").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-resolve-dep" })
-        assertTrue(result.changes.any { it.ruleId == "build-remove-dep" })
+        assertTrue(content.contains("""runtimeOnly("maven.modrinth:dtzDCJjl:9kudo0jl") { transitive = false }"""))
         assertTrue(content.contains("""compileOnly "curse.maven:jade-324717:5813144""""))
         assertTrue(content.contains("""compileOnly "curse.maven:lootr-361276:5832064""""))
         assertTrue(content.contains("""runtimeOnly "curse.maven:jeed-532286:6550600""""))
@@ -494,8 +494,8 @@
             }
 
             dependencies {
-                compileOnly "curse.maven:museum-curator-859070:4629894"
-                runtimeOnly fg.deobf("curse.maven:museum-curator-859070:4629894")
+                compileOnly "curse.maven:world-preview-891429:4991772"
+                runtimeOnly fg.deobf("curse.maven:world-preview-891429:4991772")
             }
         """.trimIndent())
 
@@ -503,8 +503,8 @@
         val content = projectDir.resolve("build.gradle").readText()
 
         assertTrue(result.changes.any { it.ruleId == "build-remove-dep" })
-        assertTrue(content.contains("""compileOnly "curse.maven:museum-curator-859070:4629894""""))
-        assertFalse(content.contains("""runtimeOnly "curse.maven:museum-curator-859070:4629894""""))
+        assertTrue(content.contains("""compileOnly "curse.maven:world-preview-891429:4991772""""))
+        assertFalse(content.contains("""runtimeOnly "curse.maven:world-preview-891429:4991772""""))
     }
 
     @Test

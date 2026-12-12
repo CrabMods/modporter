@@ -101,7 +101,8 @@ class Neo2612ItemFamilyContractsTest {
         put(api, "net/minecraft/world/food/FoodProperties.java", """
             package net.minecraft.world.food;
             public record FoodProperties(int nutrition, float saturation, boolean canAlwaysEat, float eatSeconds,
-                    java.util.Optional<net.minecraft.world.item.ItemStack> usingConvertsTo, java.util.List<Object> effects) {
+                    java.util.Optional<net.minecraft.world.item.ItemStack> usingConvertsTo, java.util.List<PossibleEffect> effects) {
+                public record PossibleEffect(net.minecraft.world.effect.MobEffectInstance effect, float probability) {}
                 public static class Builder {
                     public Builder nutrition(int value) { return this; }
                     public Builder saturationModifier(float value) { return this; }
@@ -122,6 +123,29 @@ class Neo2612ItemFamilyContractsTest {
         solver.add(JavaParserTypeSolver(api, config)); solver.add(JavaParserTypeSolver(source.resolve("src/main/java"), config)); solver.add(ReflectionTypeSolver())
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
         Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
+    }
+
+    @Test fun `block item super arguments evaluate the block before properties exactly once`() {
+        val (source, api) = fixture("block-item-captured-super")
+        val item = put(source, "src/main/java/example/ChosenItem.java", """
+            package example;
+            import net.minecraft.world.item.BlockItem;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            public class ChosenItem extends BlockItem {
+                public ChosenItem(int tier) {
+                    super(choose(tier), properties(tier));
+                }
+                private static Block choose(int tier) { return null; }
+                private static Item.Properties properties(int tier) { return new Item.Properties(); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = item.readText().replace(Regex("""\s+"""), " ")
+        assertContains(text, "final net.minecraft.world.level.block.Block modporterBlock = choose(tier);", message = text)
+        assertContains(text, "super(modporterBlock, properties(tier).overrideDescription(modporterBlock.getDescriptionId()));", message = text)
+        assertEquals(1, Regex("""choose\(tier\)""").findAll(text).count())
     }
 
     @Test fun `tiered items keep the tier's durability repair and enchantability and a cached stateless tier`() {
@@ -245,6 +269,15 @@ class Neo2612ItemFamilyContractsTest {
                 static Item.Properties plain() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(4).build()); }
                 public static final FoodProperties DRINK = (new FoodProperties.Builder()).nutrition(6).effect(() -> new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F).build();
                 static Item.Properties drink() { return new Item.Properties().food(DRINK); }
+                public static final FoodProperties SLOW =
+                    new FoodProperties(12, 12, false, 2.4F, java.util.Optional.empty(), java.util.List.of());
+                static Item.Properties slow() { return propertiesFor(SLOW); }
+                static Item.Properties propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }
+                static Item.Properties wrappedDrink() { return propertiesFor(DRINK); }
+                static Item.Properties wrappedPlain() { return propertiesFor(new FoodProperties.Builder().nutrition(1).build()); }
+                static MobEffectInstance effectFor(int ticks) { return new MobEffectInstance(MobEffects.HASTE, ticks, 0); }
+                static Item.Properties withEffectFactory() { return new Item.Properties().food(new FoodProperties.Builder()
+                    .nutrition(4).effect(() -> effectFor(60), 0.5F).build()); }
                 static Item.Properties stew() { return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT).build()); }
             }
         """)
@@ -259,6 +292,14 @@ class Neo2612ItemFamilyContractsTest {
             "public static final net.minecraft.world.item.component.Consumable DRINK_MODPORTER_CONSUMABLE = net.minecraft.world.item.component.Consumables.defaultFood()" +
             ".onConsume(new net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect(new MobEffectInstance(MobEffects.HASTE, 20 * 10, 1), 1.0F)).build();"), output)
         assertTrue(output.contains("food(DRINK, example.Foods.DRINK_MODPORTER_CONSUMABLE)"), output)
+        assertContains(output, "FoodProperties SLOW = new FoodProperties(12, 12, false);")
+        assertContains(output, "SLOW_MODPORTER_CONSUMABLE = net.minecraft.world.item.component.Consumables.defaultFood().consumeSeconds(2.4F).build();")
+        assertContains(output, "propertiesForModporterConsumable(SLOW, example.Foods.SLOW_MODPORTER_CONSUMABLE)")
+        assertTrue(output.contains("example.Foods.propertiesForModporterConsumable(DRINK, example.Foods.DRINK_MODPORTER_CONSUMABLE)"), output)
+        assertTrue(output.contains("propertiesFor(FoodProperties food) { return new Item.Properties().food(food); }"), output)
+        assertTrue(output.contains("propertiesFor(new FoodProperties.Builder().nutrition(1).build())"), output)
+        assertTrue(output.contains("food(food, modporterConsumable)"), output)
+        assertTrue(output.contains("ApplyStatusEffectsConsumeEffect(effectFor(60), 0.5F)"), output)
         assertTrue(output.contains("return new Item.Properties().food(new FoodProperties.Builder().nutrition(6).build()).usingConvertsTo(net.minecraft.world.item.Items.IRON_INGOT);"), output)
     }
 
@@ -372,6 +413,24 @@ class Neo2612ItemFamilyContractsTest {
         val cases = listOf(
             "package example; class Probe { Object m() { return new net.minecraft.world.food.FoodProperties(1, 1.0F, false, 1.6F, java.util.Optional.empty(), java.util.List.of()); } }" to "has no 26.1.2 record",
             "package example; class Probe { static Object make() { return null; } Object m(net.minecraft.world.food.FoodProperties.Builder b) { return b.effect(() -> (net.minecraft.world.effect.MobEffectInstance) make(), 1.0F); } }" to "FoodProperties.Builder#effect",
+            """
+                package example;
+                import net.minecraft.world.effect.MobEffectInstance;
+                import net.minecraft.world.effect.MobEffects;
+                import net.minecraft.world.food.FoodProperties;
+                import net.minecraft.world.item.Item;
+                class Probe {
+                    static int calls;
+                    static MobEffectInstance make(int duration) {
+                        calls++;
+                        return new MobEffectInstance(MobEffects.HASTE, duration, 0);
+                    }
+                    Item.Properties place() {
+                        return new Item.Properties().food(new FoodProperties.Builder()
+                            .nutrition(3).effect(() -> make(60), 1.0F).build());
+                    }
+                }
+            """ to "Food effect needs a MobEffectInstance built from constants",
             "package example; public class Probe extends net.minecraft.world.item.Item { public Probe(Properties p) { super(p); } @Override public net.minecraft.sounds.SoundEvent getEatingSound() { return null; } }" to "Item#getEatingSound",
         )
         for ((index, case) in cases.withIndex()) {
@@ -382,6 +441,80 @@ class Neo2612ItemFamilyContractsTest {
             assertTrue(result.errors.any { case.second in it }, result.errors.joinToString())
             assertEquals(before, snapshot(source))
         }
+    }
+
+    @Test fun `food effect maps and default-component patches retain their separate behavior`() {
+        val (source, api) = fixture("food-effects-map-and-patch")
+        put(api, "com/google/common/collect/ImmutableMap.java", """
+            package com.google.common.collect;
+            public abstract class ImmutableMap<K,V> implements java.util.Map<K,V> {
+                public static class Builder<K,V> {
+                    public Builder<K,V> put(K key, V value) { return this; }
+                    public ImmutableMap<K,V> build() { return null; }
+                }
+            }
+        """)
+        put(api, "net/minecraft/core/component/DataComponentType.java",
+            "package net.minecraft.core.component; public class DataComponentType<T> {}")
+        put(api, "net/minecraft/core/component/DataComponents.java", """
+            package net.minecraft.core.component;
+            public class DataComponents {
+                public static final DataComponentType<net.minecraft.world.food.FoodProperties> FOOD = null;
+            }
+        """)
+        put(api, "net/minecraft/core/component/DataComponentPatch.java", """
+            package net.minecraft.core.component;
+            public class DataComponentPatch {
+                public static class Builder {
+                    public <T> Builder set(DataComponentType<T> type, T value) { return this; }
+                }
+            }
+        """)
+        put(api, "net/neoforged/neoforge/event/ModifyDefaultComponentsEvent.java", """
+            package net.neoforged.neoforge.event;
+            public class ModifyDefaultComponentsEvent {
+                public void modify(net.minecraft.world.level.ItemLike item,
+                    java.util.function.Consumer<net.minecraft.core.component.DataComponentPatch.Builder> patch) {}
+            }
+        """)
+        val fixture = put(source, "src/main/java/example/PreparedFood.java", """
+            package example;
+            import com.google.common.collect.ImmutableMap;
+            import java.util.Map;
+            import net.minecraft.core.component.DataComponents;
+            import net.minecraft.world.effect.MobEffectInstance;
+            import net.minecraft.world.effect.MobEffects;
+            import net.minecraft.world.food.FoodProperties;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.Items;
+            import net.neoforged.neoforge.event.ModifyDefaultComponentsEvent;
+            public class PreparedFood {
+                static final Map<Item, FoodProperties> EFFECTS = (new ImmutableMap.Builder<Item, FoodProperties>())
+                    .put(Items.IRON_INGOT, new FoodProperties.Builder().effect(() -> new MobEffectInstance(MobEffects.HASTE, 40, 0), 0.75F).build()).build();
+                static final FoodProperties REPLACEMENT = new FoodProperties.Builder().nutrition(9)
+                    .effect(() -> new MobEffectInstance(MobEffects.HASTE, 90, 0), 1.0F).usingConvertsTo(Items.IRON_INGOT).build();
+                static int observedDuration(Item item) {
+                    FoodProperties properties = EFFECTS.get(item);
+                    if (properties != null) {
+                        for (FoodProperties.PossibleEffect effect : properties.effects()) {
+                            return effect.effect() == null ? 0 : 40;
+                        }
+                    }
+                    return -1;
+                }
+                static void install(ModifyDefaultComponentsEvent event) {
+                    event.modify(Items.IRON_INGOT, builder -> builder.set(DataComponents.FOOD, REPLACEMENT));
+                }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val code = fixture.readText().replace(Regex("\\s+"), " ")
+        assertContains(code, "example.PreparedFood.EFFECTS_MODPORTER_EFFECTS.get(item)")
+        assertContains(code, "LegacyPossibleFoodEffect effect : properties")
+        assertContains(code, "new $items.LegacyPossibleFoodEffect(() -> new MobEffectInstance(MobEffects.HASTE, 40, 0), 0.75F)")
+        assertContains(code, "$items.LegacyDefaultFoodComponents.set(builder, REPLACEMENT, example.PreparedFood.REPLACEMENT_MODPORTER_CONSUMABLE, false, example.PreparedFood.REPLACEMENT_MODPORTER_REMAINDER)")
+        assertContains(code, "new net.minecraft.world.item.ItemStackTemplate(Items.IRON_INGOT)")
     }
 
     @Test fun `stack sensitive crafting remainders read the target item remainder`() {

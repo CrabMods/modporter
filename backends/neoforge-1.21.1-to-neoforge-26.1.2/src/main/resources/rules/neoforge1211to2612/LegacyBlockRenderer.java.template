@@ -122,6 +122,14 @@ public final class LegacyBlockRenderer {
         return new Target(mapped -> buffers.getBuffer(mapped), type, false);
     }
 
+    /** Preserve an eagerly acquired block-atlas buffer, including the caller's buffer acquisition order. */
+    public static Target held(VertexConsumer consumer, RenderType type) {
+        Target target = new Target(ignored -> consumer, type, true);
+        target.consumer = consumer;
+        target.atlas = TextureAtlas.LOCATION_BLOCKS;
+        return target;
+    }
+
     /** One foil buffer for all ordinary and unculled faces of a partial item, resolved on its first non-empty face. */
     public static Target foiledTarget(MultiBufferSource buffers, RenderType type, boolean foil) {
         // The 1.21.1 direct item foil always requested the ordinary glint before its base sheet.

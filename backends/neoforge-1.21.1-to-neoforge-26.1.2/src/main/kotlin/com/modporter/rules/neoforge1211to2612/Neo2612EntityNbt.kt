@@ -121,6 +121,18 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             when {
                 name in DATA_METHODS && params == listOf(COMPOUND) && isA(owner, ENTITY) ->
                     dataCall(project, call, owner.qualifiedName, helper, actions)
+                owner.qualifiedName == NEUTRAL_MOB && (
+                    name == "addPersistentAngerSaveData" && params == listOf(COMPOUND) ||
+                    name == "readPersistentAngerSaveData" && params == listOf(LEVEL, COMPOUND)
+                ) -> {
+                    val scope = call.scope.orElse(null)
+                    require(scope !is SuperExpr) { "Qualified super anger data needs separate dispatch: $call" }
+                    actions += call to {
+                        val arguments = NodeList<Expression>(call.scope.orElse(null)?.clone() ?: ThisExpr())
+                        call.arguments.forEach { arguments.add(it.clone()) }
+                        call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), name, arguments))
+                    }
+                }
                 name in setOf("save", "load") && params == listOf(COMPOUND) && owner.qualifiedName == ENTITY ->
                     instance(call, ENTITY, if (name == "save") "saveEntity" else "loadEntity", helper, types, actions)
                 name == "serializeNBT" && params == listOf(PROVIDER) && owner.qualifiedName == ENTITY_EXTENSION ->
@@ -172,6 +184,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             val resolved = runCatching { reference.resolve() }.getOrNull() ?: continue
             val owner = resolved.declaringType().qualifiedName
             require(owner !in setOf(ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, ENTITY_TYPE_BUILDER) &&
+                owner != NEUTRAL_MOB &&
                 !(owner == ENTITY && reference.identifier in setOf("save", "load") + DATA_METHODS) &&
                 !(owner == ENTITY_EXTENSION && reference.identifier in setOf("serializeNBT", "deserializeNBT")) &&
                 !(owner == BLOCK_ENTITY && reference.identifier == "loadWithComponents")) {
@@ -441,6 +454,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
 
     companion object {
         private const val ENTITY = "net.minecraft.world.entity.Entity"
+        private const val NEUTRAL_MOB = "net.minecraft.world.entity.NeutralMob"
         private const val ENTITY_EXTENSION = "net.neoforged.neoforge.common.extensions.IEntityExtension"
         private const val ENTITY_TYPE = "net.minecraft.world.entity.EntityType"
         private const val ENTITY_TYPE_BUILDER = "net.minecraft.world.entity.EntityType.Builder"
@@ -462,9 +476,9 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         private const val FOOD_DATA_SHA256 = "52250faaab1c36779b0db329394f38320c798c98540b98a1b888770537aea96f"
         private val DATA_METHODS = setOf("readAdditionalSaveData", "addAdditionalSaveData")
         private val CALL_NAMES = DATA_METHODS + setOf("save", "load", "serializeNBT", "deserializeNBT", "create", "createTag", "fromTag",
-            "loadWithComponents", "getExhaustionLevel", "setExhaustion", "build")
+            "loadWithComponents", "getExhaustionLevel", "setExhaustion", "build", "addPersistentAngerSaveData", "readPersistentAngerSaveData")
 
         /** Source APIs this family migrates, for the per-file symbol gate. */
-        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, BLOCK_ENTITY, FLYING_MOB)
+        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, BLOCK_ENTITY, FLYING_MOB, NEUTRAL_MOB)
     }
 }

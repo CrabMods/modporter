@@ -205,6 +205,8 @@ class Neo2612GeneralContractsTest {
                 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
                 import net.neoforged.neoforge.network.handling.IPayloadHandler;
                 public class PayloadRegistrar {
+                    public <T extends CustomPacketPayload> PayloadRegistrar playToServer(CustomPacketPayload.Type<T> type,
+                        net.minecraft.network.codec.StreamCodec<? super net.minecraft.network.RegistryFriendlyByteBuf, T> codec, IPayloadHandler<T> handler) { return this; }
                     public <T extends CustomPacketPayload> PayloadRegistrar playBidirectional(CustomPacketPayload.Type<T> type,
                         net.minecraft.network.codec.StreamCodec<? super net.minecraft.network.RegistryFriendlyByteBuf, T> codec, IPayloadHandler<T> handler) { return this; }
                 }""".trimIndent()
@@ -455,6 +457,263 @@ class Neo2612GeneralContractsTest {
         assertTrue(output.contains("import net.minecraft.world.entity.vehicle.boat.AbstractChestBoat;"), output)
         assertFalse(output.contains("import net.minecraft.world.entity.vehicle.Boat;"), output)
         assertFalse(output.contains("import net.minecraft.world.entity.animal.WaterAnimal;"), output)
+    }
+
+    @Test fun `window redirect forwards the backend and keeps the original custom branch guarded`() {
+        val (source, api) = fixture()
+        val file = put(source, "src/main/java/example/WindowHooks.java", """
+            package example;
+            import com.mojang.blaze3d.platform.Window;
+            import net.neoforged.fml.loading.ImmediateWindowHandler;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            import java.util.function.*;
+            @Mixin(Window.class)
+            public class WindowHooks {
+                static boolean custom;
+                @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/neoforged/fml/loading/ImmediateWindowHandler;setupMinecraftWindow(Ljava/util/function/IntSupplier;Ljava/util/function/IntSupplier;Ljava/util/function/Supplier;Ljava/util/function/LongSupplier;)J"))
+                private long open(IntSupplier w, IntSupplier h, Supplier<String> title, LongSupplier monitor) {
+                    if (!custom) return ImmediateWindowHandler.setupMinecraftWindow(w, h, title, monitor);
+                    return use(w.getAsInt(), h.getAsInt(), title.get(), monitor.getAsLong());
+                }
+                private long use(int w, int h, String s, long m) { return m; }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        for (part in listOf("method = \"createWindow\"", ";createGlfwWindow(IILjava/lang/String;JLcom/mojang/blaze3d/systems/GpuBackend;)J",
+            "int w, int h, String title, long monitor", "Window.createGlfwWindow(w, h, title, monitor, modporterBackend)",
+            "modporterBackend.setWindowHints()", "return use(w, h, title, monitor);")) assertContains(output, part)
+        assertFalse("setupMinecraftWindow(" in output, output)
+    }
+
+    @Test fun `cycle button moves a proven stable initial value only and screen reinitialization keeps dimensions`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/client/gui/screens/Screen.java", """
+            package net.minecraft.client.gui.screens;
+            public class Screen {
+                protected Object minecraft;
+                public final void init(Object mc, int width, int height) {}
+            }""".trimIndent())
+        put(api, "net/minecraft/client/gui/components/CycleButton.java", """
+            package net.minecraft.client.gui.components;
+            public class CycleButton {
+                public static CycleButton builder(java.util.function.Function<String,String> f) { return new CycleButton(); }
+                public CycleButton displayOnlyValue() { return this; }
+                public CycleButton withValues(java.util.List<String> values) { return this; }
+                public CycleButton withInitialValue(String s) { return this; }
+            }""".trimIndent())
+        val file = put(source, "src/main/java/example/Selector.java", """
+            package example;
+            import net.minecraft.client.gui.screens.Screen;
+            import net.minecraft.client.gui.components.CycleButton;
+            class Selector extends Screen {
+                Object create(java.util.List<String> all) {
+                    this.init(this.minecraft, 320, 240);
+                    final String first = all.get(0);
+                    return CycleButton.builder(String::trim).displayOnlyValue().withValues(all).withInitialValue(first);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        assertContains(output, "this.init(320, 240)")
+        assertContains(output, "CycleButton.builder(String::trim, first).displayOnlyValue().withValues(all)")
+        assertFalse("withInitialValue(first)" in output, output)
+    }
+
+    @Test fun `selection lists forward the original body and row geometry to the target hooks`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics {}")
+        put(api, "net/minecraft/client/gui/components/ObjectSelectionList.java", """
+            package net.minecraft.client.gui.components;
+            import net.minecraft.client.gui.GuiGraphics;
+            public class ObjectSelectionList<E> {
+                public int getMaxScroll() { return 0; }
+                public double getScrollAmount() { return 0; }
+                protected int getMaxPosition() { return 0; }
+                protected boolean isSelectedItem(int i) { return true; }
+                protected void renderListBackground(GuiGraphics g) {}
+                protected void renderListSeparators(GuiGraphics g) {}
+                protected void renderSelection(GuiGraphics g, int t, int w, int h, int a, int b) {}
+                protected void renderDecorations(GuiGraphics g, int x, int y) {}
+                public static class Entry<E> {
+                    public void render(GuiGraphics g, int i, int t, int l, int w, int h, int x, int y, boolean hover, float partial) {}
+                }
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Rows.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.components.ObjectSelectionList;
+            public class Rows extends ObjectSelectionList<Rows.Cell> {
+                @Override protected void renderListBackground(GuiGraphics g) { super.renderListBackground(g); }
+                @Override protected void renderListSeparators(GuiGraphics g) {}
+                @Override protected void renderDecorations(GuiGraphics g, int x, int y) {
+                    int a = this.getMaxScroll() + this.getMaxPosition() - (int)this.getScrollAmount();
+                }
+                @Override protected void renderSelection(GuiGraphics g, int t, int w, int h, int a, int b) {}
+                public class Cell extends ObjectSelectionList.Entry<Cell> {
+                    @Override public void render(GuiGraphics g, int i, int t, int l, int w, int h, int x, int y, boolean hover, float partial) {
+                        if (Rows.this.isSelectedItem(i)) System.out.println(t + l + w + h);
+                    }
+                }
+            }
+            class Other { int getMaxScroll() { return 1; } int retained() { return this.getMaxScroll(); } }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        for (part in listOf("extractListBackground(", "super.extractListBackground(g)", "extractListSeparators(",
+            "extractSelection(", "this.renderSelection(g, entry.getContentY()", "this.list.children().indexOf(this)",
+            "this.getContentHeight()", "extractContent(", "this.maxScrollAmount()", "this.contentHeight() - 4",
+            "this.scrollAmount()", "super.extractScrollbar(g, x, y)", "this.renderDecorations(g, x, y)",
+            "java.util.Objects.equals(this.getSelected()", "System.out.println(t + l + w + h)", "return this.getMaxScroll()")) {
+            assertContains(output, part)
+        }
+    }
+
+    @Test fun `synchronous screenshot pixels and dynamic image registration retain native values`() {
+        val (source, api) = fixture()
+        mapOf(
+            "com/mojang/blaze3d/pipeline/RenderTarget.java" to "package com.mojang.blaze3d.pipeline; public class RenderTarget {}",
+            "com/mojang/blaze3d/platform/NativeImage.java" to "package com.mojang.blaze3d.platform; public class NativeImage { public int getPixelRGBA(int x, int y) { return 0; } }",
+            "net/minecraft/client/Screenshot.java" to "package net.minecraft.client; public class Screenshot { public static com.mojang.blaze3d.platform.NativeImage takeScreenshot(com.mojang.blaze3d.pipeline.RenderTarget t) { return null; } }",
+            "net/minecraft/client/renderer/texture/DynamicTexture.java" to "package net.minecraft.client.renderer.texture; public class DynamicTexture { public DynamicTexture(com.mojang.blaze3d.platform.NativeImage image) {} }",
+            "net/minecraft/client/renderer/texture/TextureManager.java" to "package net.minecraft.client.renderer.texture; public class TextureManager { public Object register(String name, DynamicTexture image) { return null; } }"
+        ).forEach { (path, code) -> put(api, path, code) }
+        val file = put(source, "src/main/java/example/Images.java", """
+            package example;
+            import net.minecraft.client.Screenshot;
+            import net.minecraft.client.renderer.texture.DynamicTexture;
+            import net.minecraft.client.renderer.texture.TextureManager;
+            import com.mojang.blaze3d.platform.NativeImage;
+            import com.mojang.blaze3d.pipeline.RenderTarget;
+            class Images {
+                Object apply(RenderTarget target, TextureManager textures) {
+                    NativeImage src = Screenshot.takeScreenshot(target);
+                    int pixel = src.getPixelRGBA(1, 2);
+                    DynamicTexture texture = new DynamicTexture(src);
+                    return textures.register("thumbnail", texture);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val code = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        assertContains(code, "LegacyClientImages.takeScreenshot(target)")
+        assertContains(code, "net.minecraft.util.ARGB.toABGR(src.getPixel(1, 2))")
+        assertContains(code, "new DynamicTexture(() -> \"dynamic\", src)")
+        assertContains(code, "LegacyClientImages.register(textures, \"thumbnail\", texture)")
+        val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyClientImages.java").readText()
+        for (part in listOf("encoder.createFence()", "encoder.mapBuffer", "height - y - 1", "manager.register(id, texture)")) {
+            assertContains(helper, part)
+        }
+    }
+
+    @Test fun `guarded setup restores an orphan screen listener exactly once and respects manual and automatic owners`() {
+        val (source, api) = fixture()
+        mapOf(
+            "net/neoforged/api/distmarker/Dist.java" to "package net.neoforged.api.distmarker; public enum Dist { CLIENT, DEDICATED_SERVER }",
+            "net/neoforged/bus/api/IEventBus.java" to "package net.neoforged.bus.api; public interface IEventBus { <T> void addListener(java.util.function.Consumer<T> hook); }",
+            "net/neoforged/fml/loading/FMLLoader.java" to "package net.neoforged.fml.loading; public class FMLLoader { public static net.neoforged.api.distmarker.Dist getDist(){ return null; } }",
+            "net/neoforged/fml/event/lifecycle/FMLClientSetupEvent.java" to "package net.neoforged.fml.event.lifecycle; public class FMLClientSetupEvent {}",
+            "net/neoforged/neoforge/client/event/RegisterMenuScreensEvent.java" to "package net.neoforged.neoforge.client.event; public class RegisterMenuScreensEvent {}"
+        ).forEach { (path, body) -> put(api, path, body) }
+        val clients = listOf("Orphan", "Manual", "Automatic", "Local")
+        for (client in clients) {
+            val annotation = if (client == "Automatic") "@net.neoforged.fml.common.EventBusSubscriber" else ""
+            val event = if (client == "Local") "String" else "RegisterMenuScreensEvent"
+            put(source, "src/main/java/example/$client.java", """
+                package example;
+                import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+                import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+                import net.neoforged.bus.api.SubscribeEvent;
+                $annotation
+                public class $client {
+                    public static void start(FMLClientSetupEvent e) {}
+                    @SubscribeEvent public static void screens($event e) {}
+                }
+            """.trimIndent())
+        }
+        val anchors = clients.joinToString("\n") { "bus.addListener(example.$it::start);" }
+        val file = put(source, "src/main/java/example/Demo.java", """
+            package example;
+            import net.neoforged.bus.api.IEventBus;
+            public class Demo {
+                public Demo(IEventBus bus) {
+                    if (net.neoforged.fml.loading.FMLLoader.getDist() == net.neoforged.api.distmarker.Dist.CLIENT) {
+                        $anchors
+                        bus.addListener(example.Manual::screens);
+                    }
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = com.github.javaparser.StaticJavaParser.parse(file.readText())
+        val guard = output.findFirst(com.github.javaparser.ast.stmt.IfStmt::class.java).orElseThrow()
+        val calls = guard.thenStmt.toString()
+        for (name in clients) {
+            assertEquals(if (name in setOf("Orphan", "Manual")) 1 else 0,
+                Regex("example\\.$name::screens").findAll(calls).count(), calls)
+        }
+    }
+
+    @Test fun `nested registrations follow bound client sends and preserve server and mixed flows`() {
+        val (source, api) = fixture()
+        put(api, "net/neoforged/neoforge/network/PacketDistributor.java", """
+            package net.neoforged.neoforge.network;
+            import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+            public class PacketDistributor {
+                public static void sendToPlayer(Object player, CustomPacketPayload payload, CustomPacketPayload... more) {}
+                public static void sendToServer(CustomPacketPayload payload, CustomPacketPayload... more) {}
+            }
+        """.trimIndent())
+        val types = listOf("Display", "Request", "Both", "Unknown")
+        val declarations = types.joinToString("\n") { name -> """
+            public static class $name implements CustomPacketPayload {
+                public static final CustomPacketPayload.Type<$name> TYPE = null;
+                public static final net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf, $name> STREAM_CODEC = null;
+            }""" }
+        put(source, "src/main/java/example/serverbound/Messages.java", """
+            package example.serverbound;
+            import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+            public class Messages { $declarations }
+        """.trimIndent())
+        put(source, "src/main/java/example/Sender.java", """
+            package example;
+            import example.serverbound.Messages;
+            import net.neoforged.neoforge.network.PacketDistributor;
+            class Sender {
+                void send(Object player) {
+                    PacketDistributor.sendToPlayer(player, new Messages.Display());
+                    PacketDistributor.sendToPlayer(player, new Messages.Both());
+                    PacketDistributor.sendToServer(new Messages.Both());
+                    PacketDistributor.sendToServer(new Messages.Request());
+                    // PacketDistributor.sendToPlayer(player, new Messages.Unknown());
+                }
+            }
+        """.trimIndent())
+        val registrations = types.joinToString("\n") { name ->
+            "r.playToServer(Messages.$name.TYPE, Messages.$name.STREAM_CODEC, (payload, context) -> {});"
+        }
+        val file = put(source, "src/main/java/example/Registry.java", """
+            package example;
+            import example.serverbound.*;
+            import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+            class Registry {
+                static void register(PayloadRegistrar r) { $registrations }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val printed = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        assertContains(printed, "r.playToClient(Messages.Display.TYPE,")
+        for (name in types.drop(1)) assertContains(printed, "r.playToServer(Messages.$name.TYPE,")
     }
 
     @Test fun `loader utilities and payload registrations keep their routing`() {

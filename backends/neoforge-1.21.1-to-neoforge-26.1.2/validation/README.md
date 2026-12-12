@@ -17,9 +17,12 @@ It uses native input and asynchronous GPU screenshot readback after frame
 submission. It upgrades a copy of the owned 1.21.1 world, checks inventory
 restoration, saves and exits normally, and verifies the pristine fixture is
 unchanged. Exact SDK diagnostics are allowed only when independently reproduced
-with the candidate absent. A functional warning, including an ignored
-recipe or a missing model, blocks the lane. Evidence that the original mod
-or a dependency already had the defect stays with the finding.
+with the candidate absent. The origin audit preserves diagnostics that can be
+reproduced in the original mod, a verified dependency or the pinned vanilla
+resources. For example, an intentionally empty vanilla sound needs the exact
+asset index and sound definitions, no matching event override in any loaded
+mod and matching occurrences in both logs. A new or unverified warning fails
+the lane. A crash or an incomplete native scenario always fails.
 
 The GameTest lane runs a real native GameTest server and checks both its exit
 and JUnit XML report. `scripts/upstream_gametests.py` first derives the expected

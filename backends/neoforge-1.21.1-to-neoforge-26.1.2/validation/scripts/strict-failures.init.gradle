@@ -1,0 +1,24 @@
+// Observe each real test task on both inputs. Never change test selection or outcomes.
+if (gradle.parent != null) return
+gradle.beforeProject { project ->
+    project.tasks.withType(org.gradle.api.tasks.testing.AbstractTestTask).configureEach { task ->
+        def record = { data ->
+            task.logger.lifecycle('MODPORTER_TEST_RESULT ' + groovy.json.JsonOutput.toJson([task: task.path] + data))
+        }
+        task.afterTest { descriptor, result ->
+            if (result.resultType == org.gradle.api.tasks.testing.TestResult.ResultType.FAILURE) {
+                record([kind: 'failure', className: descriptor.className, name: descriptor.name,
+                        display: descriptor.displayName, causes: result.exceptions.collect { error ->
+                    [type: error.class.name, message: error.message,
+                     site: error.stackTrace.find { it.className == descriptor.className }?.toString()]
+                }])
+            }
+        }
+        task.afterSuite { suite, result ->
+            if (suite.parent == null) {
+                record([kind: 'summary', total: result.testCount, skipped: result.skippedTestCount,
+                        failed: result.failedTestCount, result: result.resultType.name()])
+            }
+        }
+    }
+}

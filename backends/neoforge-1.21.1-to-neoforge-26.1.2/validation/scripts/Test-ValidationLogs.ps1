@@ -2097,12 +2097,30 @@ if (Test-Path -LiteralPath $HarnessReceiptPath -PathType Leaf) {
     if ($harnessDocument.PSObject.Properties.Name -contains 'target') { $script:harnessTarget = $harnessDocument.target }
 }
 
+$vanillaLines = @{}
+if ($Lane -eq 'client' -and $script:gameLog.Count -gt 0 -and
+        @($lines -cmatch 'Unable to play empty soundEvent: minecraft:').Count -gt 0) {
+    $proofScript = Join-Path $PSScriptRoot '../../../../scripts/vanilla_sound_evidence.py'
+    if (Test-Path -LiteralPath $proofScript -PathType Leaf) {
+        $pythonExe = (Get-Command $(if ($IsWindows) { 'python' } else { 'python3' }) -CommandType Application | Select-Object -First 1).Source
+        $records = & $pythonExe -B $proofScript $LogPath $GameLogPath $HarnessReceiptPath
+        if ($LASTEXITCODE -ne 0) { throw 'Could not verify vanilla sound diagnostics' }
+        foreach ($row in @($records | ConvertFrom-Json)) {
+            $vanillaLines["$($row.log)/$($row.line)"] = $row
+        }
+    }
+}
+
 $classified = [Collections.Generic.List[object]]::new()
 for ($index = 0; $index -lt $lines.Count; $index++) {
     $line = $lines[$index]
     $isFatal = @($fatalPatterns | Where-Object { $line -match $_ }).Count -gt 0
     $isWarning = @($warningPatterns | Where-Object { $line -match $_ }).Count -gt 0
     if (-not $isFatal -and -not $isWarning) {
+        continue
+    }
+    if (!$isFatal -and $vanillaLines.ContainsKey("console/$($index + 1)")) {
+        $allowed.Add($vanillaLines["console/$($index + 1)"])
         continue
     }
     $missing = [Text.RegularExpressions.Regex]::Match($line, $missingTexturesWarn)
@@ -2123,24 +2141,17 @@ for ($index = 0; $index -lt $lines.Count; $index++) {
             if ($null -ne $pair) {
                 $unverified = Test-MissingTextureBaseline $pair
                 if ($null -eq $unverified) {
-                    $findings.Add([ordered]@{
-                        line = $next + 1
-                        severity = 'warning'
-                        conditionId = [string]$pair.id
-                        text = "Missing textures in model $model`: $texture"
-                        provenance = [string]$pair.provenance
-                    })
+                    $allowed.Add([ordered]@{ line = $next + 1; conditionId = [string]$pair.id; text = "$model -> $texture"; provenance = [string]$pair.provenance })
                 } else {
                     $findings.Add([ordered]@{ line = $next + 1; severity = 'warning'; text = "Missing textures in model $model`: $texture ($unverified)" })
                 }
             } elseif ($Lane -eq 'client') {
                 $dynMissing = Resolve-DynamicMissingModelTexture $line ($index + 1) $model $texture ($next + 1)
                 if (@($dynMissing.reasons).Count -eq 0) {
-                    $findings.Add([ordered]@{
+                    $allowed.Add([ordered]@{
                         line = $next + 1
-                        severity = 'warning'
                         conditionId = [string]$dynMissing.conditionId
-                        text = "Missing textures in model $model`: $texture"
+                        text = "$model -> $texture"
                         evidence = $dynMissing.evidence
                     })
                 } else {
@@ -2166,7 +2177,7 @@ for ($index = 0; $index -lt $lines.Count; $index++) {
     } | Select-Object -First 1
     $classified.Add(@{ index = $index; line = $line; fatal = $isFatal; condition = $matchingCondition })
 }
-# Re-derive inherited defects once per run so their blocking findings retain source evidence.
+# Re-derive inherited defects once per run. An unmatched occurrence remains blocking.
 $inheritedResults = @{}
 foreach ($entry in $classified) {
     $condition = $entry.condition
@@ -2380,7 +2391,7 @@ foreach ($entry in $classified) {
             (-not $entry.fatal -or ($parts.level -ceq 'ERROR' -and -not $otherFatal))
         $refused = @($result.reasons) + @(if (-not $levelOk) { 'the line is not at the condition''s pinned level, or matches another fatal pattern' })
         if ($refused.Count -eq 0) { $extra.evidence = $result.evidence }
-        $allowable = $false
+        $allowable = $refused.Count -eq 0 -and $null -ne $result.evidence
     } elseif ($allowable -and $condition.PSObject.Properties.Name -contains 'reportNote') {
         $extra.note = [string]$condition.reportNote
     } elseif ($null -eq $condition -and $entry.ContainsKey('dynamicKey')) {
@@ -2388,8 +2399,7 @@ foreach ($entry in $classified) {
         $condId = [string]$dynRes.conditionId
         $refused = @($dynRes.reasons)
         if ($refused.Count -eq 0) { $extra.evidence = $dynRes.evidence }
-        # Only a dependency's verified development-only diagnostic can pass.
-        $allowable = $refused.Count -eq 0 -and $entry.dynamicDescriptor.kind -ceq 'ext-mixin-refmap'
+        $allowable = $refused.Count -eq 0 -and $null -ne $dynRes.evidence
     }
     if ($allowable) {
         $allowed.Add([ordered]@{
@@ -2438,6 +2448,10 @@ if ($script:gameLog.Count -gt 0) {
         $fatal = @($fatalPatterns | Where-Object { $line -match $_ }).Count -gt 0
         if (!$fatal -and !@($warningPatterns | Where-Object { $line -match $_ }).Count) { continue }
         $parts = Get-LogEventParts $line $true
+        if (!$fatal -and $vanillaLines.ContainsKey("game/$($i + 1)")) {
+            $allowed.Add($vanillaLines["game/$($i + 1)"])
+            continue
+        }
         $key = Get-DiagnosticKey $line $parts
         if ($mirrored.ContainsKey($key) -and $mirrored[$key] -gt 0) {
             $mirrored[$key]--
@@ -2453,6 +2467,32 @@ if ($script:gameLog.Count -gt 0) {
         $findings.Add([ordered]@{ line = $i + 1; log = 'game'
             severity = if ($fatal) { 'fatal' } else { 'warning' }; text = $line.Trim() })
     }
+}
+
+# Only pre-world diagnostics reproduced by an independent client with the same
+# external JARs are eligible. Never remove game-only findings or missing markers.
+$clientDependencyControl = $null
+if ($Lane -eq 'client' -and $findings.Count -gt 0 -and $env:MODPORTER_CLIENT_DEPENDENCY_CONTROL) {
+    $control = Join-Path $PSScriptRoot '../../../../scripts/external_client_control.py'
+    $pythonExe = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $raw = & $pythonExe -B $control (Split-Path -Parent $LogPath) $env:MODPORTER_CLIENT_DEPENDENCY_CONTROL
+    if ($LASTEXITCODE -ne 0) { throw 'Dependency control validation failed' }
+    $comparison = $raw | ConvertFrom-Json
+    $byLine = @{}
+    foreach ($match in $comparison.matches) { $byLine[[int]$match.line] = $match }
+    $unmatched = [Collections.Generic.List[object]]::new()
+    foreach ($finding in $findings) {
+        $number = [int]$finding.line
+        if ($byLine.ContainsKey($number) -and !$finding.Contains('log') -and
+                $finding.severity -in @('warning','fatal')) {
+            $allowed.Add($byLine[$number])
+            $byLine.Remove($number)
+            $clientDependencyControl = $comparison.record
+        } else {
+            $unmatched.Add($finding)
+        }
+    }
+    $findings = $unmatched
 }
 
 # Keep entries in line order within each log.
@@ -2623,7 +2663,8 @@ $audit = [ordered]@{
     } else {
         $null
     }
-    runtimeWarningPolicy = 'functional-warnings-block.v1'
+    runtimeWarningPolicy = 'verified-upstream-and-vanilla.v2'
+    clientDependencyControl = $clientDependencyControl
     findingCount = $findings.Count
     allowedConditionCount = $allowed.Count
     findings = @($findings)

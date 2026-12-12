@@ -271,12 +271,14 @@ class Neo2612BatchA26ContractsTest {
             public abstract class RenderType extends RenderStateShard {
                 protected RenderType(String n, Object f, Object m, int s, boolean c, boolean u, Runnable a, Runnable b) {}
                 public static RenderType create(String n, Object f, Object m, int s, boolean c, boolean u, CompositeState st) { return null; }
+                public enum OutlineProperty { NONE, IS_OUTLINE, AFFECTS_OUTLINE }
                 public static class CompositeState {
                     public static Builder builder() { return new Builder(); }
                     public static class Builder {
                         public Builder setShaderState(Object s) { return this; }
                         public Builder setTexturingState(Object s) { return this; }
                         public CompositeState createCompositeState(boolean b) { return new CompositeState(); }
+                        public CompositeState createCompositeState(OutlineProperty o) { return new CompositeState(); }
                     }
                 }
             }
@@ -289,6 +291,8 @@ class Neo2612BatchA26ContractsTest {
                 public SampleRenderTypes(String n, Object f, Object m, int s, boolean c, boolean u, Runnable a, Runnable b) {
                     super(n, f, m, s, c, u, a, b);
                 }
+                public static final RenderType OUTLINE = create("outline", null, null, 256, false, false,
+                    RenderType.CompositeState.builder().createCompositeState(RenderType.OutlineProperty.IS_OUTLINE));
                 public static final RenderType CUSTOM = create("custom", null, null, 256, false, true,
                     RenderType.CompositeState.builder().setShaderState(RENDERTYPE_ENERGY_SWIRL_SHADER)
                         .setTexturingState(new OffsetShard()).createCompositeState(false));
@@ -305,6 +309,10 @@ class Neo2612BatchA26ContractsTest {
         assertTrue(text.contains("com.modporter.generated.examplemod.v2612.client.LegacyRenderStateShard.create("), text)
         assertTrue(text.contains("com.modporter.generated.examplemod.v2612.client.LegacyRenderStateShard.CompositeState.builder()"), text)
         assertTrue(text.contains("extends LegacyRenderStateShard.TexturingStateShard"), text)
+        assertTrue(text.contains("RenderSetup.OutlineProperty.IS_OUTLINE"), text)
+        val bridge = project.resolve("src/main/java/com/modporter/generated/examplemod/v2612/client/LegacyRenderStateShard.java").readText()
+        assertTrue(bridge.contains(".setOutline(state.outline)") && bridge.contains("builder.setOutputTarget(state.output)"), bridge)
+        assertTrue(bridge.contains("RenderSetup.OutlineProperty.AFFECTS_OUTLINE : RenderSetup.OutlineProperty.NONE"), bridge)
         assertTrue(project.resolve("src/main/java/com/modporter/generated/examplemod/v2612/client/LegacyRenderStateShard.java").exists())
     }
 

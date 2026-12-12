@@ -2,6 +2,7 @@ package com.modporter.rules
 
 import kotlinx.serialization.json.*
 
+import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
@@ -9,6 +10,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612BakedModels
 import com.modporter.rules.neoforge1211to2612.Neo2612CutoutAtlas
 import com.modporter.rules.neoforge1211to2612.Neo2612LegacyGeometryResources
 import com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass
@@ -21,6 +23,82 @@ import kotlin.test.*
 class Neo2612BakedModelsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent()) }
+
+    @Test fun `a registered block entity renderer transports its context dispatcher and held model buffer`() {
+        val root = project("context-dispatcher", """
+            package example;
+            import com.mojang.blaze3d.vertex.*;
+            import net.minecraft.client.renderer.*;
+            import net.minecraft.client.renderer.block.BlockRenderDispatcher;
+            import net.minecraft.client.renderer.blockentity.*;
+            import net.minecraft.client.resources.model.BakedModel;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+            import net.neoforged.neoforge.client.model.data.ModelData;
+            public class RenderProbe implements BlockEntityRenderer<Object> {
+                private final BlockRenderDispatcher renderer;
+                public RenderProbe(BlockEntityRendererProvider.Context context) {
+                    this.renderer = context.getBlockRenderDispatcher();
+                }
+                static void register(EntityRenderersEvent.RegisterRenderers event) {
+                    event.registerBlockEntityRenderer(null, RenderProbe::new);
+                }
+                void draw(PoseStack.Pose pose, MultiBufferSource buffers, BakedModel model, BlockState state) {
+                    final RenderType type = RenderType.cutout();
+                    final VertexConsumer vertices = buffers.getBuffer(type);
+                    renderer.getModelRenderer().renderModel(pose, vertices, state, model, 1, 1, 1, 0, 0, ModelData.EMPTY, type);
+                    drawAgain(pose, vertices, state, model);
+                }
+                private void drawAgain(PoseStack.Pose pose, final VertexConsumer vertices, BlockState state, BakedModel model) {
+                    renderer.getModelRenderer().renderModel(pose, vertices, state, model, 1, 1, 1, 0, 0, ModelData.EMPTY, RenderType.cutout());
+                }
+            }
+        """, file = "RenderProbe.java")
+        val sdk = api()
+        put(sdk, "com/mojang/blaze3d/vertex/PoseStack.java",
+            "package com.mojang.blaze3d.vertex; public class PoseStack { public static class Pose {} }")
+        put(sdk, "net/minecraft/client/renderer/blockentity/BlockEntityRenderer.java",
+            "package net.minecraft.client.renderer.blockentity; public interface BlockEntityRenderer<T> {}")
+        put(sdk, "net/minecraft/client/renderer/blockentity/BlockEntityRendererProvider.java", """
+            package net.minecraft.client.renderer.blockentity;
+            public interface BlockEntityRendererProvider<T> {
+                BlockEntityRenderer<T> create(Context context);
+                class Context {
+                    public net.minecraft.client.renderer.block.BlockRenderDispatcher getBlockRenderDispatcher() { return null; }
+                }
+            }
+        """)
+        put(sdk, "net/neoforged/neoforge/client/event/EntityRenderersEvent.java", """
+            package net.neoforged.neoforge.client.event;
+            public class EntityRenderersEvent {
+                public static class RegisterRenderers {
+                    public void registerBlockEntityRenderer(Object type, net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider<Object> factory) {}
+                }
+            }
+        """)
+        val modelRenderer = sdk.resolve("net/minecraft/client/renderer/block/ModelBlockRenderer.java")
+        modelRenderer.writeText(modelRenderer.readText().trimEnd().dropLast(1) + """
+            public void renderModel(com.mojang.blaze3d.vertex.PoseStack.Pose pose,
+                com.mojang.blaze3d.vertex.VertexConsumer vertices, net.minecraft.world.level.block.state.BlockState state,
+                net.minecraft.client.resources.model.BakedModel model, float r, float g, float b, int light, int overlay,
+                net.neoforged.neoforge.client.model.data.ModelData data, net.minecraft.client.renderer.RenderType type) {}
+            }
+        """.trimIndent())
+        val types = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types))
+        types.add(JavaParserTypeSolver(sdk, config))
+        types.add(JavaParserTypeSolver(root.resolve("src/main/java"), config))
+        types.add(ReflectionTypeSolver())
+        val unit = JavaParser(config).parse(root.resolve("src/main/java/example/RenderProbe.java")).result.orElseThrow()
+        val models = Neo2612BakedModels(root, listOf(unit), types)
+        models.plan(unit).forEach { it() }
+        val printed = unit.toString()
+        assertFalse(printed.contains("BlockRenderDispatcher"), printed)
+        assertContains(printed, "final VertexConsumer vertices = buffers.getBuffer(type);")
+        assertContains(printed, "LegacyBlockRenderer.held(vertices, type)")
+        assertContains(printed, "LegacyBlockRenderer.held(vertices, RenderType.cutout())")
+    }
 
     /** 1.21.1 / NeoForge 21.1 declarations the sources name. */
     private fun api(): Path {

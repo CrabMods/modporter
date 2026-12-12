@@ -1,0 +1,224 @@
+package $C;
+
+import java.util.HashMap;
+import java.util.Map;
+import net.minecraft.block.*;
+import net.minecraft.init.Blocks;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.world.World;
+
+/**
+ * Source Forge's RotationHelper: it rotates the metadata of the vanilla block kinds it knows about an axis, telling
+ * the kind from the block it is given. Directions are source direction indices (down, up, north, south, west,
+ * east; 6 unknown), which are the target facing indices.
+ */
+public final class LegacyRotation {
+    private LegacyRotation() {
+    }
+
+    private enum Kind {
+        LOG, DISPENSER, BED, RAIL, RAIL_POWERED, RAIL_ASCENDING, RAIL_CORNER, TORCH, STAIR, CHEST, SIGNPOST, DOOR, LEVER, BUTTON,
+        REDSTONE_REPEATER, TRAPDOOR, MUSHROOM_CAP, MUSHROOM_CAP_CORNER, MUSHROOM_CAP_SIDE, VINE, SKULL, ANVIL
+    }
+
+    private static final int UNKNOWN = 6;
+    private static final int[][] ROTATION = {
+        {0, 1, 4, 5, 3, 2, 6},
+        {0, 1, 5, 4, 2, 3, 6},
+        {5, 4, 2, 3, 0, 1, 6},
+        {4, 5, 2, 3, 1, 0, 6},
+        {2, 3, 1, 0, 4, 5, 6},
+        {3, 2, 0, 1, 4, 5, 6},
+        {0, 1, 2, 3, 4, 5, 6},
+    };
+    private static final int[][] OFFSETS = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, 0, 0}};
+    private static final Map<Kind, int[][]> MAPPINGS = new HashMap<Kind, int[][]>();
+
+    static {
+        // {metadata, direction} pairs
+        MAPPINGS.put(Kind.LOG, new int[][] {{0, 1}, {4, 5}, {8, 3}});
+        MAPPINGS.put(Kind.BED, new int[][] {{0, 3}, {1, 4}, {2, 2}, {3, 5}});
+        MAPPINGS.put(Kind.RAIL_ASCENDING, new int[][] {{2, 5}, {3, 4}, {4, 2}, {5, 3}});
+        MAPPINGS.put(Kind.RAIL_CORNER, new int[][] {{6, 4}, {7, 2}, {8, 5}, {9, 3}});
+        MAPPINGS.put(Kind.LEVER, new int[][] {{1, 5}, {2, 4}, {3, 3}, {4, 2}, {5, 1}, {7, 0}});
+        MAPPINGS.put(Kind.DOOR, new int[][] {{0, 4}, {1, 2}, {2, 5}, {3, 3}});
+        MAPPINGS.put(Kind.REDSTONE_REPEATER, new int[][] {{0, 2}, {1, 5}, {2, 3}, {3, 4}});
+        MAPPINGS.put(Kind.MUSHROOM_CAP_CORNER, new int[][] {{1, 5}, {3, 3}, {7, 2}, {9, 4}});
+        MAPPINGS.put(Kind.MUSHROOM_CAP_SIDE, new int[][] {{2, 2}, {4, 4}, {6, 5}, {8, 3}});
+        MAPPINGS.put(Kind.ANVIL, new int[][] {{0, 3}, {1, 5}});
+    }
+
+    private static int index(EnumFacing facing) {
+        return facing == null ? UNKNOWN : facing.getIndex();
+    }
+
+    public static boolean rotateVanillaBlock(Block block, World world, int x, int y, int z, EnumFacing facing) {
+        if (world.isRemote) {
+            return false;
+        }
+        int axis = index(facing);
+        if (axis == 1 || axis == 0) {
+            if (block instanceof BlockBed || block instanceof BlockPumpkin || block instanceof BlockFenceGate || block instanceof BlockEndPortalFrame
+                || block instanceof BlockTripWireHook || block instanceof BlockCocoa) {
+                return rotate(world, x, y, z, axis, 3, Kind.BED);
+            }
+            if (block instanceof BlockRail) {
+                return rotate(world, x, y, z, axis, 15, Kind.RAIL);
+            }
+            if (block instanceof BlockRailPowered || block instanceof BlockRailDetector) {
+                return rotate(world, x, y, z, axis, 7, Kind.RAIL_POWERED);
+            }
+            if (block instanceof BlockStairs) {
+                return rotate(world, x, y, z, axis, 3, Kind.STAIR);
+            }
+            if (block instanceof BlockChest || block instanceof BlockEnderChest || block instanceof BlockFurnace || block instanceof BlockLadder
+                || block == Blocks.wall_sign) {
+                return rotate(world, x, y, z, axis, 7, Kind.CHEST);
+            }
+            if (block == Blocks.standing_sign) {
+                return rotate(world, x, y, z, axis, 15, Kind.SIGNPOST);
+            }
+            if (block instanceof BlockDoor) {
+                return rotate(world, x, y, z, axis, 3, Kind.DOOR);
+            }
+            if (block instanceof BlockButton) {
+                return rotate(world, x, y, z, axis, 7, Kind.BUTTON);
+            }
+            if (block instanceof BlockRedstoneRepeater || block instanceof BlockRedstoneComparator) {
+                return rotate(world, x, y, z, axis, 3, Kind.REDSTONE_REPEATER);
+            }
+            if (block instanceof BlockTrapDoor) {
+                return rotate(world, x, y, z, axis, 3, Kind.TRAPDOOR);
+            }
+            if (block instanceof BlockHugeMushroom) {
+                return rotate(world, x, y, z, axis, 15, Kind.MUSHROOM_CAP);
+            }
+            if (block instanceof BlockVine) {
+                return rotate(world, x, y, z, axis, 15, Kind.VINE);
+            }
+            if (block instanceof BlockSkull) {
+                return rotate(world, x, y, z, axis, 7, Kind.SKULL);
+            }
+            if (block instanceof BlockAnvil) {
+                return rotate(world, x, y, z, axis, 1, Kind.ANVIL);
+            }
+        }
+        if (block instanceof BlockLog) {
+            return rotate(world, x, y, z, axis, 12, Kind.LOG);
+        }
+        if (block instanceof BlockDispenser || block instanceof BlockPistonBase || block instanceof BlockPistonExtension
+            || block instanceof BlockHopper) {
+            return rotate(world, x, y, z, axis, 7, Kind.DISPENSER);
+        }
+        if (block instanceof BlockTorch) {
+            return rotate(world, x, y, z, axis, 15, Kind.TORCH);
+        }
+        if (block instanceof BlockLever) {
+            return rotate(world, x, y, z, axis, 7, Kind.LEVER);
+        }
+        return false;
+    }
+
+    private static boolean rotate(World world, int x, int y, int z, int axis, int mask, Kind kind) {
+        int meta = LegacyWorld.getBlockMetadata(world, x, y, z);
+        if (kind == Kind.DOOR && (meta & 8) == 8) {
+            return false;
+        }
+        int rotated = rotateMetadata(axis, kind, meta & mask);
+        if (rotated == -1) {
+            return false;
+        }
+        LegacyWorld.setBlockMetadataWithNotify(world, x, y, z, rotated & mask | meta & ~mask, 3);
+        return true;
+    }
+
+    private static int rotateMetadata(int axis, Kind kind, int meta) {
+        if (kind == Kind.RAIL || kind == Kind.RAIL_POWERED) {
+            if (meta == 0 || meta == 1) {
+                return ~meta & 1;
+            }
+            if (meta >= 2 && meta <= 5) {
+                kind = Kind.RAIL_ASCENDING;
+            }
+            if (meta >= 6 && meta <= 9 && kind == Kind.RAIL) {
+                kind = Kind.RAIL_CORNER;
+            }
+        }
+        if (kind == Kind.SIGNPOST) {
+            return axis == 1 ? (meta + 4) % 16 : (meta + 12) % 16;
+        }
+        if (kind == Kind.LEVER && (axis == 1 || axis == 0)) {
+            switch (meta) {
+                case 0: return 7;
+                case 5: return 6;
+                case 6: return 5;
+                case 7: return 0;
+                default: break;
+            }
+        }
+        if (kind == Kind.MUSHROOM_CAP) {
+            kind = meta % 2 == 0 ? Kind.MUSHROOM_CAP_SIDE : Kind.MUSHROOM_CAP_CORNER;
+        }
+        if (kind == Kind.VINE) {
+            return meta << 1 | (meta & 8) >> 3;
+        }
+        int direction = metadataToDirection(kind, meta);
+        return directionToMetadata(kind, ROTATION[axis][direction]);
+    }
+
+    private static int orientation(int index) {
+        return index >= 0 && index < 6 ? index : UNKNOWN;
+    }
+
+    private static int metadataToDirection(Kind kind, int meta) {
+        if (kind == Kind.LEVER) {
+            if (meta == 6) {
+                meta = 5;
+            } else if (meta == 0) {
+                meta = 7;
+            }
+        }
+        int[][] mapping = MAPPINGS.get(kind);
+        if (mapping != null) {
+            for (int[] pair : mapping) {
+                if (pair[0] == meta) return pair[1];
+            }
+        }
+        switch (kind) {
+            case TORCH: return orientation(6 - meta);
+            case STAIR: return orientation(5 - meta);
+            case CHEST:
+            case DISPENSER:
+            case SKULL: return orientation(meta);
+            case BUTTON: return orientation(6 - meta);
+            case TRAPDOOR: return opposite(orientation(meta + 2));
+            default: return UNKNOWN;
+        }
+    }
+
+    private static int opposite(int direction) {
+        return direction == UNKNOWN ? UNKNOWN : direction ^ 1;
+    }
+
+    private static int directionToMetadata(Kind kind, int direction) {
+        if ((kind == Kind.LOG || kind == Kind.ANVIL) && OFFSETS[direction][0] + OFFSETS[direction][1] + OFFSETS[direction][2] < 0) {
+            direction = opposite(direction);
+        }
+        int[][] mapping = MAPPINGS.get(kind);
+        if (mapping != null) {
+            for (int[] pair : mapping) {
+                if (pair[1] == direction) return pair[0];
+            }
+        }
+        switch (kind) {
+            case TORCH: return direction >= 1 ? 6 - direction : -1;
+            case STAIR: return 5 - direction;
+            case CHEST:
+            case DISPENSER:
+            case SKULL: return direction;
+            case BUTTON: return direction >= 2 ? 6 - direction : -1;
+            case TRAPDOOR: return opposite(direction) - 2;
+            default: return -1;
+        }
+    }
+}

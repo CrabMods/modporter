@@ -15,6 +15,8 @@ import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 
+import verify_dimension_gate as dimensions
+import verify_inherited_build as inherited_build
 from verify_strict_acceptance import bind_candidate_payload, sha_bytes, tree_manifest
 from verify_neo2612_direct_data import (
     data_payload, inspect as inspect_direct_data, legacy_air_entries, loot_entries, source_coverage, source_data_files,
@@ -823,6 +825,24 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
             require(len(texts) == 1, f"Inherited resource line is not verbatim in the 1.21.1 baseline: {lane}")
 
 
+def verify_botania_block_provider(harness, dependencies):
+    loaded = {mid for dependency in dependencies if dependency["observedInModList"] for mid in dependency["modIds"]}
+    require({"botania", "patchouli"} <= loaded, "Botania provider proof requires both pinned mods")
+    botania = harness.get("botaniaBlockProvider")
+    require(isinstance(botania, dict) and botania.get("passed") is True
+            and botania.get("provider") == "botania:dirt_rod",
+            "Missing Construction Wand block provider evidence")
+    expected_counts = {"manaBefore": 150, "availableBefore": 2, "stoneRemaining": 1, "manaAfterStone": 150,
+                       "dirtRemaining": 0, "manaAfterDirt": 75, "availableAfter": 0}
+    boundary = botania.get("boundary")
+    require(isinstance(boundary, dict) and all(type(boundary.get(k)) is int and boundary[k] == v
+            for k, v in {"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 1}.items()),
+            "Missing comparison to native Botania at the one-use mana threshold")
+    require(all(type(botania.get(k)) is int and botania[k] == v for k, v in expected_counts.items()),
+            "Incorrect Botania block count, unsupported block result, or mana consumption")
+    return botania
+
+
 def verify_lane(directory, lane, jar_sha, mod_id):
     directory = Path(directory).resolve(strict=True)
     run = read(directory / "validation-run.json")
@@ -867,12 +887,28 @@ def verify_lane(directory, lane, jar_sha, mod_id):
             and harness["target"]["jarSha256"] == jar_sha
             and harness["target"]["originIsExpectedRegularJar"] is True,
             f"Wrong loaded JAR: {lane}")
-    require(audit.get("runtimeWarningPolicy") == "functional-warnings-block.v1",
+    require(audit.get("runtimeWarningPolicy") == "verified-upstream-and-vanilla.v2",
             f"Runtime log audit predates the functional warning policy: {lane}")
     require(audit["passed"] is True and audit["findingCount"] == 0, f"Strict log failure: {lane}")
     dependencies = verify_pinned_dependencies(run, harness, lane)
+    jei = None
+    config = Path(run["targetConfig"]["path"]).read_text(encoding="utf-8-sig").splitlines()
+    integrations = next((row.split("=", 1)[1].split(";") for row in config if row.startswith("runtimeIntegrations=")), [])
+    botania = None
+    if lane == "gametest" and mod_id == "constructionwand" and "botania" in integrations:
+        botania = verify_botania_block_provider(harness, dependencies)
+    if lane == "client" and "jei" in integrations:
+        require(any("jei" in dependency["modIds"] and dependency["observedInModList"] for dependency in dependencies),
+                "JEI feature evidence requires a verified, loaded JEI JAR")
+        jei = harness.get("jeiFeatureEvidence", {})
+        observed = jei.get("visibleTargetItemIds", [])
+        expected = read(directory / "expected-content-manifest.json")["expectedRegisteredItemIds"]
+        require(jei.get("passed") is True and observed and observed == sorted(set(observed))
+                and set(observed) <= set(expected), "JEI feature evidence does not prove visible target items")
     verify_records(harness)
     verify_records(audit)
+    import vanilla_sound_evidence
+    vanilla_sound_evidence.verify_audit(audit, harness, directory)
     verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness)
     verify_missing_model_texture_conditions(audit, harness, lane, jar_sha, mod_id)
     verify_external_mixin_refmap_conditions(audit, run, harness, lane, jar_sha, mod_id)
@@ -887,9 +923,20 @@ def verify_lane(directory, lane, jar_sha, mod_id):
     require(len(snapshot["files"]) == snapshot["fileCount"], "Source manifest count differs")
     source_root = Path(snapshot["projectRoot"]).resolve()
     excluded = {"build", ".gradle", ".minecraft-mod-testing", ".modporter", ".agents"}
-    live_paths = {p.relative_to(source_root).as_posix() for p in source_root.rglob("*")
-                  if p.is_file() and p.relative_to(source_root).parts[0] not in excluded
-                  and p.relative_to(source_root).as_posix() not in {"AGENTS.md", "mod-build.ps1", "mod-build.cmd"}}
+    # Prune top-level runtime trees before walking. Each one can contain many complete Gradle builds and saves.
+    live_paths = set()
+    pending = [source_root]
+    while pending:
+        parent = pending.pop()
+        for path in parent.iterdir():
+            if parent == source_root and path.name in excluded and path.is_dir():
+                continue
+            require(not path.is_symlink() and not getattr(path, "is_junction", lambda: False)(),
+                    f"Linked validation input: {path}")
+            if path.is_dir():
+                pending.append(path)
+            elif parent != source_root or path.name not in {"AGENTS.md", "mod-build.ps1", "mod-build.cmd"}:
+                live_paths.add(path.relative_to(source_root).as_posix())
     require(live_paths == {f["path"] for f in snapshot["files"]}, "Harness source file set changed")
     for file in snapshot["files"]:
         path = Path(snapshot["projectRoot"]) / file["path"]
@@ -981,9 +1028,16 @@ def verify_lane(directory, lane, jar_sha, mod_id):
         note = allowed.get("note") or (allowed.get("evidence") or {}).get("note")
         if note:
             notes.setdefault(allowed["conditionId"], dict(conditionId=allowed["conditionId"], note=note, lines=[]))["lines"].append(allowed["line"])
-    return dict(passed=True, receipt=artifact(directory / "validation-run.json"), pinnedRuntimeDependencies=dependencies,
-                sourceSha256=snapshot["rootSha256"], processStartCount=1, worldLoadCount=1,
-                scenarioCount=len(scenarios), unknownLogFindingCount=0, logConditionNotes=list(notes.values()))
+    result = dict(passed=True, receipt=artifact(directory / "validation-run.json"), pinnedRuntimeDependencies=dependencies,
+                  sourceSha256=snapshot["rootSha256"], processStartCount=1, worldLoadCount=1,
+                  scenarioCount=len(scenarios), unknownLogFindingCount=0, logConditionNotes=list(notes.values()))
+    if lane == "client":
+        result["dimensionVisits"] = dimensions.verify_sealed_client(run, jar_sha)
+    if botania is not None:
+        result["botaniaBlockProvider"] = botania
+    if jei is not None:
+        result["jeiIngredientVisibility"] = jei
+    return result
 
 
 ARCHIVE_SCHEMA = "modporter.route-archive.v1"
@@ -1479,7 +1533,11 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
         return []
     require(proof_path is not None, "Excluded non-lint build tasks require --inherited-build-tasks proof")
     proof = read(proof_path)
-    require(proof.get("schema") == "modporter.inherited-1211-build-tasks.v1", "Wrong inherited build tasks schema")
+    require(proof.get("schema") == inherited_build.SCHEMA, "Wrong inherited build tasks schema")
+    for key in ("inputBuildScript", "assembleLog", "probeLog", "tasksLog"):
+        ref = proof.get(key, {})
+        require(isinstance(ref, dict) and ref.get("path") and Path(ref["path"]).is_absolute()
+                and ref.get("sha256") and ref.get("bytes"), f"Missing sealed inherited evidence: {key}")
     verify_records(proof)
     require(same_path(proof["inputRoot"], input_root) and proof.get("sourceModule") == gradle_path(source_module),
             "Inherited build tasks proof names another input or module")
@@ -1489,7 +1547,6 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
     assemble_log = Path(proof["assembleLog"]["path"]).read_text(encoding="utf-8-sig")
     require("BUILD SUCCESSFUL" in assemble_log and not re.search(r"(?m)^> Task .* FAILED\s*$", assemble_log),
             "Accepted 1.21.1 input assemble did not pass in inherited build tasks proof")
-    tasks_log = Path(proof["tasksLog"]["path"]).read_text(encoding="utf-8-sig")
     records = []
     seen = set()
     for task in excluded:
@@ -1501,19 +1558,12 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
                 f"Task is not eligible for inherited 1.21.1 exclusion: {task}")
         require(path not in seen, f"Inherited excluded tasks repeat: {path}")
         seen.add(path)
-        if path == ":test" or path.endswith(":test"):
-            prefix = path[:-5]
-            reproduced = any(
-                re.search(rf"(?m)^> Task {re.escape(candidate)} FAILED\s*$", tasks_log)
-                for candidate in (path, f"{prefix}:compileTestJava", f"{prefix}:compileTestKotlin")
-            )
-        else:
-            reproduced = bool(re.search(rf"(?m)^> Task {re.escape(path)} FAILED\s*$", tasks_log))
-        require(reproduced, f"Inherited excluded task did not fail on accepted 1.21.1 input: {path}")
         require(re.search(rf"(?m)^> Task {re.escape(path)} SKIPPED\s*$", build_log),
                 f"Inherited excluded task was not skipped in candidate build: {path}")
         records.append(dict(path=path, type=task_type, reason=INHERITED_TASK_FAILURE_REASON))
-    require(set(proof.get("tasks") or []) == seen, "Inherited build tasks proof task set differs from archive record")
+    require(sorted(proof.get("tasks") or []) == sorted(seen), "Inherited build tasks proof task set differs from archive record")
+    inherited_build.compare(Path(proof["probeLog"]["path"]), Path(proof["tasksLog"]["path"]), sorted(seen),
+                            {task["path"] for task in excluded if task["type"] == "org.gradle.api.tasks.testing.Test"})
     return records
 
 
@@ -2132,7 +2182,9 @@ def main():
     direct_data["native"] = verify_native_direct_data(args.server, direct_jar, direct_data)
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
     dependencies = [artifact(Path(__file__).with_name(name)) for name in
-                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py")]
+                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py")]
+    dependencies.extend(artifact(path) for path in (dimensions.HARNESS, dimensions.POLICY,
+                        dimensions.HARNESS.with_name("ModPorterContentGate.java"), Path(dimensions.content.__file__)))
     if accounting is not None and accounting["relocatedClassCheck"] is not None:
         dependencies.append(artifact(RELOCATED_CLASS_CHECK))
     if not_applicable is not None:
@@ -2147,6 +2199,10 @@ def main():
                   sourceModule=gradle_path(args.source_module), archiveTask=export["archiveTask"],
                   excludedBuildTasks=excluded_lint,
                   inheritedExcludedBuildTasks=inherited_excluded,
+                  inheritedBuildEvidence=({"proof": artifact(args.inherited_build_tasks),
+                                           "records": read(args.inherited_build_tasks),
+                                           "verifier": artifact(inherited_build.__file__)}
+                                          if inherited_excluded else None),
                   archiveRecord=artifact(args.archive_export), archiveAccounting=accounting,
                   postDatagenBuild=artifact(jar), directData=direct_data,
                   baselineArchiveComparison=baseline_comparison,

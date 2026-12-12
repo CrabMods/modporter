@@ -369,6 +369,12 @@
       "targetSourceSha256": "46cd8f5edc8c12d4092a57a81190e645d4fdb35d85d1611e9af6fdb7bee922e1"
     },
     {
+      "from": "net.minecraft.client.renderer.RenderType.OutlineProperty",
+      "to": "net.minecraft.client.renderer.rendertype.RenderSetup.OutlineProperty",
+      "targetSource": "net/minecraft/client/renderer/rendertype/RenderSetup.java",
+      "targetSourceSha256": "38e1f31288da10bbf4e5b0c9a7282f571b51c4702d4d9edd230b9099f41601dc"
+    },
+    {
       "from": "net.minecraft.client.renderer.RenderType",
       "to": "net.minecraft.client.renderer.rendertype.RenderType",
       "targetSource": "net/minecraft/client/renderer/rendertype/RenderType.java",
@@ -601,6 +607,12 @@
       "to": "net.minecraft.world.entity.animal.fish.TropicalFish",
       "targetSource": "net/minecraft/world/entity/animal/fish/TropicalFish.java",
       "targetSourceSha256": "051b5840544c394e67a6b292ec4c4bacc3ca8b4a6b73f5f117b77c90e8b82dce"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.WaterAnimal",
+      "to": "net.minecraft.world.entity.animal.fish.WaterAnimal",
+      "targetSource": "net/minecraft/world/entity/animal/fish/WaterAnimal.java",
+      "targetSourceSha256": "547db9c3e8d5bfb60525fb4dd22c3adb14688e6b34adf724fb3abee1a8f57210"
     },
     {
       "from": "net.minecraft.world.entity.animal.Wolf",
@@ -1110,6 +1122,13 @@
       "to": "net.minecraft.world.entity.EntitySpawnReason",
       "targetSource": "net/minecraft/world/entity/EntitySpawnReason.java",
       "targetSourceSha256": "13fbb93d7dbbd966327ff73df6195782943ad66c64ef8a0b3c7ef18c37633046"
+    },
+    {
+      "from": "net.minecraft.client.model.IronGolemModel",
+      "to": "com.modporter.generated.@MODID@.v2612.client.entity.LegacyIronGolemModel",
+      "targetSource": "/rules/neoforge1211to2612/LegacyIronGolemModel.java.template",
+      "targetSourceSha256": "f105e7684041736380c412ea4471ef973e1bb049e564652ce3fdf7105fe3be3f",
+      "outsideMixins": true
     },
     {
       "from": "net.minecraft.client.model.SpiderModel",
@@ -2352,6 +2371,24 @@
       "parameters": [],
       "targetName": "hasShiftDown",
       "targetScope": "net.minecraft.client.Minecraft.getInstance()"
+    },
+    {
+      "owner": "net.minecraft.client.gui.components.AbstractSelectionList",
+      "name": "getScrollbarPosition",
+      "parameters": [],
+      "targetName": "scrollBarX",
+      "targetSource": "neoforge-26.1.2.126-sources.jar!/net/neoforged/neoforge/client/gui/LoadingErrorScreen.java",
+      "targetSourceSha256": "6a753ac45b915d12e827f1e48dae17fbb6094955f1f01f08a0a36345979959cd",
+      "overrides": true
+    },
+    {
+      "owner": "net.minecraft.client.gui.GuiGraphics",
+      "name": "renderOutline",
+      "parameters": ["int", "int", "int", "int", "int"],
+      "targetName": "outline",
+      "targetSource": "net/minecraft/client/gui/GuiGraphicsExtractor.java",
+      "targetSourceSha256": "5dc724e2ba65106e86634276c20da932a6b33a9aa59c31a59069d5981fe453cc",
+      "overrides": true
     },
     {
       "owner": "net.minecraft.client.gui.GuiGraphics",

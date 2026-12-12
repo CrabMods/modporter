@@ -1,0 +1,7 @@
+{
+  "c:slimeballs": {
+    "source": "NeoForge 21.1.86 data/c/tags/item/slimeballs.json",
+    "sourceSha256": "2ff7ffdfdfc56f229a7814c4dd889d8bfb968b0203ee1abee7694501ea6967c7",
+    "values": ["minecraft:slime_ball"]
+  }
+}

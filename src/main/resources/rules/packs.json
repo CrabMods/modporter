@@ -31,6 +31,17 @@
     "to": "neoforge@26.1.2"
   },
   {
+    "id": "forge1710-forge189",
+    "revision": 11,
+    "requiresSdkPair": true,
+    "from": "forge@1.7.10",
+    "to": "forge@1.8.9",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "cpw.mods.fml."
+    ]
+  },
+  {
     "id": "forge189-forge1122",
     "revision": 1,
     "from": "forge@1.8.9",

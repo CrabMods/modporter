@@ -1,0 +1,6 @@
+package $C;
+
+/** A source BuildCraft gate statement: it registered its icons when the item atlas was stitched. */
+public interface LegacyStatement {
+    void legacyRegisterIcons(IIconRegister register);
+}

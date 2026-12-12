@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "sourceModule": "vazkii.botania:botania-neoforge-1.21.1",
+  "sourceVersion": "452-SNAPSHOT",
+  "sourceSha256": "053d71f7bc67d14a7f9e99f52e9ac2c75bc9defadbf8e616fb734f8e25ae0091",
+  "targetVersion": "10205416",
+  "targetModules": {
+    "curse.maven:botania-revived-1725641": "d2561303310aec8899020e39d77fc234ef1954e649b923a8989fec8416ae1dc8"
+  },
+  "types": [
+    {
+      "from": "vazkii.botania.api.BotaniaForgeCapabilities",
+      "to": "velrondevs.botania.api.BotaniaCapabilities",
+      "targetSource": "velrondevs/botania/api/BotaniaCapabilities.class",
+      "targetSourceSha256": "dd242c466677766abeb9570c93d773701ad5c705979e81579bcc3b8bdb488fcf"
+    },
+    {
+      "from": "vazkii.botania.api.item.BlockProvider",
+      "to": "velrondevs.botania.api.item.BlockProvider",
+      "targetSource": "velrondevs/botania/api/item/BlockProvider.class",
+      "targetSourceSha256": "38d23d515fca3323ad25bc6e20349297d2595333f3d9ed28bf93e0e09aa31f4e"
+    }
+  ]
+}

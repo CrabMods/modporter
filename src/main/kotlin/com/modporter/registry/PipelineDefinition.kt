@@ -15,6 +15,7 @@ data class PipelineOptions(
     val toolCreditName: String = "ModPorter",
     val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
     val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY,
+    val sdkPair: SdkPair? = null,
     val routeRuleInputs: Path? = null,
     val validatedRouteRuleInputProfile: String? = null
 )
@@ -33,4 +34,3 @@ data class PipelineDefinition(
     val validationPatterns: List<String> = emptyList(),
     val detectionPatterns: List<String> = emptyList()
 )
-

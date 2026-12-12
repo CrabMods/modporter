@@ -34,10 +34,21 @@
     "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
   },
   {
+    "platform": "forge@1.7.10",
+    "javaRelease": 8,
+    "mappingMode": "mcp-srg",
+    "buildPlugin": "forge",
+    "buildPluginVersion": "1.2-SNAPSHOT"
+  },
+  {
     "platform": "forge@1.8.9",
     "javaRelease": 8,
     "mappingMode": "mcp-srg",
-    "loaderVersion": "11.15.1.2318"
+    "loaderVersion": "11.15.1.2318-1.8.9",
+    "gradleVersion": "2.14",
+    "buildPlugin": "net.minecraftforge.gradle.forge",
+    "buildPluginVersion": "2.1-SNAPSHOT",
+    "minecraftRange": "[1.8.9]"
   },
   {
     "platform": "forge@1.12.2",

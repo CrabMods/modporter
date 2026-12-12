@@ -2,10 +2,58 @@
   "target": "neoforge@26.1.2",
   "pins": [
     {
+      "module": "vazkii.botania:botania-neoforge-1.21.1",
+      "coordinate": "curse.maven:botania-revived-1725641:10205416",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/botania-revived/files/10205416",
+      "runtimeDependencies": ["vazkii.patchouli:Patchouli"],
+      "note": "Botania Revived 3.0.3 is an unofficial port with mod ID botania. The NeoForge 26.1.2 artifact exposes BlockProvider through BotaniaCapabilities. SHA-256 d2561303310aec8899020e39d77fc234ef1954e649b923a8989fec8416ae1dc8."
+    },
+    {
+      "module": "dev.emi:emi-neoforge",
+      "coordinate": "maven.modrinth:TfSvU3a3:N2tHzL14",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/N2tHzL14",
+      "note": "EMI Port Forward declares mod ID emi and publishes the dev.emi.emi.api classes in its main NeoForge 26.1.2 JAR. SHA-256 51a247848482658f9442ab036fc9e1ff91c4c5ac2dc360114dedde28cb1e9e0e.",
+      "apiInMainArtifact": true
+    },
+    {
+      "module": "squeek.appleskin:appleskin-neoforge",
+      "coordinate": "squeek.appleskin:appleskin-neoforge:mc26.1-3.0.9",
+      "repository": "https://maven.ryanliptak.com/",
+      "evidence": "https://api.modrinth.com/v2/version/i8MiVItH",
+      "note": "The publisher lists NeoForge 26.1.2. The Maven main JAR matches all 40 class bytes of the published Modrinth JAR. The Maven api classifier matches nine of those classes."
+    },
+    {
+      "module": "vazkii.patchouli:Patchouli",
+      "coordinate": "maven.modrinth:nU0bVIaL:2CsnFLom",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/2CsnFLom",
+      "stability": "beta"
+    },
+    {
+      "module": "curse.maven:paraglider-289240",
+      "coordinate": "maven.modrinth:esqWA0aQ:1JGdKj7O",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/1JGdKj7O"
+    },
+    {
+      "module": "curse.maven:ShoulderSurfing-243190",
+      "coordinate": "maven.modrinth:kepjj2sy:v4OrD6wT",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/v4OrD6wT"
+    },
+    {
       "module": "mezz.jei:jei-1.21.1-common-api",
       "coordinate": "mezz.jei:jei-26.1.2-common-api:29.53.0.115",
       "repository": "https://maven.blamejared.com",
       "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-common-api/maven-metadata.xml"
+    },
+    {
+      "module": "mezz.jei:jei-1.21.1-neoforge-api",
+      "coordinate": "mezz.jei:jei-26.1.2-neoforge-api:29.53.0.115",
+      "repository": "https://maven.blamejared.com",
+      "evidence": "https://maven.blamejared.com/mezz/jei/jei-26.1.2-neoforge-api/maven-metadata.xml"
     },
     {
       "module": "mezz.jei:jei-1.21.1-neoforge",
@@ -197,6 +245,14 @@
       "note": "The only API line for 26.1: JourneyMap 26.1.2-6.0.10 (https://api.modrinth.com/v2/version/9CsaQLo2) states it implements JourneyMap API v2.0.0-26.1. Pinned to the timestamped build, not the moving SNAPSHOT."
     },
     {
+      "module": "me.shedaniel:RoughlyEnoughItems-neoforge",
+      "coordinate": "me.shedaniel:RoughlyEnoughItems-neoforge:26.1.819",
+      "repository": "https://maven.shedaniel.me",
+      "evidence": "https://api.modrinth.com/v2/version/isd1MxO2",
+      "stability": "beta",
+      "note": "Full REI NeoForge artifact for declarations that require its implementation. The same upstream target build is used for the API and default plugin."
+    },
+    {
       "module": "me.shedaniel:RoughlyEnoughItems-api-forge",
       "coordinate": "me.shedaniel:RoughlyEnoughItems-api-neoforge:26.1.819",
       "repository": "https://maven.shedaniel.me",
@@ -211,6 +267,20 @@
       "evidence": "https://api.modrinth.com/v2/version/isd1MxO2",
       "stability": "beta",
       "note": "Same REI release as the API pin."
+    },
+    {
+      "module": "mcjty.theoneprobe:theoneprobe",
+      "coordinate": "curse.maven:the-one-probe-245211:9523577",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/the-one-probe/files/9523577",
+      "note": "The published NeoForge 26.1.2 binary includes the API used by the original McJty Maven artifact."
+    },
+    {
+      "module": "curse.maven:worldedit-225608",
+      "coordinate": "curse.maven:worldedit-225608:8037379",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/worldedit/files/8037379",
+      "note": "EngineHub WorldEdit 7.4.3 declares NeoForge and Minecraft 26.1.2."
     },
     {
       "module": "curse.maven:the-one-probe-245211",
@@ -299,10 +369,31 @@
     },
     {
       "module": "com.telepathicgrunt:CommandStructures-Neoforge",
-      "coordinate": "com.telepathicgrunt:CommandStructures-Neoforge:4.4.5+26.1",
-      "repository": "https://nexus.resourcefulbees.com/repository/maven-public/",
+      "coordinate": "maven.modrinth:WEfvvlnl:mkTKa8LU",
+      "repository": "https://api.modrinth.com/maven",
       "evidence": "https://api.modrinth.com/v2/version/mkTKa8LU",
-      "note": "Maven JAR SHA-1 equals Modrinth mkTKa8LU: game versions 26.1, 26.1.1, 26.1.2, 26.2; loader neoforge."
+      "note": "Command Structures 4.4.5+26.1 for NeoForge 26.1.2. Verified JAR SHA-256 e3d6bd1396c21f1d900b2d351be5b2c3887d70af367da28c6804be71b40b318e."
+    },
+    {
+      "module": "maven.modrinth:WEfvvlnl",
+      "coordinate": "maven.modrinth:WEfvvlnl:mkTKa8LU",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/mkTKa8LU",
+      "note": "The same published NeoForge 26.1.2 build follows the Modrinth coordinate used by the Forge-to-NeoForge hop."
+    },
+    {
+      "module": "maven.modrinth:geckolib",
+      "coordinate": "maven.modrinth:geckolib:1MNDO4Vd",
+      "repository": "https://api.modrinth.com/maven",
+      "evidence": "https://api.modrinth.com/v2/version/1MNDO4Vd",
+      "note": "geckolib-neoforge-26.1.2-5.5.3.jar (663162 bytes, sha256 89ff84f7c76b468e609d09553d8e7e197bb2be902af204319d88ccf6b3a184c9); game versions 26.1.2, loader neoforge."
+    },
+    {
+      "module": "curse.maven:geckolib-388172",
+      "coordinate": "curse.maven:geckolib-388172:9770647",
+      "repository": "https://www.cursemaven.com",
+      "evidence": "https://www.curseforge.com/minecraft/mc-mods/geckolib/files/9770647",
+      "note": "CurseForge file of the same build as Modrinth 1MNDO4Vd (geckolib-neoforge-26.1.2-5.5.3.jar, 663162 bytes); game versions NeoForge 26.1.2."
     }
   ],
   "stagedRuntime": [
@@ -396,15 +487,6 @@
         "https://www.curseforge.com/minecraft/mc-mods/legendary-survival-overhaul/files/all?version=26.1.2"
       ],
       "note": "Newest build is 1.21.1-2.4.7.2."
-    },
-    {
-      "module": "vazkii.botania:botania-neoforge-1.21.1",
-      "checked": "2026-11-17",
-      "evidence": [
-        "https://maven.blamejared.com/vazkii/botania/",
-        "https://api.modrinth.com/v2/project/botania/version?loaders=%5B%22neoforge%22%5D&game_versions=%5B%2226.1.2%22%5D"
-      ],
-      "note": "The Maven group only has botania-neoforge-1.21.1; Modrinth and CurseForge end before 26.x."
     },
     {
       "module": "maven.modrinth:quark",

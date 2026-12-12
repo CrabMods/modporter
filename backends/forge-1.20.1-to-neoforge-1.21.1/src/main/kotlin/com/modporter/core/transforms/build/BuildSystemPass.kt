@@ -254,7 +254,7 @@ class BuildSystemPass(
                 errors.add("Failed to transform gradle.properties: ${e.message}")
             }
         }
-        return PassResult(name, changes, errors, module.skipped)
+        return PassResult(name, changes, errors, module.skipped, notes = module.notes)
     }
 
     private fun processModuleBuildFiles(
@@ -268,10 +268,12 @@ class BuildSystemPass(
         val errors = mutableListOf<String>()
         removedDependencyPackages.clear()
 
+        val notes = mutableListOf<ReportNote>()
         // Handle build.gradle (Groovy)
         val buildGradle = projectDir.resolve("build.gradle")
         if (buildGradle.exists()) {
             try {
+                notes += staticProjectPropertyNotes(buildGradle)
                 val result = transformBuildGradle(
                     buildGradle,
                     dryRun,
@@ -375,7 +377,7 @@ class BuildSystemPass(
                     errors.add("Failed to transform gradle.properties: ${e.message}")
                 }
             }
-            return PassResult(name, changes, errors)
+            return PassResult(name, changes, errors, notes = notes)
         }
 
         try {
@@ -688,7 +690,22 @@ class BuildSystemPass(
             }
         }
 
-        return PassResult(name, changes, errors)
+        return PassResult(name, changes, errors, notes = notes)
+    }
+
+    private fun staticProjectPropertyNotes(build: Path): List<ReportNote> {
+        val props = build.resolveSibling("gradle.properties")
+        val values = try {
+            if (Files.isRegularFile(props)) props.readText() else ""
+        } catch (_: java.io.IOException) {
+            ""
+        } catch (_: SecurityException) {
+            ""
+        }
+        val resolver = dependencyResolver(offline = true)
+        return StaticProjectPropertyDependencies.find(build.readText(), values)
+            .filter { resolver.knownDependencyForStatement(it.original) == null }
+            .map { ReportNote("Unverified templated dependency identity", it.unverified(build.fileName.toString())) }
     }
 
     private data class DependencyOnlyContext(

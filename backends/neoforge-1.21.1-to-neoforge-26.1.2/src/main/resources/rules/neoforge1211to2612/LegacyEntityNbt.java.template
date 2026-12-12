@@ -3,17 +3,25 @@ package @PACKAGE@;
 
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.NonNullList;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityReference;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.food.FoodData;
 import net.minecraft.world.inventory.PlayerEnderChestContainer;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
@@ -102,6 +110,40 @@ public final class LegacyEntityNbt {
     public static void load(CompoundTag tag, Entity entity, java.util.function.Consumer<ValueInput> reader) {
         try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(entity.problemPath(), LOGGER)) {
             reader.accept(TagValueInput.create(reporter, entity.registryAccess(), tag));
+        }
+    }
+
+    /** Preserve the 1.21.1 NeutralMob compound keys, even inside nested mod-owned compounds. */
+    public static void addPersistentAngerSaveData(NeutralMob mob, CompoundTag tag) {
+        long endTime = mob.getPersistentAngerEndTime();
+        int remaining = (int) Math.clamp(endTime - mob.level().getGameTime(), 0L, Integer.MAX_VALUE);
+        tag.putInt("AngerTime", remaining);
+        EntityReference<LivingEntity> target = mob.getPersistentAngerTarget();
+        if (target != null) {
+            tag.store("AngryAt", UUIDUtil.CODEC, target.getUUID());
+        }
+    }
+
+    /** Restore the source attack target and attacker memory in their original call order. */
+    public static <T extends LivingEntity & NeutralMob> void readPersistentAngerSaveData(T mob, Level level, CompoundTag tag) {
+        int remaining = tag.getIntOr("AngerTime", 0);
+        if (remaining > 0) {
+            mob.setTimeToRemainAngry(remaining);
+        } else {
+            mob.setPersistentAngerEndTime(NeutralMob.NO_ANGER_END_TIME);
+        }
+        if (level instanceof ServerLevel server) {
+            java.util.UUID target = tag.read("AngryAt", UUIDUtil.CODEC).orElse(null);
+            mob.setPersistentAngerTarget(target == null ? null : EntityReference.of(target));
+            Entity entity = target == null ? null : server.getEntity(target);
+            if (entity instanceof Mob attacker) {
+                mob.setTarget(attacker);
+                mob.setLastHurtByMob(attacker);
+            } else if (entity instanceof Player player) {
+                mob.setTarget(player);
+                // The 1.21.1 one-argument setter used tickCount as the remaining timer.
+                mob.setLastHurtByPlayer(player, mob.tickCount);
+            }
         }
     }
 

@@ -883,10 +883,13 @@
 
         assertTrue(
             body.contains("val executableCode = maskJavaCommentsAndLiterals(source)") &&
-                body.contains("registrationPattern.find(executableCode)") &&
+                body.contains("registrationPattern.findAll(executableCode)") &&
                 body.contains("val typeBlocks = javaTypeBlocks(source, executableCode)") &&
-                body.contains("javaTypeBlockContainingOffset(match.range.first, typeBlocks)?.name ?: continue"),
-            "Block codec registry holder migration must bind holder owners to executable Java type blocks"
+                body.contains("javaTypeBlockContainingOffset(match.range.first, typeBlocks)") &&
+                body.contains("owner.referenceName") &&
+                body.contains("fieldsByNameOffset[holder.range.first]") &&
+                body.contains("qualifiedNestedBlockHolder(declarations"),
+            "Block codec holder migration must bind executable fields to accessible declaring types, including the nested owner path"
         )
         assertTrue(
             offenders.isEmpty(),

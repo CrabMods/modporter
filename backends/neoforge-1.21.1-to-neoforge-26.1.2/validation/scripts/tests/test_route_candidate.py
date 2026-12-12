@@ -74,8 +74,8 @@ class RouteCandidateSupportTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('something other than run blocks', result.stderr)
 
-    def required(self, toml):
-        result = self.call("@(Get-RequiredRuntimeMods 'ROOT' 'example')", {'src/main/resources/META-INF/neoforge.mods.toml': toml})
+    def required(self, toml, relative='src/main/resources/META-INF/neoforge.mods.toml'):
+        result = self.call("@(Get-RequiredRuntimeMods 'ROOT' 'example')", {relative: toml})
         return result, (json.loads(result.stdout) if result.returncode == 0 and result.stdout.strip() else None)
 
     def test_required_runtime_mods(self):
@@ -96,6 +96,9 @@ modId="legacy_lib"
 mandatory=true
 '''
         result, mods = self.required(toml)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(mods), ['legacy_lib', 'mmlib'])
+        result, mods = self.required(toml, 'src/main/templates/META-INF/neoforge.mods.toml')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(mods), ['legacy_lib', 'mmlib'])
         result, _ = self.required(toml.replace('modId="jei"\ntype="optional"', 'modId="jei"'))
@@ -248,6 +251,16 @@ mandatory=true
         self.assertNotEqual(self.archive({**record, 'project': ':worldedit-core'}, files).returncode, 0)
         self.assertNotEqual(self.archive({**record, 'schema': 'other'}, files).returncode, 0)
         self.assertNotEqual(self.archive({**record, 'projectDir': '@TOP@'}, files).returncode, 0)
+
+    def test_failed_candidate_is_diagnosed_from_one_complete_invocation(self):
+        source = RUNNER.read_text(encoding="utf-8-sig")
+        section = source.split("$baseArguments = @('build', 'modporterRouteArchive',", 1)[1]
+        first, retry = section.split("$retryArguments =", 1)
+        self.assertIn("'--continue'", first.split("$exit =", 1)[0])
+        self.assertEqual(first.count("Invoke-CandidateGradle "), 1)
+        self.assertIn("[IO.File]::Copy($buildLog, $probeLog, $false)", first)
+        self.assertIn("$failureVerifier $probeLog $inheritedTasksLog @failedTasks", first)
+        self.assertIn("modporterInheritedExcludedTasks=", retry)
 
     def test_runner_refuses_an_existing_evidence_root_and_bad_run_ids(self):
         result = subprocess.run([PWSH, '-NoProfile', '-File', str(RUNNER), '-RunId', 'Bad Id', '-ProjectRoot', '.',

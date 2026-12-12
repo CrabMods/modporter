@@ -3,6 +3,7 @@ package com.modporter.routes
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.rules.RulePacks
@@ -60,10 +61,10 @@ object MigrationEngine {
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
-        return select(context, options, dryRun, confidence).pipeline.run(project)
+        return select(context, options, dryRun, confidence).execute(project)
     }
 
-    private data class Selection(val profile: String?, val pipeline: Pipeline)
+    private data class Selection(val profile: String?, val execute: (Path) -> PipelineResult)
 
     private fun select(context: MigrationContext, options: PipelineOptions,
                        dryRun: Boolean, confidence: Confidence): Selection {
@@ -74,8 +75,13 @@ object MigrationEngine {
         val validatedOptions = options.copy(validatedRouteRuleInputProfile = activeProfile)
         options.portCandidates.verifyFor(context.target.coordinate)
         val passes = context.route.rulePacks.flatMap { RulePacks.create(it, context, validatedOptions) }
-        return Selection(activeProfile, Pipeline(passes, confidence, dryRun,
-            "${context.source.platform} → ${context.target.platform}", context))
+        val name = "${context.source.platform} → ${context.target.platform}"
+        if (dryRun && context.route.rulePacks.any { RulePacks.descriptor(it).previewOnProjectCopy }) {
+            val preview = Pipeline(passes, Confidence.LOW, false, name, context)
+            return Selection(activeProfile) { project -> previewOnCopy(project, preview, confidence) }
+        }
+        val pipeline = Pipeline(passes, confidence, dryRun, name, context)
+        return Selection(activeProfile) { project -> pipeline.run(project) }
     }
 
     /**
@@ -94,7 +100,7 @@ object MigrationEngine {
             require(requireRouteRuleMode(context, marker, dryRun) == selection.profile &&
                 before.contentEquals(fingerprint(marker))) { "Route-rule input manifest changed during project copy" }
             options.portCandidates.verifyFor(context.target.coordinate)
-            selection.pipeline.run(project)
+            selection.execute(project)
         }
     }
 
@@ -112,6 +118,28 @@ object MigrationEngine {
             digest.digest()
         } catch (e: java.io.IOException) {
             throw IllegalArgumentException("Could not fingerprint route-rule inputs", e)
+        }
+    }
+
+    private fun previewOnCopy(project: Path, pipeline: Pipeline, confidence: Confidence): PipelineResult {
+        val temp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
+        val scratch = Files.createTempDirectory(temp, "modporter-preview-")
+        check(scratch.toRealPath().parent == temp) { "Preview workspace escaped the temporary directory" }
+        try {
+            val workingProject = scratch.resolve("project")
+            ProjectCopy.copy(project, workingProject)
+            val result = pipeline.run(workingProject)
+            return result.copy(
+                dryRun = true,
+                passResults = result.passResults.map { pass ->
+                    pass.copy(changes = pass.changes.filter { it.confidence.ordinal <= confidence.ordinal })
+                }
+            )
+        } finally {
+            // The scratch directory belongs to this invocation. Walking it never follows links.
+            Files.walk(scratch).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            }
         }
     }
 }

@@ -949,7 +949,7 @@ def module_java_files(root, module, source_set='main'):
 
 def other_jvm_sources(root, module, source_set='main'):
     """JVM sources the Java scan does not read: for main, those of [<module>/]src except tests; for another source set,
-    those of its own directory. They block a zero-item proof."""
+    those of its own directory."""
     source_root = (root / module if module else root) / 'src'
     if source_set != 'main':
         source_root = source_root / source_set
@@ -992,6 +992,13 @@ def main(argv):
             reasons.append('no Java source was scanned')
         elif proof is not None:
             other = [] if rest else other_jvm_sources(root, module, source_set)
+            extra_java = [path for path in other if Path(path).suffix == '.java']
+            if extra_java:
+                # A separately named Java source set may be part of the production build. Scan its contents
+                # with the same zero-item proof, and pin every file examined as evidence.
+                files = sorted(files + extra_java)
+                proof = zero_item_proof(Source(root, files))
+                other = [path for path in other if Path(path).suffix != '.java']
             reasons += proof['refusals'] + [f'{path}: {Path(path).suffix} source is outside the Java scan, so zero items '
                                             'cannot be proven' for path in other]
             # Zero items proven: every scanned file is evidence, because any of them could have registered one.

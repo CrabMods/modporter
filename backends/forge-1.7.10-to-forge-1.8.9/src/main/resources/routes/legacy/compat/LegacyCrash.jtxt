@@ -1,0 +1,12 @@
+package $C;
+
+import net.minecraft.crash.CrashReportCategory;
+import java.util.concurrent.Callable;
+
+public final class LegacyCrash {
+    private LegacyCrash() {}
+
+    public static void section(CrashReportCategory report, String name, Callable<?> value) {
+        report.addCrashSectionCallable(name, () -> String.valueOf(value.call()));
+    }
+}

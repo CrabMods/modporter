@@ -542,8 +542,8 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
 
     fun creation(creation: ObjectCreationExpr, registry: String, id: String): () -> Unit {
         val owner = sourceClass(creation)
-        val source = owner?.let { bind(it, creation.arguments.size) { creation.resolve() } }
-        val index = if (source != null) sourcePropertyIndex(source, registry) else propertyIndex(creation.resolve(), registry)
+        val source = owner?.let { bind(it, creation.arguments.size) { Neo2612Resolution.constructor(creation) } }
+        val index = if (source != null) sourcePropertyIndex(source, registry) else propertyIndex(Neo2612Resolution.constructor(creation), registry)
         if (index != null) {
             // The vanilla shape: the id goes on the Properties at the registration site and the constructor stays as it is.
             if (source != null) sameObject(source, index, registry)
@@ -722,7 +722,7 @@ internal class Neo2612ConstructorIdentities(private val units: Collection<Compil
             for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
                 val owner = sourceClass(creation) ?: continue
                 if (owner.fullyQualifiedName.orElseThrow() !in owners) continue
-                val source = bind(owner, creation.arguments.size) { creation.resolve() }
+                val source = bind(owner, creation.arguments.size) { Neo2612Resolution.constructor(creation) }
                 require(!transported.containsKey(source) || creation in sites) {
                     "Source constructor escapes registration identity transport: $creation"
                 }

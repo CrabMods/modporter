@@ -1,0 +1,3587 @@
+# Forge 1.7.10 -> Forge 1.8.9 typed API migration table.
+# Keys name source SDK members; bodies are target SDK code. See LegacyApiRules for the format.
+
+# ---- relocated and removed types ---------------------------------------------------------------------------
+
+== package cpw.mods.fml.
+net.minecraftforge.fml.
+
+== type net.minecraftforge.common.util.ForgeDirection
+net.minecraft.util.EnumFacing
+
+== type net.minecraft.util.IIcon
+$C.IIcon
+
+== type net.minecraft.client.renderer.texture.IIconRegister
+$C.IIconRegister
+
+== type net.minecraftforge.client.model.AdvancedModelLoader
+$C.AdvancedModelLoader
+
+== type net.minecraftforge.client.model.IModelCustom
+$C.IModelCustom
+
+== type net.minecraftforge.client.IItemRenderer
+$C.IItemRenderer
+
+== type net.minecraftforge.client.event.TextureStitchEvent
+$C.LegacyTextureStitchEvent
+
+== type net.minecraft.client.renderer.RenderBlocks checked
+$C.LegacyRenderBlocks
+
+== type cpw.mods.fml.client.registry.ISimpleBlockRenderingHandler
+$C.ISimpleBlockRenderingHandler
+
+== argument net.minecraft.client.renderer.texture.TextureMap#net.minecraft.client.renderer.texture.IIconRegister
+$C.LegacyTextures.iconRegister($0)
+
+# ---- mod bootstrap -----------------------------------------------------------------------------------------
+
+# $class is the @Mod class the block is added to.
+== modclass @Mod
+static { $C.LegacyRuntime.bootstrap($class.class); }
+
+# ---- events ------------------------------------------------------------------------------------------------
+# Source interaction events carried x, y, z (0 for a click in the air) and an int face (-1 in the air).
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#x
+$C.LegacyWorld.x($r.pos)
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#y
+$C.LegacyWorld.y($r.pos)
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#z
+$C.LegacyWorld.z($r.pos)
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#face
+$C.LegacyWorld.side($r.face)
+
+# ---- renamed vanilla content -------------------------------------------------------------------------------
+
+== get net.minecraft.init.Blocks#wooden_door
+net.minecraft.init.Blocks.oak_door
+
+== get net.minecraft.init.Blocks#fence
+net.minecraft.init.Blocks.oak_fence
+
+== get net.minecraft.init.Blocks#fence_gate
+net.minecraft.init.Blocks.oak_fence_gate
+
+== get net.minecraft.init.Items#wooden_door
+net.minecraft.init.Items.oak_door
+
+# ---- hanging entities --------------------------------------------------------------------------------------
+
+== new net.minecraft.entity.EntityHanging(net.minecraft.world.World,int,int,int,int) super
+init($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== get net.minecraft.entity.EntityHanging#field_146063_b
+$C.LegacyHanging.x($r)
+
+== set net.minecraft.entity.EntityHanging#field_146063_b
+$C.LegacyHanging.setX($r, $v)
+
+== get net.minecraft.entity.EntityHanging#field_146064_c
+$C.LegacyHanging.y($r)
+
+== set net.minecraft.entity.EntityHanging#field_146064_c
+$C.LegacyHanging.setY($r, $v)
+
+== get net.minecraft.entity.EntityHanging#field_146062_d
+$C.LegacyHanging.z($r)
+
+== set net.minecraft.entity.EntityHanging#field_146062_d
+$C.LegacyHanging.setZ($r, $v)
+
+== get net.minecraft.entity.EntityHanging#hangingDirection
+$C.LegacyHanging.direction($r)
+
+== set net.minecraft.entity.EntityHanging#hangingDirection
+$C.LegacyHanging.setDirectionField($r, $v)
+
+== call net.minecraft.entity.EntityHanging#setDirection(int)
+$C.LegacyHanging.setDirection($r, $0)
+
+# ---- structure pieces --------------------------------------------------------------------------------------
+# A block and its metadata became one block state. Placement still goes through the piece's own setter, so a
+# village keeps replacing blocks for its biome exactly where the source placeBlockAtCurrentPosition did.
+
+== call net.minecraft.world.gen.structure.StructureComponent#placeBlockAtCurrentPosition(net.minecraft.world.World,net.minecraft.block.Block,int,int,int,int,net.minecraft.world.gen.structure.StructureBoundingBox)
+$r.setBlockState($0, $1.getStateFromMeta($2), $3, $4, $5, $6)
+
+== call net.minecraft.world.gen.structure.StructureComponent#getBlockAtCurrentPosition(net.minecraft.world.World,int,int,int,net.minecraft.world.gen.structure.StructureBoundingBox)
+$r.getBlockStateFromPos($0, $1, $2, $3, $4).getBlock()
+
+== call net.minecraft.world.gen.structure.StructureComponent#fillWithBlocks(net.minecraft.world.World,net.minecraft.world.gen.structure.StructureBoundingBox,int,int,int,int,int,int,net.minecraft.block.Block,net.minecraft.block.Block,boolean)
+$r.fillWithBlocks($0, $1, $2, $3, $4, $5, $6, $7, $8.getStateFromMeta(0), $9.getStateFromMeta(0), $10)
+
+== call net.minecraft.world.gen.structure.StructureComponent#fillWithMetadataBlocks(net.minecraft.world.World,net.minecraft.world.gen.structure.StructureBoundingBox,int,int,int,int,int,int,net.minecraft.block.Block,int,net.minecraft.block.Block,int,boolean)
+$r.fillWithBlocks($0, $1, $2, $3, $4, $5, $6, $7, $8.getStateFromMeta($9), $10.getStateFromMeta($11), $12)
+
+== call net.minecraft.world.gen.structure.StructureComponent#func_151554_b(net.minecraft.world.World,net.minecraft.block.Block,int,int,int,int,net.minecraft.world.gen.structure.StructureBoundingBox)
+$r.replaceAirAndLiquidDownwards($0, $1.getStateFromMeta($2), $3, $4, $5, $6)
+
+# The source door metadata is the horizontal index the target facing takes (as the vanilla pieces were ported).
+== call net.minecraft.world.gen.structure.StructureComponent#placeDoorAtCurrentPosition(net.minecraft.world.World,net.minecraft.world.gen.structure.StructureBoundingBox,java.util.Random,int,int,int,int)
+$r.placeDoorCurrentPosition($0, $1, $2, $3, $4, $5, net.minecraft.util.EnumFacing.getHorizontal($6))
+
+# Villagers now spawn with a random profession that a piece may replace; the source piece chose it outright.
+== override net.minecraft.world.gen.structure.StructureVillagePieces$Village#getVillagerType(int)
+@Override
+protected int func_180779_c(int villagersSpawned, int profession) {
+    return $self(villagersSpawned);
+}
+
+# ---- block callbacks with reshaped parameters ----------------------------------------------------------------
+# The player-break callback took the position after the player; the target passes it first.
+
+== override net.minecraft.block.Block#removedByPlayer(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int)
+@Override
+public boolean removedByPlayer(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.entity.player.EntityPlayer player, boolean willHarvest) {
+    return $self(world, player, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== override net.minecraft.block.Block#removedByPlayer(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int,boolean)
+@Override
+public boolean removedByPlayer(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.entity.player.EntityPlayer player, boolean willHarvest) {
+    return $self(world, player, pos.getX(), pos.getY(), pos.getZ(), willHarvest);
+}
+
+== call net.minecraft.block.Block#removedByPlayer(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int,boolean)
+$r.removedByPlayer($0, new net.minecraft.util.BlockPos($2, $3, $4), $1, $5)
+
+== call net.minecraft.block.Block#removedByPlayer(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int)
+$r.removedByPlayer($0, new net.minecraft.util.BlockPos($2, $3, $4), $1, false)
+
+== override net.minecraft.block.Block#getCollisionBoundingBoxFromPool(net.minecraft.world.World,int,int,int)
+@Override
+public net.minecraft.util.AxisAlignedBB getCollisionBoundingBox(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== call net.minecraft.block.Block#getCollisionBoundingBoxFromPool(net.minecraft.world.World,int,int,int) nonsuper
+$C.LegacyBlocks.collisionBox($r, $0, $1, $2, $3)
+
+== call net.minecraft.block.Block#getCollisionBoundingBoxFromPool(net.minecraft.world.World,int,int,int) super
+$r.getCollisionBoundingBox($0, new net.minecraft.util.BlockPos($1, $2, $3), $0.getBlockState(new net.minecraft.util.BlockPos($1, $2, $3)))
+
+== override net.minecraft.block.Block#isReplaceable(net.minecraft.world.IBlockAccess,int,int,int)
+@Override
+public boolean isReplaceable(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== call net.minecraft.block.Block#isReplaceable(net.minecraft.world.IBlockAccess,int,int,int) nonsuper
+$C.LegacyBlocks.isReplaceable($r, $0, $1, $2, $3)
+
+== call net.minecraft.block.Block#isReplaceable(net.minecraft.world.IBlockAccess,int,int,int) super
+$r.isReplaceable((net.minecraft.world.World) $0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== override net.minecraft.block.Block#isProvidingWeakPower(net.minecraft.world.IBlockAccess,int,int,int,int)
+@Override
+public int getWeakPower(net.minecraft.world.IBlockAccess worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.util.EnumFacing side) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), side.getIndex());
+}
+
+== call net.minecraft.block.Block#isProvidingWeakPower(net.minecraft.world.IBlockAccess,int,int,int,int) nonsuper
+$C.LegacyBlocks.weakPower($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#isProvidingWeakPower(net.minecraft.world.IBlockAccess,int,int,int,int) super
+$r.getWeakPower($0, new net.minecraft.util.BlockPos($1, $2, $3), $0.getBlockState(new net.minecraft.util.BlockPos($1, $2, $3)), net.minecraft.util.EnumFacing.getFront($4))
+
+== override net.minecraft.block.Block#isProvidingStrongPower(net.minecraft.world.IBlockAccess,int,int,int,int)
+@Override
+public int getStrongPower(net.minecraft.world.IBlockAccess worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.util.EnumFacing side) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), side.getIndex());
+}
+
+== call net.minecraft.block.Block#isProvidingStrongPower(net.minecraft.world.IBlockAccess,int,int,int,int) nonsuper
+$C.LegacyBlocks.strongPower($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#isProvidingStrongPower(net.minecraft.world.IBlockAccess,int,int,int,int) super
+$r.getStrongPower($0, new net.minecraft.util.BlockPos($1, $2, $3), $0.getBlockState(new net.minecraft.util.BlockPos($1, $2, $3)), net.minecraft.util.EnumFacing.getFront($4))
+
+# The target colours every tinted quad through the render-pass variant; the two-argument form is final and asks
+# for pass 0. A super call must not re-enter the bridge through that final form.
+== override net.minecraft.block.Block#colorMultiplier(net.minecraft.world.IBlockAccess,int,int,int)
+@Override
+public int colorMultiplier(net.minecraft.world.IBlockAccess worldIn, net.minecraft.util.BlockPos pos, int renderPass) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== call net.minecraft.block.Block#colorMultiplier(net.minecraft.world.IBlockAccess,int,int,int) nonsuper
+$r.colorMultiplier($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== call net.minecraft.block.Block#colorMultiplier(net.minecraft.world.IBlockAccess,int,int,int) super
+$r.colorMultiplier($0, new net.minecraft.util.BlockPos($1, $2, $3), 0)
+
+== override net.minecraft.block.Block#getExplosionResistance(net.minecraft.entity.Entity,net.minecraft.world.World,int,int,int,double,double,double)
+@Override
+public float getExplosionResistance(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.entity.Entity exploder, net.minecraft.world.Explosion explosion) {
+    net.minecraft.util.Vec3 center = explosion == null ? null : explosion.getPosition();
+    return $self(exploder, world, pos.getX(), pos.getY(), pos.getZ(), center == null ? 0.0D : center.xCoord, center == null ? 0.0D : center.yCoord, center == null ? 0.0D : center.zCoord);
+}
+
+== call net.minecraft.block.Block#getExplosionResistance(net.minecraft.entity.Entity,net.minecraft.world.World,int,int,int,double,double,double) super
+$r.getExplosionResistance($0)
+
+== call net.minecraft.block.Block#dropBlockAsItem(net.minecraft.world.World,int,int,int,int,int) nonsuper
+$C.LegacyBlocks.dropBlockAsItem($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.block.Block#dropBlockAsItem(net.minecraft.world.World,int,int,int,int,int) super
+$r.dropBlockAsItem($0, new net.minecraft.util.BlockPos($1, $2, $3), $r.getStateFromMeta($4), $5)
+
+# A replaced block heard of it twice: before the chunk changed (with its metadata) and after (breakBlock). The
+# target calls one callback after the change, while the tile entity still exists, so the topmost mod block runs
+# both source callbacks there, in source order. The target only reports replacements by another block.
+== override net.minecraft.block.Block#onBlockPreDestroy(net.minecraft.world.World,int,int,int,int) rename=legacyPreDestroy
+
+== override net.minecraft.block.Block#breakBlock(net.minecraft.world.World,int,int,int,net.minecraft.block.Block,int) rename=legacyBreakBlock
+
+== call net.minecraft.block.Block#breakBlock(net.minecraft.world.World,int,int,int,net.minecraft.block.Block,int) nonsuper
+$C.LegacyBlocks.breakBlock($r, $0, $1, $2, $3, $4, $5)
+
+# ---- beds and directional blocks -----------------------------------------------------------------------------
+
+== call net.minecraft.block.BlockBed#isBlockHeadOfBed(int)
+(($0 & 8) != 0)
+
+== call net.minecraft.block.BlockBed#func_149976_c(int)
+(($0 & 4) != 0)
+
+== get net.minecraft.block.BlockBed#field_149981_a
+$C.LegacyBlocks.BED_HEAD_OFFSETS
+
+== call net.minecraft.block.BlockBed#func_149979_a(net.minecraft.world.World,int,int,int,boolean)
+$C.LegacyBlocks.setBedOccupied($0, $1, $2, $3, $4)
+
+== call net.minecraft.block.BlockDirectional#getDirection(int)
+($0 & 3)
+
+== type net.minecraft.util.Direction
+$C.Direction
+
+# ---- world queries --------------------------------------------------------------------------------------------
+
+== call net.minecraft.entity.player.EntityPlayer#getPosition(float)
+$C.LegacyPlayers.position($r, $0)
+
+== new net.minecraft.network.NetworkManager(boolean)
+new net.minecraft.network.NetworkManager($0 ? net.minecraft.network.EnumPacketDirection.CLIENTBOUND : net.minecraft.network.EnumPacketDirection.SERVERBOUND)
+
+== new net.minecraft.client.network.NetHandlerPlayClient(net.minecraft.client.Minecraft,net.minecraft.client.gui.GuiScreen,net.minecraft.network.NetworkManager)
+$C.LegacyClient.playHandler($0, $1, $2)
+
+== call net.minecraft.world.World#blockExists(int,int,int)
+$r.isBlockLoaded(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#notifyBlockChange(int,int,int,net.minecraft.block.Block)
+$r.notifyNeighborsRespectDebug(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== override net.minecraft.world.World#notifyBlockChange(int,int,int,net.minecraft.block.Block)
+@Override
+public void notifyNeighborsRespectDebug(net.minecraft.util.BlockPos pos, net.minecraft.block.Block block) {
+    $self(pos.getX(), pos.getY(), pos.getZ(), block);
+}
+
+== override net.minecraft.world.World#notifyBlockOfNeighborChange(int,int,int,net.minecraft.block.Block)
+@Override
+public void notifyBlockOfStateChange(net.minecraft.util.BlockPos pos, net.minecraft.block.Block block) {
+    $self(pos.getX(), pos.getY(), pos.getZ(), block);
+}
+
+== override net.minecraft.world.World#notifyBlocksOfNeighborChange(int,int,int,net.minecraft.block.Block)
+@Override
+public void notifyNeighborsOfStateChange(net.minecraft.util.BlockPos pos, net.minecraft.block.Block block) {
+    $self(pos.getX(), pos.getY(), pos.getZ(), block);
+}
+
+== override net.minecraft.world.World#notifyBlocksOfNeighborChange(int,int,int,net.minecraft.block.Block,int)
+@Override
+public void notifyNeighborsOfStateExcept(net.minecraft.util.BlockPos pos, net.minecraft.block.Block block, net.minecraft.util.EnumFacing except) {
+    $self(pos.getX(), pos.getY(), pos.getZ(), block, $C.LegacyDirections.ordinal(except));
+}
+
+== call net.minecraft.world.World#notifyBlocksOfNeighborChange(int,int,int,net.minecraft.block.Block,int)
+$r.notifyNeighborsOfStateExcept(new net.minecraft.util.BlockPos($0, $1, $2), $3, $C.LegacyDirections.getOrientation($4))
+
+== override net.minecraft.world.World#updateLightByType(net.minecraft.world.EnumSkyBlock,int,int,int)
+@Override
+public boolean checkLightFor(net.minecraft.world.EnumSkyBlock light, net.minecraft.util.BlockPos pos) {
+    return $self(light, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== call net.minecraft.world.World#updateLightByType(net.minecraft.world.EnumSkyBlock,int,int,int)
+$r.checkLightFor($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== override net.minecraft.world.World#getChunkFromBlockCoords(int,int)
+@Override
+public net.minecraft.world.chunk.Chunk getChunkFromBlockCoords(net.minecraft.util.BlockPos pos) {
+    return $self(pos.getX(), pos.getZ());
+}
+
+== call net.minecraft.world.World#getBlockPowerInput(int,int,int)
+$r.getStrongPower(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#isBlockNormalCubeDefault(int,int,int,boolean)
+$r.isBlockNormalCube(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== override net.minecraft.world.World#isBlockNormalCubeDefault(int,int,int,boolean)
+@Override
+public boolean isBlockNormalCube(net.minecraft.util.BlockPos pos, boolean _default) {
+    return $self(pos.getX(), pos.getY(), pos.getZ(), _default);
+}
+
+== call net.minecraft.world.World#canPlaceEntityOnSide(net.minecraft.block.Block,int,int,int,boolean,int,net.minecraft.entity.Entity,net.minecraft.item.ItemStack)
+$r.canBlockBePlaced($0, new net.minecraft.util.BlockPos($1, $2, $3), $4, net.minecraft.util.EnumFacing.getFront($5), $6, $7)
+
+== call net.minecraft.world.World#canMineBlock(net.minecraft.entity.player.EntityPlayer,int,int,int)
+$r.isBlockModifiable($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== call net.minecraft.world.World#getLightBrightnessForSkyBlocks(int,int,int,int)
+$r.getCombinedLight(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== override net.minecraft.world.World#getLightBrightnessForSkyBlocks(int,int,int,int)
+@Override
+public int getCombinedLight(net.minecraft.util.BlockPos pos, int lightValue) {
+    return $self(pos.getX(), pos.getY(), pos.getZ(), lightValue);
+}
+
+== call net.minecraft.world.World#getBiomeGenForCoords(int,int)
+$r.getBiomeGenForCoords(new net.minecraft.util.BlockPos($0, 0, $1))
+
+== call net.minecraft.world.IBlockAccess#getBiomeGenForCoords(int,int)
+$r.getBiomeGenForCoords(new net.minecraft.util.BlockPos($0, 0, $1))
+
+== override net.minecraft.world.World#getBiomeGenForCoords(int,int)
+@Override
+public net.minecraft.world.biome.BiomeGenBase getBiomeGenForCoords(net.minecraft.util.BlockPos pos) {
+    return $self(pos.getX(), pos.getZ());
+}
+
+== call net.minecraft.world.World#getBiomeGenForCoordsBody(int,int)
+$r.getBiomeGenForCoordsBody(new net.minecraft.util.BlockPos($0, 0, $1))
+
+== override net.minecraft.world.World#getBiomeGenForCoordsBody(int,int)
+@Override
+public net.minecraft.world.biome.BiomeGenBase getBiomeGenForCoordsBody(net.minecraft.util.BlockPos pos) {
+    return $self(pos.getX(), pos.getZ());
+}
+
+== get net.minecraft.world.World#difficultySetting
+$r.getDifficulty()
+
+== call net.minecraft.world.World#spawnParticle(java.lang.String,double,double,double,double,double,double) nonsuper
+$C.LegacyWorld.spawnParticle($r, $0, $1, $2, $3, $4, $5, $6)
+
+== override net.minecraft.world.World#spawnParticle(java.lang.String,double,double,double,double,double,double)
+@Override
+public void spawnParticle(net.minecraft.util.EnumParticleTypes particleType, double xCoord, double yCoord, double zCoord, double xOffset, double yOffset, double zOffset, int... parameters) {
+    $self($C.LegacyWorld.particleName(particleType, parameters), xCoord, yCoord, zCoord, xOffset, yOffset, zOffset);
+}
+
+# Entity filters became Guava predicates.
+== type net.minecraft.command.IEntitySelector
+com.google.common.base.Predicate
+
+== call net.minecraft.command.IEntitySelector#isEntityApplicable(net.minecraft.entity.Entity)
+$r.apply($0)
+
+== get net.minecraft.command.IEntitySelector#selectAnything
+net.minecraft.util.EntitySelectors.selectAnything
+
+== get net.minecraft.command.IEntitySelector#selectInventories
+net.minecraft.util.EntitySelectors.selectInventories
+
+== call net.minecraft.world.World#selectEntitiesWithinAABB(java.lang.Class,net.minecraft.util.AxisAlignedBB,net.minecraft.command.IEntitySelector)
+$r.getEntitiesWithinAABB($0, $1, $2)
+
+== override net.minecraft.world.World#selectEntitiesWithinAABB(java.lang.Class,net.minecraft.util.AxisAlignedBB,net.minecraft.command.IEntitySelector)
+@Override
+public <T extends net.minecraft.entity.Entity> java.util.List<T> getEntitiesWithinAABB(java.lang.Class<? extends T> clazz, net.minecraft.util.AxisAlignedBB aabb, com.google.common.base.Predicate<? super T> filter) {
+    return $self(clazz, aabb, filter);
+}
+
+== call net.minecraft.world.World#getEntitiesWithinAABBExcludingEntity(net.minecraft.entity.Entity,net.minecraft.util.AxisAlignedBB,net.minecraft.command.IEntitySelector)
+$r.getEntitiesInAABBexcluding($0, $1, $2)
+
+== override net.minecraft.world.World#getEntitiesWithinAABBExcludingEntity(net.minecraft.entity.Entity,net.minecraft.util.AxisAlignedBB,net.minecraft.command.IEntitySelector)
+@Override
+public java.util.List<net.minecraft.entity.Entity> getEntitiesInAABBexcluding(net.minecraft.entity.Entity entityIn, net.minecraft.util.AxisAlignedBB boundingBox, com.google.common.base.Predicate<? super net.minecraft.entity.Entity> predicate) {
+    return $self(entityIn, boundingBox, predicate);
+}
+
+# ---- positions and command senders ----------------------------------------------------------------------------
+# Source chunk coordinates were mutable, as the target's MutableBlockPos is: positions the mod creates are mutable and
+# its writes change them in place (LegacyCoordinates); a value handed to the target SDK, which the source copied, is
+# copied for it.
+
+== type net.minecraft.world.ChunkPosition checked
+$C.LegacyChunkPosition
+
+== get net.minecraft.world.chunk.Chunk#chunkTileEntityMap
+$C.LegacyChunkPosition.tileMap($r)
+
+== override net.minecraft.world.chunk.IChunkProvider#func_147416_a(net.minecraft.world.World,java.lang.String,int,int,int)
+@Override
+public net.minecraft.util.BlockPos getStrongholdGen(net.minecraft.world.World world, String structure, net.minecraft.util.BlockPos pos) {
+    return $C.LegacyChunkPosition.worldPosition($self(world, structure, pos.getX(), pos.getY(), pos.getZ()));
+}
+
+== call net.minecraft.world.chunk.IChunkProvider#func_147416_a(net.minecraft.world.World,java.lang.String,int,int,int)
+$C.LegacyChunkPosition.fromWorld($r.getStrongholdGen($0, $1, new net.minecraft.util.BlockPos($2, $3, $4)))
+
+== override net.minecraft.world.chunk.IChunkProvider#recreateStructures(int,int)
+@Override
+public void recreateStructures(net.minecraft.world.chunk.Chunk chunk, int x, int z) {
+    $self(x, z);
+}
+
+== implements net.minecraft.world.chunk.IChunkProvider
+@Override
+public net.minecraft.world.chunk.Chunk provideChunk(net.minecraft.util.BlockPos pos) {
+    return this.provideChunk(pos.getX() >> 4, pos.getZ() >> 4);
+}
+
+# 1.8 introduced a separate pass for late monument generation; the old generator did no late population.
+== implements net.minecraft.world.chunk.IChunkProvider
+@Override
+public boolean populateChunk(net.minecraft.world.chunk.IChunkProvider provider, net.minecraft.world.chunk.Chunk chunk, int x, int z) {
+    return false;
+}
+
+# Keep loadChunk available for callers using a concrete provider. The target interface no longer declares it.
+== override net.minecraft.world.chunk.IChunkProvider#loadChunk(int,int)
+
+== type net.minecraft.util.ChunkCoordinates checked
+net.minecraft.util.BlockPos
+
+== get net.minecraft.util.ChunkCoordinates#posX
+$r.getX()
+
+== get net.minecraft.util.ChunkCoordinates#posY
+$r.getY()
+
+== get net.minecraft.util.ChunkCoordinates#posZ
+$r.getZ()
+
+== new net.minecraft.util.ChunkCoordinates(int,int,int)
+new net.minecraft.util.BlockPos.MutableBlockPos($0, $1, $2)
+
+== new net.minecraft.util.ChunkCoordinates(net.minecraft.util.ChunkCoordinates)
+$C.LegacyCoordinates.copy($0)
+
+== new net.minecraft.util.ChunkCoordinates()
+new net.minecraft.util.BlockPos.MutableBlockPos()
+
+== set net.minecraft.util.ChunkCoordinates#posX
+$C.LegacyCoordinates.setX($r, $v)
+
+== set net.minecraft.util.ChunkCoordinates#posY
+$C.LegacyCoordinates.setY($r, $v)
+
+== set net.minecraft.util.ChunkCoordinates#posZ
+$C.LegacyCoordinates.setZ($r, $v)
+
+== call net.minecraft.util.ChunkCoordinates#set(int,int,int)
+$C.LegacyCoordinates.set($r, $0, $1, $2)
+
+== override net.minecraft.command.ICommandSender#getPlayerCoordinates() rename=getPosition
+
+== call net.minecraft.command.ICommandSender#getPlayerCoordinates()
+$r.getPosition()
+
+== call net.minecraft.entity.player.EntityPlayer#setSpawnChunk(net.minecraft.util.ChunkCoordinates,boolean)
+$r.setSpawnPoint($C.LegacyCoordinates.frozen($0), $1)
+
+# ---- other reshaped members -----------------------------------------------------------------------------------
+
+== get net.minecraft.item.EnumRarity#common
+net.minecraft.item.EnumRarity.COMMON
+
+== get net.minecraft.item.EnumRarity#uncommon
+net.minecraft.item.EnumRarity.UNCOMMON
+
+== get net.minecraft.item.EnumRarity#rare
+net.minecraft.item.EnumRarity.RARE
+
+== get net.minecraft.item.EnumRarity#epic
+net.minecraft.item.EnumRarity.EPIC
+
+== call net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher#hasSpecialRenderer(net.minecraft.tileentity.TileEntity)
+($r.getSpecialRenderer($0) != null)
+
+== call net.minecraft.network.PacketBuffer#writeStringToBuffer(java.lang.String)
+$r.writeString($0)
+
+== call net.minecraft.network.PacketBuffer#readNBTTagCompoundFromBuffer()
+$C.LegacyNbt.readPacketTag($r)
+
+== call net.minecraft.network.PacketBuffer#writeNBTTagCompoundToBuffer(net.minecraft.nbt.NBTTagCompound)
+$C.LegacyNbt.writePacketTag($r, $0)
+
+== call net.minecraft.util.WeightedRandomChestContent#generateChestContents(java.util.Random,net.minecraft.util.WeightedRandomChestContent[],net.minecraft.inventory.IInventory,int)
+net.minecraft.util.WeightedRandomChestContent.generateChestContents($0, java.util.Arrays.asList($1), $2, $3)
+
+== new net.minecraft.network.play.server.S23PacketBlockChange(int,int,int,net.minecraft.world.World)
+new net.minecraft.network.play.server.S23PacketBlockChange($3, new net.minecraft.util.BlockPos($0, $1, $2))
+
+== new net.minecraft.network.play.client.C07PacketPlayerDigging(int,int,int,int,int)
+new net.minecraft.network.play.client.C07PacketPlayerDigging(net.minecraft.network.play.client.C07PacketPlayerDigging.Action.values()[$0], new net.minecraft.util.BlockPos($1, $2, $3), net.minecraft.util.EnumFacing.getFront($4))
+
+# The interpolated camera position renderers draw relative to; the target keeps the same value per frame.
+== get net.minecraft.client.renderer.entity.RenderManager#renderPosX
+net.minecraft.client.Minecraft.getMinecraft().getRenderManager().viewerPosX
+
+== get net.minecraft.client.renderer.entity.RenderManager#renderPosY
+net.minecraft.client.Minecraft.getMinecraft().getRenderManager().viewerPosY
+
+== get net.minecraft.client.renderer.entity.RenderManager#renderPosZ
+net.minecraft.client.Minecraft.getMinecraft().getRenderManager().viewerPosZ
+
+# Client position updates gained a teleport flag the source callback never received.
+== override net.minecraft.entity.Entity#setPositionAndRotation2(double,double,double,float,float,int)
+@Override
+public void setPositionAndRotation2(double x, double y, double z, float yaw, float pitch, int posRotationIncrements, boolean teleport) {
+    $self(x, y, z, yaw, pitch, posRotationIncrements);
+}
+
+== call net.minecraft.entity.Entity#setPositionAndRotation2(double,double,double,float,float,int)
+$r.setPositionAndRotation2($0, $1, $2, $3, $4, $5, false)
+
+# ---- placement and removal callbacks --------------------------------------------------------------------------
+# The source item placement ran onBlockPlacedBy and then onPostBlockPlaced with the placed metadata. The target
+# runs only the first, so the topmost mod block runs both source callbacks there, in source order. An explicit
+# source call of either runs that callback alone, as it did.
+
+== override net.minecraft.block.Block#onPostBlockPlaced(net.minecraft.world.World,int,int,int,int) rename=legacyPostPlaced
+
+== call net.minecraft.block.Block#onPostBlockPlaced(net.minecraft.world.World,int,int,int,int) nonsuper
+$C.LegacyBlocks.postPlaced($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#onPostBlockPlaced(net.minecraft.world.World,int,int,int,int) super
+$C.LegacyBlocks.noCallback($0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#onBlockPreDestroy(net.minecraft.world.World,int,int,int,int) nonsuper
+$C.LegacyBlocks.preDestroy($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#onBlockPreDestroy(net.minecraft.world.World,int,int,int,int) super
+$C.LegacyBlocks.noCallback($0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#harvestBlock(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int,int)
+$C.LegacyBlocks.harvestBlock($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraftforge.common.ForgeHooks#canHarvestBlock(net.minecraft.block.Block,net.minecraft.entity.player.EntityPlayer,int)
+$C.LegacyBlocks.canHarvestBlock($0, $1, $2)
+
+== call net.minecraftforge.common.ForgeHooks#onBlockBreakEvent(net.minecraft.world.World,net.minecraft.world.WorldSettings$GameType,net.minecraft.entity.player.EntityPlayerMP,int,int,int)
+$C.LegacyEvents.onBlockBreakEvent($0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.block.Block#dropBlockAsItem(net.minecraft.world.World,int,int,int,net.minecraft.item.ItemStack)
+net.minecraft.block.Block.spawnAsEntity($0, new net.minecraft.util.BlockPos($1, $2, $3), $4)
+
+# The comparator no longer names the side it reads from; the side is the direction back to a comparator that
+# reads this block.
+== override net.minecraft.block.Block#getComparatorInputOverride(net.minecraft.world.World,int,int,int,int)
+@Override
+public int getComparatorInputOverride(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), $C.LegacyBlocks.comparatorSide(worldIn, pos));
+}
+
+== override net.minecraft.block.Block#recolourBlock(net.minecraft.world.World,int,int,int,net.minecraftforge.common.util.ForgeDirection,int)
+@Override
+public boolean recolorBlock(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.util.EnumFacing side, net.minecraft.item.EnumDyeColor color) {
+    return $self(world, pos.getX(), pos.getY(), pos.getZ(), side, color.getMetadata());
+}
+
+== call net.minecraft.block.Block#recolourBlock(net.minecraft.world.World,int,int,int,net.minecraftforge.common.util.ForgeDirection,int)
+$r.recolorBlock($0, new net.minecraft.util.BlockPos($1, $2, $3), $4, net.minecraft.item.EnumDyeColor.byMetadata($5))
+
+== call net.minecraft.block.BlockColored#func_150031_c(int)
+(~($0) & 15)
+
+== call net.minecraft.block.BlockColored#func_150032_b(int)
+(~($0) & 15)
+
+== call net.minecraft.entity.passive.EntitySheep#setFleeceColor(int)
+$r.setFleeceColor(net.minecraft.item.EnumDyeColor.byMetadata(($0) & 15))
+
+== call net.minecraft.entity.passive.EntitySheep#getFleeceColor()
+$r.getFleeceColor().getMetadata()
+
+# ---- world helpers --------------------------------------------------------------------------------------------
+
+== call net.minecraft.world.World#getStrongestIndirectPower(int,int,int)
+$r.isBlockIndirectlyGettingPowered(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#markTileEntityChunkModified(int,int,int,net.minecraft.tileentity.TileEntity)
+$r.markChunkDirty(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== override net.minecraft.world.World#markTileEntityChunkModified(int,int,int,net.minecraft.tileentity.TileEntity)
+@Override
+public void markChunkDirty(net.minecraft.util.BlockPos pos, net.minecraft.tileentity.TileEntity tile) {
+    $self(pos.getX(), pos.getY(), pos.getZ(), tile);
+}
+
+== call net.minecraft.world.World#doChunksNearChunkExist(int,int,int,int)
+$r.isAreaLoaded(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== override net.minecraft.world.World#doChunksNearChunkExist(int,int,int,int)
+@Override
+public boolean isAreaLoaded(net.minecraft.util.BlockPos pos, int radius) {
+    return $self(pos.getX(), pos.getY(), pos.getZ(), radius);
+}
+
+== call net.minecraft.world.World#func_147453_f(int,int,int,net.minecraft.block.Block)
+$r.updateComparatorOutputLevel(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== call net.minecraft.world.World#func_147480_a(int,int,int,boolean)
+$r.destroyBlock(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== call net.minecraft.world.World#func_147479_m(int,int,int)
+$C.LegacyWorld.markBlockForRenderUpdate($r, $0, $1, $2)
+
+== call net.minecraft.world.WorldServer#func_147487_a(java.lang.String,double,double,double,int,double,double,double,double)
+$C.LegacyWorld.spawnServerParticle($r, $0, $1, $2, $3, $4, $5, $6, $7, $8)
+
+== set net.minecraft.tileentity.TileEntity#blockMetadata
+$C.LegacyWorld.setTileMetadata($r, $v)
+
+== set net.minecraft.tileentity.TileEntity#xCoord
+$C.LegacyWorld.setTileX($r, $v)
+
+== set net.minecraft.tileentity.TileEntity#yCoord
+$C.LegacyWorld.setTileY($r, $v)
+
+== set net.minecraft.tileentity.TileEntity#zCoord
+$C.LegacyWorld.setTileZ($r, $v)
+
+== set net.minecraft.util.MovingObjectPosition#blockX
+$C.LegacyWorld.setHitX($r, $v)
+
+== set net.minecraft.util.MovingObjectPosition#blockY
+$C.LegacyWorld.setHitY($r, $v)
+
+== set net.minecraft.util.MovingObjectPosition#blockZ
+$C.LegacyWorld.setHitZ($r, $v)
+
+== get net.minecraft.potion.Potion#field_76434_w
+net.minecraft.potion.Potion.healthBoost
+
+== new net.minecraftforge.event.entity.player.UseHoeEvent(net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack,net.minecraft.world.World,int,int,int)
+new net.minecraftforge.event.entity.player.UseHoeEvent($0, $1, $2, new net.minecraft.util.BlockPos($3, $4, $5))
+
+# ---- entities ---------------------------------------------------------------------------------------------------
+# The target measures every entity from the bottom of its box and has no step smoothing; see LegacyWorld.
+
+== get net.minecraft.entity.Entity#yOffset
+0.0F
+
+== set net.minecraft.entity.Entity#yOffset
+$C.LegacyWorld.removedOffset($r, $v)
+
+== get net.minecraft.entity.Entity#ySize
+0.0F
+
+== set net.minecraft.entity.Entity#ySize
+$C.LegacyWorld.removedOffset($r, $v)
+
+== call net.minecraft.entity.Entity#handleLavaMovement()
+$r.isInLava()
+
+== override net.minecraft.entity.Entity#handleLavaMovement() rename=isInLava
+
+== call net.minecraft.entity.EntityLiving#hasCustomNameTag()
+$r.hasCustomName()
+
+== override net.minecraft.entity.EntityLiving#hasCustomNameTag() rename=hasCustomName
+
+== get net.minecraft.entity.EntityCreature#entityToAttack
+$C.LegacyWorld.attackTarget($r)
+
+== set net.minecraft.entity.EntityCreature#entityToAttack
+$C.LegacyWorld.setAttackTarget($r, $v)
+
+== new net.minecraft.entity.ai.EntityAIHurtByTarget(net.minecraft.entity.EntityCreature,boolean)
+new net.minecraft.entity.ai.EntityAIHurtByTarget($0, $1, new java.lang.Class[0])
+
+== new net.minecraft.entity.ai.EntityAINearestAttackableTarget(net.minecraft.entity.EntityCreature,java.lang.Class,int,boolean)
+new net.minecraft.entity.ai.EntityAINearestAttackableTarget($0, $1, $2, $3, false, null)
+
+== get net.minecraft.item.EnumAction#none
+net.minecraft.item.EnumAction.NONE
+
+== get net.minecraft.item.EnumAction#eat
+net.minecraft.item.EnumAction.EAT
+
+== get net.minecraft.item.EnumAction#drink
+net.minecraft.item.EnumAction.DRINK
+
+== get net.minecraft.item.EnumAction#block
+net.minecraft.item.EnumAction.BLOCK
+
+== get net.minecraft.item.EnumAction#bow
+net.minecraft.item.EnumAction.BOW
+
+# ---- items, enchantments and slots ----------------------------------------------------------------------------
+
+== type net.minecraft.inventory.SlotFurnace
+net.minecraft.inventory.SlotFurnaceOutput
+
+== get net.minecraft.enchantment.Enchantment#enchantmentsList
+$C.LegacyItems.enchantmentsList()
+
+== new net.minecraft.enchantment.Enchantment(int,int,net.minecraft.enchantment.EnumEnchantmentType) super
+init($0, $C.LegacyItems.enchantmentName($0), $1, $2)
+
+== call net.minecraftforge.common.util.EnumHelper#addArmorMaterial(java.lang.String,int,int[],int)
+net.minecraftforge.common.util.EnumHelper.addArmorMaterial($0, $0, $1, $2, $3)
+
+== call net.minecraft.item.Item#registerIcons(net.minecraft.client.renderer.texture.IIconRegister) super
+this.itemIcon = $0.registerIcon(this.getIconString())
+
+== call net.minecraft.item.Item#getIconFromDamage(int) nonsuper
+$C.LegacyTextures.itemIcon($r, $0)
+
+== call net.minecraft.item.ItemArmor#func_94602_b(int)
+$C.LegacyTextures.armorSlotIcon($0)
+
+== override net.minecraft.inventory.Slot#getBackgroundIconIndex()
+@Override
+public String getSlotTexture() {
+    $C.IIcon icon = $self();
+    return icon == null ? null : icon.getIconName();
+}
+
+== call net.minecraftforge.fluids.Fluid#getStillIcon()
+$C.LegacyTextures.fluidIcon($r)
+
+== call net.minecraftforge.fluids.Fluid#getFlowingIcon()
+$C.LegacyTextures.fluidFlowingIcon($r)
+
+== type net.minecraft.client.renderer.IconFlipped
+$C.IconFlipped
+
+== call net.minecraft.client.renderer.RenderGlobal#drawOutlinedBoundingBox(net.minecraft.util.AxisAlignedBB,int)
+$C.LegacyClient.drawOutlinedBoundingBox($0, $1)
+
+== call net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#renderTileEntityAt(net.minecraft.tileentity.TileEntity,double,double,double,float)
+$r.renderTileEntityAt($0, $1, $2, $3, $4, -1)
+
+# ---- villages ---------------------------------------------------------------------------------------------------
+
+== get net.minecraft.world.gen.structure.StructureComponent#coordBaseMode
+$C.LegacyStructures.baseMode($r)
+
+== set net.minecraft.world.gen.structure.StructureComponent#coordBaseMode
+$C.LegacyStructures.setBaseMode($r, $v)
+
+== override cpw.mods.fml.common.registry.VillagerRegistry$IVillageCreationHandler#buildComponent(net.minecraft.world.gen.structure.StructureVillagePieces$PieceWeight,net.minecraft.world.gen.structure.StructureVillagePieces$Start,java.util.List,java.util.Random,int,int,int,int,int)
+@Override
+public net.minecraft.world.gen.structure.StructureVillagePieces.Village buildComponent(net.minecraft.world.gen.structure.StructureVillagePieces.PieceWeight villagePiece, net.minecraft.world.gen.structure.StructureVillagePieces.Start startPiece, java.util.List<net.minecraft.world.gen.structure.StructureComponent> pieces, java.util.Random random, int p1, int p2, int p3, net.minecraft.util.EnumFacing facing, int p5) {
+    return (net.minecraft.world.gen.structure.StructureVillagePieces.Village) $self(villagePiece, startPiece, pieces, random, p1, p2, p3, facing == null ? -1 : facing.getHorizontalIndex(), p5);
+}
+
+== type cpw.mods.fml.common.registry.VillagerRegistry$IVillageTradeHandler
+$C.IVillageTradeHandler
+
+== call cpw.mods.fml.common.registry.VillagerRegistry#registerVillageTradeHandler(int,cpw.mods.fml.common.registry.VillagerRegistry$IVillageTradeHandler)
+$C.LegacyVillagers.registerVillageTradeHandler($r, $0, $1)
+
+== call cpw.mods.fml.common.registry.VillagerRegistry#registerVillagerId(int)
+$C.LegacyVillagers.registerVillagerId($r, $0)
+
+# ---- world subclasses -------------------------------------------------------------------------------------------
+# A source world subclass answered block, metadata and block-setting requests itself. Its topmost class runs those
+# source methods behind the target's state access: a state read combines block and metadata, a state write with
+# the block already there is a metadata write, any other a block write. Explicit source calls reach the source
+# methods directly (see LegacyWorld and LegacyWorldAccess).
+
+== override net.minecraft.world.World#getBlock(int,int,int) rename=legacyGetBlock
+
+== override net.minecraft.world.World#getBlockMetadata(int,int,int) rename=legacyGetBlockMetadata
+
+== override net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int) rename=legacySetBlock
+
+== override net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int) rename=legacySetBlockMetadataWithNotify
+
+== inherit-implements net.minecraft.world.World used=net.minecraft.world.World#getBlock(int,int,int);net.minecraft.world.World#getBlockMetadata(int,int,int);net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int);net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+$C.LegacyWorldAccess
+
+== inherit net.minecraft.world.World#legacyGetBlock(int,int,int) used=net.minecraft.world.World#getBlock(int,int,int);net.minecraft.world.World#getBlockMetadata(int,int,int);net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int);net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+public net.minecraft.block.Block legacyGetBlock(int x, int y, int z) {
+    return super.getBlockState(new net.minecraft.util.BlockPos(x, y, z)).getBlock();
+}
+
+== inherit net.minecraft.world.World#legacyGetBlockMetadata(int,int,int) used=net.minecraft.world.World#getBlock(int,int,int);net.minecraft.world.World#getBlockMetadata(int,int,int);net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int);net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+public int legacyGetBlockMetadata(int x, int y, int z) {
+    net.minecraft.block.state.IBlockState state = super.getBlockState(new net.minecraft.util.BlockPos(x, y, z));
+    return state.getBlock().getMetaFromState(state);
+}
+
+== inherit net.minecraft.world.World#legacySetBlock(int,int,int,net.minecraft.block.Block,int,int) used=net.minecraft.world.World#getBlock(int,int,int);net.minecraft.world.World#getBlockMetadata(int,int,int);net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int);net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+public boolean legacySetBlock(int x, int y, int z, net.minecraft.block.Block block, int meta, int flags) {
+    if (!$C.LegacyWorld.writable(this, x, y, z)) return false;
+    return super.setBlockState(new net.minecraft.util.BlockPos(x, y, z), block.getStateFromMeta(meta & 15), flags);
+}
+
+== inherit net.minecraft.world.World#legacySetBlockMetadataWithNotify(int,int,int,int,int) used=net.minecraft.world.World#getBlock(int,int,int);net.minecraft.world.World#getBlockMetadata(int,int,int);net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int);net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+public boolean legacySetBlockMetadataWithNotify(int x, int y, int z, int meta, int flags) {
+    return $C.LegacyWorld.rawSetBlockMetadataWithNotify(this, x, y, z, meta, flags);
+}
+
+== inherit net.minecraft.world.World#getBlockState(net.minecraft.util.BlockPos) used=net.minecraft.world.World#getBlock(int,int,int);net.minecraft.world.World#getBlockMetadata(int,int,int);net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int);net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+@Override
+public net.minecraft.block.state.IBlockState getBlockState(net.minecraft.util.BlockPos pos) {
+    return this.legacyGetBlock(pos.getX(), pos.getY(), pos.getZ()).getStateFromMeta(this.legacyGetBlockMetadata(pos.getX(), pos.getY(), pos.getZ()));
+}
+
+== inherit net.minecraft.world.World#setBlockState(net.minecraft.util.BlockPos,net.minecraft.block.state.IBlockState,int) used=net.minecraft.world.World#getBlock(int,int,int);net.minecraft.world.World#getBlockMetadata(int,int,int);net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int);net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+@Override
+public boolean setBlockState(net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, int flags) {
+    net.minecraft.block.Block block = state.getBlock();
+    int meta = block.getMetaFromState(state);
+    if (block == this.legacyGetBlock(pos.getX(), pos.getY(), pos.getZ())) {
+        return this.legacySetBlockMetadataWithNotify(pos.getX(), pos.getY(), pos.getZ(), meta, flags);
+    }
+    return this.legacySetBlock(pos.getX(), pos.getY(), pos.getZ(), block, meta, flags);
+}
+
+== override net.minecraft.world.World#blockExists(int,int,int)
+@Override
+public boolean isBlockLoaded(net.minecraft.util.BlockPos pos, boolean allowEmpty) {
+    return $self(pos.getX(), pos.getY(), pos.getZ());
+}
+
+# The source asked the chunk provider whether a chunk exists; the target asks the same, optionally also whether
+# it is empty. (1.8.9 gave the source method's SRG id to an unrelated spawn-chunk test.)
+== override net.minecraft.world.World#chunkExists(int,int)
+@Override
+protected boolean isChunkLoaded(int x, int z, boolean allowEmpty) {
+    return $self(x, z);
+}
+
+== call net.minecraft.world.World#chunkExists(int,int)
+$r.isChunkLoaded($0, $1, true)
+
+== set net.minecraft.world.World#isRemote
+$C.LegacyWorld.setRemote($r, $v)
+
+# ---- remaining world, chunk and entity calls --------------------------------------------------------------------
+
+# 1.7.10 returned the horizontal index of the bed's facing (0 south, 1 west, 2 north, 3 east), the target the facing.
+== call net.minecraft.block.Block#getBedDirection(net.minecraft.world.IBlockAccess,int,int,int)
+$C.LegacyBlocks.bedDirection($r, $0, $1, $2, $3)
+
+# The source passed the destroyed block's metadata; the target passes the position, whose metadata is read there.
+== override net.minecraft.block.Block#addDestroyEffects(net.minecraft.world.World,int,int,int,int,net.minecraft.client.particle.EffectRenderer)
+@Override
+public boolean addDestroyEffects(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.client.particle.EffectRenderer effectRenderer) {
+    return $self(world, pos.getX(), pos.getY(), pos.getZ(), $C.LegacyWorld.getBlockMetadata(world, pos.getX(), pos.getY(), pos.getZ()), effectRenderer);
+}
+
+# Side -1 (no block face) is the target's null face.
+== call net.minecraftforge.event.ForgeEventFactory#onPlayerInteract(net.minecraft.entity.player.EntityPlayer,net.minecraftforge.event.entity.player.PlayerInteractEvent$Action,int,int,int,int,net.minecraft.world.World)
+net.minecraftforge.event.ForgeEventFactory.onPlayerInteract($0, $1, $6, new net.minecraft.util.BlockPos($2, $3, $4), $C.LegacyDirections.getOrientation($5))
+
+== call net.minecraft.client.multiplayer.PlayerControllerMP#onPlayerRightClick(net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,net.minecraft.item.ItemStack,int,int,int,int,net.minecraft.util.Vec3)
+$r.onPlayerRightClick((net.minecraft.client.entity.EntityPlayerSP) $0, (net.minecraft.client.multiplayer.WorldClient) $1, $2, new net.minecraft.util.BlockPos($3, $4, $5), $C.LegacyDirections.getOrientation($6), $7)
+
+== call net.minecraft.world.chunk.storage.ExtendedBlockStorage#func_150818_a(int,int,int,net.minecraft.block.Block)
+$C.LegacyWorld.setSectionBlock($r, $0, $1, $2, $3)
+
+== call net.minecraft.world.chunk.storage.ExtendedBlockStorage#setExtBlockMetadata(int,int,int,int)
+$C.LegacyWorld.setSectionMetadata($r, $0, $1, $2, $3)
+
+# The target passes the block landed on, which its movement chooses as below; the source fall update had none.
+== call net.minecraft.entity.Entity#updateFallState(double,boolean) nonsuper
+$C.LegacyWorld.updateFallState($r, $0, $1)
+
+== call net.minecraft.entity.Entity#updateFallState(double,boolean) super
+super.updateFallState($0, $1, this.worldObj.getBlockState($C.LegacyWorld.fallPos(this)).getBlock(), $C.LegacyWorld.fallPos(this))
+
+== override net.minecraft.entity.Entity#updateFallState(double,boolean)
+@Override
+protected void updateFallState(double y, boolean onGround, net.minecraft.block.Block block, net.minecraft.util.BlockPos pos) {
+    $self(y, onGround);
+}
+
+== superclass net.minecraft.world.WorldServer
+$C.LegacyWorldServer
+
+== new net.minecraft.world.WorldServer(net.minecraft.server.MinecraftServer,net.minecraft.world.storage.ISaveHandler,java.lang.String,int,net.minecraft.world.WorldSettings,net.minecraft.profiler.Profiler)
+new $C.LegacyWorldServer($0, $1, $2, $3, $4, $5)
+
+# The source server-world constructor did more than the target's: its start runs with the target constructor's
+# arguments, its end in the world's first field initializer (LegacyWorld.sourceConstruction and finishConstruction).
+== new net.minecraft.world.World(net.minecraft.world.storage.ISaveHandler,java.lang.String,net.minecraft.world.WorldSettings,net.minecraft.world.WorldProvider,net.minecraft.profiler.Profiler) super
+init($C.LegacyWorld.sourceConstruction($0, $1, $2, $3), $C.LegacyWorld.constructionInfo(), $C.LegacyWorld.constructionProvider(), $4, false)
+
+== inherit net.minecraft.world.World#legacyConstructed used=net.minecraft.world.World(net.minecraft.world.storage.ISaveHandler,java.lang.String,net.minecraft.world.WorldSettings,net.minecraft.world.WorldProvider,net.minecraft.profiler.Profiler)
+private final transient boolean legacyConstructed = $C.LegacyWorld.finishConstruction(this);
+
+# ---- removed tables, reshaped item, slot and renderer calls -------------------------------------------------------
+
+== type net.minecraft.util.Facing
+$C.Facing
+
+# The target always slides along unobstructed axes. A source write to this removed switch still requires review.
+== get net.minecraft.entity.Entity#field_70135_K
+$C.LegacyWorld.slidesOnCollision($r)
+
+# The source returned the loot as an array, the target as a list.
+== call net.minecraftforge.common.ChestGenHooks#getItems(java.util.Random)
+$r.getItems($0).toArray(new net.minecraft.util.WeightedRandomChestContent[0])
+
+# The source passed the metadata to place; the target passes the state, which the item's block makes from it.
+== call net.minecraft.item.ItemBlock#placeBlockAt(net.minecraft.item.ItemStack,net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,int,int,int,int,float,float,float,int) nonsuper
+$C.LegacyItems.placeBlockAt($r, $0, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+
+== call net.minecraft.item.ItemBlock#placeBlockAt(net.minecraft.item.ItemStack,net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,int,int,int,int,float,float,float,int) super
+super.placeBlockAt($0, $1, $2, new net.minecraft.util.BlockPos($3, $4, $5), net.minecraft.util.EnumFacing.getFront($6), $7, $8, $9, this.block.getStateFromMeta($10))
+
+# The source crafting slot took any inventory as its matrix; the target's reads remaining items from a crafting grid.
+== new net.minecraft.inventory.SlotCrafting(net.minecraft.entity.player.EntityPlayer,net.minecraft.inventory.IInventory,net.minecraft.inventory.IInventory,int,int,int) super
+init($0, (net.minecraft.inventory.InventoryCrafting) $1, $2, $3, $4, $5)
+
+# Source renderers received the render manager after construction (target constructors take it first; the engine
+# derives those calls). A later source assignment replaces it as before.
+== call net.minecraft.client.renderer.entity.Render#setRenderManager(net.minecraft.client.renderer.entity.RenderManager)
+$C.LegacyClient.setRenderManager($r, $0)
+
+# The source field was public; the target keeps it protected behind a getter.
+== get net.minecraft.world.WorldProvider#hasNoSky
+$r.getHasNoSky()
+
+# The source game had no spectator mode: a player class the target SDK leaves abstract is never a spectator.
+== implements net.minecraft.entity.player.EntityPlayer
+@Override
+public boolean isSpectator() {
+    return false;
+}
+
+# ---- living renderer passes --------------------------------------------------------------------------------
+# Source living renderers drew shouldRenderPass passes with a pass model after the main model; the target has
+# layers. A ported renderer that uses passes keeps them as its first layer (LegacyRenderPasses), and its
+# overrides become the pass callbacks.
+
+== inherit-implements net.minecraft.client.renderer.entity.RendererLivingEntity used=net.minecraft.client.renderer.entity.RendererLivingEntity#shouldRenderPass(net.minecraft.entity.EntityLivingBase,int,float);net.minecraft.client.renderer.entity.RenderBiped#shouldRenderPass(net.minecraft.entity.EntityLiving,int,float);net.minecraft.client.renderer.entity.RenderPlayer#shouldRenderPass(net.minecraft.client.entity.AbstractClientPlayer,int,float);net.minecraft.client.renderer.entity.RenderCreeper#shouldRenderPass(net.minecraft.entity.monster.EntityCreeper,int,float);net.minecraft.client.renderer.entity.RenderDragon#shouldRenderPass(net.minecraft.entity.boss.EntityDragon,int,float);net.minecraft.client.renderer.entity.RenderEnderman#shouldRenderPass(net.minecraft.entity.monster.EntityEnderman,int,float);net.minecraft.client.renderer.entity.RenderPig#shouldRenderPass(net.minecraft.entity.passive.EntityPig,int,float);net.minecraft.client.renderer.entity.RenderSheep#shouldRenderPass(net.minecraft.entity.passive.EntitySheep,int,float);net.minecraft.client.renderer.entity.RenderSilverfish#shouldRenderPass(net.minecraft.entity.monster.EntitySilverfish,int,float);net.minecraft.client.renderer.entity.RenderSlime#shouldRenderPass(net.minecraft.entity.monster.EntitySlime,int,float);net.minecraft.client.renderer.entity.RenderSpider#shouldRenderPass(net.minecraft.entity.monster.EntitySpider,int,float);net.minecraft.client.renderer.entity.RenderVillager#shouldRenderPass(net.minecraft.entity.passive.EntityVillager,int,float);net.minecraft.client.renderer.entity.RenderWither#shouldRenderPass(net.minecraft.entity.boss.EntityWither,int,float);net.minecraft.client.renderer.entity.RenderWolf#shouldRenderPass(net.minecraft.entity.passive.EntityWolf,int,float);net.minecraft.client.renderer.entity.RenderZombie#shouldRenderPass(net.minecraft.entity.monster.EntityZombie,int,float);net.minecraft.client.renderer.entity.RendererLivingEntity#func_82408_c(net.minecraft.entity.EntityLivingBase,int,float);net.minecraft.client.renderer.entity.RenderBiped#func_82408_c(net.minecraft.entity.EntityLiving,int,float);net.minecraft.client.renderer.entity.RenderPlayer#func_82408_c(net.minecraft.client.entity.AbstractClientPlayer,int,float);net.minecraft.client.renderer.entity.RendererLivingEntity#setRenderPassModel(net.minecraft.client.model.ModelBase)
+$C.LegacyLivingRenderer
+
+== inherit net.minecraft.client.renderer.entity.RendererLivingEntity#renderPassModel used=net.minecraft.client.renderer.entity.RendererLivingEntity#shouldRenderPass(net.minecraft.entity.EntityLivingBase,int,float);net.minecraft.client.renderer.entity.RenderBiped#shouldRenderPass(net.minecraft.entity.EntityLiving,int,float);net.minecraft.client.renderer.entity.RenderPlayer#shouldRenderPass(net.minecraft.client.entity.AbstractClientPlayer,int,float);net.minecraft.client.renderer.entity.RenderCreeper#shouldRenderPass(net.minecraft.entity.monster.EntityCreeper,int,float);net.minecraft.client.renderer.entity.RenderDragon#shouldRenderPass(net.minecraft.entity.boss.EntityDragon,int,float);net.minecraft.client.renderer.entity.RenderEnderman#shouldRenderPass(net.minecraft.entity.monster.EntityEnderman,int,float);net.minecraft.client.renderer.entity.RenderPig#shouldRenderPass(net.minecraft.entity.passive.EntityPig,int,float);net.minecraft.client.renderer.entity.RenderSheep#shouldRenderPass(net.minecraft.entity.passive.EntitySheep,int,float);net.minecraft.client.renderer.entity.RenderSilverfish#shouldRenderPass(net.minecraft.entity.monster.EntitySilverfish,int,float);net.minecraft.client.renderer.entity.RenderSlime#shouldRenderPass(net.minecraft.entity.monster.EntitySlime,int,float);net.minecraft.client.renderer.entity.RenderSpider#shouldRenderPass(net.minecraft.entity.monster.EntitySpider,int,float);net.minecraft.client.renderer.entity.RenderVillager#shouldRenderPass(net.minecraft.entity.passive.EntityVillager,int,float);net.minecraft.client.renderer.entity.RenderWither#shouldRenderPass(net.minecraft.entity.boss.EntityWither,int,float);net.minecraft.client.renderer.entity.RenderWolf#shouldRenderPass(net.minecraft.entity.passive.EntityWolf,int,float);net.minecraft.client.renderer.entity.RenderZombie#shouldRenderPass(net.minecraft.entity.monster.EntityZombie,int,float);net.minecraft.client.renderer.entity.RendererLivingEntity#func_82408_c(net.minecraft.entity.EntityLivingBase,int,float);net.minecraft.client.renderer.entity.RenderBiped#func_82408_c(net.minecraft.entity.EntityLiving,int,float);net.minecraft.client.renderer.entity.RenderPlayer#func_82408_c(net.minecraft.client.entity.AbstractClientPlayer,int,float);net.minecraft.client.renderer.entity.RendererLivingEntity#setRenderPassModel(net.minecraft.client.model.ModelBase)
+protected net.minecraft.client.model.ModelBase renderPassModel = $C.LegacyRenderPasses.install(this);
+
+@Override
+public net.minecraft.client.model.ModelBase legacyRenderPassModel() {
+    return this.renderPassModel;
+}
+
+protected void setRenderPassModel(net.minecraft.client.model.ModelBase model) {
+    this.renderPassModel = model;
+}
+
+== override net.minecraft.client.renderer.entity.RendererLivingEntity#shouldRenderPass(net.minecraft.entity.EntityLivingBase,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.EntityLivingBase) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderBiped#shouldRenderPass(net.minecraft.entity.EntityLiving,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.EntityLiving) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderPlayer#shouldRenderPass(net.minecraft.client.entity.AbstractClientPlayer,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.client.entity.AbstractClientPlayer) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderCreeper#shouldRenderPass(net.minecraft.entity.monster.EntityCreeper,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.monster.EntityCreeper) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderDragon#shouldRenderPass(net.minecraft.entity.boss.EntityDragon,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.boss.EntityDragon) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderEnderman#shouldRenderPass(net.minecraft.entity.monster.EntityEnderman,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.monster.EntityEnderman) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderPig#shouldRenderPass(net.minecraft.entity.passive.EntityPig,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.passive.EntityPig) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderSheep#shouldRenderPass(net.minecraft.entity.passive.EntitySheep,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.passive.EntitySheep) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderSilverfish#shouldRenderPass(net.minecraft.entity.monster.EntitySilverfish,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.monster.EntitySilverfish) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderSlime#shouldRenderPass(net.minecraft.entity.monster.EntitySlime,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.monster.EntitySlime) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderSpider#shouldRenderPass(net.minecraft.entity.monster.EntitySpider,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.monster.EntitySpider) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderVillager#shouldRenderPass(net.minecraft.entity.passive.EntityVillager,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.passive.EntityVillager) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderWither#shouldRenderPass(net.minecraft.entity.boss.EntityWither,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.boss.EntityWither) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderWolf#shouldRenderPass(net.minecraft.entity.passive.EntityWolf,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.passive.EntityWolf) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderZombie#shouldRenderPass(net.minecraft.entity.monster.EntityZombie,int,float)
+@Override
+public int legacyRenderPass(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    return $self((net.minecraft.entity.monster.EntityZombie) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RendererLivingEntity#func_82408_c(net.minecraft.entity.EntityLivingBase,int,float)
+@Override
+public void legacyPassSpecial(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    $self((net.minecraft.entity.EntityLivingBase) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderBiped#func_82408_c(net.minecraft.entity.EntityLiving,int,float)
+@Override
+public void legacyPassSpecial(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    $self((net.minecraft.entity.EntityLiving) entity, pass, partialTicks);
+}
+
+== override net.minecraft.client.renderer.entity.RenderPlayer#func_82408_c(net.minecraft.client.entity.AbstractClientPlayer,int,float)
+@Override
+public void legacyPassSpecial(net.minecraft.entity.EntityLivingBase entity, int pass, float partialTicks) {
+    $self((net.minecraft.client.entity.AbstractClientPlayer) entity, pass, partialTicks);
+}
+
+== call net.minecraft.client.renderer.entity.RendererLivingEntity#shouldRenderPass(net.minecraft.entity.EntityLivingBase,int,float) super
+-1
+
+== call net.minecraft.client.renderer.entity.RenderEnderman#shouldRenderPass(net.minecraft.entity.monster.EntityEnderman,int,float) super
+$C.LegacyRenderPasses.endermanEyes(this, $0, $1, $2)
+
+== call net.minecraft.client.renderer.entity.RenderBiped#func_82408_c(net.minecraft.entity.EntityLiving,int,float) super
+$C.LegacyRenderPasses.armorOverlay(this, $0, $1)
+
+== call net.minecraft.client.renderer.entity.RenderBiped#getArmorResource(net.minecraft.entity.Entity,net.minecraft.item.ItemStack,int,java.lang.String)
+$C.LegacyRenderPasses.getArmorResource($0, $1, $2, $3)
+
+# ---- vanilla mob internals ---------------------------------------------------------------------------------
+# Vanilla data watcher slots keep their source layout (LegacyDataWatcher), reflection on renamed or retyped SDK
+# fields reaches the target state (LegacyReflection), and source targeting overrides become target tasks.
+== call net.minecraft.entity.DataWatcher#getWatchableObjectByte(int)
+$C.LegacyDataWatcher.getWatchableObjectByte($r, $0)
+
+== call net.minecraft.entity.DataWatcher#updateObject(int,java.lang.Object)
+$C.LegacyDataWatcher.updateObject($r, $0, $1)
+
+== call java.lang.Class#getDeclaredField(java.lang.String) library reflective-field=carriable
+$C.LegacyReflection.getDeclaredField($r, $0)
+
+== call java.lang.Class#getField(java.lang.String) library reflective-field=carriable
+$C.LegacyReflection.getField($r, $0)
+
+== call java.lang.reflect.Field#get(java.lang.Object) library reflective-field=carriable
+$C.LegacyReflection.get($r, $0)
+
+== call java.lang.reflect.Field#set(java.lang.Object,java.lang.Object) library reflective-field=carriable
+$C.LegacyReflection.set($r, $0, $1)
+
+== override net.minecraft.entity.monster.EntityEnderman#func_146080_bZ()
+@Override
+public net.minecraft.block.state.IBlockState getHeldBlockState() {
+    return $C.LegacyBlocks.withBlock(super.getHeldBlockState(), $self());
+}
+
+== call net.minecraft.entity.monster.EntityEnderman#func_146080_bZ()
+$r.getHeldBlockState().getBlock()
+
+== override net.minecraft.entity.monster.EntityEnderman#findPlayerToAttack()
+private final boolean legacyTargeting = $C.LegacyAi.replaceTargeting(this, "net.minecraft.entity.monster.EntityEnderman$AIFindPlayer", () -> $self());
+
+# The source field was public; the target keeps it protected, and its getBlockType() reads the world when unset.
+== get net.minecraft.tileentity.TileEntity#blockType
+$C.LegacyWorld.blockType($r)
+
+== set net.minecraft.tileentity.TileEntity#blockType
+$C.LegacyWorld.setBlockType($r, $v)
+
+# BuildCraft gate statements: icons registered on the item atlas by the API, sprites drawn from the statement.
+== inherit-implements buildcraft.api.statements.IStatement used=buildcraft.api.statements.IStatement#registerIcons(net.minecraft.client.renderer.texture.IIconRegister);buildcraft.api.statements.IStatement#getIcon()
+$C.LegacyStatement
+
+== inherit buildcraft.api.statements.IStatement#legacyStatementIcons used=buildcraft.api.statements.IStatement#registerIcons(net.minecraft.client.renderer.texture.IIconRegister);buildcraft.api.statements.IStatement#getIcon()
+private final boolean legacyStatementIcons = $C.LegacyStatements.track(this);
+
+== override buildcraft.api.statements.IStatement#registerIcons(net.minecraft.client.renderer.texture.IIconRegister) rename=legacyRegisterIcons
+
+== override buildcraft.api.statements.IStatement#getIcon()
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public net.minecraft.client.renderer.texture.TextureAtlasSprite getGuiSprite() {
+    $C.IIcon icon = $self();
+    return icon == null ? null : $C.LegacyTextures.nativeSprite(icon);
+}
+
+# BuildCraft pipes take the target dye colour; the source colour enum is ordered by dye damage.
+== call buildcraft.api.transport.IInjectable#injectItem(net.minecraft.item.ItemStack,boolean,net.minecraftforge.common.util.ForgeDirection,buildcraft.api.core.EnumColor)
+$r.injectItem($0, $1, $2, $C.LegacyDyes.byDyeOrdinal($3))
+
+# BuildCraft schematics keep one block state instead of the block and metadata fields.
+== get buildcraft.api.blueprints.SchematicBlock#block
+$C.LegacySchematics.block($r)
+
+== set buildcraft.api.blueprints.SchematicBlock#block
+$C.LegacySchematics.setBlock($r, $v)
+
+== get buildcraft.api.blueprints.SchematicBlock#meta
+$C.LegacySchematics.meta($r)
+
+== set buildcraft.api.blueprints.SchematicBlock#meta
+$C.LegacySchematics.setMeta($r, $v)
+
+== type buildcraft.core.builders.schematics.SchematicRotateMeta
+$C.SchematicRotateMeta
+
+# BuildCraft lasers no longer ask their target for its position (follow-new): the methods stay as plain methods.
+== override buildcraft.api.power.ILaserTarget#getXCoord()
+
+== override buildcraft.api.power.ILaserTarget#getYCoord()
+
+== override buildcraft.api.power.ILaserTarget#getZCoord()
+
+# The target piston schematic dropped its tile data; mod subclasses keep the source class.
+== superclass buildcraft.builders.schematics.SchematicPiston
+$C.SchematicPiston
+
+# MineTweaker names its Minecraft-version layer after the version.
+== package minetweaker.mc1710.
+minetweaker.mc18.
+
+# ---- Thaumcraft 4 -> Thaumcraft 5.2.4 (the official Forge 1.8.9 release; follow-new) ----------------------------
+# Thaumcraft 5 moved its item interfaces into thaumcraft.api.items, unchanged.
+== type thaumcraft.api.IRepairable
+thaumcraft.api.items.IRepairable
+
+== type thaumcraft.api.IVisDiscountGear
+thaumcraft.api.items.IVisDiscountGear
+
+# The static doRepair(ItemStack, EntityPlayer) of Thaumcraft 4's entity events lives in Thaumcraft 5's player events.
+== type thaumcraft.common.lib.events.EventHandlerEntity
+thaumcraft.common.lib.events.PlayerEvents
+
+# Thaumcraft 5 keeps the configured enchantment ids in ThaumcraftEnchantments.
+== get thaumcraft.api.ThaumcraftApi#enchantRepair
+thaumcraft.api.ThaumcraftEnchantments.REPAIR
+
+== get thaumcraft.api.ThaumcraftApi#enchantHaste
+thaumcraft.api.ThaumcraftEnchantments.HASTE
+
+# Thaumcraft 4's name lookup of its own items and blocks; Thaumcraft 5 names them by ItemsTC/BlocksTC fields.
+== type thaumcraft.api.ItemApi checked
+$C.LegacyThaumcraftItems
+
+# Thaumcraft 5's hidden research is shown once its parents are complete: Thaumcraft 4's concealed research.
+== call thaumcraft.api.research.ResearchItem#setConcealed()
+$r.setHidden()
+
+# Aspects Thaumcraft 5 removed, as Thaumcraft 5 itself retagged the vanilla objects and entities that carried them
+# (TC4 ConfigAspects -> TC5 ConfigAspects): unanimous for tutamen, iter, lucrum and telum; for praecantatio and limus,
+# whose replacements vary, the most frequent one that is also a Thaumcraft 4 component of the removed aspect.
+== get thaumcraft.api.aspects.Aspect#ARMOR
+thaumcraft.api.aspects.Aspect.PROTECT
+
+== get thaumcraft.api.aspects.Aspect#TRAVEL
+thaumcraft.api.aspects.Aspect.MOTION
+
+== get thaumcraft.api.aspects.Aspect#GREED
+thaumcraft.api.aspects.Aspect.DESIRE
+
+== get thaumcraft.api.aspects.Aspect#WEAPON
+thaumcraft.api.aspects.Aspect.AVERSION
+
+== get thaumcraft.api.aspects.Aspect#MAGIC
+thaumcraft.api.aspects.Aspect.ENERGY
+
+== get thaumcraft.api.aspects.Aspect#SLIME
+thaumcraft.api.aspects.Aspect.LIFE
+
+# ---- batch m24: shared renderer, redstone, collision, drops and event coordinates ---------------------------
+# The source RenderItem.getInstance() lazily created a renderer of its own, apart from the GUI renderer, so its
+# zLevel is its own; keep one such instance. GUI calls take the stack and position (1.8.9 renders every GUI item
+# through its model, glint included).
+
+== call net.minecraft.client.renderer.entity.RenderItem#getInstance()
+$C.LegacyRenderItems.instance()
+
+== call net.minecraft.client.renderer.entity.RenderItem#renderItemIntoGUI(net.minecraft.client.gui.FontRenderer,net.minecraft.client.renderer.texture.TextureManager,net.minecraft.item.ItemStack,int,int)
+$r.renderItemIntoGUI($2, $3, $4)
+
+== call net.minecraft.client.renderer.entity.RenderItem#renderItemIntoGUI(net.minecraft.client.gui.FontRenderer,net.minecraft.client.renderer.texture.TextureManager,net.minecraft.item.ItemStack,int,int,boolean)
+$r.renderItemIntoGUI($2, $3, $4)
+
+# The five-argument source overlay passed a null count text, which the target's renderItemOverlays does.
+== call net.minecraft.client.renderer.entity.RenderItem#renderItemOverlayIntoGUI(net.minecraft.client.gui.FontRenderer,net.minecraft.client.renderer.texture.TextureManager,net.minecraft.item.ItemStack,int,int)
+$r.renderItemOverlays($0, $2, $3, $4)
+
+# Same bodies: any side powered (isBlockPowered) and the power one neighbour sends towards a side (getRedstonePower).
+== call net.minecraft.world.World#isBlockIndirectlyGettingPowered(int,int,int)
+$r.isBlockPowered(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#getIndirectPowerLevelTo(int,int,int,int)
+$r.getRedstonePower(new net.minecraft.util.BlockPos($0, $1, $2), net.minecraft.util.EnumFacing.getFront($3))
+
+# Source effects always showed particles; the target's three-argument constructor passes true as well.
+== new net.minecraft.potion.PotionEffect(int,int,int,boolean)
+new net.minecraft.potion.PotionEffect($0, $1, $2, $3, true)
+
+== call net.minecraft.dispenser.IBlockSource#getXInt()
+$r.getBlockPos().getX()
+
+== call net.minecraft.dispenser.IBlockSource#getYInt()
+$r.getBlockPos().getY()
+
+== call net.minecraft.dispenser.IBlockSource#getZInt()
+$r.getBlockPos().getZ()
+
+== call net.minecraft.tileentity.MobSpawnerBaseLogic#getSpawnerX()
+$r.getSpawnerPosition().getX()
+
+== call net.minecraft.tileentity.MobSpawnerBaseLogic#getSpawnerY()
+$r.getSpawnerPosition().getY()
+
+== call net.minecraft.tileentity.MobSpawnerBaseLogic#getSpawnerZ()
+$r.getSpawnerPosition().getZ()
+
+# Decoration and ore events carried the chunk's block origin (chunk * 16), now their BlockPos.
+== get net.minecraftforge.event.terraingen.DecorateBiomeEvent#chunkX
+$r.pos.getX()
+
+== get net.minecraftforge.event.terraingen.DecorateBiomeEvent#chunkZ
+$r.pos.getZ()
+
+== get net.minecraftforge.event.terraingen.OreGenEvent#worldX
+$r.pos.getX()
+
+== get net.minecraftforge.event.terraingen.OreGenEvent#worldZ
+$r.pos.getZ()
+
+== get net.minecraftforge.event.world.BlockEvent#x
+$r.pos.getX()
+
+== get net.minecraftforge.event.world.BlockEvent#y
+$r.pos.getY()
+
+== get net.minecraftforge.event.world.BlockEvent#z
+$r.pos.getZ()
+
+== get net.minecraftforge.event.world.BlockEvent#block
+$r.state.getBlock()
+
+== get net.minecraftforge.event.world.BlockEvent#blockMetadata
+$C.LegacyWorld.meta($r.state)
+
+# Same body: the server goes through Forge's placement hook, the client calls the item and counts the use.
+== call net.minecraft.item.ItemStack#tryPlaceItemIntoWorld(net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,int,int,int,int,float,float,float)
+$r.onItemUse($0, $1, new net.minecraft.util.BlockPos($2, $3, $4), net.minecraft.util.EnumFacing.getFront($5), $6, $7, $8)
+
+# getBlocksMovement answered "passable" (the inverse of its name), which the target calls isPassable.
+== override net.minecraft.block.Block#getBlocksMovement(net.minecraft.world.IBlockAccess,int,int,int)
+@Override
+public boolean isPassable(net.minecraft.world.IBlockAccess worldIn, net.minecraft.util.BlockPos pos) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== call net.minecraft.block.Block#getBlocksMovement(net.minecraft.world.IBlockAccess,int,int,int)
+$r.isPassable($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+# An entity inside the block (source onEntityCollidedWithBlock) is the target's state-taking overload; an entity
+# walking on top (source onEntityWalking) is the target's three-argument one.
+== override net.minecraft.block.Block#onEntityCollidedWithBlock(net.minecraft.world.World,int,int,int,net.minecraft.entity.Entity)
+@Override
+public void onEntityCollidedWithBlock(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.entity.Entity entityIn) {
+    $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), entityIn);
+}
+
+== call net.minecraft.block.Block#onEntityCollidedWithBlock(net.minecraft.world.World,int,int,int,net.minecraft.entity.Entity) nonsuper
+$C.LegacyBlocks.collided($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#onEntityCollidedWithBlock(net.minecraft.world.World,int,int,int,net.minecraft.entity.Entity) super
+$r.onEntityCollidedWithBlock($0, new net.minecraft.util.BlockPos($1, $2, $3), $0.getBlockState(new net.minecraft.util.BlockPos($1, $2, $3)), $4)
+
+== override net.minecraft.block.Block#onEntityWalking(net.minecraft.world.World,int,int,int,net.minecraft.entity.Entity)
+@Override
+public void onEntityCollidedWithBlock(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.entity.Entity entityIn) {
+    $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), entityIn);
+}
+
+== call net.minecraft.block.Block#onEntityWalking(net.minecraft.world.World,int,int,int,net.minecraft.entity.Entity)
+$r.onEntityCollidedWithBlock($0, new net.minecraft.util.BlockPos($1, $2, $3), $4)
+
+# Drops: the metadata argument is the state; a caller that is not a World never existed in the source.
+== override net.minecraft.block.Block#getDrops(net.minecraft.world.World,int,int,int,int,int)
+@Override
+public java.util.List<net.minecraft.item.ItemStack> getDrops(net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, int fortune) {
+    if (!(world instanceof net.minecraft.world.World)) return super.getDrops(world, pos, state, fortune);
+    return $self((net.minecraft.world.World) world, pos.getX(), pos.getY(), pos.getZ(), state.getBlock().getMetaFromState(state), fortune);
+}
+
+== call net.minecraft.block.Block#getDrops(net.minecraft.world.World,int,int,int,int,int) nonsuper
+$C.LegacyBlocks.drops($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.block.Block#getDrops(net.minecraft.world.World,int,int,int,int,int) super
+new java.util.ArrayList<net.minecraft.item.ItemStack>($r.getDrops($0, new net.minecraft.util.BlockPos($1, $2, $3), this.getStateFromMeta($4), $5))
+
+== override net.minecraft.block.Block#canSilkHarvest(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int,int)
+@Override
+public boolean canSilkHarvest(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.entity.player.EntityPlayer player) {
+    return $self(world, player, pos.getX(), pos.getY(), pos.getZ(), state.getBlock().getMetaFromState(state));
+}
+
+== call net.minecraft.block.Block#canSilkHarvest(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int,int) nonsuper
+$C.LegacyBlocks.canSilkHarvest($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.block.Block#canSilkHarvest(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int,int) super
+$r.canSilkHarvest($0, new net.minecraft.util.BlockPos($2, $3, $4), this.getStateFromMeta($5), $1)
+
+# The source default compared the block with the target; the target tests the state at the position.
+== call net.minecraft.block.Block#isReplaceableOreGen(net.minecraft.world.World,int,int,int,net.minecraft.block.Block)
+$r.isReplaceableOreGen($0, new net.minecraft.util.BlockPos($1, $2, $3), net.minecraft.block.state.pattern.BlockHelper.forBlock($4))
+
+== override net.minecraftforge.common.IShearable#isShearable(net.minecraft.item.ItemStack,net.minecraft.world.IBlockAccess,int,int,int)
+@Override
+public boolean isShearable(net.minecraft.item.ItemStack item, net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos) {
+    return $self(item, world, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== override net.minecraftforge.common.IShearable#onSheared(net.minecraft.item.ItemStack,net.minecraft.world.IBlockAccess,int,int,int,int)
+@Override
+public java.util.List<net.minecraft.item.ItemStack> onSheared(net.minecraft.item.ItemStack item, net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos, int fortune) {
+    return $self(item, world, pos.getX(), pos.getY(), pos.getZ(), fortune);
+}
+
+== call net.minecraftforge.common.IShearable#isShearable(net.minecraft.item.ItemStack,net.minecraft.world.IBlockAccess,int,int,int)
+$r.isShearable($0, $1, new net.minecraft.util.BlockPos($2, $3, $4))
+
+== call net.minecraftforge.common.IShearable#onSheared(net.minecraft.item.ItemStack,net.minecraft.world.IBlockAccess,int,int,int,int)
+new java.util.ArrayList<net.minecraft.item.ItemStack>($r.onSheared($0, $1, new net.minecraft.util.BlockPos($2, $3, $4), $5))
+
+# Thaumcraft 5 moved these item interfaces to thaumcraft.api.items with the same members.
+== type thaumcraft.api.IRunicArmor
+thaumcraft.api.items.IRunicArmor
+
+== type thaumcraft.api.IGoggles
+thaumcraft.api.items.IGoggles
+
+== type thaumcraft.api.IScribeTools
+thaumcraft.api.items.IScribeTools
+
+# ---- batch m25: growables ------------------------------------------------------------------------------------
+# The source growable callbacks (SRG names in the source SDK) are the target's state-taking canGrow,
+# canUseBonemeal and grow.
+
+== override net.minecraft.block.IGrowable#func_149851_a(net.minecraft.world.World,int,int,int,boolean)
+@Override
+public boolean canGrow(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, boolean isClient) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), isClient);
+}
+
+== override net.minecraft.block.IGrowable#func_149852_a(net.minecraft.world.World,java.util.Random,int,int,int)
+@Override
+public boolean canUseBonemeal(net.minecraft.world.World worldIn, java.util.Random rand, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state) {
+    return $self(worldIn, rand, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== override net.minecraft.block.IGrowable#func_149853_b(net.minecraft.world.World,java.util.Random,int,int,int)
+@Override
+public void grow(net.minecraft.world.World worldIn, java.util.Random rand, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state) {
+    $self(worldIn, rand, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== call net.minecraft.block.IGrowable#func_149851_a(net.minecraft.world.World,int,int,int,boolean)
+$C.LegacyBlocks.canGrow($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.IGrowable#func_149852_a(net.minecraft.world.World,java.util.Random,int,int,int)
+$C.LegacyBlocks.canUseBonemeal($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.IGrowable#func_149853_b(net.minecraft.world.World,java.util.Random,int,int,int)
+$C.LegacyBlocks.grow($r, $0, $1, $2, $3, $4)
+
+# ---- batch m26: target blocks that keep their variants in state ------------------------------------------------
+# The target slab, flower, double plant, rail, pillar, pane and stairs keep their variants in state properties
+# that their own code reads; the source classes kept them in metadata. A mod subclass extends a compatibility
+# class that extends the target class, so instanceof tests still hold, and that reads and writes its state as the
+# source metadata with the source class's members.
+
+== superclass net.minecraft.block.BlockSlab
+$C.LegacySlab
+
+== superclass net.minecraft.item.ItemSlab
+$C.LegacyItemSlab
+
+== superclass net.minecraft.block.BlockFlower
+$C.LegacyFlower
+
+== superclass net.minecraft.block.BlockDoublePlant
+$C.LegacyDoublePlant
+
+== superclass net.minecraft.block.BlockRailBase
+$C.LegacyRail
+
+== superclass net.minecraft.block.BlockRotatedPillar
+$C.LegacyPillar
+
+== superclass net.minecraft.block.BlockPane
+$C.LegacyPane
+
+== superclass net.minecraft.block.BlockStairs
+$C.LegacyStairs
+
+# The source item block named by metadata and drawn with another block's icon.
+== type net.minecraft.item.ItemBlockWithMetadata checked
+$C.LegacyItemBlockWithMetadata
+
+# Source Forge's vanilla-block rotation, which the target replaced with a property-based one.
+== type net.minecraftforge.common.util.RotationHelper checked
+$C.LegacyRotation
+
+== call net.minecraft.block.BlockDoublePlant#func_149887_c(int)
+$C.LegacyDoublePlant.func_149887_c($0)
+
+== call net.minecraft.block.BlockDoublePlant#func_149890_d(int)
+$C.LegacyDoublePlant.func_149890_d($0)
+
+== call net.minecraft.block.BlockDoublePlant#func_149888_a(boolean,int)
+$C.LegacyDoublePlant.icon($r, $0, $1)
+
+== call net.minecraft.block.BlockDoublePlant#func_149885_e(net.minecraft.world.IBlockAccess,int,int,int)
+$C.LegacyDoublePlant.type($r, $0, $1, $2, $3)
+
+== call net.minecraft.block.BlockDoublePlant#func_149889_c(net.minecraft.world.World,int,int,int,int,int)
+$C.LegacyDoublePlant.place($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.block.BlockRailBase#func_150051_a(net.minecraft.block.Block)
+$C.LegacyBlocks.isRail($0)
+
+== call net.minecraft.block.BlockRailBase#func_150049_b_(net.minecraft.world.World,int,int,int)
+$C.LegacyBlocks.isRail($0, $1, $2, $3)
+
+# ---- 1.7.10 icon, block-stay and world queries (batch m27) -----------------------------------------------------
+
+# Item's own icon lookups read the damage-indexed icon; a super call does the same on the mod item.
+== call net.minecraft.item.Item#getIconIndex(net.minecraft.item.ItemStack) super
+this.getIconFromDamage($0.getItemDamage())
+
+== call net.minecraft.item.Item#getIconFromDamage(int) super
+this.itemIcon
+
+== call net.minecraft.item.Item#getIconFromDamageForRenderPass(int,int) nonsuper
+$C.LegacyItemTextures.iconForPass($r, $0, $1)
+
+# Source blocks answered whether they could stay; target blocks keep that check on the classes that have one.
+== call net.minecraft.block.Block#canBlockStay(net.minecraft.world.World,int,int,int) nonsuper
+$C.LegacyBlocks.canBlockStay($r, $0, $1, $2, $3)
+
+# The source's display damage fed the durability bar; the target asks the item for the bar's fraction directly.
+== override net.minecraft.item.Item#getDisplayDamage(net.minecraft.item.ItemStack)
+@Override
+public double getDurabilityForDisplay(net.minecraft.item.ItemStack stack) {
+    return (double) $self(stack) / (double) stack.getMaxDamage();
+}
+
+# An entity filter is a Guava predicate.
+== override net.minecraft.command.IEntitySelector#isEntityApplicable(net.minecraft.entity.Entity)
+@Override
+public boolean apply(java.lang.Object entity) {
+    return $self((net.minecraft.entity.Entity) entity);
+}
+
+== get net.minecraft.client.Minecraft#renderViewEntity
+$C.LegacyClient.renderViewEntity($r)
+
+# The camera position relative to the view entity, unprojected from the same matrices.
+== get net.minecraft.client.renderer.ActiveRenderInfo#objectX
+(float) net.minecraft.client.renderer.ActiveRenderInfo.getPosition().xCoord
+
+== get net.minecraft.client.renderer.ActiveRenderInfo#objectY
+(float) net.minecraft.client.renderer.ActiveRenderInfo.getPosition().yCoord
+
+== get net.minecraft.client.renderer.ActiveRenderInfo#objectZ
+(float) net.minecraft.client.renderer.ActiveRenderInfo.getPosition().zCoord
+
+# Furnace field 2 is the cook progress (0 burn time, 1 item burn time, 3 total cook time).
+== get net.minecraft.tileentity.TileEntityFurnace#furnaceCookTime
+$r.getField(2)
+
+== set net.minecraft.tileentity.TileEntityFurnace#furnaceCookTime
+$r.setField(2, $v)
+
+== call net.minecraft.world.World#getTopSolidOrLiquidBlock(int,int)
+$C.LegacyWorld.topSolidOrLiquidBlock($r, $0, $1)
+
+== call net.minecraft.world.biome.WorldChunkManager#getBiomeGenAt(int,int)
+$r.getBiomeGenerator(new net.minecraft.util.BlockPos($0, 0, $1))
+
+== call net.minecraft.block.BlockPistonBase#determineOrientation(net.minecraft.world.World,int,int,int,net.minecraft.entity.EntityLivingBase)
+$C.LegacyBlocks.pistonOrientation($0, $1, $2, $3, $4)
+
+# The target places a portal user at the portal block it touches; a source caller only knew it was in one.
+== call net.minecraft.entity.Entity#setInPortal()
+$r.setPortal(new net.minecraft.util.BlockPos($r))
+
+== call net.minecraft.command.CommandBase#parseInt(net.minecraft.command.ICommandSender,java.lang.String)
+net.minecraft.command.CommandBase.parseInt($1)
+
+== call net.minecraft.pathfinding.PathNavigate#setCanSwim(boolean)
+$C.LegacyAi.setCanSwim($r, $0)
+
+== override net.minecraft.entity.Entity#isEntityInvulnerable()
+@Override
+public boolean isEntityInvulnerable(net.minecraft.util.DamageSource source) {
+    return $self();
+}
+
+# Fall damage multipliers are new in the target; a source entity takes its fall as before.
+== override net.minecraft.entity.EntityLivingBase#fall(float)
+@Override
+public void fall(float distance, float damageMultiplier) {
+    $self(distance);
+}
+
+== call net.minecraft.entity.EntityLivingBase#fall(float) super
+$r.fall($0, 1.0F)
+
+# ---- custom block access ------------------------------------------------------------------------------------
+# A source block access answered block and metadata separately; the target asks for one state. The target's debug
+# world type is new: a source block access is a normal world.
+
+== override net.minecraft.world.IBlockAccess#getBlock(int,int,int)
+@Override
+public net.minecraft.block.state.IBlockState getBlockState(net.minecraft.util.BlockPos pos) {
+    return $self(pos.getX(), pos.getY(), pos.getZ()).getStateFromMeta(this.getBlockMetadata(pos.getX(), pos.getY(), pos.getZ()));
+}
+
+== override net.minecraft.world.IBlockAccess#getBlockMetadata(int,int,int)
+
+== override net.minecraft.world.IBlockAccess#getLightBrightnessForSkyBlocks(int,int,int,int)
+@Override
+public int getCombinedLight(net.minecraft.util.BlockPos pos, int lightValue) {
+    return $self(pos.getX(), pos.getY(), pos.getZ(), lightValue);
+}
+
+== override net.minecraft.world.IBlockAccess#isBlockProvidingPowerTo(int,int,int,int)
+@Override
+public int getStrongPower(net.minecraft.util.BlockPos pos, net.minecraft.util.EnumFacing direction) {
+    return $self(pos.getX(), pos.getY(), pos.getZ(), direction.getIndex());
+}
+
+== override net.minecraft.world.IBlockAccess#getBiomeGenForCoords(int,int)
+@Override
+public net.minecraft.world.biome.BiomeGenBase getBiomeGenForCoords(net.minecraft.util.BlockPos pos) {
+    return $self(pos.getX(), pos.getZ());
+}
+
+== override net.minecraft.world.IBlockAccess#getHeight()
+
+== inherit-implements net.minecraft.world.IBlockAccess used=net.minecraft.world.IBlockAccess#getHeight()
+$C.LegacyBlockAccess
+
+== call net.minecraft.world.IBlockAccess#getHeight()
+$C.LegacyWorld.height($r)
+
+== implements net.minecraft.world.IBlockAccess
+@Override
+public net.minecraft.world.WorldType getWorldType() {
+    return net.minecraft.world.WorldType.DEFAULT;
+}
+
+# ---- potions (batch m28) ------------------------------------------------------------------------------------
+# A source potion had only a numeric id; the target also registers a name. A ported potion is named after the mod
+# constructing it and its id, which stays stable across runs for the persisted registry.
+== new net.minecraft.potion.Potion(int,boolean,int) super
+init($0, $C.LegacyPotions.location($0), $1, $2)
+
+# The source passed (source, target); the target passes (direct, indirect, target) and blames the indirect entity.
+# The source's damage was indirect magic of the target caused by the source, which the target spells with the
+# target as the direct entity and the source as the indirect one.
+== override net.minecraft.potion.Potion#affectEntity(net.minecraft.entity.EntityLivingBase,net.minecraft.entity.EntityLivingBase,int,double)
+@Override
+public void affectEntity(net.minecraft.entity.Entity direct, net.minecraft.entity.Entity indirect, net.minecraft.entity.EntityLivingBase target, int amplifier, double health) {
+    $self(indirect instanceof net.minecraft.entity.EntityLivingBase ? (net.minecraft.entity.EntityLivingBase) indirect : null, target, amplifier, health);
+}
+
+== call net.minecraft.potion.Potion#affectEntity(net.minecraft.entity.EntityLivingBase,net.minecraft.entity.EntityLivingBase,int,double) nonsuper
+$C.LegacyPotions.affectEntity($r, $0, $1, $2, $3)
+
+== call net.minecraft.potion.Potion#affectEntity(net.minecraft.entity.EntityLivingBase,net.minecraft.entity.EntityLivingBase,int,double) super
+$r.affectEntity($0 == null ? null : $1, $0, $1, $2, $3)
+
+# ---- singles verified against both SDKs (batch m28) ------------------------------------------------------------
+
+== new net.minecraft.inventory.ContainerWorkbench(net.minecraft.entity.player.InventoryPlayer,net.minecraft.world.World,int,int,int)
+new net.minecraft.inventory.ContainerWorkbench($0, $1, new net.minecraft.util.BlockPos($2, $3, $4))
+
+== new net.minecraft.inventory.ContainerWorkbench(net.minecraft.entity.player.InventoryPlayer,net.minecraft.world.World,int,int,int) super
+init($0, $1, new net.minecraft.util.BlockPos($2, $3, $4))
+
+== new net.minecraft.util.MovingObjectPosition(int,int,int,int,net.minecraft.util.Vec3)
+new net.minecraft.util.MovingObjectPosition($4, $C.LegacyDirections.getOrientation($3), new net.minecraft.util.BlockPos($0, $1, $2))
+
+== new net.minecraft.entity.item.EntityFallingBlock(net.minecraft.world.World,double,double,double,net.minecraft.block.Block,int)
+new net.minecraft.entity.item.EntityFallingBlock($0, $1, $2, $3, $4.getStateFromMeta($5))
+
+# The source scaled any size; the target scales the display, so another size keeps the source's computation.
+== new net.minecraft.client.gui.ScaledResolution(net.minecraft.client.Minecraft,int,int)
+new $C.LegacyScaledResolution($0, $1, $2)
+
+== new net.minecraft.client.renderer.entity.RenderSnowball(net.minecraft.item.Item)
+new net.minecraft.client.renderer.entity.RenderSnowball(net.minecraft.client.Minecraft.getMinecraft().getRenderManager(), $0, net.minecraft.client.Minecraft.getMinecraft().getRenderItem())
+
+== new net.minecraft.client.renderer.entity.RenderSnowball(net.minecraft.item.Item,int)
+new $C.LegacyRenderSnowball($0, $1)
+
+== call net.minecraft.util.EnumChatFormatting#getFormattingCode()
+$r.toString().charAt(1)
+
+== call net.minecraft.entity.player.EntityPlayer#getDisplayName()
+$r.getDisplayNameString()
+
+== get net.minecraft.client.entity.AbstractClientPlayer#locationStevePng
+net.minecraft.client.resources.DefaultPlayerSkin.getDefaultSkinLegacy()
+
+== call net.minecraft.tileentity.TileEntityBeacon#getLevels()
+$r.getField(0)
+
+== call net.minecraft.block.BlockFurnace#updateFurnaceBlockState(boolean,net.minecraft.world.World,int,int,int)
+net.minecraft.block.BlockFurnace.setState($0, $1, new net.minecraft.util.BlockPos($2, $3, $4))
+
+== call net.minecraft.block.Block#getSelectedBoundingBoxFromPool(net.minecraft.world.World,int,int,int)
+$r.getSelectedBoundingBox($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== override net.minecraft.block.Block#getSelectedBoundingBoxFromPool(net.minecraft.world.World,int,int,int)
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public net.minecraft.util.AxisAlignedBB getSelectedBoundingBox(net.minecraft.world.World world, net.minecraft.util.BlockPos pos) {
+    return $self(world, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== call net.minecraft.block.Block#getComparatorInputOverride(net.minecraft.world.World,int,int,int,int)
+$r.getComparatorInputOverride($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== call net.minecraft.block.Block#canHarvestBlock(net.minecraft.entity.player.EntityPlayer,int) nonsuper
+$C.LegacyBlocks.canHarvestBlock($r, $0, $1)
+
+== call cpw.mods.fml.common.registry.VillagerRegistry#applyRandomTrade(net.minecraft.entity.passive.EntityVillager,java.util.Random)
+$C.LegacyVillagers.applyRandomTrade($0, $1)
+
+== call net.minecraftforge.event.ForgeEventFactory#fireBlockHarvesting(java.util.ArrayList,net.minecraft.world.World,net.minecraft.block.Block,int,int,int,int,int,float,boolean,net.minecraft.entity.player.EntityPlayer)
+net.minecraftforge.event.ForgeEventFactory.fireBlockHarvesting($0, $1, new net.minecraft.util.BlockPos($3, $4, $5), $2.getStateFromMeta($6), $7, $8, $9, $10)
+
+== call net.minecraft.block.BlockSkull#func_149965_a(net.minecraft.world.World,int,int,int,net.minecraft.tileentity.TileEntitySkull)
+$r.checkWitherSpawn($0, new net.minecraft.util.BlockPos($1, $2, $3), $4)
+
+== call net.minecraft.client.renderer.tileentity.TileEntitySkullRenderer#func_152674_a(float,float,float,int,float,int,com.mojang.authlib.GameProfile)
+$r.renderSkull($0, $1, $2, net.minecraft.util.EnumFacing.getFront($3), $4, $5, $6, -1)
+
+== override net.minecraft.client.renderer.tileentity.TileEntitySkullRenderer#renderTileEntityAt(net.minecraft.tileentity.TileEntitySkull,double,double,double,float)
+@Override
+public void renderTileEntityAt(net.minecraft.tileentity.TileEntitySkull skull, double x, double y, double z, float partialTicks, int destroyStage) {
+    $self(skull, x, y, z, partialTicks);
+}
+
+# Void fog particles are gone from the target; a source world type's answer has nothing left to steer.
+== override net.minecraft.world.WorldType#hasVoidParticles(boolean)
+
+# A source block chose its placed metadata; the target chooses a state, and also tells it who placed it.
+== override net.minecraft.block.Block#onBlockPlaced(net.minecraft.world.World,int,int,int,int,float,float,float,int)
+@Override
+public net.minecraft.block.state.IBlockState onBlockPlaced(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.util.EnumFacing facing, float hitX, float hitY, float hitZ, int meta, net.minecraft.entity.EntityLivingBase placer) {
+    return this.getStateFromMeta($self(world, pos.getX(), pos.getY(), pos.getZ(), facing.getIndex(), hitX, hitY, hitZ, meta));
+}
+
+== call net.minecraft.block.Block#onBlockPlaced(net.minecraft.world.World,int,int,int,int,float,float,float,int) nonsuper
+$C.LegacyBlocks.onBlockPlaced($r, $0, $1, $2, $3, $4, $5, $6, $7, $8, $player)
+
+# The source block placed the requested metadata unchanged.
+== call net.minecraft.block.Block#onBlockPlaced(net.minecraft.world.World,int,int,int,int,float,float,float,int) super
+$8
+
+# The target may ask any block access; a source block answered only for worlds.
+== override net.minecraft.block.Block#canPlaceTorchOnTop(net.minecraft.world.World,int,int,int)
+@Override
+public boolean canPlaceTorchOnTop(net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos) {
+    return world instanceof net.minecraft.world.World ? $self((net.minecraft.world.World) world, pos.getX(), pos.getY(), pos.getZ()) : super.canPlaceTorchOnTop(world, pos);
+}
+
+# ---- particles (batch m29) -----------------------------------------------------------------------------------
+# The source effect renderer had started drawing quads on the shared tessellator; the target hands its particle
+# buffer over. Both pass the partial tick and the five camera rotations in the same order.
+== override net.minecraft.client.particle.EntityFX#renderParticle(net.minecraft.client.renderer.Tessellator,float,float,float,float,float,float)
+@Override
+public void renderParticle(net.minecraft.client.renderer.WorldRenderer buffer, net.minecraft.entity.Entity viewer, float partialTicks, float rotationX, float rotationXZ, float rotationZ, float rotationYZ, float rotationXY) {
+    $C.LegacyTessellator.renderParticle(buffer, this.getBrightnessForRender(partialTicks), () -> $self($C.LegacyTessellator.instance, partialTicks, rotationX, rotationXZ, rotationZ, rotationYZ, rotationXY));
+}
+
+== call net.minecraft.client.particle.EntityFX#renderParticle(net.minecraft.client.renderer.Tessellator,float,float,float,float,float,float) super
+$r.renderParticle(net.minecraft.client.renderer.Tessellator.getInstance().getWorldRenderer(), net.minecraft.client.Minecraft.getMinecraft().getRenderViewEntity(), $1, $2, $3, $4, $5, $6)
+
+
+# ---- constructors, entities and spawners (batch m29) --------------------------------------------------------
+# The target made the base screen abstract without abstract members: an empty subclass is the source screen.
+== new net.minecraft.client.gui.GuiScreen() abstract
+new net.minecraft.client.gui.GuiScreen() {}
+
+== new net.minecraft.inventory.SlotCrafting(net.minecraft.entity.player.EntityPlayer,net.minecraft.inventory.IInventory,net.minecraft.inventory.IInventory,int,int,int)
+new net.minecraft.inventory.SlotCrafting($0, (net.minecraft.inventory.InventoryCrafting) $1, $2, $3, $4, $5)
+
+# The source returned a raw list for any class, an interface that no entity class extends included; so does this.
+== call net.minecraft.world.World#getEntitiesWithinAABB(java.lang.Class,net.minecraft.util.AxisAlignedBB)
+$C.LegacyWorld.entitiesWithinAABB($r, $0, $1)
+
+# Source registry keys were "domain:path" strings, looked up as they were.
+== call net.minecraft.util.RegistrySimple#getKeys()
+$C.LegacyRegistry.keys($r)
+
+== call net.minecraft.util.RegistrySimple#getObject(java.lang.Object)
+$C.LegacyRegistry.getObjectByKey($r, $0)
+
+== call net.minecraft.util.RegistryNamespaced#getObject(java.lang.Object)
+$C.LegacyRegistry.getObjectByKey($r, $0)
+
+# The target keeps these spawner members private; its own members do the same work (spawning into the world as the
+# source did whenever the entity has one).
+== call net.minecraft.tileentity.MobSpawnerBaseLogic#isActivated()
+$C.LegacySpawners.isActivated($r)
+
+== call net.minecraft.tileentity.MobSpawnerBaseLogic#getEntityNameToSpawn()
+$C.LegacySpawners.entityNameToSpawn($r)
+
+== call net.minecraft.tileentity.MobSpawnerBaseLogic#func_98265_a(net.minecraft.entity.Entity)
+$C.LegacySpawners.spawnEntity($r, $0)
+
+# The target runs every mob's AI pipeline each tick (the source's isAIEnabled() path): a source old-AI step is the
+# target's per-tick AI hook, and the step its superclass ran is the superclass's hook.
+== override net.minecraft.entity.EntityLivingBase#updateEntityActionState() rename=updateAITasks
+
+== call net.minecraft.entity.EntityLivingBase#updateEntityActionState() super
+super.updateAITasks()
+
+# A mob that turned the source AI off ran neither its AI tasks nor its superclass's AI hook: both stay suspended
+# while it says so.
+== override net.minecraft.entity.EntityLivingBase#isAIEnabled()
+@Override
+protected void updateAITasks() {
+    if ($C.LegacyAi.aiEnabled(this, $self())) super.updateAITasks();
+}
+
+# The target has no old-AI attack callback: an override that does nothing stays a plain method, one that attacks
+# is refused.
+== override net.minecraft.entity.EntityCreature#attackEntity(net.minecraft.entity.Entity,float) unused=0
+
+== call net.minecraft.entity.EntityCreature#setTarget(net.minecraft.entity.Entity)
+$C.LegacyWorld.setAttackTarget($r, $0)
+
+# Target shadows have no vertical offset: the override stays a plain method.
+== override net.minecraft.entity.Entity#getShadowSize()
+
+# ---- minecarts (batch m29) ----------------------------------------------------------------------------------
+# The source passed the rail's speed cap, which the target's cart recomputes at the same rail.
+== override net.minecraft.entity.item.EntityMinecart#moveMinecartOnRail(int,int,int,double)
+@Override
+public void moveMinecartOnRail(net.minecraft.util.BlockPos pos) {
+    $self(pos.getX(), pos.getY(), pos.getZ(), this.getMaxSpeed());
+}
+
+== call net.minecraft.entity.item.EntityMinecart#moveMinecartOnRail(int,int,int,double) super
+$r.moveMinecartOnRail(new net.minecraft.util.BlockPos($0, $1, $2))
+
+# Source cart type numbers are the target's network ids.
+== override net.minecraft.entity.item.EntityMinecart#getMinecartType() rename=getMinecartTypeId
+@Override
+public net.minecraft.entity.item.EntityMinecart.EnumMinecartType getMinecartType() {
+    return net.minecraft.entity.item.EntityMinecart.EnumMinecartType.byNetworkID($self());
+}
+
+== call net.minecraft.entity.item.EntityMinecart#getMinecartType()
+$r.getMinecartType().getNetworkID()
+
+# The source default display tile was a block plus a separate metadata callback.
+== override net.minecraft.entity.item.EntityMinecart#func_145817_o()
+@Override
+public net.minecraft.block.state.IBlockState getDefaultDisplayTile() {
+    return $C.LegacyMinecarts.displayState(this, $self());
+}
+
+== override net.minecraft.entity.item.EntityMinecart#func_145822_p()
+
+== call net.minecraft.entity.item.EntityMinecart#func_145817_o()
+$r.getDefaultDisplayTile().getBlock()
+
+== override net.minecraft.client.renderer.entity.RenderMinecart#func_147910_a(net.minecraft.entity.item.EntityMinecart,float,net.minecraft.block.Block,int)
+@Override
+protected void func_180560_a(net.minecraft.entity.item.EntityMinecart minecart, float partialTicks, net.minecraft.block.state.IBlockState state) {
+    $self(minecart, partialTicks, state.getBlock(), state.getBlock().getMetaFromState(state));
+}
+
+== call net.minecraft.client.renderer.entity.RenderMinecart#func_147910_a(net.minecraft.entity.item.EntityMinecart,float,net.minecraft.block.Block,int) super
+$r.func_180560_a($0, $1, $2.getStateFromMeta($3))
+
+# ---- client (batch m29) -------------------------------------------------------------------------------------
+== call net.minecraft.client.renderer.entity.RenderItem#renderIcon(int,int,net.minecraft.util.IIcon,int,int)
+$C.LegacyRenderItems.renderIcon($r, $0, $1, $2, $3, $4)
+
+== call net.minecraftforge.client.ForgeHooksClient#renderEntityItem(net.minecraft.entity.item.EntityItem,net.minecraft.item.ItemStack,float,float,java.util.Random,net.minecraft.client.renderer.texture.TextureManager,net.minecraft.client.renderer.RenderBlocks,int)
+$C.LegacyItemRenderers.renderEntityItem($0, $1, $2, $3, $4, $5, $6, $7)
+
+# The source cape option is the target's cape model part.
+== get net.minecraft.client.settings.GameSettings$Options#SHOW_CAPE
+$C.LegacyClient.SHOW_CAPE
+
+== call net.minecraft.client.settings.GameSettings#getOptionOrdinalValue(net.minecraft.client.settings.GameSettings$Options)
+$C.LegacyClient.optionOrdinalValue($r, $0)
+# ---- registries --------------------------------------------------------------------------------------------
+# Source registries were keyed by "domain:path" strings; the target keys them by ResourceLocation.
+
+== call net.minecraft.util.RegistryNamespaced#getNameForObject(java.lang.Object)
+$C.LegacyRegistry.getNameForObject($r, $0)
+
+== call net.minecraft.util.RegistryNamespaced#getObject(java.lang.String)
+$C.LegacyRegistry.getObject($r, $0)
+
+== call net.minecraft.util.RegistryNamespaced#containsKey(java.lang.String)
+$C.LegacyRegistry.containsKey($r, $0)
+
+# ---- world coordinates -------------------------------------------------------------------------------------
+
+== call net.minecraft.world.World#getBlock(int,int,int)
+$r.getBlockState(new net.minecraft.util.BlockPos($0, $1, $2)).getBlock()
+
+== call net.minecraft.world.IBlockAccess#getBlock(int,int,int)
+$r.getBlockState(new net.minecraft.util.BlockPos($0, $1, $2)).getBlock()
+
+== call net.minecraft.world.World#getTileEntity(int,int,int)
+$r.getTileEntity(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.IBlockAccess#getTileEntity(int,int,int)
+$r.getTileEntity(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#getBlockMetadata(int,int,int)
+$C.LegacyWorld.getBlockMetadata($r, $0, $1, $2)
+
+== call net.minecraft.world.IBlockAccess#getBlockMetadata(int,int,int)
+$C.LegacyWorld.getBlockMetadata($r, $0, $1, $2)
+
+== call net.minecraft.world.World#setBlockMetadataWithNotify(int,int,int,int,int)
+$C.LegacyWorld.setBlockMetadataWithNotify($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block) nonsuper
+$C.LegacyWorld.setBlock($r, $0, $1, $2, $3)
+
+== call net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block) super
+super.setBlockState(new net.minecraft.util.BlockPos($0, $1, $2), $3.getStateFromMeta(0), 3)
+
+== override net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block) rename=legacySetBlock
+@Override
+public boolean setBlockState(net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state) {
+    net.minecraft.block.Block block = state.getBlock();
+    if (block.getMetaFromState(state) == 0) {
+        return $self(pos.getX(), pos.getY(), pos.getZ(), block);
+    }
+    return this.setBlockState(pos, state, 3);
+}
+
+== call net.minecraft.world.World#setBlock(int,int,int,net.minecraft.block.Block,int,int)
+$C.LegacyWorld.setBlock($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.world.World#setBlockToAir(int,int,int)
+$r.setBlockToAir(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#isAirBlock(int,int,int)
+$r.isAirBlock(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.IBlockAccess#isAirBlock(int,int,int)
+$r.isAirBlock(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#markBlockForUpdate(int,int,int)
+$r.markBlockForUpdate(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#notifyBlockOfNeighborChange(int,int,int,net.minecraft.block.Block)
+$r.notifyBlockOfStateChange(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== call net.minecraft.world.World#notifyBlocksOfNeighborChange(int,int,int,net.minecraft.block.Block)
+$r.notifyNeighborsOfStateChange(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== call net.minecraft.world.IBlockAccess#getLightBrightnessForSkyBlocks(int,int,int,int)
+$r.getCombinedLight(new net.minecraft.util.BlockPos($0, $1, $2), $3)
+
+== call net.minecraft.world.World#playRecord(java.lang.String,int,int,int) nonsuper
+$C.LegacyWorld.playRecord($r, $0, $1, $2, $3)
+
+== call net.minecraft.world.World#playRecord(java.lang.String,int,int,int) super
+$C.LegacyWorld.playRecord($0, $1, $2, $3, super::playRecord)
+
+== call net.minecraft.world.World#scheduleBlockUpdate(int,int,int,net.minecraft.block.Block,int)
+$r.scheduleUpdate(new net.minecraft.util.BlockPos($0, $1, $2), $3, $4)
+
+== call net.minecraft.world.World#getChunkFromBlockCoords(int,int)
+$r.getChunkFromBlockCoords(new net.minecraft.util.BlockPos($0, 0, $1))
+
+== call net.minecraft.world.chunk.Chunk#getTileEntityUnsafe(int,int,int)
+$C.LegacyWorld.getExistingTileEntity($r, $0, $1, $2)
+
+== call net.minecraft.world.World#func_147451_t(int,int,int)
+$r.checkLight(new net.minecraft.util.BlockPos($0, $1, $2))
+
+# ---- Forge registry and loading APIs ------------------------------------------------------------------------
+
+== call net.minecraftforge.oredict.OreDictionary#getOreID(net.minecraft.item.ItemStack)
+$C.LegacyOreDictionary.getOreID($0)
+
+== call net.minecraftforge.oredict.OreDictionary#getOres(java.lang.String)
+$C.LegacyOreDictionary.getOres($0)
+
+== new net.minecraftforge.fluids.FluidStack(int,int)
+$C.LegacyFluidStacks.fromId($0, $1)
+
+== new net.minecraftforge.fluids.FluidStack(int,int,net.minecraft.nbt.NBTTagCompound)
+$C.LegacyFluidStacks.fromId($0, $1, $2)
+
+== call net.minecraftforge.fluids.FluidStack#getFluidID()
+net.minecraftforge.fluids.FluidRegistry.getFluidID($r.getFluid())
+
+# Earlier Forge 1.7.10 builds exposed this field; the final 1.7.10 SDK already replaced it.
+== get net.minecraftforge.fluids.FluidStack#fluidID historical
+net.minecraftforge.fluids.FluidRegistry.getFluidID($r.getFluid())
+
+== call cpw.mods.fml.common.event.FMLPostInitializationEvent#buildSoftDependProxy(java.lang.String,java.lang.String) nonsuper
+$C.LegacyModLoader.buildSoftDependProxy($r, $0, $1)
+
+== call cpw.mods.fml.common.event.FMLPostInitializationEvent#buildSoftDependProxy(java.lang.String,java.lang.String) super
+$C.LegacyModLoader.buildSoftDependProxy($0, $1)
+
+# ---- BuildCraft 7.1 to 7.2 ------------------------------------------------------------------------------
+
+# The old energy handler combined both directions. In the target each direction extends the common handler.
+== inherit-implements cofh.api.energy.IEnergyHandler always
+cofh.api.energy.IEnergyReceiver
+
+== inherit-implements cofh.api.energy.IEnergyHandler always
+cofh.api.energy.IEnergyProvider
+
+== override cofh.api.energy.IEnergyHandler#receiveEnergy(net.minecraftforge.common.util.ForgeDirection,int,boolean) retain
+
+== override cofh.api.energy.IEnergyHandler#extractEnergy(net.minecraftforge.common.util.ForgeDirection,int,boolean) retain
+
+== call buildcraft.api.tools.IToolWrench#canWrench(net.minecraft.entity.player.EntityPlayer,int,int,int) library
+$r.canWrench($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== call buildcraft.api.tools.IToolWrench#wrenchUsed(net.minecraft.entity.player.EntityPlayer,int,int,int) library
+$r.wrenchUsed($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+# ---- CodeChicken library ABIs for the legacy Forge route ----------------------------------------------------
+
+== override codechicken.multipart.TMultiPart#drawBreaking(net.minecraft.client.renderer.RenderBlocks)
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public void drawBreaking(codechicken.lib.vec.Vector3 pos, codechicken.lib.render.uv.UVTransformation texture) {
+    $C.LegacyMultipartBreaking.draw(this, pos, texture, this::$self);
+}
+
+== implements codechicken.multipart.TNormalOcclusion
+# javac hides the Scala synthetic declaration. The JVM still needs the concrete method.
+public boolean codechicken$multipart$TNormalOcclusion$$super$occlusionTest(codechicken.multipart.TMultiPart other) {
+    return super.occlusionTest(other);
+}
+
+== call codechicken.lib.vec.Vector3#fromTileEntity(net.minecraft.tileentity.TileEntity) library
+codechicken.lib.vec.Vector3.fromTile($0)
+
+== call codechicken.lib.render.EntityDigIconFX#addBlockHitEffects(net.minecraft.world.World,codechicken.lib.vec.Cuboid6,int,net.minecraft.util.IIcon,net.minecraft.client.particle.EffectRenderer) library
+codechicken.lib.render.EntityDigIconFX.addBlockHitEffects($0, $1, $2, $C.LegacyTextures.nativeSprite($3), $4)
+
+== call codechicken.lib.render.EntityDigIconFX#addBlockDestroyEffects(net.minecraft.world.World,codechicken.lib.vec.Cuboid6,net.minecraft.util.IIcon[],net.minecraft.client.particle.EffectRenderer) library
+codechicken.lib.render.EntityDigIconFX.addBlockDestroyEffects($0, $1, $C.LegacyTextures.nativeSprites($2), $3)
+
+== call codechicken.lib.data.MCDataInput#readByteArray(int) library
+$r.readArray($0)
+
+== call codechicken.lib.data.MCDataOutput#writeByteArray(byte[]) library
+$r.writeArray($0)
+
+== override codechicken.lib.data.MCDataInput#readByteArray(int) library retain rename=readArray
+@Override
+public long readVarLong() {
+    long value = 0L;
+    int bytes = 0;
+    int next;
+    do {
+        next = readUByte();
+        if (bytes == 10) {
+            throw new RuntimeException("VarLong too big");
+        }
+        value |= (long) (next & 127) << (bytes++ * 7);
+    } while ((next & 128) != 0);
+    return value;
+}
+
+== override codechicken.lib.data.MCDataOutput#writeByteArray(byte[]) library retain rename=writeArray
+
+== call codechicken.lib.raytracer.RayTracer#retraceBlock(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int) library
+codechicken.lib.raytracer.RayTracer.retraceBlock($0, $1, new net.minecraft.util.BlockPos($2, $3, $4))
+
+== call codechicken.multipart.JItemMultiPart#onItemUse(net.minecraft.item.ItemStack,net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,int,int,int,int,float,float,float) library
+$r.onItemUse($0, $1, $2, new net.minecraft.util.BlockPos($3, $4, $5), $C.LegacyDirections.getOrientation($6), $7, $8, $9)
+
+== override codechicken.multipart.JIconHitEffects#getBreakingIcon(java.lang.Object,int) library rename=legacyBreakingIcon
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public net.minecraft.client.renderer.texture.TextureAtlasSprite getBreakingIcon(Object hit, int side) {
+    return $C.LegacyTextures.nativeSprite($self(hit, side));
+}
+
+== override codechicken.multipart.JIconHitEffects#getBrokenIcon(int) library rename=legacyBrokenIcon
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public net.minecraft.client.renderer.texture.TextureAtlasSprite getBrokenIcon(int side) {
+    return $C.LegacyTextures.nativeSprite($self(side));
+}
+
+== call codechicken.multipart.JIconHitEffects#getBreakingIcon(java.lang.Object,int) library
+$C.LegacyTextures.wrapSprite($r.getBreakingIcon($0, $1))
+
+== call codechicken.multipart.JIconHitEffects#getBrokenIcon(int) library
+$C.LegacyTextures.wrapSprite($r.getBrokenIcon($0))
+
+# Some source solvers cannot infer the raw list type at an enhanced-for header.
+== get org.objectweb.asm.tree.ClassNode#methods library historical
+$C.LegacyAsm.methods($r)
+
+# Literal bytecode links whose emitted instruction stack shape survives the SDK change.
+== bytecode-link net.minecraft.tileentity.TileEntity#xCoord#I emitter=visitFieldInsn opcode=GETFIELD
+$C.LegacyAsmLinks.position($resolve("net/minecraft/tileentity/TileEntity", "func_174877_v", "()Lnet/minecraft/util/BlockPos;"), $resolve("net/minecraft/util/Vec3i", "func_177958_n", "()I"))
+
+== bytecode-link net.minecraft.tileentity.TileEntity#yCoord#I emitter=visitFieldInsn opcode=GETFIELD
+$C.LegacyAsmLinks.position($resolve("net/minecraft/tileentity/TileEntity", "func_174877_v", "()Lnet/minecraft/util/BlockPos;"), $resolve("net/minecraft/util/Vec3i", "func_177956_o", "()I"))
+
+== bytecode-link net.minecraft.tileentity.TileEntity#zCoord#I emitter=visitFieldInsn opcode=GETFIELD
+$C.LegacyAsmLinks.position($resolve("net/minecraft/tileentity/TileEntity", "func_174877_v", "()Lnet/minecraft/util/BlockPos;"), $resolve("net/minecraft/util/Vec3i", "func_177952_p", "()I"))
+
+== bytecode-link net.minecraft.tileentity.TileEntity#getWorldObj#()Lnet/minecraft/world/World; emitter=visitMethodInsn opcode=INVOKEVIRTUAL
+$resolve("net/minecraft/tileentity/TileEntity", "func_145831_w", "()Lnet/minecraft/world/World;")
+
+== bytecode-link net.minecraft.block.BlockHopper#getDirectionFromMetadata#(I)I emitter=visitMethodInsn opcode=INVOKESTATIC
+$C.LegacyAsmLinks.mask(7)
+
+== bytecode-link net.minecraft.util.Facing#offsetsXForSide#[I emitter=visitFieldInsn opcode=GETSTATIC
+$C.LegacyAsmLinks.offsets("X")
+
+== bytecode-link net.minecraft.util.Facing#offsetsYForSide#[I emitter=visitFieldInsn opcode=GETSTATIC
+$C.LegacyAsmLinks.offsets("Y")
+
+== bytecode-link net.minecraft.util.Facing#offsetsZForSide#[I emitter=visitFieldInsn opcode=GETSTATIC
+$C.LegacyAsmLinks.offsets("Z")
+
+# ---- tile entities -----------------------------------------------------------------------------------------
+
+== get net.minecraft.tileentity.TileEntity#xCoord
+$r.getPos().getX()
+
+== get net.minecraft.tileentity.TileEntity#yCoord
+$r.getPos().getY()
+
+== get net.minecraft.tileentity.TileEntity#zCoord
+$r.getPos().getZ()
+
+== new net.minecraft.network.play.server.S35PacketUpdateTileEntity(int,int,int,int,net.minecraft.nbt.NBTTagCompound)
+new net.minecraft.network.play.server.S35PacketUpdateTileEntity(new net.minecraft.util.BlockPos($0, $1, $2), $3, $4)
+
+== inherit net.minecraft.tileentity.TileEntity#updateEntity()
+public void updateEntity() {
+}
+
+== inherit-implements net.minecraft.tileentity.TileEntity used=net.minecraft.tileentity.TileEntity#updateEntity()
+net.minecraft.util.ITickable
+
+# 1.7.10 asked canUpdate() once, when the tile entity joined the world's ticking list, and ticked it only if true.
+== inherit net.minecraft.tileentity.TileEntity#canUpdate() used=net.minecraft.tileentity.TileEntity#updateEntity()
+public boolean canUpdate() {
+    return true;
+}
+
+== inherit net.minecraft.tileentity.TileEntity#update() used=net.minecraft.tileentity.TileEntity#updateEntity()
+private transient Boolean legacyTicks;
+
+@Override
+public void update() {
+    if (this.legacyTicks == null) {
+        this.legacyTicks = this.canUpdate();
+    }
+    if (this.legacyTicks) {
+        this.updateEntity();
+    }
+}
+
+== call net.minecraft.tileentity.TileEntity#updateEntity() super
+$C.Legacy.noop()
+
+== call net.minecraft.tileentity.TileEntity#updateEntity() nonsuper
+$C.LegacyWorld.updateEntity($r)
+
+== inherit-implements net.minecraft.tileentity.TileEntity used=net.minecraft.tileentity.TileEntity#updateEntity()
+$C.LegacyTileEntity
+
+# ---- block callbacks ---------------------------------------------------------------------------------------
+
+== call net.minecraft.block.Block#updateTick(net.minecraft.world.World,int,int,int,java.util.Random) nonsuper
+$C.LegacyBlocks.updateTick($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#randomDisplayTick(net.minecraft.world.World,int,int,int,java.util.Random) nonsuper
+$C.LegacyBlocks.randomDisplayTick($r, $0, $1, $2, $3, $4)
+
+== override net.minecraft.block.Block#canHarvestBlock(net.minecraft.entity.player.EntityPlayer,int)
+@Override
+public boolean canHarvestBlock(net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos, net.minecraft.entity.player.EntityPlayer player) {
+    return $self(player, $C.LegacyWorld.getBlockMetadata(world, pos.getX(), pos.getY(), pos.getZ()));
+}
+
+== call net.minecraft.block.Block#isBed(net.minecraft.world.IBlockAccess,int,int,int,net.minecraft.entity.EntityLivingBase)
+$r.isBed($0, new net.minecraft.util.BlockPos($1, $2, $3), $4)
+
+== override net.minecraft.block.Block#isBed(net.minecraft.world.IBlockAccess,int,int,int,net.minecraft.entity.EntityLivingBase)
+@Override
+public boolean isBed(net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos, net.minecraft.entity.Entity entity) {
+    if (entity != null && !(entity instanceof net.minecraft.entity.EntityLivingBase)) {
+        return super.isBed(world, pos, entity);
+    }
+    return $self(world, pos.getX(), pos.getY(), pos.getZ(), (net.minecraft.entity.EntityLivingBase) entity);
+}
+
+== override net.minecraft.block.Block#onBlockActivated(net.minecraft.world.World,int,int,int,net.minecraft.entity.player.EntityPlayer,int,float,float,float)
+@Override
+public boolean onBlockActivated(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.entity.player.EntityPlayer playerIn, net.minecraft.util.EnumFacing side, float hitX, float hitY, float hitZ) {
+    return $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), playerIn, side.getIndex(), hitX, hitY, hitZ);
+}
+
+== call net.minecraft.block.Block#onBlockActivated(net.minecraft.world.World,int,int,int,net.minecraft.entity.player.EntityPlayer,int,float,float,float) nonsuper
+$C.LegacyBlocks.activate($r, $0, $1, $2, $3, $4, $5, $6, $7, $8)
+
+== call net.minecraft.block.Block#onBlockActivated(net.minecraft.world.World,int,int,int,net.minecraft.entity.player.EntityPlayer,int,float,float,float) super
+$r.onBlockActivated($0, new net.minecraft.util.BlockPos($1, $2, $3), $0.getBlockState(new net.minecraft.util.BlockPos($1, $2, $3)), $4, net.minecraft.util.EnumFacing.getFront($5), $6, $7, $8)
+
+== call net.minecraft.block.Block#onBlockEventReceived(net.minecraft.world.World,int,int,int,int,int) nonsuper
+$C.LegacyBlocks.blockEvent($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.block.Block#addCollisionBoxesToList(net.minecraft.world.World,int,int,int,net.minecraft.util.AxisAlignedBB,java.util.List,net.minecraft.entity.Entity) nonsuper
+$C.LegacyBlocks.addCollisionBoxes($r, $0, $1, $2, $3, $4, $5, $6)
+
+== override net.minecraft.block.Block#onBlockPlacedBy(net.minecraft.world.World,int,int,int,net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack) rename=legacyPlacedBy
+
+== call net.minecraft.block.Block#onBlockPlacedBy(net.minecraft.world.World,int,int,int,net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack) nonsuper
+$C.LegacyBlocks.placedBy($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.block.Block#onBlockPlacedBy(net.minecraft.world.World,int,int,int,net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack) super
+$r.onBlockPlacedBy($0, new net.minecraft.util.BlockPos($1, $2, $3), $0.getBlockState(new net.minecraft.util.BlockPos($1, $2, $3)), $4, $5)
+
+== override net.minecraft.block.Block#onBlockHarvested(net.minecraft.world.World,int,int,int,int,net.minecraft.entity.player.EntityPlayer)
+@Override
+public void onBlockHarvested(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.entity.player.EntityPlayer player) {
+    $self(worldIn, pos.getX(), pos.getY(), pos.getZ(), state.getBlock().getMetaFromState(state), player);
+}
+
+== call net.minecraft.block.Block#onBlockHarvested(net.minecraft.world.World,int,int,int,int,net.minecraft.entity.player.EntityPlayer)
+$C.LegacyBlocks.onBlockHarvested($r, $0, $1, $2, $3, $4, $5)
+
+== override net.minecraft.block.Block#hasTileEntity(int)
+@Override
+public boolean hasTileEntity(net.minecraft.block.state.IBlockState state) {
+    return $self(state.getBlock().getMetaFromState(state));
+}
+
+== override net.minecraft.block.Block#createTileEntity(net.minecraft.world.World,int)
+@Override
+public net.minecraft.tileentity.TileEntity createTileEntity(net.minecraft.world.World world, net.minecraft.block.state.IBlockState state) {
+    return $self(world, state.getBlock().getMetaFromState(state));
+}
+
+== override net.minecraft.block.Block#damageDropped(int)
+@Override
+public int damageDropped(net.minecraft.block.state.IBlockState state) {
+    return $self(state.getBlock().getMetaFromState(state));
+}
+
+== override net.minecraft.block.Block#getRenderType() rename=legacyRenderType
+
+# ---- legacy block members, re-declared on topmost mod blocks ------------------------------------------------
+
+== inherit net.minecraft.block.Block#createBlockState() always stateless=createBlockState
+@Override
+protected net.minecraft.block.state.BlockState createBlockState() {
+    return new net.minecraft.block.state.BlockState(this, new net.minecraft.block.properties.IProperty[] { $C.LegacyBlocks.METADATA });
+}
+
+== inherit net.minecraft.block.Block#getStateFromMeta(int) always stateless=createBlockState
+@Override
+public net.minecraft.block.state.IBlockState getStateFromMeta(int meta) {
+    return this.getDefaultState().withProperty($C.LegacyBlocks.METADATA, Integer.valueOf(meta & 15));
+}
+
+== inherit net.minecraft.block.Block#getMetaFromState(net.minecraft.block.state.IBlockState) always stateless=createBlockState
+@Override
+public int getMetaFromState(net.minecraft.block.state.IBlockState state) {
+    return ((Integer) state.getValue($C.LegacyBlocks.METADATA)).intValue();
+}
+
+== inherit-implements net.minecraft.block.Block always
+$C.LegacyBlock
+
+== inherit net.minecraft.block.Block#blockIcon always
+protected $C.IIcon blockIcon;
+
+== inherit net.minecraft.block.Block#textureName always
+protected java.lang.String textureName;
+
+== inherit net.minecraft.block.Block#setBlockTextureName(java.lang.String) always
+public net.minecraft.block.Block setBlockTextureName(java.lang.String name) {
+    this.textureName = name;
+    return this;
+}
+
+== inherit net.minecraft.block.Block#getTextureName() always
+public java.lang.String getTextureName() {
+    return this.textureName == null ? "MISSING_ICON_BLOCK_" + net.minecraft.block.Block.getIdFromBlock(this) + "_" + this.getUnlocalizedName() : this.textureName;
+}
+
+== inherit net.minecraft.block.Block#registerBlockIcons(net.minecraft.client.renderer.texture.IIconRegister) always
+public void registerBlockIcons($C.IIconRegister register) {
+    this.blockIcon = register.registerIcon(this.getTextureName());
+}
+
+== inherit net.minecraft.block.Block#getIcon(int,int) always
+public $C.IIcon getIcon(int side, int meta) {
+    return this.blockIcon;
+}
+
+== inherit net.minecraft.block.Block#getIcon(net.minecraft.world.IBlockAccess,int,int,int,int) always
+public $C.IIcon getIcon(net.minecraft.world.IBlockAccess world, int x, int y, int z, int side) {
+    return this.getIcon(side, $C.LegacyWorld.getBlockMetadata(world, x, y, z));
+}
+
+== inherit net.minecraft.block.Block#legacyPostPlaced(net.minecraft.world.World,int,int,int,int) always
+public void legacyPostPlaced(net.minecraft.world.World world, int x, int y, int z, int meta) {
+}
+
+== inherit net.minecraft.block.Block#legacyPlacedBy(net.minecraft.world.World,int,int,int,net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack) always
+public void legacyPlacedBy(net.minecraft.world.World world, int x, int y, int z, net.minecraft.entity.EntityLivingBase placer, net.minecraft.item.ItemStack stack) {
+    net.minecraft.util.BlockPos pos = new net.minecraft.util.BlockPos(x, y, z);
+    super.onBlockPlacedBy(world, pos, world.getBlockState(pos), placer, stack);
+}
+
+== inherit net.minecraft.block.Block#onBlockPlacedBy(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.block.state.IBlockState,net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack) always
+@Override
+public void onBlockPlacedBy(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.entity.EntityLivingBase placer, net.minecraft.item.ItemStack stack) {
+    this.legacyPlacedBy(worldIn, pos.getX(), pos.getY(), pos.getZ(), placer, stack);
+    this.legacyPostPlaced(worldIn, pos.getX(), pos.getY(), pos.getZ(), state.getBlock().getMetaFromState(state));
+}
+
+== inherit net.minecraft.block.Block#getItemIconName() always
+public String getItemIconName() {
+    return null;
+}
+
+== inherit net.minecraft.block.Block#legacyPreDestroy(net.minecraft.world.World,int,int,int,int) always
+public void legacyPreDestroy(net.minecraft.world.World world, int x, int y, int z, int meta) {
+}
+
+== inherit net.minecraft.block.Block#legacyBreakBlock(net.minecraft.world.World,int,int,int,net.minecraft.block.Block,int) always
+public void legacyBreakBlock(net.minecraft.world.World world, int x, int y, int z, net.minecraft.block.Block block, int meta) {
+    super.breakBlock(world, new net.minecraft.util.BlockPos(x, y, z), $C.LegacyBlocks.brokenState(block, meta));
+}
+
+== inherit net.minecraft.block.Block#breakBlock(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.block.state.IBlockState) always
+@Override
+public void breakBlock(net.minecraft.world.World worldIn, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state) {
+    int meta = state.getBlock().getMetaFromState(state);
+    this.legacyPreDestroy(worldIn, pos.getX(), pos.getY(), pos.getZ(), meta);
+    $C.LegacyBlocks.breaking(state);
+    this.legacyBreakBlock(worldIn, pos.getX(), pos.getY(), pos.getZ(), state.getBlock(), meta);
+}
+
+== inherit net.minecraft.block.Block#legacyRenderType() always
+public int legacyRenderType() {
+    return 0;
+}
+
+== inherit net.minecraft.block.Block#getRenderType() always
+@Override
+public int getRenderType() {
+    return $C.LegacyBlocks.renderType(this.legacyRenderType());
+}
+
+== inherit net.minecraft.block.Block#getRenderBlockPass() always
+public int getRenderBlockPass() {
+    return 0;
+}
+
+== call net.minecraft.block.Block#canRenderInPass(int) nonsuper
+$C.LegacyBlocks.canRenderInPass($r, $0)
+
+== call net.minecraft.block.Block#canRenderInPass(int) super
+this.getRenderBlockPass() == $0
+
+== inherit net.minecraft.block.Block#canRenderInPass(int) always
+public boolean canRenderInPass(int pass) {
+    return this.getRenderBlockPass() == pass;
+}
+
+== inherit net.minecraft.block.Block#getBlockLayer() always
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+@Override
+public net.minecraft.util.EnumWorldBlockLayer getBlockLayer() {
+    if (net.minecraftforge.fluids.BlockFluidBase.class.isInstance(this)) return super.getBlockLayer();
+    return this.getRenderBlockPass() == 1 ? net.minecraft.util.EnumWorldBlockLayer.TRANSLUCENT : net.minecraft.util.EnumWorldBlockLayer.CUTOUT;
+}
+
+# The source renderer drew blocks with their world and position; the model bridge reads them back from here.
+== inherit net.minecraft.block.Block#getExtendedState(net.minecraft.block.state.IBlockState,net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos) always
+@Override
+public net.minecraft.block.state.IBlockState getExtendedState(net.minecraft.block.state.IBlockState state, net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos) {
+    return $C.LegacyBlocks.renderSite(super.getExtendedState(state, world, pos), world, pos);
+}
+
+# ---- world queries renamed with the position refactor ------------------------------------------------------
+# Source getBlockLightValue checked neighbours (getBlockLightValue_do(..., true)).
+
+== call net.minecraft.world.World#getBlockLightValue(int,int,int)
+$r.getLightFromNeighbors(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.World#canBlockSeeTheSky(int,int,int)
+$r.canSeeSky(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.block.BlockChest#func_149951_m(net.minecraft.world.World,int,int,int)
+$r.getLockableContainer($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== get net.minecraft.world.WorldProvider#dimensionId
+$r.getDimensionId()
+
+== set net.minecraft.world.WorldProvider#dimensionId
+$r.setDimension($v)
+
+== get net.minecraft.init.Items#cooked_fished
+net.minecraft.init.Items.cooked_fish
+
+# ---- networking and NBT ------------------------------------------------------------------------------------
+
+== new cpw.mods.fml.common.network.internal.FMLProxyPacket(io.netty.buffer.ByteBuf,java.lang.String)
+new net.minecraftforge.fml.common.network.internal.FMLProxyPacket(new net.minecraft.network.PacketBuffer($0), $1)
+
+== call net.minecraft.nbt.CompressedStreamTools#func_152457_a(byte[],net.minecraft.nbt.NBTSizeTracker)
+$C.LegacyNbt.decompress($0, $1)
+
+== call net.minecraft.nbt.CompressedStreamTools#compress(net.minecraft.nbt.NBTTagCompound)
+$C.LegacyNbt.compress($0)
+
+== implements net.minecraft.item.crafting.IRecipe
+@Override
+public net.minecraft.item.ItemStack[] getRemainingItems(net.minecraft.inventory.InventoryCrafting inventory) {
+    return net.minecraftforge.common.ForgeHooks.defaultRecipeGetRemainingItems(inventory);
+}
+
+# ---- client player and GUI text ----------------------------------------------------------------------------
+
+== type net.minecraft.client.entity.EntityClientPlayerMP
+net.minecraft.client.entity.EntityPlayerSP
+
+== call net.minecraft.client.gui.FontRenderer#drawStringWithShadow(java.lang.String,int,int,int)
+$r.drawStringWithShadow($0, (float) $1, (float) $2, $3)
+
+== call net.minecraft.client.gui.FontRenderer#drawString(java.lang.String,int,int,int,boolean)
+$r.drawString($0, (float) $1, (float) $2, $3, $4)
+
+== call net.minecraft.client.renderer.entity.RenderItem#renderItemAndEffectIntoGUI(net.minecraft.client.gui.FontRenderer,net.minecraft.client.renderer.texture.TextureManager,net.minecraft.item.ItemStack,int,int)
+$r.renderItemAndEffectIntoGUI($2, $3, $4)
+
+== new net.minecraft.client.renderer.entity.RenderItem()
+$C.LegacyRenderItems.create()
+
+== call net.minecraft.client.renderer.entity.RenderItem#renderItemOverlayIntoGUI(net.minecraft.client.gui.FontRenderer,net.minecraft.client.renderer.texture.TextureManager,net.minecraft.item.ItemStack,int,int,java.lang.String) nonsuper
+$C.LegacyRenderItems.overlay($r, $0, $1, $2, $3, $4, $5)
+
+== new net.minecraft.client.gui.GuiTextField(net.minecraft.client.gui.FontRenderer,int,int,int,int)
+new net.minecraft.client.gui.GuiTextField(0, $0, $1, $2, $3, $4)
+
+== set net.minecraft.entity.item.EntityItem#delayBeforeCanPickup
+$C.LegacyWorld.setPickupDelay($r, $v)
+
+# ---- vectors, boxes and hit results ------------------------------------------------------------------------
+
+== call net.minecraft.util.Vec3#createVectorHelper(double,double,double)
+new net.minecraft.util.Vec3($0, $1, $2)
+
+# Vectors and boxes were mutable and the box factory kept its bounds unordered; see LegacyVectors. Operations
+# whose source result was in place, or unordered, keep it.
+== call net.minecraft.util.AxisAlignedBB#getBoundingBox(double,double,double,double,double,double)
+$C.LegacyVectors.box($0, $1, $2, $3, $4, $5)
+
+== set net.minecraft.util.Vec3#xCoord
+$C.LegacyVectors.setX($r, $v)
+
+== set net.minecraft.util.Vec3#yCoord
+$C.LegacyVectors.setY($r, $v)
+
+== set net.minecraft.util.Vec3#zCoord
+$C.LegacyVectors.setZ($r, $v)
+
+== set net.minecraft.util.AxisAlignedBB#minX
+$C.LegacyVectors.setMinX($r, $v)
+
+== set net.minecraft.util.AxisAlignedBB#minY
+$C.LegacyVectors.setMinY($r, $v)
+
+== set net.minecraft.util.AxisAlignedBB#minZ
+$C.LegacyVectors.setMinZ($r, $v)
+
+== set net.minecraft.util.AxisAlignedBB#maxX
+$C.LegacyVectors.setMaxX($r, $v)
+
+== set net.minecraft.util.AxisAlignedBB#maxY
+$C.LegacyVectors.setMaxY($r, $v)
+
+== set net.minecraft.util.AxisAlignedBB#maxZ
+$C.LegacyVectors.setMaxZ($r, $v)
+
+== call net.minecraft.util.AxisAlignedBB#setBounds(double,double,double,double,double,double)
+$C.LegacyVectors.setBounds($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.util.AxisAlignedBB#setBB(net.minecraft.util.AxisAlignedBB)
+$C.LegacyVectors.setBB($r, $0)
+
+== call net.minecraft.util.AxisAlignedBB#copy()
+$C.LegacyVectors.copy($r)
+
+== call net.minecraft.util.AxisAlignedBB#offset(double,double,double)
+$C.LegacyVectors.offset($r, $0, $1, $2)
+
+== call net.minecraft.util.AxisAlignedBB#getOffsetBoundingBox(double,double,double)
+$C.LegacyVectors.getOffsetBoundingBox($r, $0, $1, $2)
+
+== call net.minecraft.util.AxisAlignedBB#expand(double,double,double)
+$C.LegacyVectors.expand($r, $0, $1, $2)
+
+== call net.minecraft.util.AxisAlignedBB#contract(double,double,double)
+$C.LegacyVectors.contract($r, $0, $1, $2)
+
+# The source subtract returned the argument minus the receiver, which the target calls subtractReverse.
+== call net.minecraft.util.Vec3#subtract(net.minecraft.util.Vec3)
+$r.subtractReverse($0)
+
+== call net.minecraft.util.Vec3#squareDistanceTo(double,double,double)
+$C.LegacyVectors.squareDistanceTo($r, $0, $1, $2)
+
+== call net.minecraft.util.Vec3#rotateAroundX(float)
+$C.LegacyVectors.rotateAroundX($r, $0)
+
+== call net.minecraft.util.Vec3#rotateAroundY(float)
+$C.LegacyVectors.rotateAroundY($r, $0)
+
+== call net.minecraft.util.Vec3#rotateAroundZ(float)
+$C.LegacyVectors.rotateAroundZ($r, $0)
+
+== get net.minecraft.util.MovingObjectPosition#blockX
+$r.getBlockPos().getX()
+
+== get net.minecraft.util.MovingObjectPosition#blockY
+$r.getBlockPos().getY()
+
+== get net.minecraft.util.MovingObjectPosition#blockZ
+$r.getBlockPos().getZ()
+
+== get net.minecraft.util.MovingObjectPosition#sideHit
+$C.LegacyDirections.ordinal($r.sideHit)
+
+== set net.minecraft.util.MovingObjectPosition#sideHit
+$r.sideHit = $C.LegacyDirections.getOrientation($v)
+
+== get net.minecraft.entity.Entity#boundingBox
+$r.getEntityBoundingBox()
+
+# ---- legacy rendering --------------------------------------------------------------------------------------
+
+== get net.minecraft.client.renderer.texture.TextureMap#locationItemsTexture
+net.minecraft.client.renderer.texture.TextureMap.locationBlocksTexture
+
+== call net.minecraft.client.renderer.texture.TextureManager#getResourceLocation(int)
+$C.LegacyTextures.resourceLocation($r, $0)
+
+== call net.minecraft.client.renderer.texture.TextureMap#getTextureType()
+$C.LegacyTextureStitchEvent.type($r)
+
+== call net.minecraft.client.renderer.texture.TextureMap#registerIcon(java.lang.String)
+$C.LegacyTextures.iconRegister($r).registerIcon($0)
+
+== argument net.minecraft.client.renderer.texture.TextureAtlasSprite#net.minecraft.util.IIcon
+$C.LegacyTextures.wrapSprite($0)
+
+== call net.minecraft.inventory.Slot#getBackgroundIconIndex()
+$C.LegacyTextures.slotBackground($r)
+
+== call net.minecraft.client.gui.Gui#drawTexturedModelRectFromIcon(int,int,net.minecraft.util.IIcon,int,int)
+$C.LegacyTextures.drawIcon($r, $0, $1, $2, $3, $4)
+
+== new net.minecraftforge.fluids.Fluid(java.lang.String)
+new $C.LegacyFluid($0)
+
+== superclass net.minecraftforge.fluids.Fluid
+$C.LegacyFluid
+
+== call net.minecraftforge.fluids.Fluid#setIcons(net.minecraft.util.IIcon)
+$C.LegacyTextures.setFluidIcons($r, $0)
+
+== call net.minecraftforge.fluids.Fluid#setIcons(net.minecraft.util.IIcon,net.minecraft.util.IIcon)
+$C.LegacyTextures.setFluidIcons($r, $0, $1)
+
+== call net.minecraftforge.fluids.Fluid#getIcon(net.minecraftforge.fluids.FluidStack)
+$C.LegacyTextures.fluidIcon($r, $0)
+
+== call net.minecraftforge.fluids.Fluid#getIcon()
+$C.LegacyTextures.fluidIcon($r)
+
+== call net.minecraftforge.fluids.Fluid#getSpriteNumber()
+$C.LegacyFluid.spriteNumber($r)
+
+== call net.minecraftforge.fluids.Fluid#getLocalizedName()
+$C.LegacyFluid.localizedName($r)
+
+== call net.minecraft.item.ItemStack#getItemSpriteNumber()
+$C.LegacyItemTextures.spriteNumber($r.getItem())
+
+== call net.minecraft.item.ItemStack#getIconIndex()
+$C.LegacyItemTextures.icon($r)
+
+== call net.minecraft.item.Item#getIcon(net.minecraft.item.ItemStack,int)
+$C.LegacyItemTextures.icon($r, $0, $1)
+
+== call net.minecraft.item.Item#getIcon(net.minecraft.item.ItemStack,int,net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack,int) nonsuper
+$C.LegacyItemTextures.icon($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.item.Item#getIcon(net.minecraft.item.ItemStack,int,net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack,int) super
+$C.LegacyItemTextures.superIcon($0, $1, $2, $3, $4, this::getIcon)
+
+== override net.minecraft.item.Item#getIcon(net.minecraft.item.ItemStack,int,net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack,int)
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public net.minecraft.client.resources.model.ModelResourceLocation getModel(net.minecraft.item.ItemStack stack, net.minecraft.entity.player.EntityPlayer player, int remaining) {
+    return $C.LegacyClient.itemUseModel(this, stack, player, remaining);
+}
+
+== call net.minecraft.item.Item#requiresMultipleRenderPasses()
+$C.LegacyItemTextures.multiplePasses($r)
+
+== call net.minecraft.item.Item#getRenderPasses(int)
+$C.LegacyItemTextures.renderPasses($r, $0)
+
+== call net.minecraft.item.ItemStack#hasEffect(int)
+$C.LegacyItemTextures.hasEffect($r, $0)
+
+== get net.minecraft.client.renderer.entity.RenderManager#instance
+net.minecraft.client.Minecraft.getMinecraft().getRenderManager()
+
+== new net.minecraft.client.renderer.RenderBlocks()
+new $C.LegacyRenderBlocks()
+
+== call net.minecraft.client.renderer.RenderBlocks#renderItemIn3d(int)
+$C.LegacyRenderBlocks.renderItemIn3d($0)
+
+== call net.minecraft.client.renderer.RenderBlocks#renderBlockAsItem(net.minecraft.block.Block,int,float)
+$r.renderBlockAsItem($0, $1, $2)
+
+# Custom block render types keep their source numbering and handlers; legacy blocks draw through them.
+== call cpw.mods.fml.client.registry.RenderingRegistry#getNextAvailableRenderId()
+$C.LegacyRenderingRegistry.getNextAvailableRenderId()
+
+== call cpw.mods.fml.client.registry.RenderingRegistry#registerBlockHandler(cpw.mods.fml.client.registry.ISimpleBlockRenderingHandler)
+$C.LegacyRenderingRegistry.registerBlockHandler($0)
+
+== call cpw.mods.fml.client.registry.RenderingRegistry#registerBlockHandler(int,cpw.mods.fml.client.registry.ISimpleBlockRenderingHandler)
+$C.LegacyRenderingRegistry.registerBlockHandler($0, $1)
+
+== call cpw.mods.fml.client.registry.RenderingRegistry#addNewArmourRendererPrefix(java.lang.String)
+$C.LegacyRenderingRegistry.addNewArmourRendererPrefix($0)
+
+== call net.minecraft.client.renderer.ItemRenderer#renderItemIn2D(net.minecraft.client.renderer.Tessellator,float,float,float,float,int,int,float)
+$C.LegacyRenderItems.extrude($0, $1, $2, $3, $4, $5, $6, $7)
+
+== call net.minecraft.block.Block#setBlockTextureName(java.lang.String)
+$C.LegacyBlocks.setTextureName($r, $0)
+
+== call net.minecraft.item.Item#setTextureName(java.lang.String)
+$C.LegacyItemTextures.setTextureName($r, $0)
+
+== call net.minecraft.block.Block#registerBlockIcons(net.minecraft.client.renderer.texture.IIconRegister) super
+$C.LegacyBlocks.registerDefaultIcon(this, $0)
+
+== inherit net.minecraft.block.Block#legacySetBlockIcon(net.minecraft.util.IIcon) always
+public void legacySetBlockIcon($C.IIcon icon) {
+    this.blockIcon = icon;
+}
+
+== new net.minecraft.inventory.InventoryLargeChest(java.lang.String,net.minecraft.inventory.IInventory,net.minecraft.inventory.IInventory)
+$C.LegacyInventories.largeChest($0, $1, $2)
+
+== call net.minecraft.entity.player.EntityPlayer#getCurrentPlayerStrVsBlock(net.minecraft.block.Block,boolean) nonsuper
+$C.LegacyPlayers.breakSpeed($r, $0, $1)
+
+== get net.minecraft.entity.passive.EntitySheep#fleeceColorTable
+$C.LegacyFleece.COLORS
+
+== call net.minecraftforge.client.MinecraftForgeClient#registerItemRenderer(net.minecraft.item.Item,net.minecraftforge.client.IItemRenderer)
+$C.LegacyItemRenderers.registerItemRenderer($0, $1)
+
+== call net.minecraftforge.client.MinecraftForgeClient#getItemRenderer(net.minecraft.item.ItemStack,net.minecraftforge.client.IItemRenderer$ItemRenderType)
+$C.LegacyItemRenderers.getItemRenderer($0, $1)
+
+== type net.minecraft.client.renderer.Tessellator
+$C.LegacyTessellator
+
+== call net.minecraft.block.Block#getIcon(int,int) nonsuper
+$C.LegacyTextures.blockIcon($r, $0, $1)
+
+== call net.minecraft.block.Block#getIcon(int,int) super
+this.blockIcon
+
+== call net.minecraft.block.Block#getIcon(net.minecraft.world.IBlockAccess,int,int,int,int) nonsuper
+$C.LegacyTextures.blockIcon($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.block.Block#getIcon(net.minecraft.world.IBlockAccess,int,int,int,int) super
+this.getIcon($4, $C.LegacyWorld.getBlockMetadata($0, $1, $2, $3))
+
+== call net.minecraft.block.Block#getBlockTextureFromSide(int)
+$C.LegacyTextures.blockIcon($r, $0, 0)
+
+== call net.minecraft.block.Block#func_149735_b(int,int)
+$C.LegacyTextures.blockIcon($r, $0, $1)
+
+# ---- tile entity renderers ---------------------------------------------------------------------------------
+
+== override net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#renderTileEntityAt(net.minecraft.tileentity.TileEntity,double,double,double,float)
+@Override
+public void renderTileEntityAt(net.minecraft.tileentity.TileEntity te, double x, double y, double z, float partialTicks, int destroyStage) {
+    $C.LegacyTileRendererWorld.Calls.prepare(this, te.getWorld());
+    $self(te, x, y, z, partialTicks);
+}
+
+# ---- legacy item members, re-declared on topmost mod items --------------------------------------------------
+
+== inherit-implements net.minecraft.item.Item always
+$C.LegacyItem
+
+== inherit net.minecraft.item.Item#itemIcon always
+protected $C.IIcon itemIcon;
+
+== inherit net.minecraft.item.Item#iconString always
+protected java.lang.String iconString;
+
+== inherit net.minecraft.item.Item#setTextureName(java.lang.String) always
+public net.minecraft.item.Item setTextureName(java.lang.String name) {
+    this.iconString = name;
+    return this;
+}
+
+== inherit net.minecraft.item.Item#getIconString() always
+protected java.lang.String getIconString() {
+    return this.iconString == null ? "MISSING_ICON_ITEM_" + net.minecraft.item.Item.itemRegistry.getIDForObject(this) + "_" + this.getUnlocalizedName() : this.iconString;
+}
+
+== inherit net.minecraft.item.Item#registerIcons(net.minecraft.client.renderer.texture.IIconRegister) always
+public void registerIcons($C.IIconRegister register) {
+    this.itemIcon = register.registerIcon(this.getIconString());
+}
+
+== inherit net.minecraft.item.Item#getIconFromDamage(int) always
+public $C.IIcon getIconFromDamage(int damage) {
+    return this.itemIcon;
+}
+
+== inherit net.minecraft.item.Item#getIconIndex(net.minecraft.item.ItemStack) always
+public $C.IIcon getIconIndex(net.minecraft.item.ItemStack stack) {
+    return this.getIconFromDamage(stack.getItemDamage());
+}
+
+== inherit net.minecraft.item.Item#getIconFromDamageForRenderPass(int,int) always
+public $C.IIcon getIconFromDamageForRenderPass(int damage, int pass) {
+    return this.getIconFromDamage(damage);
+}
+
+== inherit net.minecraft.item.Item#getIcon(net.minecraft.item.ItemStack,int) always
+public $C.IIcon getIcon(net.minecraft.item.ItemStack stack, int pass) {
+    return this.getIconFromDamageForRenderPass(stack.getItemDamage(), pass);
+}
+
+== inherit net.minecraft.item.Item#requiresMultipleRenderPasses() always
+public boolean requiresMultipleRenderPasses() {
+    return false;
+}
+
+== inherit net.minecraft.item.Item#getRenderPasses(int) always
+public int getRenderPasses(int metadata) {
+    return this.requiresMultipleRenderPasses() ? 2 : 1;
+}
+
+== inherit net.minecraft.item.Item#getSpriteNumber() always
+public int getSpriteNumber() {
+    return $C.LegacyItemTextures.defaultSpriteNumber(this);
+}
+
+== inherit net.minecraft.item.Item#hasEffect(net.minecraft.item.ItemStack,int) always
+public boolean hasEffect(net.minecraft.item.ItemStack stack, int pass) {
+    return this.hasEffect(stack);
+}
+
+== inherit net.minecraft.item.Item#doesContainerItemLeaveCraftingGrid(net.minecraft.item.ItemStack) always
+public boolean doesContainerItemLeaveCraftingGrid(net.minecraft.item.ItemStack stack) {
+    return true;
+}
+
+== call net.minecraft.item.Item#doesContainerItemLeaveCraftingGrid(net.minecraft.item.ItemStack)
+$C.LegacyItems.doesContainerItemLeaveCraftingGrid($r, $0)
+
+# ItemBlock draws its block's icon unless the block names an item icon.
+
+== inherit net.minecraft.item.ItemBlock#registerIcons(net.minecraft.client.renderer.texture.IIconRegister) always
+public void registerIcons($C.IIconRegister register) {
+    $C.LegacyBlocks.registerItemBlockIcon(this, register);
+}
+
+== inherit net.minecraft.item.ItemBlock#getIconFromDamage(int) always
+public $C.IIcon getIconFromDamage(int damage) {
+    return $C.LegacyBlocks.itemBlockIcon(this);
+}
+
+== call net.minecraft.item.ItemBlock#registerIcons(net.minecraft.client.renderer.texture.IIconRegister) super
+$C.LegacyBlocks.registerItemBlockIcon(this, $0)
+
+== call net.minecraft.item.ItemBlock#getIconFromDamage(int) super
+$C.LegacyBlocks.itemBlockIcon(this)
+
+# ---- inventories --------------------------------------------------------------------------------------------
+# Source openInventory()/closeInventory() took no player: calls pass the one player variable in scope, else the
+# player a bridge received.
+
+== override net.minecraft.inventory.IInventory#openInventory()
+@Override
+public void openInventory(net.minecraft.entity.player.EntityPlayer player) {
+    net.minecraft.entity.player.EntityPlayer previous = $C.LegacyInventories.enter(player);
+    try {
+        $self();
+    } finally {
+        $C.LegacyInventories.exit(previous);
+    }
+}
+
+== override net.minecraft.inventory.IInventory#closeInventory()
+@Override
+public void closeInventory(net.minecraft.entity.player.EntityPlayer player) {
+    net.minecraft.entity.player.EntityPlayer previous = $C.LegacyInventories.enter(player);
+    try {
+        $self();
+    } finally {
+        $C.LegacyInventories.exit(previous);
+    }
+}
+
+== call net.minecraft.inventory.IInventory#openInventory()
+$r.openInventory($player)
+
+== call net.minecraft.inventory.IInventory#closeInventory()
+$r.closeInventory($player)
+
+== override net.minecraft.inventory.IInventory#getInventoryName()
+@Override
+public java.lang.String getName() {
+    return $self();
+}
+
+== call net.minecraft.inventory.IInventory#getInventoryName()
+$r.getName()
+
+== override net.minecraft.inventory.IInventory#hasCustomInventoryName()
+@Override
+public boolean hasCustomName() {
+    return $self();
+}
+
+== call net.minecraft.inventory.IInventory#hasCustomInventoryName()
+$r.hasCustomName()
+
+# Members the target inventory added; the source had no inventory fields and nothing to clear through.
+== implements net.minecraft.inventory.IInventory
+@Override
+public net.minecraft.util.IChatComponent getDisplayName() {
+    return this.hasCustomName() ? new net.minecraft.util.ChatComponentText(this.getName()) : new net.minecraft.util.ChatComponentTranslation(this.getName(), new java.lang.Object[0]);
+}
+
+@Override
+public int getField(int id) {
+    return 0;
+}
+
+@Override
+public void setField(int id, int value) {
+}
+
+@Override
+public int getFieldCount() {
+    return 0;
+}
+
+@Override
+public void clear() {
+    for (int i = 0; i < this.getSizeInventory(); ++i) {
+        this.setInventorySlotContents(i, null);
+    }
+}
+
+== override net.minecraft.inventory.ISidedInventory#getAccessibleSlotsFromSide(int)
+@Override
+public int[] getSlotsForFace(net.minecraft.util.EnumFacing side) {
+    return $self($C.LegacyDirections.ordinal(side));
+}
+
+== call net.minecraft.inventory.ISidedInventory#getAccessibleSlotsFromSide(int)
+$r.getSlotsForFace($C.LegacyDirections.getOrientation($0))
+
+# ---- item stacks and registry lookups -----------------------------------------------------------------------
+
+== get net.minecraft.item.ItemStack#stackTagCompound
+$r.getTagCompound()
+
+== set net.minecraft.item.ItemStack#stackTagCompound
+$C.LegacyItems.setTagCompound($r, $v)
+
+== call cpw.mods.fml.common.registry.GameRegistry#findItemStack(java.lang.String,java.lang.String,int)
+$C.LegacyRegistry.findItemStack($0, $1, $2)
+
+== call cpw.mods.fml.common.registry.GameRegistry#registerCustomItemStack(java.lang.String,net.minecraft.item.ItemStack)
+$C.LegacyRegistry.registerCustomItemStack($0, $1)
+
+# ---- ForgeDirection is the target's EnumFacing; UNKNOWN is null --------------------------------------------
+# A section after "-- nonnull" applies when the receiver is provably one of the six faces.
+
+== get net.minecraftforge.common.util.ForgeDirection#UNKNOWN
+$C.LegacyDirections.UNKNOWN
+
+== get net.minecraftforge.common.util.ForgeDirection#VALID_DIRECTIONS nonnull-elements
+net.minecraft.util.EnumFacing.VALUES
+
+== get net.minecraftforge.common.util.ForgeDirection#OPPOSITES
+$C.LegacyDirections.OPPOSITES
+
+== get net.minecraftforge.common.util.ForgeDirection#ROTATION_MATRIX
+$C.LegacyDirections.ROTATION_MATRIX
+
+== get net.minecraftforge.common.util.ForgeDirection#offsetX
+$C.LegacyDirections.offsetX($r)
+-- nonnull
+$r.getFrontOffsetX()
+
+== get net.minecraftforge.common.util.ForgeDirection#offsetY
+$C.LegacyDirections.offsetY($r)
+-- nonnull
+$r.getFrontOffsetY()
+
+== get net.minecraftforge.common.util.ForgeDirection#offsetZ
+$C.LegacyDirections.offsetZ($r)
+-- nonnull
+$r.getFrontOffsetZ()
+
+== get net.minecraftforge.common.util.ForgeDirection#flag
+$C.LegacyDirections.flag($r)
+
+== call net.minecraftforge.common.util.ForgeDirection#getOrientation(int)
+$C.LegacyDirections.getOrientation($0)
+
+== call net.minecraftforge.common.util.ForgeDirection#getOpposite() keepsnonnull
+$C.LegacyDirections.getOpposite($r)
+-- nonnull
+$r.getOpposite()
+
+== call net.minecraftforge.common.util.ForgeDirection#getRotation(net.minecraftforge.common.util.ForgeDirection)
+$C.LegacyDirections.getRotation($r, $0)
+
+== call net.minecraftforge.common.util.ForgeDirection#values()
+$C.LegacyDirections.values()
+
+== call net.minecraftforge.common.util.ForgeDirection#valueOf(java.lang.String)
+$C.LegacyDirections.valueOf($0)
+
+== call net.minecraftforge.common.util.ForgeDirection#ordinal()
+$C.LegacyDirections.ordinal($r)
+-- nonnull
+$r.ordinal()
+
+== call net.minecraftforge.common.util.ForgeDirection#name()
+$C.LegacyDirections.name($r)
+-- nonnull
+$r.name()
+
+== call net.minecraftforge.common.util.ForgeDirection#toString()
+$C.LegacyDirections.name($r)
+-- nonnull
+$r.name()
+
+== call net.minecraftforge.common.util.ForgeDirection#compareTo(java.lang.Enum)
+$C.LegacyDirections.ordinal($r) - $C.LegacyDirections.ordinal($0)
+
+== call net.minecraftforge.common.util.ForgeDirection#equals(java.lang.Object)
+$r == $0
+
+== call net.minecraftforge.common.util.ForgeDirection#hashCode()
+java.util.Objects.hashCode($r)
+
+== switch net.minecraftforge.common.util.ForgeDirection
+$C.LegacyDirections.ordinal($r)
+
+== type net.minecraft.server.gui.IUpdatePlayerListBox
+net.minecraft.util.ITickable
+
+== call net.minecraft.inventory.Container#func_94528_d(int)
+$C.LegacyPlayers.validDragMode($0)
+
+== call net.minecraft.util.WeightedRandom#getRandomItem(java.util.Random,net.minecraft.util.WeightedRandom$Item[])
+net.minecraft.util.WeightedRandom.getRandomItem($0, java.util.Arrays.asList($1))
+
+== call net.minecraft.world.World#getHeightValue(int,int)
+$r.getHeight(new net.minecraft.util.BlockPos($0, 0, $1)).getY()
+
+== call net.minecraft.world.World#getSavedLightValue(net.minecraft.world.EnumSkyBlock,int,int,int)
+$r.getLightFor($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== get net.minecraft.world.EnumSkyBlock#Sky
+net.minecraft.world.EnumSkyBlock.SKY
+
+== get net.minecraft.world.EnumSkyBlock#Block
+net.minecraft.world.EnumSkyBlock.BLOCK
+
+== get net.minecraft.world.biome.BiomeGenBase#topBlock
+$r.topBlock.getBlock()
+
+== get net.minecraft.world.biome.BiomeGenBase#field_150604_aj
+$C.LegacyBlocks.metadata($r.topBlock)
+
+== call net.minecraft.block.Block#hasTileEntity(int) nonsuper
+$C.LegacyBlocks.hasTileEntity($r, $0)
+
+# No target setScale callback. Preserve the source implementation and direct calls on the subclass.
+== override net.minecraft.world.gen.feature.WorldGenerator#setScale(double,double,double)
+
+== new net.minecraft.network.play.client.C08PacketPlayerBlockPlacement(int,int,int,int,net.minecraft.item.ItemStack,float,float,float)
+new net.minecraft.network.play.client.C08PacketPlayerBlockPlacement(new net.minecraft.util.BlockPos($0, $1, $2), $3, $4, $5, $6, $7)
+
+== superclass net.minecraft.network.Packet
+$C.LegacyPacket
+
+== override net.minecraft.network.Packet#hasPriority() retain
+
+== call net.minecraft.network.EnumConnectionState#func_150755_b()
+$C.LegacyPacket.clientbound($r)
+
+== type net.minecraft.server.management.PlayerManager$PlayerInstance checked
+$C.LegacyChunkWatcher
+
+== call net.minecraft.server.management.PlayerManager#getOrCreateChunkWatcher(int,int,boolean)
+$C.LegacyChunkWatcher.find($r, $0, $1, $2)
+
+== call net.minecraft.server.management.PlayerManager$PlayerInstance#sendToAllPlayersWatchingChunk(net.minecraft.network.Packet)
+$r.sendToAllPlayersWatchingChunk($0)
+
+# IC2 now permits non-tile emitters. Bridge when the old callback only inspects the side.
+== override ic2.api.energy.tile.IEnergyAcceptor#acceptsEnergyFrom(net.minecraft.tileentity.TileEntity,net.minecraftforge.common.util.ForgeDirection) unused=0
+@Override
+public boolean acceptsEnergyFrom(ic2.api.energy.tile.IEnergyEmitter emitter, net.minecraft.util.EnumFacing side) {
+    return $self(emitter instanceof net.minecraft.tileentity.TileEntity ? (net.minecraft.tileentity.TileEntity) emitter : null, side);
+}
+
+== call net.minecraft.world.chunk.Chunk#func_150807_a(int,int,int,net.minecraft.block.Block,int)
+$C.LegacyWorld.setChunkBlock($r, $0, $1, $2, $3, $4)
+
+== call net.minecraft.world.chunk.Chunk#func_150806_e(int,int,int)
+$C.LegacyWorld.getOrCreateTileEntity($r, $0, $1, $2)
+
+== call net.minecraft.world.World#canLightningStrikeAt(int,int,int)
+$r.isRainingAt(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraftforge.common.ForgeHooks#blockStrength(net.minecraft.block.Block,net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,int,int,int)
+$C.LegacyWorld.strength($0, $1, $2, $3, $4, $5)
+
+== override net.minecraft.block.Block#harvestBlock(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer,int,int,int,int)
+@Override
+public void harvestBlock(net.minecraft.world.World world, net.minecraft.entity.player.EntityPlayer player, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.tileentity.TileEntity tile) {
+    $self(world, player, pos.getX(), pos.getY(), pos.getZ(), getMetaFromState(state));
+}
+
+== override net.minecraft.block.Block#canCreatureSpawn(net.minecraft.entity.EnumCreatureType,net.minecraft.world.IBlockAccess,int,int,int) unused=0
+@Override
+public boolean canCreatureSpawn(net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos, net.minecraft.entity.EntityLiving.SpawnPlacementType placement) {
+    return $self(null, world, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== new net.minecraft.util.MovingObjectPosition(int,int,int,int,net.minecraft.util.Vec3) super
+init($4, $C.LegacyDirections.getOrientation($3), new net.minecraft.util.BlockPos($0, $1, $2))
+
+== new net.minecraft.client.gui.GuiTextField(net.minecraft.client.gui.FontRenderer,int,int,int,int) super
+init(0, $0, $1, $2, $3, $4)
+
+== new net.minecraft.network.NetworkManager(boolean) super
+init($0 ? net.minecraft.network.EnumPacketDirection.CLIENTBOUND : net.minecraft.network.EnumPacketDirection.SERVERBOUND)
+
+== override net.minecraft.network.NetHandlerPlayServer#processAnimation(net.minecraft.network.play.client.C0APacketAnimation)
+@Override
+public void handleAnimation(net.minecraft.network.play.client.C0APacketAnimation packet) {
+    $self(packet);
+}
+
+== override net.minecraft.network.NetHandlerPlayServer#onNetworkTick()
+@Override
+public void update() {
+    $self();
+}
+
+== override net.minecraft.network.NetworkManager#scheduleOutboundPacket(net.minecraft.network.Packet,io.netty.util.concurrent.GenericFutureListener[])
+@Override
+public void sendPacket(net.minecraft.network.Packet packet) {
+    $self(packet, new io.netty.util.concurrent.GenericFutureListener[0]);
+}
+@Override
+public void sendPacket(net.minecraft.network.Packet packet, io.netty.util.concurrent.GenericFutureListener first, io.netty.util.concurrent.GenericFutureListener... rest) {
+    io.netty.util.concurrent.GenericFutureListener[] all = new io.netty.util.concurrent.GenericFutureListener[rest.length + 1];
+    all[0] = first;
+    System.arraycopy(rest, 0, all, 1, rest.length);
+    $self(packet, all);
+}
+
+== get net.minecraft.enchantment.EnumEnchantmentType#bow
+net.minecraft.enchantment.EnumEnchantmentType.BOW
+
+== get net.minecraft.enchantment.EnumEnchantmentType#all
+net.minecraft.enchantment.EnumEnchantmentType.ALL
+
+== type net.minecraft.client.gui.GuiPlayerInfo
+net.minecraft.client.network.NetworkPlayerInfo
+
+== get net.minecraft.client.network.NetHandlerPlayClient#playerInfoList
+new java.util.ArrayList<net.minecraft.client.network.NetworkPlayerInfo>($r.getPlayerInfoMap())
+
+== get net.minecraft.client.gui.GuiPlayerInfo#name
+$r.getGameProfile().getName()
+
+== get net.minecraft.client.particle.EntityFX#particleIcon
+$C.LegacyTextures.wrapSprite($r.particleIcon)
+
+== get net.minecraftforge.client.event.RenderBlockOverlayEvent#blockForOverlay
+$r.blockForOverlay.getBlock()
+
+== call net.minecraft.client.renderer.EntityRenderer#enableLightmap(double)
+$r.enableLightmap()
+
+== call net.minecraft.client.renderer.EntityRenderer#disableLightmap(double)
+$r.disableLightmap()
+
+== call net.minecraft.item.Item#getIconFromDamageForRenderPass(int,int) super
+this.getIconFromDamage($0)
+
+== override net.minecraft.entity.player.EntityPlayer#getDisplayName() rename=getDisplayNameString retain
+
+== call net.minecraft.nbt.JsonToNBT#func_150315_a(java.lang.String)
+net.minecraft.nbt.JsonToNBT.getTagFromJson($0)
+
+== call net.minecraft.command.CommandBase#func_110666_a(net.minecraft.command.ICommandSender,double,java.lang.String)
+net.minecraft.command.CommandBase.parseDouble($1, $2, -30000000, 30000000, true)
+
+== call net.minecraft.command.CommandBase#parseIntBounded(net.minecraft.command.ICommandSender,java.lang.String,int,int)
+net.minecraft.command.CommandBase.parseInt($1, $2, $3)
+
+== call net.minecraft.command.CommandBase#getListOfStringsFromIterableMatchingLastWord(java.lang.String[],java.lang.Iterable)
+net.minecraft.command.CommandBase.getListOfStringsMatchingLastWord($0, com.google.common.collect.Lists.newArrayList($1))
+
+== override net.minecraft.command.CommandBase#addTabCompletionOptions(net.minecraft.command.ICommandSender,java.lang.String[])
+@Override
+public java.util.List<String> addTabCompletionOptions(net.minecraft.command.ICommandSender sender, String[] args, net.minecraft.util.BlockPos pos) {
+    return $self(sender, args);
+}
+
+== new net.minecraft.world.World(net.minecraft.world.storage.ISaveHandler,java.lang.String,net.minecraft.world.WorldProvider,net.minecraft.world.WorldSettings,net.minecraft.profiler.Profiler) super
+init($0, new net.minecraft.world.storage.WorldInfo($3, $1), $2, $4, false)
+
+== set net.minecraft.world.World#difficultySetting
+$C.LegacyWorld.setDifficulty($r, $v)
+
+== get net.minecraft.world.World#collidingBoundingBoxes
+$C.LegacyWorld.collisionBuffer($r)
+
+== set net.minecraft.world.World#collidingBoundingBoxes
+$C.LegacyWorld.collisionBuffer($r, $v)
+
+== call net.minecraft.entity.item.EntityItem#combineItems(net.minecraft.entity.item.EntityItem)
+$C.LegacyWorld.combine($r, $0)
+
+== call net.minecraftforge.fluids.BlockFluidBase#setRenderPass(int)
+$r.setRenderLayer($0 == 1 ? net.minecraft.util.EnumWorldBlockLayer.TRANSLUCENT : net.minecraft.util.EnumWorldBlockLayer.SOLID)
+
+== set net.minecraft.client.particle.EntityFX#particleIcon
+$r.particleIcon = $C.LegacyTextures.nativeSprite($v)
+
+== set net.minecraft.world.World#loadedEntityList
+$C.LegacyFields.set($r, net.minecraft.world.World.class, "loadedEntityList", "field_72996_f", $v)
+
+== set net.minecraft.world.World#loadedTileEntityList
+$C.LegacyFields.set($r, net.minecraft.world.World.class, "loadedTileEntityList", "field_147482_g", $v)
+
+== set net.minecraft.world.World#playerEntities
+$C.LegacyFields.set($r, net.minecraft.world.World.class, "playerEntities", "field_73010_i", $v)
+
+== set net.minecraft.world.World#weatherEffects
+$C.LegacyFields.set($r, net.minecraft.world.World.class, "weatherEffects", "field_73007_j", $v)
+
+== set net.minecraft.world.World#rand
+$C.LegacyFields.set($r, net.minecraft.world.World.class, "rand", "field_73012_v", $v)
+
+== call net.minecraft.world.World#isBlockProvidingPowerTo(int,int,int,int)
+$r.getStrongPower(new net.minecraft.util.BlockPos($0, $1, $2), $C.LegacyDirections.getOrientation($3))
+
+== call net.minecraft.world.IBlockAccess#isBlockProvidingPowerTo(int,int,int,int)
+$r.getStrongPower(new net.minecraft.util.BlockPos($0, $1, $2), $C.LegacyDirections.getOrientation($3))
+
+== call net.minecraft.world.World#scheduleBlockUpdateWithPriority(int,int,int,net.minecraft.block.Block,int,int)
+$r.scheduleBlockUpdate(new net.minecraft.util.BlockPos($0, $1, $2), $3, $4, $5)
+
+== get net.minecraft.world.NextTickListEntry#xCoord
+$r.position.getX()
+
+== get net.minecraft.world.NextTickListEntry#yCoord
+$r.position.getY()
+
+== get net.minecraft.world.NextTickListEntry#zCoord
+$r.position.getZ()
+
+== call net.minecraft.world.chunk.Chunk#getSavedLightValue(net.minecraft.world.EnumSkyBlock,int,int,int)
+$r.getLightFor($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== call net.minecraft.world.chunk.Chunk#relightBlock(int,int,int)
+$C.LegacyWorld.relight($r, $0, $1, $2)
+
+== call net.minecraft.world.chunk.Chunk#propagateSkylightOcclusion(int,int)
+$C.LegacyWorld.propagateSkylight($r, $0, $1)
+
+== call net.minecraft.server.management.PlayerManager$PlayerInstance#sendChunkUpdate()
+$r.sendChunkUpdate()
+
+== override net.minecraft.tileentity.TileEntity#shouldRefresh(net.minecraft.block.Block,net.minecraft.block.Block,int,int,net.minecraft.world.World,int,int,int)
+@Override
+public boolean shouldRefresh(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState before, net.minecraft.block.state.IBlockState after) {
+    return $self(before.getBlock(), after.getBlock(), before.getBlock().getMetaFromState(before), after.getBlock().getMetaFromState(after), world, pos.getX(), pos.getY(), pos.getZ());
+}
+
+== get net.minecraft.network.play.server.S35PacketUpdateTileEntity#field_148860_e
+$r.getNbtCompound()
+
+== get net.minecraft.network.play.server.S33PacketUpdateSign#field_149349_d
+$C.LegacyWorld.signLines($r.getLines())
+
+== type net.minecraft.client.shader.TesselatorVertexState
+$C.LegacyTessellator$VertexState
+
+== get net.minecraft.client.renderer.Tessellator#isDrawing
+$r.isDrawing()
+
+== get net.minecraft.client.renderer.Tessellator#rawBufferIndex
+$r.rawBufferIndex()
+
+== override net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#func_147496_a(net.minecraft.world.World) rename=legacyRendererWorld retain
+
+== inherit-implements net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer used=net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#func_147496_a(net.minecraft.world.World)
+$C.LegacyTileRendererWorld
+
+== call net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#func_147496_a(net.minecraft.world.World)
+$C.LegacyTileRendererWorld.Calls.set($r, $0)
+
+== call net.minecraft.world.chunk.IChunkProvider#loadChunk(int,int)
+$C.LegacyWorld.loadChunk($r, $0, $1)
+
+== call net.minecraft.crash.CrashReportCategory#addCrashSectionCallable(java.lang.String,java.util.concurrent.Callable)
+$C.LegacyCrash.section($r, $0, $1)
+
+== override net.minecraft.network.NetHandlerPlayServer#onConnectionStateTransition(net.minecraft.network.EnumConnectionState,net.minecraft.network.EnumConnectionState) empty-only
+
+== override net.minecraft.client.gui.FontRenderer#wrapFormattedStringToWidth(java.lang.String,int)
+
+== get net.minecraft.client.renderer.entity.RenderItem#renderWithColor
+$C.LegacyRenderItems.withColor($r)
+
+== set net.minecraft.client.renderer.entity.RenderItem#renderWithColor
+$C.LegacyRenderItems.withColor($r, $v)
+
+== override net.minecraft.client.renderer.entity.RenderItem#shouldBob() retain
+
+== call net.minecraft.client.renderer.entity.RenderItem#doRender(net.minecraft.entity.item.EntityItem,double,double,double,float,float)
+$C.LegacyRenderItems.renderEntity($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraftforge.client.ForgeHooksClient#renderInventoryItem(net.minecraft.client.renderer.RenderBlocks,net.minecraft.client.renderer.texture.TextureManager,net.minecraft.item.ItemStack,boolean,float,float,float)
+$C.LegacyItemRenderers.renderInventoryItem($0, $1, $2, $3, $4, $5, $6)
+
+== inherit-implements net.minecraft.client.renderer.texture.TextureAtlasSprite always
+$C.IIcon
+
+== call net.minecraft.client.renderer.texture.TextureMap#getTextureExtry(java.lang.String)
+$C.LegacyTextures.wrapSprite($r.getTextureExtry($0))
+
+== call net.minecraft.client.renderer.texture.TextureAtlasSprite#loadSprite(java.awt.image.BufferedImage[],net.minecraft.client.resources.data.AnimationMetadataSection,boolean) super
+$C.LegacyTextures.loadSprite(() -> super.loadSprite($0, $1), $2)
+
+== override net.minecraft.client.renderer.texture.TextureAtlasSprite#loadSprite(java.awt.image.BufferedImage[],net.minecraft.client.resources.data.AnimationMetadataSection,boolean)
+@Override
+public void loadSprite(java.awt.image.BufferedImage[] images, net.minecraft.client.resources.data.AnimationMetadataSection metadata) throws java.io.IOException {
+    $self(images, metadata, false);
+}
+
+== get net.minecraft.client.settings.GameSettings#anisotropicFiltering
+$C.LegacyTextures.anisotropy($r)
+
+== call net.minecraft.client.renderer.texture.TextureUtil#prepareAnisotropicData(int[],int,int,int)
+$C.LegacyTextures.border($0, $1, $2, $3)
+
+== get net.minecraftforge.event.entity.living.LivingDropsEvent#specialDropValue
+$C.LegacyDropRoll.value($r)
+
+== call cpw.mods.fml.client.registry.RenderingRegistry#renderInventoryBlock(net.minecraft.client.renderer.RenderBlocks,net.minecraft.block.Block,int,int)
+$C.LegacyRenderingRegistry.renderInventoryBlock($r, $0, $1, $2, $3)
+
+== call net.minecraft.block.BlockGrass#getIconSideOverlay()
+$C.LegacyTextures.wrapSprite(net.minecraft.client.Minecraft.getMinecraft().getTextureMapBlocks().getAtlasSprite("minecraft:blocks/grass_side_overlay"))
+
+== call net.minecraft.inventory.Slot#setBackgroundIcon(net.minecraft.util.IIcon)
+$C.LegacyTextures.setSlotBackground($r, $0)
+
+== call net.minecraft.entity.EntityLiving#onSpawnWithEgg(net.minecraft.entity.IEntityLivingData)
+$C.LegacyWorld.initialSpawn($r, $0)
+
+== call net.minecraft.entity.EntityPigZombie#onSpawnWithEgg(net.minecraft.entity.IEntityLivingData)
+$C.LegacyWorld.initialSpawn($r, $0)
+
+== call cpw.mods.fml.client.registry.RenderingRegistry#instance()
+$C.LegacyRenderingRegistry.instance()
+
+== call net.minecraft.client.renderer.entity.Render#renderAABB(net.minecraft.util.AxisAlignedBB)
+net.minecraft.client.renderer.entity.Render.renderOffsetAABB($0, 0.0D, 0.0D, 0.0D)
+
+== new net.minecraftforge.event.entity.player.PlayerInteractEvent(net.minecraft.entity.player.EntityPlayer,net.minecraftforge.event.entity.player.PlayerInteractEvent$Action,int,int,int,int,net.minecraft.world.World)
+new net.minecraftforge.event.entity.player.PlayerInteractEvent($0, $1, new net.minecraft.util.BlockPos($2, $3, $4), $C.LegacyDirections.getOrientation($5), $6)
+
+== call net.minecraft.world.biome.BiomeGenBase#getBiomeFoliageColor(int,int,int)
+$r.getFoliageColorAtPos(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.block.BlockFalling#func_149831_e(net.minecraft.world.World,int,int,int)
+net.minecraft.block.BlockFalling.canFallInto($0, new net.minecraft.util.BlockPos($1, $2, $3))
+
+== call net.minecraft.block.BlockLog#func_150165_c(int)
+($0 & 3)
+
+== call net.minecraft.world.World#func_147446_b(int,int,int,net.minecraft.block.Block,int,int)
+$r.scheduleBlockUpdate(new net.minecraft.util.BlockPos($0, $1, $2), $3, $4, $5)
+
+== call net.minecraft.world.World#checkChunksExist(int,int,int,int,int,int)
+$r.isAreaLoaded(new net.minecraft.util.BlockPos($0, $1, $2), new net.minecraft.util.BlockPos($3, $4, $5), true)
+
+== call net.minecraft.entity.EntityLivingBase#getPosition(float)
+$C.LegacyWorld.livingPosition($r, $0)
+
+== call net.minecraft.tileentity.TileEntityHopper#func_145889_a(net.minecraft.inventory.IInventory,net.minecraft.item.ItemStack,int)
+net.minecraft.tileentity.TileEntityHopper.putStackInInventoryAllSlots($0, $1, $C.LegacyDirections.getOrientation($2))
+
+== call net.minecraft.entity.Entity#isEntityInvulnerable()
+$C.LegacyFields.getBoolean($r, net.minecraft.entity.Entity.class, "invulnerable", "field_83001_bt")
+
+== call net.minecraft.item.ItemBlock#func_150936_a(net.minecraft.world.World,int,int,int,int,net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack)
+$r.canPlaceBlockOnSide($0, new net.minecraft.util.BlockPos($1, $2, $3), $C.LegacyDirections.getOrientation($4), $5, $6)
+
+== override net.minecraft.item.ItemBlock#func_150936_a(net.minecraft.world.World,int,int,int,int,net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack)
+@Override
+public boolean canPlaceBlockOnSide(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.util.EnumFacing side, net.minecraft.entity.player.EntityPlayer player, net.minecraft.item.ItemStack stack) {
+    return $self(world, pos.getX(), pos.getY(), pos.getZ(), $C.LegacyDirections.ordinal(side), player, stack);
+}
+
+== override net.minecraft.world.World#func_147480_a(int,int,int,boolean)
+@Override
+public boolean destroyBlock(net.minecraft.util.BlockPos pos, boolean drop) {
+    return $self(pos.getX(), pos.getY(), pos.getZ(), drop);
+}
+
+== override net.minecraft.block.BlockSapling#func_149878_d(net.minecraft.world.World,int,int,int,java.util.Random)
+@Override
+public void generateTree(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, java.util.Random random) {
+    $self(world, pos.getX(), pos.getY(), pos.getZ(), random);
+}
+
+== call net.minecraft.world.gen.structure.StructureBoundingBox#isVecInside(int,int,int)
+$r.isVecInside(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== call net.minecraft.world.gen.structure.StructureVillagePieces$Village#func_151558_b(net.minecraft.block.Block,int)
+$r.func_175847_a($0.getStateFromMeta($1)).getBlock()
+
+== call net.minecraft.world.gen.structure.StructureComponent#generateStructureChestContents(net.minecraft.world.World,net.minecraft.world.gen.structure.StructureBoundingBox,java.util.Random,int,int,int,net.minecraft.util.WeightedRandomChestContent[],int)
+$r.generateChestContents($0, $1, $2, $3, $4, $5, java.util.Arrays.asList($6), $7)
+
+== call net.minecraftforge.common.ChestGenHooks#getItems(java.lang.String,java.util.Random)
+net.minecraftforge.common.ChestGenHooks.getItems($0, $1).toArray(new net.minecraft.util.WeightedRandomChestContent[0])
+
+== call net.minecraft.client.particle.EntityDiggingFX#applyColourMultiplier(int,int,int)
+$r.setBlockPos(new net.minecraft.util.BlockPos($0, $1, $2))
+
+== new net.minecraft.client.particle.EntityDiggingFX(net.minecraft.world.World,double,double,double,double,double,double,net.minecraft.block.Block,int)
+new $C.LegacyDiggingParticle($0, $1, $2, $3, $4, $5, $6, $7, $8)
+
+== new cpw.mods.fml.common.MissingModsException(java.util.Set)
+$C.LegacyRegistry.missingMods($0)
+
+== call ic2.api.crops.ICropTile#getNutrientStorage()
+$r.getStorageNutrient()
+
+== call ic2.api.crops.ICropTile#setNutrientStorage(int)
+$r.setStorageNutrient($0)
+
+== call ic2.api.crops.ICropTile#getGain()
+((byte) $r.getStatGain())
+
+== call ic2.api.crops.ICropTile#setSize(byte)
+$r.setCurrentSize($0)
+
+== call ic2.api.crops.CropCard#getSizeAfterHarvest(ic2.api.crops.ICropTile)
+((byte) $r.getSizeAfterHarvest($0))
+
+== call ic2.api.crops.CropCard#dropGainChance()
+((float) $r.dropGainChance())
+
+== call ic2.api.crops.Crops#getCropList()
+$r.getCrops().toArray(new ic2.api.crops.CropCard[0])
+
+== call ic2.api.crops.ICropTile#getID()
+$C.LegacyCrops.index($r)
+
+== call net.minecraft.block.Block#damageDropped(int) nonsuper
+$C.LegacyBlockCalls.damage($r, $0)
+
+== call net.minecraft.block.Block#getItemDropped(int,java.util.Random,int) nonsuper
+$C.LegacyBlockCalls.item($r, $0, $1, $2)
+
+== call net.minecraft.block.Block#setHarvestLevel(java.lang.String,int,int) nonsuper
+$C.LegacyBlockCalls.harvest($r, $0, $1, $2)
+
+== call net.minecraft.entity.Entity#canTriggerWalking() nonsuper
+$C.LegacyBlockCalls.triggersWalking($r)
+
+== call net.minecraft.entity.monster.EntityEnderman#getCarryingData()
+$C.LegacyBlockCalls.carriedMetadata($r)
+
+== call net.minecraft.entity.monster.EntityEnderman#setCarryingData(int)
+$C.LegacyBlockCalls.setCarriedMetadata($r, $0)
+
+== call net.minecraft.entity.monster.EntityEnderman#func_146081_a(net.minecraft.block.Block)
+$C.LegacyBlockCalls.setCarriedBlock($r, $0)
+
+== get net.minecraft.item.ItemDye#field_150923_a
+$C.LegacyBlockCalls.DYE_NAMES
+
+== get net.minecraft.server.management.PlayerManager$PlayerInstance#playersWatchingChunk
+$C.LegacyBlockCalls.watching($r)
+
+== call buildcraft.api.transport.IPipeTile#injectItem(net.minecraft.item.ItemStack,boolean,net.minecraftforge.common.util.ForgeDirection)
+$r.injectItem($0, $1, $2, null)
+
+== call ic2.api.energy.tile.IEnergyAcceptor#acceptsEnergyFrom(net.minecraft.tileentity.TileEntity,net.minecraftforge.common.util.ForgeDirection)
+$C.LegacyEnergy.accepts($r, $0, $1)
+
+== call ic2.api.energy.tile.IEnergyEmitter#emitsEnergyTo(net.minecraft.tileentity.TileEntity,net.minecraftforge.common.util.ForgeDirection)
+$C.LegacyEnergy.emits($r, $0, $1)
+
+== call forestry.api.core.INBTTagable#writeToNBT(net.minecraft.nbt.NBTTagCompound)
+$r.writeToNBT($0)
+
+== call forestry.api.arboriculture.ITree#getSaplings(net.minecraft.world.World,int,int,int,float)
+$r.getSaplings($0, null, new net.minecraft.util.BlockPos($1, $2, $3), $4)
+
+== override net.minecraft.block.Block#canBlockStay(net.minecraft.world.World,int,int,int)
+
+== override net.minecraft.block.BlockLog#getSideIcon(int)
+
+== override net.minecraft.block.BlockLog#getTopIcon(int)
+
+== inherit net.minecraft.block.BlockLog#getIcon(int,int) always
+public $C.IIcon getIcon(int side, int meta) {
+    int axis = meta & 12;
+    boolean end = axis == 0 && side < 2 || axis == 4 && side >= 4 || axis == 8 && (side == 2 || side == 3);
+    return end ? getTopIcon(meta & 3) : getSideIcon(meta & 3);
+}
+
+== inherit net.minecraft.block.BlockLog#getSideIcon(int) always
+protected $C.IIcon getSideIcon(int variant) {
+    return this.blockIcon;
+}
+
+== inherit net.minecraft.block.BlockLog#getTopIcon(int) always
+protected $C.IIcon getTopIcon(int variant) {
+    return this.blockIcon;
+}
+
+== override net.minecraft.block.BlockLeaves#func_150125_e()
+
+== inherit net.minecraft.block.BlockLeaves#getWoodType(int) always
+@Override
+public net.minecraft.block.BlockPlanks.EnumType getWoodType(int meta) {
+    return net.minecraft.block.BlockPlanks.EnumType.byMetadata(meta & 3);
+}
+
+== inherit net.minecraft.block.BlockLeaves#onSheared(net.minecraft.item.ItemStack,net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos,int) always
+@Override
+public java.util.List<net.minecraft.item.ItemStack> onSheared(net.minecraft.item.ItemStack tool, net.minecraft.world.IBlockAccess world, net.minecraft.util.BlockPos pos, int fortune) {
+    int meta = getMetaFromState(world.getBlockState(pos));
+    return new java.util.ArrayList<net.minecraft.item.ItemStack>(java.util.Collections.singletonList(new net.minecraft.item.ItemStack(this, 1, meta & 3)));
+}
+
+== override net.minecraft.block.BlockRailBase#func_150048_a(net.minecraft.world.World,int,int,int,int,int,net.minecraft.block.Block)
+@Override
+protected void onNeighborChangedInternal(net.minecraft.world.World world, net.minecraft.util.BlockPos pos, net.minecraft.block.state.IBlockState state, net.minecraft.block.Block neighbor) {
+    int meta = getMetaFromState(state);
+    $self(world, pos.getX(), pos.getY(), pos.getZ(), meta, isPowered ? meta & 7 : meta, neighbor);
+}
+
+== override net.minecraft.client.gui.Gui#drawTexturedModelRectFromIcon(int,int,net.minecraft.util.IIcon,int,int)
+
+== override net.minecraft.client.gui.FontRenderer#readGlyphSizes()
+
+== override net.minecraft.client.gui.FontRenderer#getUnicodePageLocation(int)
+
+== superclass net.minecraft.block.BlockBreakable
+$C.LegacyBreakable
+
+== superclass net.minecraft.client.renderer.entity.RenderSlime
+$C.LegacySlimeRenderer
+
+== override net.minecraft.entity.monster.EntitySlime#getSlimeParticle()
+@Override
+protected boolean spawnCustomParticles() {
+    String name = $self();
+    return name == null || name.isEmpty() || super.spawnCustomParticles();
+}
+@Override
+protected net.minecraft.util.EnumParticleTypes getParticleType() {
+    String name = $self();
+    for (net.minecraft.util.EnumParticleTypes kind : net.minecraft.util.EnumParticleTypes.values()) {
+        if (kind.getParticleName().equals(name)) return kind;
+    }
+    return super.getParticleType();
+}
+
+== call net.minecraft.block.BlockPane#func_150097_e()
+$C.LegacyPaneIcons.edge($r)
+
+== call net.minecraft.entity.monster.EntityZombie#startConversion(int) nonsuper
+$C.LegacyMobAccess.convert($r, $0)
+
+== call net.minecraft.entity.monster.EntitySlime#setSlimeSize(int) nonsuper
+$C.LegacyMobAccess.resize($r, $0)
+
+== set net.minecraft.init.Items#milk_bucket
+$C.LegacyRegistryValues.replace(net.minecraft.init.Items.class, "milk_bucket", "field_151117_aB", $v)
+
+== call ic2.api.recipe.IMachineRecipeManager#addRecipe(ic2.api.recipe.IRecipeInput,net.minecraft.nbt.NBTTagCompound,net.minecraft.item.ItemStack[])
+$r.addRecipe($0, $1, false, $2)
+
+== call net.minecraft.client.renderer.entity.RendererLivingEntity#setRenderPassModel(net.minecraft.client.model.ModelBase) nonsuper
+$C.LegacyRenderPasses.selectArmorModel($r, $0)
+
+== type ic2.core.AdvRecipe
+ic2.core.recipe.AdvRecipe
+
+== type ic2.core.AdvShapelessRecipe
+ic2.core.recipe.AdvShapelessRecipe
+
+== type ic2.api.reactor.IReactorChamber
+ic2.core.block.reactor.tileentity.TileEntityReactorChamberElectric
+
+== call ic2.core.AdvRecipe#expand(java.lang.Object)
+ic2.core.recipe.AdvRecipe.expand($0)
+
+== get ic2.core.AdvRecipe#input
+$r.input
+
+== get ic2.core.AdvShapelessRecipe#input
+$r.input
+
+== new net.minecraft.network.play.client.C17PacketCustomPayload(java.lang.String,byte[])
+new net.minecraft.network.play.client.C17PacketCustomPayload($0, new net.minecraft.network.PacketBuffer(io.netty.buffer.Unpooled.wrappedBuffer($1)))
+
+== new net.minecraft.network.play.server.S3FPacketCustomPayload(java.lang.String,byte[])
+new net.minecraft.network.play.server.S3FPacketCustomPayload($0, new net.minecraft.network.PacketBuffer(io.netty.buffer.Unpooled.wrappedBuffer($1)))
+
+== call net.minecraft.network.play.client.C17PacketCustomPayload#func_149558_e()
+$C.LegacyPayload.read($r.getBufferData())
+
+== call net.minecraft.network.play.server.S3FPacketCustomPayload#func_149168_d()
+$C.LegacyPayload.read($r.getBufferData())
+
+== call net.minecraft.network.NetworkManager#scheduleOutboundPacket(net.minecraft.network.Packet,io.netty.util.concurrent.GenericFutureListener[]) forward-tail
+$C.LegacyPayload.send($r, $0)
+
+== call net.minecraft.block.Block#addDestroyEffects(net.minecraft.world.World,int,int,int,int,net.minecraft.client.particle.EffectRenderer)
+$r.addDestroyEffects($0, new net.minecraft.util.BlockPos($1, $2, $3), $5)
+
+== new net.minecraftforge.event.world.BlockEvent$BreakEvent(int,int,int,net.minecraft.world.World,net.minecraft.block.Block,int,net.minecraft.entity.player.EntityPlayer)
+new net.minecraftforge.event.world.BlockEvent.BreakEvent($3, new net.minecraft.util.BlockPos($0, $1, $2), $4.getStateFromMeta($5), $6)
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#block
+$r.state.getBlock()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#metadata
+$C.LegacyBlocks.metadata($r.state)
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#x
+$C.LegacyWorld.x($r.pos)
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#y
+$C.LegacyWorld.y($r.pos)
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#z
+$C.LegacyWorld.z($r.pos)

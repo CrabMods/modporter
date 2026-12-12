@@ -1,0 +1,102 @@
+package $C;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.ai.EntityAIBase;
+import net.minecraft.entity.ai.EntityAITasks;
+
+/**
+ * Source mobs without AI tasks chose a target with findPlayerToAttack whenever they had none; the target runs that
+ * choice in a target task. A ported override replaces the vanilla target task that made the superclass's choice.
+ */
+public final class LegacyAi {
+    private LegacyAi() {
+    }
+
+    public static boolean replaceTargeting(EntityLiving mob, String vanillaTask, Callable<Entity> find) {
+        int priority = -1;
+        List<EntityAIBase> replaced = new ArrayList<EntityAIBase>();
+        for (EntityAITasks.EntityAITaskEntry entry : mob.targetTasks.taskEntries) {
+            if (entry.action.getClass().getName().equals(vanillaTask)) {
+                if (priority < 0) priority = entry.priority;
+                replaced.add(entry.action);
+            }
+        }
+        for (EntityAIBase task : replaced) mob.targetTasks.removeTask(task);
+        mob.targetTasks.addTask(priority < 0 ? 1 : priority, new FindTarget(mob, find));
+        return true;
+    }
+
+    private static final class FindTarget extends EntityAIBase {
+        private final EntityLiving mob;
+        private final Callable<Entity> find;
+
+        FindTarget(EntityLiving mob, Callable<Entity> find) {
+            this.mob = mob;
+            this.find = find;
+            setMutexBits(1);
+        }
+
+        @Override
+        public boolean shouldExecute() {
+            if (mob.getAttackTarget() != null) return false;
+            Entity target;
+            try {
+                target = find.call();
+            } catch (Exception e) {
+                throw e instanceof RuntimeException ? (RuntimeException) e : new RuntimeException(e);
+            }
+            if (target instanceof EntityLivingBase) mob.setAttackTarget((EntityLivingBase) target);
+            return false;
+        }
+    }
+
+    /** Source navigators could all be told to swim; target ground navigators can, and the others always swim. */
+    public static void setCanSwim(net.minecraft.pathfinding.PathNavigate navigator, boolean canSwim) {
+        if (navigator instanceof net.minecraft.pathfinding.PathNavigateGround) {
+            ((net.minecraft.pathfinding.PathNavigateGround) navigator).setCanSwim(canSwim);
+        }
+    }
+
+    private static final java.util.Map<EntityLiving, List<EntityAITasks.EntityAITaskEntry>[]> SUSPENDED =
+            new java.util.WeakHashMap<EntityLiving, List<EntityAITasks.EntityAITaskEntry>[]>();
+
+    /**
+     * Whether the target AI hook of [mob]'s superclass runs: a source mob whose isAIEnabled() said false ran no AI
+     * tasks and no superclass AI step, so its tasks wait (and its path clears) until it says true again.
+     */
+    @SuppressWarnings("unchecked")
+    public static boolean aiEnabled(EntityLiving mob, boolean enabled) {
+        List<EntityAITasks.EntityAITaskEntry>[] saved = SUSPENDED.get(mob);
+        if (enabled) {
+            if (saved != null) {
+                SUSPENDED.remove(mob);
+                restore(mob.tasks, saved[0]);
+                restore(mob.targetTasks, saved[1]);
+            }
+            return true;
+        }
+        if (saved == null) {
+            SUSPENDED.put(mob, new List[] {suspend(mob.tasks), suspend(mob.targetTasks)});
+        } else {
+            saved[0].addAll(suspend(mob.tasks));
+            saved[1].addAll(suspend(mob.targetTasks));
+        }
+        mob.getNavigator().clearPathEntity();
+        return false;
+    }
+
+    private static List<EntityAITasks.EntityAITaskEntry> suspend(EntityAITasks tasks) {
+        List<EntityAITasks.EntityAITaskEntry> entries = new ArrayList<EntityAITasks.EntityAITaskEntry>(tasks.taskEntries);
+        for (EntityAITasks.EntityAITaskEntry entry : entries) tasks.removeTask(entry.action);
+        return entries;
+    }
+
+    private static void restore(EntityAITasks tasks, List<EntityAITasks.EntityAITaskEntry> entries) {
+        for (EntityAITasks.EntityAITaskEntry entry : entries) tasks.addTask(entry.priority, entry.action);
+    }
+}
