@@ -1,0 +1,36 @@
+package $C;
+
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+
+/** A legacy icon with either a live sprite or a lazily resolved resource name. */
+public final class LegacyIcon implements IIcon {
+    private final TextureAtlasSprite sprite;
+    private final net.minecraft.util.ResourceLocation location;
+
+    LegacyIcon(TextureAtlasSprite sprite) {
+        this.sprite = sprite;
+        this.location = null;
+    }
+
+    // Fluid registrations run on the dedicated server too. The identifier is sufficient
+    // there, and the client may still be waiting for a texture stitch.
+    LegacyIcon(net.minecraft.util.ResourceLocation location) {
+        this.sprite = null;
+        this.location = location;
+    }
+
+    public TextureAtlasSprite sprite() {
+        return sprite != null ? sprite : net.minecraft.client.Minecraft.getMinecraft()
+                .getTextureMapBlocks().getAtlasSprite(location.toString());
+    }
+
+    @Override public int getIconWidth() { return sprite().getIconWidth(); }
+    @Override public int getIconHeight() { return sprite().getIconHeight(); }
+    @Override public float getMinU() { return sprite().getMinU(); }
+    @Override public float getMaxU() { return sprite().getMaxU(); }
+    @Override public float getInterpolatedU(double u) { return sprite().getInterpolatedU(u); }
+    @Override public float getMinV() { return sprite().getMinV(); }
+    @Override public float getMaxV() { return sprite().getMaxV(); }
+    @Override public float getInterpolatedV(double v) { return sprite().getInterpolatedV(v); }
+    @Override public String getIconName() { return location != null ? location.toString() : sprite.getIconName(); }
+}

@@ -8,6 +8,13 @@ version = "1.0.0"
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
+def dimensionGate = file("../../../src/test/resources/benchmark-process/ModPorterDimensionGate.java")
+def dimensionPolicy = file("../../../src/main/resources/routes/strict-dimensions.json")
+tasks.named("compileJava", JavaCompile) {
+    source(dimensionGate)
+    source(file("../../../src/test/resources/benchmark-process/ModPorterContentGate.java"))
+}
+
 def targetConfigArgument = providers.gradleProperty("validationTargetConfig")
     .orElse("targets/constructionwand.properties")
     .get()
@@ -129,6 +136,7 @@ neoForge {
             gameDirectory = gameTestRuntimeDirectory
             taskBefore(prepareValidationGameTest)
             systemProperty "exactJarValidation.lane", "gametest"
+            systemProperty "exactJarValidation.runtimeIntegrations", targetProperties.getProperty("runtimeIntegrations", "")
             systemProperty "exactJarValidation.expectedModId", targetModId
             systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256
             systemProperty "exactJarValidation.expectedJarPath",
@@ -158,6 +166,8 @@ neoForge {
             gameDirectory = clientRuntimeDirectory
             taskBefore(prepareValidationClient)
             systemProperty "exactJarValidation.lane", "client"
+            systemProperty "modporter.dimensionPolicy", dimensionPolicy.bytes.encodeBase64().toString()
+            systemProperty "exactJarValidation.runtimeIntegrations", targetProperties.getProperty("runtimeIntegrations", "")
             systemProperty "exactJarValidation.expectedModId", targetModId
             systemProperty "exactJarValidation.expectedJarSha256", targetJarSha256
             systemProperty "exactJarValidation.expectedJarPath",
@@ -241,6 +251,30 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named("jar") {
     archiveBaseName = "exact-jar-validation"
+}
+
+// Resolve the actual ModDev run classpaths without staging a world or starting Minecraft.
+tasks.register("writeValidationRuntimeInputs") {
+    def output = providers.gradleProperty("validationRuntimeInputs")
+    def runs = ["Client", "GameTest", "Server"].collect { lane -> tasks.named("runValidation" + lane) }
+    dependsOn("classes", "createMinecraftArtifacts", "downloadAssets")
+    doLast {
+        def classpaths = runs.collectEntries { run ->
+            def task = run.get()
+            [(task.name): [java: task.javaLauncher.get().executablePath.asFile.absolutePath,
+                           files: task.classpathProvider.files.collect { it.absolutePath }]]
+        }
+        def assets = new Properties()
+        layout.buildDirectory.file("moddev/minecraft_assets.properties").get().asFile.withInputStream {
+            assets.load(it)
+        }
+        def index = assets.getProperty("asset_index")
+        if (!(index ==~ /[A-Za-z0-9._-]+/) || index in [".", ".."]) {
+            throw new GradleException("Validation asset index is missing or invalid")
+        }
+        file(output.get()).text = groovy.json.JsonOutput.toJson([
+            runs: classpaths, assetRoot: assets.getProperty("assets_root"), assetIndex: index])
+    }
 }
 
 apply from: 'gradle/modporter-testing.gradle'

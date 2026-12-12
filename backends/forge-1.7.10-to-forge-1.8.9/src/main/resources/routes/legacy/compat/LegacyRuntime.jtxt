@@ -1,0 +1,25 @@
+package $C;
+
+import java.util.Locale;
+import net.minecraftforge.fml.common.FMLCommonHandler;
+import net.minecraftforge.fml.common.Mod;
+
+/** Starts the client half of the compatibility runtime for each @Mod class of the ported mod. */
+public final class LegacyRuntime {
+    private LegacyRuntime() {
+    }
+
+    public static synchronized void bootstrap(Class<?> mod) {
+        if (!FMLCommonHandler.instance().getSide().isClient()) {
+            return;
+        }
+        Mod annotation = mod.getAnnotation(Mod.class);
+        String domain = annotation == null ? null : annotation.modid().toLowerCase(Locale.ROOT);
+        try {
+            Class.forName(LegacyRuntime.class.getPackage().getName() + ".LegacyClient")
+                .getMethod("start", String.class).invoke(null, domain);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot start the legacy client runtime", e);
+        }
+    }
+}

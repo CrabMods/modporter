@@ -208,6 +208,60 @@ class Neo2612WorldAndUiContractsTest {
         Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
     }
 
+    @Test fun `run command text transport keeps lexical payload and value qualifiers`() {
+        val (source, api) = fixture()
+        val owner = "net.minecraft.network.chat.ClickEvent"
+        val original = """
+            package example;
+            import net.minecraft.network.chat.ClickEvent;
+            class TypedClickEvents {
+                String payload(String v) { return v; }
+                ClickEvent.Action computed() { return null; }
+                ClickEvent direct(String v) {
+                    return new ClickEvent(ClickEvent.Action.RUN_COMMAND, payload( v  ));
+                }
+                ClickEvent qualified(String v) {
+                    return new net.minecraft.network.chat.ClickEvent(
+                            net.minecraft.network.chat.ClickEvent.Action.RUN_COMMAND,
+                            v);
+                }
+                ClickEvent instance(String v) {
+                    return new ClickEvent(computed().RUN_COMMAND, v);
+                }
+                ClickEvent parameter(ClickEvent.Action Action, String v) {
+                    return new ClickEvent(Action.RUN_COMMAND, v);
+                }
+                ClickEvent comment(String v) {
+                    return new ClickEvent(ClickEvent.Action.RUN_COMMAND, /* keep */ v);
+                }
+            }
+        """.trimIndent()
+        val foreign = """
+            package example;
+            class ForeignClick {
+                enum Action { RUN_COMMAND }
+                record ClickEvent(Action kind, String payload) {}
+                ClickEvent foreign(String v) { return new ClickEvent(Action.RUN_COMMAND, v); }
+            }
+        """.trimIndent()
+        val java = put(source, "src/main/java/example/TypedClickEvents.java", original)
+        val other = put(source, "src/main/java/example/ForeignClick.java", foreign)
+
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        assertEquals(
+            original.replace(
+                "new ClickEvent(ClickEvent.Action.RUN_COMMAND, payload( v  ))",
+                "new $owner.RunCommand(payload( v  ))"
+            ).replace(
+                "new $owner(\n                $owner.Action.RUN_COMMAND,\n                v)",
+                "new $owner.RunCommand(v)"
+            ),
+            java.readText()
+        )
+        assertEquals(foreign, other.readText())
+    }
+
     @Test fun `reload listeners chat events tooltip fluid bucket entity and recipe contracts migrate generally`() {
         val (source, api) = fixture()
         val reloadFile = put(source, "src/main/java/example/Reloads.java", """

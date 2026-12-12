@@ -24,6 +24,17 @@
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
   },
   {
+    "id": "forge-1.7.10-to-forge-1.8.9",
+    "from": "forge@1.7.10",
+    "to": "forge@1.8.9",
+    "rulePacks": [
+      "forge1710-forge189"
+    ],
+    "validationProfile": "forge-1.8.9-legacy-strict7",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named development SDKs and the source and target classpaths."
+  },
+  {
     "id": "forge-1.16.5-to-forge-1.18.2",
     "from": "forge@1.16.5",
     "to": "forge@1.18.2",
@@ -32,6 +43,6 @@
     ],
     "validationProfile": "forge-1.18.2-linux-strict",
     "status": "EXPERIMENTAL",
-    "note": "Language-pack metadata only. Java API, build migration and native acceptance are not implemented; --experimental is required."
+    "note": "Scoped source and resource rules. Full native and world acceptance is incomplete; --experimental is required."
   }
 ]

@@ -1,0 +1,34 @@
+// Resolve the same ModDev launch classpaths without invoking any of the run tasks.
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    def requested = root.providers.gradleProperty('modporterRuntimeInventoryModule').get()
+    def module = root.project(requested)
+    def scopes = root.providers.gradleProperty('modporterRuntimeInventoryRuns').get().split(',')
+    def launchers = scopes.collect { module.tasks.named(it) }
+    root.tasks.register('modporterLegacyRuntimeInventory') {
+        dependsOn(module.tasks.named('classes'))
+        ['createMinecraftArtifacts', 'downloadAssets'].each { taskName ->
+            def work = module.tasks.findByName(taskName) ?: root.tasks.findByName(taskName)
+            if (work != null) dependsOn(work)
+        }
+        doLast {
+            def inventory = launchers.collectEntries { provider ->
+                def task = provider.get()
+                if (!(task instanceof JavaExec) || !task.hasProperty('classpathProvider')) {
+                    throw new GradleException("Cannot pin the runtime classpath of ${task.path}")
+                }
+                [(task.name): [
+                    java: task.javaLauncher.get().executablePath.asFile.absolutePath,
+                    files: task.classpathProvider.files.collect { it.absolutePath }
+                ]]
+            }
+            def assets = new Properties()
+            module.layout.buildDirectory.file('moddev/minecraft_assets.properties').get().asFile.withInputStream {
+                assets.load(it)
+            }
+            root.file(root.providers.gradleProperty('modporterRuntimeInventoryOutput').get()).text =
+                groovy.json.JsonOutput.toJson([runs: inventory, assetRoot: assets.getProperty('assets_root'),
+                                               assetIndex: assets.getProperty('asset_index')])
+        }
+    }
+}

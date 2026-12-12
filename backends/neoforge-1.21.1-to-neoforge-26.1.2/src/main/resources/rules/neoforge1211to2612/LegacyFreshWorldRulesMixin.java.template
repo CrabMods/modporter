@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import @HELPER@;
+import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyArgs;
+import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
+
+@Mixin(WorldOpenFlows.class)
+public abstract class LegacyFreshWorldRulesMixin {
+    @ModifyArgs(method = "createFreshLevel", at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/Minecraft;doWorldLoad(Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Z)V"), require = 1)
+    private void modporter$carryRules(Args args) {
+        LevelStorageSource.LevelStorageAccess access = args.get(0);
+        args.set(3, LegacyFreshWorldRules.rulesFor(access.getLevelId(), args.get(3)));
+    }
+}

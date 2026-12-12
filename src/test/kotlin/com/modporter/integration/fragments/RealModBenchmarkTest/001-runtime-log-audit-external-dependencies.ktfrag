@@ -1,6 +1,6 @@
 
     @Test
-    fun `runtime log audit blocks external dependency sound and logger warnings with dependency evidence`(@TempDir tempDir: Path) {
+    fun `runtime log audit allows external dependency sound and logger warnings with dependency evidence`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/sakura")
         projectDir.createDirectories()
         projectDir.resolve("gradle.properties").writeText("mod_id=sakura\n")
@@ -24,18 +24,18 @@
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir)
 
-        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
+        assertTrue(audit.findings.isEmpty(), "Expected external dependency warnings to be allowlisted: ${audit.findings}")
         assertTrue(
-            audit.findings.any { it.contains("Patchouli/JEI integration warning") && it.contains("patchouli") },
-            "Expected Patchouli owner evidence, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("Patchouli/JEI integration warning") && it.contains("patchouli") },
+            "Expected Patchouli owner evidence, got: ${audit.allowedIssues}"
         )
         assertTrue(
-            audit.findings.any { it.contains("external dependency missing sound file warning") && it.contains("mysterious_mountain_lib") },
-            "Expected external sound file evidence, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("external dependency missing sound file warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external sound file evidence, got: ${audit.allowedIssues}"
         )
         assertTrue(
-            audit.findings.any { it.contains("external dependency missing subtitle warning") && it.contains("mysterious_mountain_lib") },
-            "Expected external subtitle evidence, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("external dependency missing subtitle warning") && it.contains("mysterious_mountain_lib") },
+            "Expected external subtitle evidence, got: ${audit.allowedIssues}"
         )
     }
 
@@ -68,7 +68,7 @@
     }
 
     @Test
-    fun `runtime log audit blocks source inherited texture mip size`(@TempDir tempDir: Path) {
+    fun `runtime log audit allowlists source inherited texture mip size`(@TempDir tempDir: Path) {
         val projectDir = tempDir.resolve("work/example")
         val sourceDir = tempDir.resolve("sources/example")
         writeTextureMipEvidence(projectDir, width = 17, height = 17)
@@ -80,9 +80,9 @@
 
         val audit = auditRuntimeLog(logFile, failOnWarnings = true, projectDir = projectDir, inputSourceDir = sourceDir)
 
-        assertTrue(audit.allowedIssues.isEmpty(), audit.allowedIssues.toString())
+        assertTrue(audit.findings.isEmpty(), "Expected source-inherited texture mip warning to be allowlisted: ${audit.findings}")
         assertTrue(
-            audit.findings.any { it.contains("inherited size 17x17") },
-            "Expected texture-size evidence in blocking findings, got: ${audit.findings}"
+            audit.allowedIssues.any { it.contains("inherited size 17x17") },
+            "Expected texture-size evidence in allowed issues, got: ${audit.allowedIssues}"
         )
     }

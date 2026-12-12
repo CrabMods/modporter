@@ -60,14 +60,16 @@ class PortCommand : CliktCommand(
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
-    private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
+    private val sdkLock by option("--sdk-lock", help = "Route-specific SDK and library checksums")
         .path(mustExist = true, canBeDir = false)
-
     private val namedApiInputs by option("--named-api-inputs", help = "Local route-scoped named API JARs and SHA-256 receipts")
         .path(mustExist = true, canBeFile = false)
 
     private val routeRuleInputs by option("--route-rule-inputs",
         help = "Explicit manifest for additional opt-in rules supported by the selected route")
+        .path(mustExist = true, canBeDir = false)
+
+    private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
     private val dryRun by option("--dry-run", help = "Preview changes without modifying files")
@@ -104,8 +106,10 @@ class PortCommand : CliktCommand(
         val context = request.context
         migrationUsage { MigrationEngine.requireApplicableRouteRuleInputs(context, routeRuleInputs) }
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
+        val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
-        val projectDir = out ?: src.resolveSibling("${src.fileName}-$suffix")
+        val sourceRoot = request.sourceRoot
+        val projectDir = out ?: sourceRoot.resolveSibling("${sourceRoot.fileName}-$suffix")
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
 
@@ -117,20 +121,23 @@ class PortCommand : CliktCommand(
             )
         }
 
-        if (!dryRun && projectDir != src) {
-            val sourcePath = src.toRealPath()
+        val inPlace = projectDir.toAbsolutePath().normalize() == sourceRoot &&
+            src.toAbsolutePath().normalize() == sourceRoot
+        if (!dryRun && !inPlace) {
+            val sourcePath = sourceRoot.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
             if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
             echo("Copying project to $projectDir ...")
-            copyProject(src, projectDir)
+            copyProject(sourceRoot, projectDir)
         }
 
-        val targetDir = if (dryRun) src else projectDir
+        val targetDir = if (dryRun) sourceRoot else projectDir
         val options = PipelineOptions(
             offline = offline,
             resolveDeps = resolveDeps,
             addToolCredit = addToolCredit,
             portCandidates = candidates,
+            sdkPair = sdk,
             namedApiInputs = namedApiInputs,
             routeRuleInputs = routeRuleInputs
         )
@@ -179,14 +186,16 @@ class AnalyzeCommand : CliktCommand(
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
-    private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
+    private val sdkLock by option("--sdk-lock", help = "Route-specific SDK and library checksums")
         .path(mustExist = true, canBeDir = false)
-
     private val namedApiInputs by option("--named-api-inputs", help = "Local route-scoped named API JARs and SHA-256 receipts")
         .path(mustExist = true, canBeFile = false)
 
     private val routeRuleInputs by option("--route-rule-inputs",
         help = "Explicit manifest for additional opt-in rules supported by the selected route")
+        .path(mustExist = true, canBeDir = false)
+
+    private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
         .path(mustExist = true, canBeDir = false)
 
     private val report by option("--report", help = "Write report to file")
@@ -199,8 +208,10 @@ class AnalyzeCommand : CliktCommand(
         migrationUsage { MigrationEngine.requireRouteRuleInputs(context, routeRuleInputs) }
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
-        echo("Analyzing mod at: $src (route: ${context.route.id})")
-        val result = MigrationEngine.run(src, context, PipelineOptions(portCandidates = candidates, namedApiInputs = namedApiInputs, routeRuleInputs = routeRuleInputs), dryRun = true)
+        val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
+        echo("Analyzing mod at: ${request.sourceRoot} (route: ${context.route.id})")
+        val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates, sdkPair = sdk,
+            namedApiInputs = namedApiInputs, routeRuleInputs = routeRuleInputs), dryRun = true)
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
@@ -229,7 +240,7 @@ class ValidateCommand : CliktCommand(
             val source = com.modporter.platforms.PlatformCoordinate.parse(from!!)
             val target = com.modporter.platforms.PlatformCoordinate.parse(to!!)
             val context = MigrationEngine.context(com.modporter.routes.MigrationRoutes.planner.plan(source, target))
-            com.modporter.platforms.ProjectInspector.inspect(src).resolve(target)
+            com.modporter.platforms.ProjectInspector.inspectMigrationSource(src).resolve(target)
             echo("Validating residual references at: $src (route: ${context.route.id})")
             context.route.rulePacks.flatMap { com.modporter.rules.RulePacks.descriptor(it).validationPatterns }.distinct()
         } else {

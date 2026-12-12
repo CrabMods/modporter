@@ -1,0 +1,17 @@
+package $C;
+
+/** Convert the legacy array index to the ordered view exposed by the same registry. */
+public final class LegacyCrops {
+    private LegacyCrops() {}
+
+    public static int index(ic2.api.crops.ICropTile tile) {
+        ic2.api.crops.CropCard crop = tile.getCrop();
+        if (crop == null) return -1;
+        int index = 0;
+        for (ic2.api.crops.CropCard card : ic2.api.crops.Crops.instance.getCrops()) {
+            if (card == crop) return index;
+            index++;
+        }
+        throw new IllegalStateException("Tile references an unregistered crop");
+    }
+}

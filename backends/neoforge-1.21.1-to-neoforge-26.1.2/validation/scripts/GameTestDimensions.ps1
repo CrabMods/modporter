@@ -27,24 +27,19 @@ function Copy-GameTestFixtureData([string]$Source, [string]$Destination) {
     }
 }
 
-function Write-GameTestCustomDimensionsPack {
+function Write-GameTestDimensionInventory {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
         [string[]]$JarPaths,
 
         [Parameter(Mandatory = $true)]
-        [string]$PacksDirectory,
-
-        [Parameter(Mandatory = $true)]
-        [string]$FlatPresetFixturePath
+        [string]$RuntimeDirectory
     )
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    New-Item -ItemType Directory -Path $PacksDirectory -Force | Out-Null
-    foreach ($existing in Get-ChildItem -LiteralPath $PacksDirectory -Force) {
-        Remove-Item -LiteralPath $existing.FullName -Recurse -Force
-    }
+    $inventory = Join-Path $RuntimeDirectory 'gametest-dimensions.json'
+    if (Test-Path -LiteralPath $inventory) { throw "Existing GameTest inventory: $inventory" }
 
     $discovered = @{}
     $vanillaBuiltins = [System.Collections.Generic.HashSet[string]]::new(
@@ -90,48 +85,9 @@ function Write-GameTestCustomDimensionsPack {
         }
     }
 
-    if ($discovered.Count -eq 0) {
-        return [ordered]@{
-            packWritten = $false
-            dimensionIds = @()
-        }
-    }
-
-    if (-not (Test-Path -LiteralPath $FlatPresetFixturePath -PathType Leaf)) {
-        throw "Vanilla flat world preset fixture does not exist: $FlatPresetFixturePath"
-    }
-    $fixtureJson = [IO.File]::ReadAllText($FlatPresetFixturePath, [Text.Encoding]::UTF8)
-    $presetNode = [System.Text.Json.Nodes.JsonNode]::Parse($fixtureJson)
-    $dimensionsNode = $presetNode['dimensions']
-    if ($null -eq $dimensionsNode -or
-            $null -eq $dimensionsNode['minecraft:overworld'] -or
-            $null -eq $dimensionsNode['minecraft:the_end'] -or
-            $null -eq $dimensionsNode['minecraft:the_nether']) {
-        throw "Vanilla flat world preset fixture is missing required vanilla dimensions: $FlatPresetFixturePath"
-    }
-
-    $sortedIds = @($discovered.Keys | Sort-Object { $_ })
-    foreach ($dimId in $sortedIds) {
-        $dimensionsNode[$dimId] = $discovered[$dimId]
-    }
-
-    $packRoot = Join-Path $PacksDirectory 'modporter_gametest_dimensions'
-    $flatFile = Join-Path $packRoot 'data\minecraft\worldgen\world_preset\flat.json'
-    New-Item -ItemType Directory -Path (Split-Path -Parent $flatFile) -Force | Out-Null
-
-    $jsonOptions = [System.Text.Json.JsonSerializerOptions]::new()
-    $jsonOptions.WriteIndented = $true
-    [IO.File]::WriteAllText($flatFile, $presetNode.ToJsonString($jsonOptions) + "`n", $utf8NoBom)
-
-    $packMcmetaFile = Join-Path $packRoot 'pack.mcmeta'
-    $packMcmetaNode = [System.Text.Json.Nodes.JsonNode]::Parse(
-        '{"pack":{"description":"ModPorter GameTest custom dimensions","min_format":[101,1],"max_format":[101,1]}}'
-    )
-    [IO.File]::WriteAllText($packMcmetaFile, $packMcmetaNode.ToJsonString($jsonOptions) + "`n", $utf8NoBom)
-
-    return [ordered]@{
-        packWritten = $true
-        packRoot = $packRoot
-        dimensionIds = $sortedIds
-    }
+    # Do not inline level stems into the flat preset. Loader conditions and late-bound
+    # generator settings are only valid in the dimension registry loading phase.
+    $entries = [ordered]@{}
+    foreach ($id in @($discovered.Keys | Sort-Object)) { $entries[$id] = $discovered[$id] }
+    [IO.File]::WriteAllText($inventory, ([System.Text.Json.JsonSerializer]::Serialize($entries, $entries.GetType())), $utf8NoBom)
 }

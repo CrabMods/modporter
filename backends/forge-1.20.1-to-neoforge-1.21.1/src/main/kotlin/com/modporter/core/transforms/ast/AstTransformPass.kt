@@ -433,6 +433,13 @@ class WidgetRenderRenameTransformer(
                 confidence = Confidence.HIGH,
                 ruleId = "ast-widget-render-rename"
             ))
+            // AbstractWidget.render is final and calls renderWidget virtually. Re-entering
+            // that dispatcher from the renamed hook recurses instead of drawing its parent.
+            for (call in method.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "render" || call.arguments.size != 4 ||
+                    call.scope.orElse(null) !is SuperExpr || call.findAncestor(MethodDeclaration::class.java).orElse(null) !== method) continue
+                call.setName("renderWidget")
+            }
             method.setName("renderWidget")
         }
     }

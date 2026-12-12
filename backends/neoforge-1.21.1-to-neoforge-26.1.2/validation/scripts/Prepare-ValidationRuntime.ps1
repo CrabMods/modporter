@@ -474,10 +474,8 @@ if ($Lane -eq 'client') {
             }
         }
         $scanJars.Add($stagedJar)
-        Write-GameTestCustomDimensionsPack `
-            -JarPaths $scanJars.ToArray() `
-            -PacksDirectory (Join-Path $runtimeDirectory 'gametest-packs') `
-            -FlatPresetFixturePath (Join-Path $projectRoot 'fixtures\vanilla-flat-world-preset.json') | Out-Null
+        Write-GameTestDimensionInventory -JarPaths $scanJars.ToArray() -RuntimeDirectory $runtimeDirectory
+        New-Item -ItemType Directory -Path (Join-Path $runtimeDirectory 'gametest-packs') -Force | Out-Null
         if ($properties.ContainsKey('gameTestDatapackRoot') -and
                 -not [string]::IsNullOrWhiteSpace([string]$properties['gameTestDatapackRoot'])) {
             $fixtureRoot = Resolve-ConfiguredPath (

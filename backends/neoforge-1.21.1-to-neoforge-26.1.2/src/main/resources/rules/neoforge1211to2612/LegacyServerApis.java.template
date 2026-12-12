@@ -13,6 +13,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.server.permissions.Permissions;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.util.Mth;
@@ -20,6 +21,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.clock.WorldClocks;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.border.BorderChangeListener;
 import net.minecraft.world.level.border.WorldBorder;
@@ -55,6 +57,18 @@ public final class LegacyServerApis {
             return ServerLifecycleHooks.getCurrentServer();
         }
         return entity.level().getServer();
+    }
+
+    /** Preserve Entity#getPermissionLevel() >= required without clamping out-of-range config values. */
+    public static boolean hasPermissions(Player player, int required) {
+        java.util.Objects.requireNonNull(player);
+        return switch (required) {
+            case 1 -> player.permissions().hasPermission(Permissions.COMMANDS_MODERATOR);
+            case 2 -> player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+            case 3 -> player.permissions().hasPermission(Permissions.COMMANDS_ADMIN);
+            case 4 -> player.permissions().hasPermission(Permissions.COMMANDS_OWNER);
+            default -> required <= 0;
+        };
     }
 
     /** 1.21.1 {@code Mth#createInsecureUUID()} (Mth.java:297). */

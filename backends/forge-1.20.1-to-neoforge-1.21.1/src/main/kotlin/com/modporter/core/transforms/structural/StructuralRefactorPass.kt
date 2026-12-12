@@ -101,6 +101,7 @@ class StructuralRefactorPass : Pass {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val skipped = mutableListOf<String>()
+        val notes = mutableListOf<ReportNote>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
 
         legacyPlantRuntimeOwned = false
@@ -376,6 +377,21 @@ class StructuralRefactorPass : Pass {
             changes.addAll(fmlHelperChanges)
         } catch (e: Exception) {
             errors.add("Static FML mod event bus helper migration error: ${e.message}")
+        }
+
+        // Keep only constructor-reachable, explicitly owned JavaFML registration calls.
+        // Earlier structural phases own constructor injection and DistExecutor conversion.
+        try {
+            val liveJavaFmlSources = javaFiles.filter { it.isRegularFile() }.associateWith { it.readText() }
+            val analyzedJavaFmlSources = if (!dryRun) liveJavaFmlSources else
+                liveJavaFmlSources.mapValues { (path, text) ->
+                    migrateDistExecutorDistGuards(text, path, mutableListOf())
+                }
+            changes.addAll(JavaFmlActiveBusMigration.planAndApply(
+                moduleDir, liveJavaFmlSources, dryRun, analyzedJavaFmlSources
+            ))
+        } catch (e: Exception) {
+            errors.add("Legacy Java FML bus migration error: ${e.message}")
         }
 
         // Migrate legacy Item#initCapabilities fluid bucket providers to
@@ -695,7 +711,7 @@ class StructuralRefactorPass : Pass {
         }
 
         try {
-            val commonApiChanges = migrateCommonNeoForge121Apis(projectDir, dryRun)
+            val commonApiChanges = migrateCommonNeoForge121Apis(projectDir, dryRun, notes)
             changes.addAll(commonApiChanges)
         } catch (e: Exception) {
             errors.add("Common NeoForge 1.21 API migration error: ${e.message}")
@@ -855,6 +871,16 @@ class StructuralRefactorPass : Pass {
             errors.add("Item attribute modifier migration error: ${e.message}")
         }
 
+        // Extract screen handlers before deciding which subscriber annotations can be removed.
+        // Move client menu screen registration from private MenuScreens.register
+        // to NeoForge's RegisterMenuScreensEvent surface.
+        try {
+            val menuScreenChanges = migrateMenuScreensRegistration(projectDir, dryRun)
+            changes.addAll(menuScreenChanges)
+        } catch (e: Exception) {
+            errors.add("Menu screen registration migration error: ${e.message}")
+        }
+
         // NeoForge 1.21 deprecates EventBusSubscriber.Bus.MOD. Preserve
         // mod-bus semantics by registering static handlers on the mod event bus.
         try {
@@ -994,6 +1020,12 @@ class StructuralRefactorPass : Pass {
             errors.add("FluidStack getter null-semantics migration error: ${e.message}")
         }
 
+        try {
+            changes.addAll(bindRegisteredBlockEntityTypes(projectDir, dryRun))
+        } catch (e: Exception) {
+            errors.add("Block entity constructor registration migration error: ${e.message}")
+        }
+
         // RegistryObject.isPresent() became DeferredHolder.isBound() after
         // registry holder type migration.
         try {
@@ -1001,15 +1033,6 @@ class StructuralRefactorPass : Pass {
             changes.addAll(deferredPresenceChanges)
         } catch (e: Exception) {
             errors.add("DeferredHolder presence migration error: ${e.message}")
-        }
-
-        // Move client menu screen registration from private MenuScreens.register
-        // to NeoForge's RegisterMenuScreensEvent surface.
-        try {
-            val menuScreenChanges = migrateMenuScreensRegistration(projectDir, dryRun)
-            changes.addAll(menuScreenChanges)
-        } catch (e: Exception) {
-            errors.add("Menu screen registration migration error: ${e.message}")
         }
 
         // Block.useItemOn now returns ItemInteractionResult. Preserve helper
@@ -1420,7 +1443,7 @@ class StructuralRefactorPass : Pass {
             errors.add("Legacy Item string migration error: ${e.message}")
         }
 
-        return PassResult(name, changes, errors, skipped)
+        return PassResult(name, changes, errors, skipped, notes)
     }
 
 }

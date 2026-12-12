@@ -37,6 +37,7 @@ internal data class LegacyCapabilityNativePreparation(
     val issues: List<String>
 )
 
+@kotlinx.serialization.Serializable
 data class LegacyCapabilityNativeValidation(
     val state: String,
     val issues: List<String>,

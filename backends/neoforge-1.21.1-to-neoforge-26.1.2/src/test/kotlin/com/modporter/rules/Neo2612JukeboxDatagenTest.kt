@@ -338,6 +338,27 @@ class Neo2612JukeboxDatagenTest {
             .count { it.nameAsString == "getLookupProvider" })
     }
 
+    @Test fun `runtime pack song keys need no static registry bootstrap`() {
+        val source = mapOf("example/Discs.java" to """
+            package example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.resources.ResourceKey;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.world.item.Item;
+
+            class Discs {
+                record Disc(ResourceLocation song) {}
+                static Item.Properties create(Disc disc) {
+                    return new Item.Properties().jukeboxPlayable(ResourceKey.create(Registries.JUKEBOX_SONG, disc.song()));
+                }
+            }
+        """)
+        val f = fixture("runtime-pack-song", sources = source, songs = emptyMap())
+        val family = com.modporter.rules.neoforge1211to2612.Neo2612JukeboxDatagen(f.root, f.units)
+        assertNull(family.bootstrap())
+        assertContains(LexicalPreservingPrinter.print(f.units.single()), "Registries.JUKEBOX_SONG, disc.song()")
+    }
+
     @Test fun `unreferenced projects and unmatched library keys are no-ops without generated ownership`() {
         val plain = fixture(
             "plain",

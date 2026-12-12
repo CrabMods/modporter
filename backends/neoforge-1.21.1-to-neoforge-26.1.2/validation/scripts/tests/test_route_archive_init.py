@@ -49,6 +49,49 @@ tasks.named('jar') { task ->
 
 @unittest.skipUnless(JDK and GRADLE, 'JDK 25 and a local Gradle 9 distribution are required')
 class RouteArchiveInitTests(unittest.TestCase):
+    def test_failure_probe_matches_real_junit_and_rejects_changed_failure(self):
+        sys.path.insert(0, str(ROOT.parents[2] / 'scripts'))
+        from verify_inherited_build import compare
+        dists = Path(os.environ.get('GRADLE_USER_HOME', Path.home() / '.gradle')) / 'wrapper' / 'dists'
+        if not os.environ.get('MODPORTER_JAVA21_HOME'):
+            self.skipTest('The upstream Gradle 8 fixture requires MODPORTER_JAVA21_HOME')
+        junit = next(dists.glob('gradle-8.*-bin/*/gradle-8.*/lib/junit-4*.jar'), None)
+        if not junit or not (junit.parent / 'hamcrest-core-1.3.jar').is_file():
+            self.skipTest('Needs the local Gradle 8 JUnit 4 and Hamcrest fixtures')
+        with tempfile.TemporaryDirectory(prefix='modporter-test-evidence-') as directory:
+            project = Path(directory)
+            test = project / 'src/test/java/ExampleTest.java'
+            test.parent.mkdir(parents=True)
+            (project / 'settings.gradle').write_text("rootProject.name = 'evidence'\n", encoding='utf-8')
+            (project / 'build.gradle').write_text(
+                "plugins { id 'java' }\ndependencies { testImplementation files(" +
+                f"'{junit.as_posix()}', '{(junit.parent / 'hamcrest-core-1.3.jar').as_posix()}') }}\n",
+                encoding='utf-8')
+            logs = []
+            for name, message in [('input', 'original'), ('candidate', 'original'), ('changed', 'regression')]:
+                test.write_text('public class ExampleTest { @org.junit.Test public void fails() { ' +
+                                f'org.junit.Assert.fail("{message}"); }} }}', encoding='utf-8')
+                upstream = name == 'input'
+                launcher = junit.parent.parent / 'bin' / GRADLE.name if upstream else GRADLE
+                args = ['test'] if upstream else [
+                    'build', 'modporterRouteArchive', '--init-script', str(INIT),
+                    '--project-prop', 'modporterArchiveProject=:',
+                    '--project-prop', f'modporterArchiveExport={(project / "archive.json").as_posix()}']
+                result = subprocess.run(
+                    [str(launcher), *args, '--continue', '--init-script', str(INIT.with_name('strict-failures.init.gradle')),
+                     '--offline', '--no-configuration-cache', '--no-daemon', '--console=plain', '--no-scan'],
+                    cwd=project, env=dict(os.environ, JAVA_HOME=os.environ['MODPORTER_JAVA21_HOME']
+                                         if upstream else str(JDK), TEMP=directory, TMP=directory),
+                    capture_output=True, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                log = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, log[-2500:])
+                self.assertIn('MODPORTER_TEST_RESULT ', log, log[-2500:])
+                logs.append(project / (name + '.log'))
+                logs[-1].write_text(log, encoding='utf-8')
+            compare(logs[1], logs[0], [':test'])
+            with self.assertRaisesRegex(ValueError, 'changed failure'):
+                compare(logs[2], logs[0], [':test'])
+
     def test_lint_tasks_are_disabled_and_recorded_by_type(self):
         with tempfile.TemporaryDirectory(prefix='modporter-route-archive-') as directory:
             project = Path(directory) / 'lintprobe'

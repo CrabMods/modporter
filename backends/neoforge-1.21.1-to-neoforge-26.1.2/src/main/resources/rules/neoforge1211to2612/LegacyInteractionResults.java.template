@@ -50,7 +50,7 @@ public final class LegacyInteractionResults {
         return result != null && item(result) == expected;
     }
 
-    public static InteractionResult result(InteractionResult itemResult) {
+@ASSERTION_VIEWS@    public static InteractionResult result(InteractionResult itemResult) {
         return Objects.requireNonNull(itemResult) instanceof InteractionResult.TryEmptyHandInteraction ? InteractionResult.PASS : itemResult;
     }
 

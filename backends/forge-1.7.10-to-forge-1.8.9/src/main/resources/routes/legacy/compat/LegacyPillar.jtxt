@@ -1,0 +1,80 @@
+package $C;
+
+import net.minecraft.block.BlockRotatedPillar;
+import net.minecraft.block.material.Material;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.world.World;
+
+/**
+ * The source pillar: metadata bits 4 and 8 give the axis (east-west, north-south), the low two bits the type; the
+ * top icon faces along the axis. The target pillar keeps its axis in a state property, so a ported pillar, whose
+ * state is its source metadata, places, drops and draws as the source pillar did.
+ */
+public abstract class LegacyPillar extends BlockRotatedPillar {
+    protected IIcon field_150164_N;
+
+    protected LegacyPillar(Material material) {
+        super(material);
+    }
+
+    public int legacyRenderType() {
+        return 31;
+    }
+
+    @Override
+    public IBlockState onBlockPlaced(World world, BlockPos pos, EnumFacing facing, float hitX, float hitY, float hitZ, int meta,
+                                     EntityLivingBase placer) {
+        int axis = 0;
+        switch (facing.getIndex()) {
+            case 2:
+            case 3:
+                axis = 8;
+                break;
+            case 4:
+            case 5:
+                axis = 4;
+                break;
+            default:
+                axis = 0;
+        }
+        return this.getStateFromMeta(meta & 3 | axis);
+    }
+
+    public IIcon getIcon(int side, int meta) {
+        int axis = meta & 12;
+        int type = meta & 3;
+        return axis == 0 && (side == 1 || side == 0) || axis == 4 && (side == 5 || side == 4) || axis == 8 && (side == 2 || side == 3)
+            ? this.getTopIcon(type) : this.getSideIcon(type);
+    }
+
+    @Override
+    public int damageDropped(IBlockState state) {
+        return state.getBlock().getMetaFromState(state) & 3;
+    }
+
+    protected abstract IIcon getSideIcon(int meta);
+
+    protected IIcon getTopIcon(int meta) {
+        return this.field_150164_N;
+    }
+
+    public int func_150162_k(int meta) {
+        return meta & 3;
+    }
+
+    @Override
+    protected ItemStack createStackedBlock(IBlockState state) {
+        return new ItemStack(Item.getItemFromBlock(this), 1, this.func_150162_k(state.getBlock().getMetaFromState(state)));
+    }
+
+    /** Source Forge rotated only the vanilla blocks it knew; the target pillar's rotation reads its axis property. */
+    @Override
+    public boolean rotateBlock(World world, BlockPos pos, EnumFacing axis) {
+        return LegacyRotation.rotateVanillaBlock(this, world, pos.getX(), pos.getY(), pos.getZ(), axis);
+    }
+}

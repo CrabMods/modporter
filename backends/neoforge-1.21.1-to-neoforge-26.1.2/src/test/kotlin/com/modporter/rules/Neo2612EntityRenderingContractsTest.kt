@@ -302,6 +302,36 @@ class Neo2612EntityRenderingContractsTest {
         assertTrue(generated.resolve("LegacyLivingEntityRenderer.java").readText().contains("poseStack.translate(0.0F, -1.501F, 0.0F);"))
     }
 
+    @Test fun `custom iron golem models retain separate arm preparation and head and leg animation`() {
+        val (root, apiRoot) = fixture("golem", mapOf("CustomModel.java" to """
+            package example;
+            import net.minecraft.client.model.IronGolemModel;
+            import net.minecraft.client.model.geom.ModelPart;
+            import net.minecraft.world.entity.animal.IronGolem;
+            public class CustomModel<T extends IronGolem> extends IronGolemModel<T> {
+                public CustomModel(ModelPart root) { super(root); }
+                public ModelPart arm() { return getFlowerHoldingArm(); }
+            }
+        """))
+        put(apiRoot, "net/minecraft/world/entity/animal/IronGolem.java",
+            "package net.minecraft.world.entity.animal; public class IronGolem extends net.minecraft.world.entity.Mob {}")
+        put(apiRoot, "net/minecraft/client/model/IronGolemModel.java", """
+            package net.minecraft.client.model;
+            import net.minecraft.client.model.geom.ModelPart;
+            public class IronGolemModel<T extends net.minecraft.world.entity.animal.IronGolem> extends EntityModel<T> {
+                public IronGolemModel(ModelPart root) { super(null); }
+                public ModelPart getFlowerHoldingArm() { return null; }
+            }
+        """)
+        val result = run(root, apiRoot)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val source = root.resolve("src/main/java/example/CustomModel.java").readText()
+        assertTrue(source.contains("LegacyIronGolemModel<T>") && source.contains("return getFlowerHoldingArm();"), source)
+        val generated = root.resolve("src/main/java/com/modporter/generated/example/v2612/client/entity/LegacyIronGolemModel.java").readText()
+        assertTrue(generated.contains("new IronGolemModel(reference)") && generated.contains("animator.setupAnim(state);"), generated)
+        assertFalse(generated.contains("new IronGolemModel(root)"), generated)
+    }
+
     @Test fun `a legacy renderer bound to a vanilla model without a legacy transport fails closed`() {
         val (root, apiRoot) = fixture("humanoid", mapOf("ZombieRenderer.java" to """
             package example;

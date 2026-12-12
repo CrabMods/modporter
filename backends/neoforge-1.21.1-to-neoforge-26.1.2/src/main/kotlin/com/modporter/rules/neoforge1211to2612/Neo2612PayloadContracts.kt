@@ -94,6 +94,52 @@ internal class Neo2612PayloadContracts {
     }
 
     companion object {
+        private const val DISTRIBUTOR = "net.neoforged.neoforge.network.PacketDistributor"
+
+        // An older intermediate port may have inferred the direction from a package name.
+        // Only repair a server registration when the SDK distributor and the payload type
+        // both resolve, every observed send of that type is clientbound, and the registration
+        // names that same TYPE and STREAM_CODEC. Never broaden an explicit client registration.
+        fun clientOnlySends(calls: Map<String, List<MethodCallExpr>>, types: TypeSolver): Set<String> {
+            val clients = mutableSetOf<String>()
+            val servers = mutableSetOf<String>()
+            for ((name, start) in mapOf("sendToPlayer" to 1, "sendToAllPlayers" to 0,
+                    "sendToPlayersInDimension" to 1, "sendToPlayersNear" to 6,
+                    "sendToPlayersTrackingEntity" to 1, "sendToPlayersTrackingEntityAndSelf" to 1,
+                    "sendToPlayersTrackingChunk" to 2, "sendToServer" to 0)) {
+                for (send in calls[name].orEmpty()) {
+                    val method = runCatching { Neo2612Resolution.method(send, types) }.getOrNull() ?: continue
+                    if (method.declaringType().qualifiedName != DISTRIBUTOR) continue
+                    for (payload in send.arguments.drop(start)) {
+                        val owner = runCatching { payload.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull() ?: continue
+                        if (name == "sendToServer") servers += owner else clients += owner
+                    }
+                }
+            }
+            return clients - servers
+        }
+
+        fun repairClientSends(unit: CompilationUnit, clientSends: Set<String>, types: TypeSolver): List<() -> Unit> {
+            if (clientSends.isEmpty()) return emptyList()
+            val actions = mutableListOf<() -> Unit>()
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "playToServer" || call.arguments.size != 3) continue
+                val receiver = runCatching { Neo2612Resolution.receiverType(call, types).asReferenceType().qualifiedName }
+                    .getOrNull() ?: continue
+                if (receiver != REGISTRAR) continue
+                fun owner(index: Int, name: String): String? {
+                    val ref = call.getArgument(index) as? FieldAccessExpr ?: return null
+                    if (ref.nameAsString != name) return null
+                    return runCatching { ref.resolve().asField().takeIf { it.isStatic }?.declaringType()?.qualifiedName }.getOrNull()
+                }
+                val packet = owner(0, "TYPE") ?: continue
+                if (packet in clientSends && owner(1, "STREAM_CODEC") == packet) {
+                    actions += { call.setName("playToClient") }
+                }
+            }
+            return actions
+        }
+
         private const val REGISTRAR = "net.neoforged.neoforge.network.registration.PayloadRegistrar"
         private const val DIRECTIONAL = "net.neoforged.neoforge.network.handling.DirectionalPayloadHandler"
         private val BIDIRECTIONAL = setOf("playBidirectional", "configurationBidirectional", "commonBidirectional")

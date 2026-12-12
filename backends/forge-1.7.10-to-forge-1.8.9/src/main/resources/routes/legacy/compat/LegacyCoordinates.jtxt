@@ -1,0 +1,45 @@
+package $C;
+
+import net.minecraft.util.BlockPos;
+
+/**
+ * Source chunk coordinates were mutable: they are the target's own mutable block position, written in place. A
+ * position the target SDK created is immutable, so writing one is reported instead of silently copying it.
+ */
+public final class LegacyCoordinates {
+    private LegacyCoordinates() {
+    }
+
+    private static BlockPos.MutableBlockPos mutable(BlockPos pos) {
+        if (pos instanceof BlockPos.MutableBlockPos) return (BlockPos.MutableBlockPos) pos;
+        throw new IllegalStateException("Cannot write the immutable target position " + pos);
+    }
+
+    public static BlockPos.MutableBlockPos copy(BlockPos pos) {
+        return new BlockPos.MutableBlockPos(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    /** A value the target SDK keeps (the source copied it), so later writes to the mod's position stay its own. */
+    public static BlockPos frozen(BlockPos pos) {
+        return pos == null ? null : new BlockPos(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    public static void set(BlockPos pos, int x, int y, int z) {
+        mutable(pos).set(x, y, z);
+    }
+
+    public static int setX(BlockPos pos, int x) {
+        mutable(pos).set(x, pos.getY(), pos.getZ());
+        return x;
+    }
+
+    public static int setY(BlockPos pos, int y) {
+        mutable(pos).set(pos.getX(), y, pos.getZ());
+        return y;
+    }
+
+    public static int setZ(BlockPos pos, int z) {
+        mutable(pos).set(pos.getX(), pos.getY(), z);
+        return z;
+    }
+}

@@ -240,6 +240,63 @@ class Neo2612EntityContractsTest {
         assertEquals("fluid|true|5|false|true|3.0|true", targetResult)
     }
 
+    @Test fun `water animal air override forwards the server context and leaves unrelated methods alone`() {
+        val waterAnimal = "net/minecraft/world/entity/animal/WaterAnimal.java"
+        val api = mapOf(waterAnimal to """
+            package net.minecraft.world.entity.animal;
+            public class WaterAnimal {
+                protected void handleAirSupply(int air) {}
+            }
+        """)
+        val candidate = project("water-air-supply", api, mapOf("fixture/Fish.java" to """
+            package fixture;
+            import net.minecraft.world.entity.animal.WaterAnimal;
+            public class Fish extends WaterAnimal {
+                @Override protected void handleAirSupply(int air) {
+                    int serverLevel = 2;
+                    super.handleAirSupply(air + serverLevel);
+                }
+            }
+        """, "fixture/Other.java" to """
+            package fixture;
+            class Other {
+                void handleAirSupply(int air) {}
+                void preserve() { handleAirSupply(9); }
+            }
+        """))
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        val printed = print(candidate)
+        assertContains(printed.getValue("fixture/Fish.java"), "super.handleAirSupply(serverLevel2, air + serverLevel)")
+        assertContains(printed.getValue("fixture/Other.java"), "handleAirSupply(9)")
+        val targetApi = mapOf(
+            "net/minecraft/server/level/ServerLevel.java" to """
+                package net.minecraft.server.level;
+                public class ServerLevel { public int air; }
+            """,
+            waterAnimal to """
+                package net.minecraft.world.entity.animal;
+                import net.minecraft.server.level.ServerLevel;
+                public class WaterAnimal {
+                    protected void handleAirSupply(ServerLevel level, int air) { level.air = air; }
+                    public final void tick(ServerLevel level) { handleAirSupply(level, 8); }
+                }
+            """,
+            "fixture/Harness.java" to """
+                package fixture;
+                import net.minecraft.server.level.ServerLevel;
+                public class Harness {
+                    public static String run() {
+                        ServerLevel level = new ServerLevel();
+                        new Fish().tick(level);
+                        return Integer.toString(level.air);
+                    }
+                }
+            """
+        )
+        assertEquals("10", compileAndRun("water-air-supply-target", printed + targetApi, "fixture.Harness"))
+    }
+
     @Test fun `two-entity vehicle collision helper threads other Entity into canBeCollidedWith`() {
         val source = mapOf("fixture/BoatHelper.java" to """
             package fixture;
@@ -260,6 +317,34 @@ class Neo2612EntityContractsTest {
         candidate.units.flatMap(rule::lateActions).forEach { it() }
         val text = print(candidate).values.single()
         assertContains(text, "entity.canBeCollidedWith(vehicle)")
+    }
+
+    @Test fun `entity collision override passes its counterpart into the migrated predicate`() {
+        val path = "fixture/OwnCollision.java"
+        val source = mapOf(path to """
+            package fixture;
+            import net.minecraft.world.entity.Entity;
+            public class OwnCollision extends Entity {
+                @Override public boolean canBeCollidedWith() { return !noPhysics; }
+                @Override public boolean canCollideWith(Entity peer) {
+                    return peer instanceof OwnCollision && canBeCollidedWith() && super.canCollideWith(peer);
+                }
+                void syncPeer(Entity peer) {
+                    if (peer instanceof OwnCollision checked) checked.hasImpulse = true;
+                }
+            }
+        """)
+        val api = oldPhysicalApi().toMutableMap()
+        val entity = "net/minecraft/world/entity/Entity.java"
+        api[entity] = api.getValue(entity).replace("public boolean canBeCollidedWith()",
+            "public boolean canCollideWith(Entity other) { return other != this; } public boolean canBeCollidedWith()")
+        val candidate = project("entity-collision", api, source)
+        val rule = Neo2612EntityPhysicalContracts(candidate.root, candidate.units, candidate.solver, Neo2612GeneratedMixins())
+        candidate.units.flatMap(rule::plan).forEach { it() }
+        candidate.units.flatMap(rule::lateActions).forEach { it() }
+        val text = print(candidate).getValue(path)
+        assertContains(text, "peer instanceof OwnCollision && canBeCollidedWith(peer) && super.canCollideWith(peer)")
+        assertContains(text, "checked.needsSync = true")
     }
 
     @Test fun `non-empty checkInsideBlocks overrides and entity calls rename to applyEffectsFromBlocks`() {

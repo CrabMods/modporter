@@ -31,6 +31,68 @@ function Get-Artifact([string]$PathValue) {
     return [ordered]@{ path = $resolved; sha256 = Get-Sha256 $resolved; bytes = (Get-Item -LiteralPath $resolved).Length }
 }
 
+function Invoke-RecycleOwnedRuntime([string]$Lane, [string]$Scope, [string]$RecycleHelper) {
+    $target = Join-Path $Scope $Lane
+    if (-not (Test-Path -LiteralPath $target)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($RecycleHelper)) {
+        throw "Owned $Lane runtime exists ($target); pass -RecycleHelper with the reviewed recycle-only helper"
+    }
+    $audit = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $Scope -LiteralPath $target -AuditOnly
+    if ($LASTEXITCODE -ne 0) { throw "Recycle audit refused the owned $Lane runtime: $audit" }
+    $audited = ($audit | Select-Object -Last 1) | ConvertFrom-Json
+    $result = & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $Scope -LiteralPath $target -ExpectedTreeSha256 $audited.TreeSha256
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $target)) { throw "Recycling the owned $Lane runtime failed: $result" }
+    return (($result | Select-Object -Last 1) | ConvertFrom-Json)
+}
+
+function Add-PrivateCacheBindings([Collections.IDictionary]$Files) {
+    if (!$env:MODPORTER_PRIVATE_FRAMEWORK_ROOT) { return }
+    $root = (Resolve-Path -LiteralPath $env:MODPORTER_PRIVATE_FRAMEWORK_ROOT).Path
+    $install = Join-Path $root '.minecraft-mod-testing/install.json'
+    $manifest = Get-Content -LiteralPath $install -Raw | ConvertFrom-Json -AsHashtable
+    if (!$manifest.managed_files -or $manifest.managed_files -isnot [Collections.IDictionary]) {
+        throw 'Private framework manifest does not pin managed files'
+    }
+    $Files.privateInstall = $install
+    foreach ($relative in $manifest.managed_files.Keys) {
+        $managed = [IO.Path]::GetFullPath((Join-Path $root $relative))
+        $inside = [IO.Path]::GetRelativePath($root, $managed).Replace('\', '/')
+        if ($inside -eq '..' -or $inside.StartsWith('../') -or [IO.Path]::IsPathRooted($inside) -or
+                (Get-Sha256 $managed) -cne $manifest.managed_files[$relative]) {
+            throw "Private framework file differs from its verified manifest: $relative"
+        }
+        $Files["private:$inside"] = $managed
+    }
+}
+
+function Open-StrictReceiptCache([string]$Python, [string]$Scope, [string]$Cache, [string]$Snapshot) {
+    $script = Join-Path $PSScriptRoot '../../../../scripts/strict_route_cache.py'
+    $result = & $Python -B $script $Scope $Cache $Snapshot | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache fingerprint failed ($LASTEXITCODE)" }
+    if ($result -and $result.PSObject.Properties.Name -contains 'unavailable') { throw $result.unavailable }
+    New-Item -ItemType Directory -Path $Cache -Force | Out-Null
+    $lock = Join-Path $Cache "$(Get-Sha256 $Snapshot).lock"
+    $deadline = [DateTime]::UtcNow.AddHours(4)
+    while ($true) {
+        try {
+            $lease = [IO.File]::Open($lock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            break
+        } catch [IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Seconds 2
+        }
+    }
+    try {
+        $hit = & $Python -B $script $Scope $Cache $Snapshot --recheck | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "Strict receipt cache recheck failed ($LASTEXITCODE)" }
+        if ($hit -and $hit.PSObject.Properties.Name -contains 'unavailable') { throw $hit.unavailable }
+        [pscustomobject]@{ scope = $Scope; cache = $Cache; snapshot = $Snapshot; script = $script; hit = $hit; lease = $lease }
+    } catch {
+        $lease.Dispose()
+        throw
+    }
+}
+
 # Canonical tree digest: SHA-256 over one "path<TAB>sha256<TAB>bytes<LF>" line per file (every file, ordinal path
 # order, UTF-8). Runtime registry receipts record it for the 1.21.1 input they were produced from.
 function Get-TreeDigest([string]$Root) {
@@ -193,10 +255,20 @@ function Resolve-RouteRuntimeDependencies {
     }
 }
 
+function Get-SourceSetModsToml([string]$ProjectDirectory, [string]$SourceSet) {
+    $candidates = @(
+        (Join-Path $ProjectDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"),
+        (Join-Path $ProjectDirectory "src\$SourceSet\templates\META-INF\neoforge.mods.toml")
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    if (@($candidates).Count -eq 0) { return $null }
+    if (@($candidates).Count -gt 1) { throw "Source set $SourceSet declares multiple neoforge.mods.toml files: $($candidates -join ', ')" }
+    return [string]@($candidates)[0]
+}
+
 # The one literal mod id a source set's META-INF/neoforge.mods.toml declares (a library's test mod).
 function Get-SourceSetModId([string]$ProjectDirectory, [string]$SourceSet) {
-    $toml = Join-Path $ProjectDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"
-    if (-not (Test-Path -LiteralPath $toml -PathType Leaf)) { throw "Source set $SourceSet declares no mod: $toml" }
+    $toml = Get-SourceSetModsToml $ProjectDirectory $SourceSet
+    if ($null -eq $toml) { throw "Source set $SourceSet declares no mod: $(Join-Path $ProjectDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml")" }
     $ids = @([regex]::Split([IO.File]::ReadAllText($toml), '(?m)^\s*\[\[') | Where-Object { $_ -match '^mods\]\]' } |
         ForEach-Object { [regex]::Match($_, '(?m)^\s*modId\s*=\s*"([^"]+)"').Groups[1].Value })
     if ($ids.Count -ne 1 -or $ids[0] -notmatch '^[a-z][a-z0-9_]{1,63}$') { throw "Source set $SourceSet must declare exactly one literal mod: $($ids -join ', ')" }
@@ -204,8 +276,8 @@ function Get-SourceSetModId([string]$ProjectDirectory, [string]$SourceSet) {
 }
 
 function Get-RequiredRuntimeMods([string]$InputDirectory, [string]$ModId, [string]$SourceSet = 'main') {
-    $toml = Join-Path $InputDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml"
-    if (-not (Test-Path -LiteralPath $toml -PathType Leaf)) { throw "1.21.1 input has no neoforge.mods.toml: $toml" }
+    $toml = Get-SourceSetModsToml $InputDirectory $SourceSet
+    if ($null -eq $toml) { throw "1.21.1 input has no neoforge.mods.toml: $(Join-Path $InputDirectory "src\$SourceSet\resources\META-INF\neoforge.mods.toml")" }
     $required = [Collections.Generic.List[string]]::new()
     $blocks = [regex]::Split([IO.File]::ReadAllText($toml), '(?m)^\s*\[\[')
     foreach ($block in $blocks) {

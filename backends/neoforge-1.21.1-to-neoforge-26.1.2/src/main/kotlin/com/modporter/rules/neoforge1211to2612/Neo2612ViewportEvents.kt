@@ -338,6 +338,15 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
     private fun resolvedType(type: ClassOrInterfaceType): String? =
         runCatching { type.resolve().let { if (it.isReferenceType) it.asReferenceType().qualifiedName else null } }.getOrNull()
 
+    // Use the source SDK's actual enum declarations as a negative filter. If the solver
+    // cannot enumerate one, retain normal resolution for every reference in that scope.
+    private val enumNames by lazy {
+        listOf(FOG_MODE, FOG_SHAPE).associateWith { name ->
+            runCatching { types()?.tryToSolveType(name)?.correspondingDeclaration?.asEnum()
+                ?.enumConstants?.map { it.name }?.toSet()?.takeIf { it.isNotEmpty() } }.getOrNull()
+        }
+    }
+
     private fun enumConstantType(expression: Expression): String? = runCatching {
         val declaration = when (expression) {
             is FieldAccessExpr -> expression.resolve()
@@ -355,8 +364,11 @@ class Neo2612ViewportEvents(private val units: Collection<CompilationUnit>,
         // A fluid type's 1.21.1 modifyFogRender(Camera, FogMode, ...) is the client fluid family's (Neo2612ClientFluids).
         fun fluidHook(node: Node) = node.findAncestor(MethodDeclaration::class.java).map { it.nameAsString == "modifyFogRender" && it.parameters.size == 7 }.orElse(false)
         val types = scope.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == nested && resolvedType(it) == qualified && !fluidHook(it) }
-        val constants = scope.findAll(FieldAccessExpr::class.java).filter { enumConstantType(it) == qualified && !fluidHook(it) }
-        val bare = scope.findAll(NameExpr::class.java).filter { it.parentNode.orElse(null) !is FieldAccessExpr && enumConstantType(it) == qualified && !fluidHook(it) }
+        val candidates = enumNames[qualified]
+        val constants = scope.findAll(FieldAccessExpr::class.java).filter {
+            (candidates == null || it.nameAsString in candidates) && enumConstantType(it) == qualified && !fluidHook(it)
+        }
+        val bare = scope.findAll(NameExpr::class.java).filter { it.parentNode.orElse(null) !is FieldAccessExpr && (candidates == null || it.nameAsString in candidates) && enumConstantType(it) == qualified && !fluidHook(it) }
         val imported = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == qualified }
         if (types.isEmpty() && constants.isEmpty() && bare.isEmpty()) return
         require(bare.isEmpty()) { "`${location(project, bare.first())}`: a statically imported 1.21.1 $nested constant `${bare.first()}` has no proven transport" }

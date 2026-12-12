@@ -253,21 +253,33 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
             if (codes.values.any { Regex("""\b${Regex.escape(accessor)}\b(?!\.)""").containsMatchIn(it) }) return none
         }
         val declaration = Regex("""(?:"(\w+)"|\b(\w+))\s*(\(\s*|[ \t]+)((?:enforcedPlatform|platform)\s*\(\s*)?(['"])(org\.junit(?:\.jupiter|\.vintage)?):([\w.-]+)(?::([^'"\r\n:@]*)(?:[:@][^'"\r\n]*)?)?\5""")
+        val namedDeclaration = Regex(
+            """(?m)^[ \t]*(\w+)[ \t]*(\([ \t]*|[ \t]+)group\s*:\s*(['"])(org\.junit\.(?:jupiter|vintage|platform))\3\s*,\s*name\s*:\s*(['"])([\w.-]+)\5(?:\s*,\s*version\s*:\s*(['"])([^'"\r\n]+)\7)?[ \t]*\)?[ \t]*(?://[^\r\n]*)?\r?$"""
+        )
+        val namedByFile = codes.mapValues { (_, text) -> namedDeclaration.findAll(text).toList() }
+        if (namedByFile.values.flatten().any { it.groupValues[4] == "org.junit.platform" && it.groupValues[6] == "junit-platform-launcher" }) return none
+        val dependencyConfiguration = Regex("""^(?:implementation|runtimeOnly|api|\w+(?:Implementation|RuntimeOnly|Api))$""")
         val changed = linkedMapOf<Path, String>()
         val notes = mutableListOf<String>()
         var declared = false
         for ((file, text) in texts) {
             val kotlin = file.name.endsWith(".kts") || file.extension == "kt"
-            val found = declaration.findAll(codes.getValue(file)).mapNotNull { match ->
+            val coordinates = declaration.findAll(codes.getValue(file)).mapNotNull { match ->
                 val configuration = match.groupValues[1].ifEmpty { match.groupValues[2] }
                 val group = match.groupValues[6]
                 val artifact = match.groupValues[7]
                 val bom = match.groupValues[4].isNotEmpty() && group == "org.junit" && artifact == "junit-bom"
                 if (group == "org.junit" && !bom) return@mapNotNull null
-                if (!Regex("""^(?:implementation|runtimeOnly|api|\w+(?:Implementation|RuntimeOnly|Api))$""").matches(configuration)) return@mapNotNull null
+                if (!dependencyConfiguration.matches(configuration)) return@mapNotNull null
                 Junit(match, configuration, match.groupValues[1].isNotEmpty(), match.groupValues[3].startsWith("("), bom, artifact,
-                    match.groups[8]?.value?.takeIf { it.isNotBlank() })
+                    match.groups[8]?.value?.takeIf { it.isNotBlank() }, group, match.groupValues[5])
             }.toList()
+            val named = namedByFile.getValue(file).mapNotNull { match ->
+                val (configuration, syntax, quote, group, _, artifact) = match.destructured
+                if (group == "org.junit.platform" || !dependencyConfiguration.matches(configuration)) return@mapNotNull null
+                Junit(match, configuration, false, syntax.startsWith("("), false, artifact, match.groups[8]?.value, group, quote)
+            }
+            val found = (coordinates + named).sortedBy { it.match.range.first }
             require(found.isEmpty() || file.extension != "java") {
                 "${file.name} declares JUnit from Java; the JUnit Platform launcher Gradle 9 needs cannot be added there"
             }
@@ -280,7 +292,7 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
                 declared = true
                 val anchor = anchors.firstOrNull { it.artifact in setOf("junit-jupiter-engine", "junit-jupiter", "junit-vintage-engine") } ?: anchors.first()
                 val launcherConfiguration = if (sourceSet.isEmpty()) "runtimeOnly" else "${sourceSet}RuntimeOnly"
-                val quote = if (kotlin) "\"" else anchor.match.groupValues[5]
+                val quote = if (kotlin) "\"" else anchor.quote
                 fun statement(argument: String) = when {
                     anchor.quoted -> "\"$launcherConfiguration\"($argument)"
                     anchor.call -> "$launcherConfiguration($argument)"
@@ -292,7 +304,7 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
                     alignment = "the junit-bom platform declared there"
                 } else {
                     val version = requireNotNull(anchor.version) {
-                        "${file.name} declares ${anchor.match.groupValues[6]}:${anchor.artifact} without a version and no junit-bom platform; " +
+                        "${file.name} declares ${anchor.group}:${anchor.artifact} without a version and no junit-bom platform; " +
                             "the JUnit Platform launcher Gradle 9 needs cannot be aligned with it"
                     }
                     val resolved = requireNotNull(resolveVersion(version, root, texts.values, catalog)) {
@@ -313,7 +325,7 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
                 val prefix = if (lineEnd == text.length && !text.endsWith("\n")) newline else ""
                 insertions += lineEnd to prefix + lines.joinToString("") { "$indent$it$newline" }
                 notes += "${root.relativize(file).invariantSeparatorsPathString}: $launcherConfiguration declares org.junit.platform:junit-platform-launcher, aligned by $alignment " +
-                    "with ${anchor.match.groupValues[6]}:${anchor.artifact} ($GRADLE9_LAUNCHER; $JUNIT_BOM)"
+                    "with ${anchor.group}:${anchor.artifact} ($GRADLE9_LAUNCHER; $JUNIT_BOM)"
             }
             for ((offset, insertion) in insertions.sortedByDescending { it.first }) result = result.substring(0, offset) + insertion + result.substring(offset)
             if (result != text) changed[file] = result
@@ -389,7 +401,7 @@ internal class Neo2612BuildLogic(private val targetBuildPlugin: String, private 
 
     /** A JUnit dependency declaration: its configuration, statement form, and whether it is a junit-bom platform. */
     private data class Junit(val match: MatchResult, val configuration: String, val quoted: Boolean, val call: Boolean, val bom: Boolean,
-                             val artifact: String, val version: String?)
+                             val artifact: String, val version: String?, val group: String, val quote: String)
 
     /** The single value a build gives a version expression (`${Versions.JUNIT}`, `$junitVersion`, `${property("x")}`, a catalog version), or null. */
     private fun resolveVersion(expression: String, root: Path, texts: Collection<String>, catalog: String): String? {

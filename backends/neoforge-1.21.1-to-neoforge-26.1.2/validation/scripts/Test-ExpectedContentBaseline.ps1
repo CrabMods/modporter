@@ -321,32 +321,33 @@ if ($noItemRegistrations -and $derivationRule -ne 'modporter.registered-items.v1
     throw 'A noItemRegistrations manifest must use derivation rule modporter.registered-items.v1'
 }
 if ($noItemRegistrations) {
-    # The zero-item proof holds only over the complete module: the pinned files must be every Java file of
-    # [<module>/]src/main/java at the pinned commit, and no other JVM source may ship beside them.
+    # Match source_registrations.py: every Java source under the module's src/ tree outside the
+    # conventional unit-test set must be pinned. Other JVM languages still prevent the proof.
     $sourcePrefix = if ($sourceModule) { "$sourceModule/src/" } else { 'src/' }
     $tracked = @((Invoke-ReadOnlyGitText $sourceRoot @(
         'ls-tree', '-r', '-z', '--name-only', $pinnedCommit, '--', $sourcePrefix.TrimEnd('/'))) -split [char]0 |
         Where-Object { $_ })
-    $javaMain = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $trackedJava = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $unscanned = @()
     foreach ($path in $tracked) {
-        if ($path.StartsWith("${sourcePrefix}main/java/", [StringComparison]::Ordinal) -and $path.EndsWith('.java')) {
-            [void]$javaMain.Add($path)
-        } elseif (-not $path.StartsWith("${sourcePrefix}test/", [StringComparison]::Ordinal) -and
-                [IO.Path]::GetExtension($path) -in @('.java', '.kt', '.kts', '.scala', '.groovy', '.clj')) {
+        if ($path.StartsWith("${sourcePrefix}test/", [StringComparison]::Ordinal)) { continue }
+        $extension = [IO.Path]::GetExtension($path)
+        if ($extension -ceq '.java') {
+            [void]$trackedJava.Add($path)
+        } elseif ($extension -cin @('.kt', '.kts', '.scala', '.groovy', '.clj')) {
             $unscanned += $path
         }
     }
     if ($unscanned.Count -gt 0) {
-        throw "Zero-item proof cannot cover JVM sources outside ${sourcePrefix}main/java: $($unscanned -join ', ')"
+        throw "Zero-item proof cannot cover these JVM source files: $($unscanned -join ', ')"
     }
     $pinnedSet = [Collections.Generic.HashSet[string]]::new([string[]]$gitPaths, [StringComparer]::Ordinal)
-    if (-not $pinnedSet.SetEquals($javaMain)) {
-        throw "Zero-item proof does not pin exactly the Java files of ${sourcePrefix}main/java: pinned $($pinnedSet.Count), tracked $($javaMain.Count)"
+    if (-not $pinnedSet.SetEquals($trackedJava)) {
+        throw "Zero-item proof does not pin the complete Java source inventory of ${sourcePrefix}: pinned $($pinnedSet.Count), tracked $($trackedJava.Count)"
     }
     $noItemCompleteness = [ordered]@{
         module = $sourceModule
-        trackedJavaFileCount = $javaMain.Count
+        trackedJavaFileCount = $trackedJava.Count
         pinnedFileCount = $pinnedSet.Count
         otherJvmSourceCount = 0
     }

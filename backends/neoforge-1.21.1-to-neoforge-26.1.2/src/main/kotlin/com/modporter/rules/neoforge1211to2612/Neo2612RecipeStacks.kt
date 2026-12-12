@@ -3,6 +3,8 @@ package com.modporter.rules.neoforge1211to2612
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.resolution.TypeSolver
 import kotlinx.serialization.json.*
@@ -11,9 +13,15 @@ import java.nio.file.Path
 /** Source recipe serializers may decode mutable result stacks before native default components are bound. */
 internal class Neo2612RecipeStacks(private val project: Path, units: List<CompilationUnit>, private val types: TypeSolver,
                                   private val mixins: Neo2612GeneratedMixins) {
-    private val serializers = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.filter { type ->
-        runCatching { type.resolve().allAncestors.any { it.qualifiedName == "net.minecraft.world.item.crafting.RecipeSerializer" } }.getOrDefault(false)
-    }.toSet()
+    private val serializerTypes = units.flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java) }.mapNotNull { type ->
+        val contract = runCatching {
+            type.resolve().allAncestors.singleOrNull { it.qualifiedName == "net.minecraft.world.item.crafting.RecipeSerializer" }
+        }.getOrNull() ?: return@mapNotNull null
+        val recipe = runCatching { contract.typeParametersValues().singleOrNull()?.asReferenceType()?.qualifiedName }.getOrNull()
+        type to recipe
+    }
+    private val serializers = serializerTypes.mapTo(hashSetOf()) { it.first }
+    private val serializedRecipes = serializerTypes.mapNotNullTo(hashSetOf()) { it.second }
     private var used = false
     private val installed = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ClassOrInterfaceDeclaration, Boolean>())
     private val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.recipes"
@@ -27,7 +35,7 @@ internal class Neo2612RecipeStacks(private val project: Path, units: List<Compil
         val actions = mutableListOf<() -> Unit>()
         val callScopes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Expression, Boolean>())
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in codecMethods }) {
-            val serializer = call.ancestorClasses().firstOrNull { it in serializers } ?: continue
+            val serializer = codecOwner(call) ?: continue
             val field = call.scope.orElse(null) ?: continue
             val resolved = runCatching {
                 when (field) {
@@ -48,7 +56,7 @@ internal class Neo2612RecipeStacks(private val project: Path, units: List<Compil
         }
         for (field in unit.findAll(FieldAccessExpr::class.java)) {
             if (field in callScopes) continue
-            val serializer = field.ancestorClasses().firstOrNull { it in serializers } ?: continue
+            val serializer = codecOwner(field) ?: continue
             if ((field.parentNode.orElse(null) as? MethodCallExpr)?.scope?.orElse(null) === field) continue
             val resolved = runCatching { Neo2612Resolution.field(field, types) }.getOrNull() ?: continue
             if (!resolved.isField || resolved.asField().declaringType().qualifiedName != "net.minecraft.world.item.ItemStack" || resolved.name != "CODEC") continue
@@ -62,6 +70,20 @@ internal class Neo2612RecipeStacks(private val project: Path, units: List<Compil
         }
         return actions
     }
+    private fun codecOwner(expression: Expression): ClassOrInterfaceDeclaration? {
+        expression.ancestorClasses().firstOrNull { it in serializers }?.let { return it }
+        val variable = expression.findAncestor(VariableDeclarator::class.java).orElse(null) ?: return null
+        val declaration = variable.parentNode.orElse(null) as? FieldDeclaration ?: return null
+        if (!declaration.isStatic || !declaration.isFinal) return null
+        val owner = declaration.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (owner.fullyQualifiedName.orElse(null) !in serializedRecipes) return null
+        val type = runCatching { variable.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+        return owner.takeIf {
+            type in setOf("com.mojang.serialization.Codec", "com.mojang.serialization.MapCodec",
+                "net.minecraft.network.codec.StreamCodec")
+        }
+    }
+
     private fun com.github.javaparser.ast.Node.ancestorClasses(): Sequence<ClassOrInterfaceDeclaration> = generateSequence(parentNode.orElse(null)) { it.parentNode.orElse(null) }
         .filterIsInstance<ClassOrInterfaceDeclaration>()
     private fun use() {

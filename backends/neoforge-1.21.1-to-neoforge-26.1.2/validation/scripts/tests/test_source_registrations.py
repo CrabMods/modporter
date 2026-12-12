@@ -420,6 +420,19 @@ public enum Food {
         self.assertTrue(document['refused'])
         self.assertFalse(document['noItemRegistrations'])
 
+    def test_separate_java_source_sets_are_examined_for_the_zero_item_proof(self):
+        extra = 'src/gameTest/java/example/ExampleGameTests.java'
+        files = {'src/main/java/example/Example.java': MOD, extra: 'package example; final class ExampleGameTests {}'}
+        document = self.derive(files)
+        self.assertFalse(document['refused'], document['reasons'])
+        self.assertTrue(document['noItemRegistrations'])
+        self.assertIn(extra, document['evidenceFiles'])
+        self.assertEqual(document['zeroItemProof']['scannedFileCount'], 2)
+        files[extra] = 'package example; final class ExampleGameTests { Object r = DeferredRegister.createItems("example"); }'
+        document = self.derive(files)
+        self.assertTrue(document['refused'])
+        self.assertIn(extra, ' '.join(document['reasons']))
+
     def test_refused_derivations_report_only_their_proven_subset(self):
         dynamic = ITEMS.replace('register("core_" + "angel",', 'register(java.util.UUID.randomUUID().toString(),')
         document = self.derive(self.base(items=dynamic))

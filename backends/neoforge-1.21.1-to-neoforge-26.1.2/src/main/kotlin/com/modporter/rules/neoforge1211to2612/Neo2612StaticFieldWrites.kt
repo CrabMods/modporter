@@ -1,5 +1,6 @@
 package com.modporter.rules.neoforge1211to2612
 
+import com.modporter.platforms.neoforge.neoForgeGradleProcess
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
@@ -252,14 +253,13 @@ internal object Neo2612TargetRuntime {
     }
 
     /** The Gradle command resolving [module]'s runtime closure, run from the returned build root. */
-    fun invocation(module: Path, init: Path, output: Path, javaHome: Path, offline: Boolean): Pair<Path, List<String>> {
+    fun invocation(module: Path, init: Path, output: Path, javaHome: Path, offline: Boolean): ProcessBuilder {
         val root = buildRoot(module)
-        val command = gradleCommand(root)
-        command += listOf("--init-script", init.toAbsolutePath().toString(), "modporterTargetRuntimeClasspath",
+        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), "modporterTargetRuntimeClasspath",
             "-Dmodporter.targetRuntimeProject=${module.toAbsolutePath().normalize()}",
             "-Dmodporter.targetRuntimeOutput=${output.toAbsolutePath()}", "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon")
-        if (offline) command += "--offline"
-        return root to command
+        if (offline) arguments += "--offline"
+        return neoForgeGradleProcess(root, arguments, javaHome)
     }
 
     /** The runtime closure an init-script record names, which must be [module]'s own. */
@@ -301,11 +301,9 @@ internal object Neo2612TargetRuntime {
         init.writeBytes(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/target-runtime-classpath.init.gradle")).use { it.readBytes() })
         val output = stage.resolve("runtime-classpath.json")
         if (output.exists()) output.deleteExisting()
-        val (root, command) = invocation(project, init, output, javaHome, offline)
         val log = stage.resolve("resolve.log")
-        val builder = ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile())
-        builder.environment()["JAVA_HOME"] = javaHome.toString()
-        builder.environment()["PATH"] = javaHome.resolve("bin").toString() + java.io.File.pathSeparator + System.getenv("PATH").orEmpty()
+        val builder = invocation(project, init, output, javaHome, offline)
+            .redirectErrorStream(true).redirectOutput(log.toFile())
         val process = builder.start()
         if (!process.waitFor(1200, TimeUnit.SECONDS)) {
             process.descendants().forEach { it.destroy() }
@@ -314,17 +312,6 @@ internal object Neo2612TargetRuntime {
         }
         require(process.exitValue() == 0 && output.exists()) { "26.1.2 runtime classpath resolution failed; see $log" }
         return closure(output.readText(), project)
-    }
-
-    /** The build's own Gradle entry at [root]: the canonical Python or PowerShell entry, else the wrapper. */
-    fun gradleCommand(root: Path): MutableList<String> {
-        val windows = System.getProperty("os.name").startsWith("Windows")
-        val pythonEntry = root.resolve("scripts/run_gradle.py")
-        val canonical = root.resolve("mod-build.ps1")
-        return if (pythonEntry.exists()) mutableListOf(if (windows) "python" else "python3", "-B", pythonEntry.toAbsolutePath().toString(), "gradle")
-            else if (canonical.exists()) mutableListOf("pwsh", "-NoProfile", "-File", canonical.toAbsolutePath().toString(), "gradle")
-            else if (windows) mutableListOf("cmd.exe", "/d", "/c", root.resolve("gradlew.bat").toAbsolutePath().toString())
-            else mutableListOf("sh", root.resolve("gradlew").toAbsolutePath().toString())
     }
 
     fun javaHome(release: Int): Path {

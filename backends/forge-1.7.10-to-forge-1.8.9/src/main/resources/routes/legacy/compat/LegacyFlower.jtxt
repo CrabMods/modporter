@@ -1,0 +1,94 @@
+package $C;
+
+import com.google.common.base.Predicates;
+import net.minecraft.block.BlockFlower;
+import net.minecraft.block.properties.IProperty;
+import net.minecraft.block.properties.PropertyEnum;
+import net.minecraft.block.state.BlockState;
+import net.minecraft.block.state.IBlockState;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+
+/**
+ * A source flower: a bush whose metadata is its own (sixteen values), drawn without the target's random offset.
+ * The target flower keeps one of the vanilla flower types in its state and sets it when constructed, so a ported
+ * flower carries that type as a single fixed value next to its source metadata.
+ */
+public abstract class LegacyFlower extends BlockFlower {
+    private static final PropertyEnum<EnumFlowerType> FIXED_TYPE =
+        PropertyEnum.create("type", EnumFlowerType.class, Predicates.equalTo(EnumFlowerType.POPPY));
+
+    /** The source constructor's icon set (0 dandelion, 1 the red flowers); ported flowers draw their own icons. */
+    protected final int legacyFlowerKind;
+
+    protected LegacyFlower(int kind) {
+        super();
+        this.legacyFlowerKind = kind;
+    }
+
+    @Override
+    public EnumFlowerColor getBlockType() {
+        return EnumFlowerColor.RED;
+    }
+
+    @Override
+    public IProperty<EnumFlowerType> getTypeProperty() {
+        return FIXED_TYPE;
+    }
+
+    @Override
+    protected BlockState createBlockState() {
+        return new BlockState(this, new IProperty[] { LegacyBlocks.METADATA, FIXED_TYPE });
+    }
+
+    @Override
+    public IBlockState getStateFromMeta(int meta) {
+        return this.getDefaultState().withProperty(LegacyBlocks.METADATA, Integer.valueOf(meta & 15));
+    }
+
+    @Override
+    public int getMetaFromState(IBlockState state) {
+        return ((Integer) state.getValue(LegacyBlocks.METADATA)).intValue();
+    }
+
+    /** The source flower dropped its metadata. */
+    @Override
+    public int damageDropped(IBlockState state) {
+        return this.getMetaFromState(state);
+    }
+
+    @Override
+    @SideOnly(Side.CLIENT)
+    public EnumOffsetType getOffsetType() {
+        return EnumOffsetType.NONE;
+    }
+
+    private static final String[][] LEGACY_ICON_NAMES = {{"flower_dandelion"}, {"flower_rose", "flower_blue_orchid", "flower_allium",
+        "flower_houstonia", "flower_tulip_red", "flower_tulip_orange", "flower_tulip_white", "flower_tulip_pink", "flower_oxeye_daisy"}};
+    private IIcon[] legacyIcons;
+
+    /** The source flower's own icons: the vanilla flowers of its kind, one per metadata. */
+    public void registerBlockIcons(IIconRegister register) {
+        String[] names = LEGACY_ICON_NAMES[this.legacyFlowerKind];
+        this.legacyIcons = new IIcon[names.length];
+        for (int i = 0; i < names.length; ++i) {
+            this.legacyIcons[i] = register.registerIcon(names[i]);
+        }
+    }
+
+    public IIcon getIcon(int side, int meta) {
+        if (meta >= this.legacyIcons.length) {
+            meta = 0;
+        }
+        return this.legacyIcons[meta];
+    }
+
+    @Override
+    @SideOnly(Side.CLIENT)
+    public void getSubBlocks(net.minecraft.item.Item item, net.minecraft.creativetab.CreativeTabs tab,
+                             java.util.List<net.minecraft.item.ItemStack> list) {
+        for (int i = 0; i < LEGACY_ICON_NAMES[this.legacyFlowerKind].length; ++i) {
+            list.add(new net.minecraft.item.ItemStack(item, 1, i));
+        }
+    }
+}

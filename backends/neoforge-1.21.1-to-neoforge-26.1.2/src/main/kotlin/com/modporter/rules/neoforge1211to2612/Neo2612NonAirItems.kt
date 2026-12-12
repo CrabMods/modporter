@@ -79,13 +79,191 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
 
     /** Null when [argument] is proven to resolve to an item other than AIR, else why not. */
     fun reason(argument: Expression): String? {
-        val type = typeOf(argument) ?: return "`$argument` (${where(argument)}) has no resolvable reference type"
+        val resolvedType = runCatching { argument.calculateResolvedType() }.getOrNull()
+        if (resolvedType != null && resolvedType.isArray) {
+            val component = resolvedType.asArrayType().componentType
+            val componentDecl = component.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+            return arrayReason(argument, componentDecl)
+        }
+        val type = resolvedType?.takeIf { it.isReferenceType }?.asReferenceType()?.typeDeclaration?.orElse(null)
+            ?: return "`$argument` (${where(argument)}) has no resolvable reference type"
         val names = ancestors(type)
         return when {
             ITEM in names -> itemReason(argument, type.qualifiedName)
             BLOCK in names || DEFERRED_BLOCK in names -> blockReason(argument)
             else -> "`$argument` (${where(argument)}) is a ${type.qualifiedName}, neither an item nor a block"
         }
+    }
+
+    private fun arrayReason(argument: Expression, component: ResolvedReferenceTypeDeclaration?): String? {
+        if (component == null || (ITEM !in ancestors(component) && component.qualifiedName != ITEM_LIKE)) {
+            return "`$argument` (${where(argument)}) has no resolvable item array component type"
+        }
+        if (component.qualifiedName !in setOf(ITEM, AIR_ITEM, ITEM_LIKE) && ITEM in ancestors(component)) return null
+        return when (val held = unwrap(argument)) {
+            is com.github.javaparser.ast.expr.ArrayCreationExpr -> {
+                val init = held.initializer.orElse(null)
+                    ?: return "`$argument` (${where(argument)}) is an uninitialized item array whose elements are not proven"
+                for (elem in init.values) {
+                    reason(elem)?.let { return "`$argument` (${where(argument)}): $it" }
+                }
+                null
+            }
+            is MethodCallExpr -> holderStreamToArrayReason(argument, held)
+            else -> "`$argument` (${where(argument)}) is an Item array whose elements this port cannot prove non-AIR"
+        }
+    }
+
+    /**
+     * Proves an array expression shaped like `HolderList.stream().map(DeferredHolder::get)[.toList()].toArray(new Item[0])`
+     * reads only a project `private static final` holder collection owned by a bus-attached item-register class, and every
+     * mutation on that collection across the project is `.add(holder)` of a freshly-registered item holder.
+     */
+    private fun holderStreamToArrayReason(root: Expression, call: MethodCallExpr): String? {
+        if (call.nameAsString != "toArray" || call.arguments.size > 1) {
+            return "`$root` (${where(root)}) is an Item array call this port cannot prove non-AIR"
+        }
+        if (call.arguments.size == 1 && !isItemArrayTarget(call.getArgument(0))) {
+            return "`$root` (${where(root)}) has an unproven `toArray` target"
+        }
+        var chain = call.scope.orElse(null)?.let(::unwrap) as? MethodCallExpr
+            ?: return "`$root` (${where(root)}) has no stream receiver"
+        if (chain.nameAsString == "toList" && chain.arguments.isEmpty()) {
+            chain = chain.scope.orElse(null)?.let(::unwrap) as? MethodCallExpr
+                ?: return "`$root` (${where(root)}) has no stream receiver before `toList()`"
+        } else if (chain.nameAsString == "collect" && chain.arguments.size == 1 && isListCollector(chain.getArgument(0))) {
+            chain = chain.scope.orElse(null)?.let(::unwrap) as? MethodCallExpr
+                ?: return "`$root` (${where(root)}) has no stream receiver before `collect(...)`"
+        }
+        if (chain.nameAsString != "map" || chain.arguments.size != 1 || !isHolderGetMapper(chain.getArgument(0))) {
+            return "`$root` (${where(root)}) does not map holders with `get`/`value`"
+        }
+        val streamCall = chain.scope.orElse(null)?.let(::unwrap) as? MethodCallExpr
+            ?: return "`$root` (${where(root)}) has no `.stream()` receiver"
+        if (streamCall.nameAsString != "stream" || streamCall.arguments.isNotEmpty() || streamCall.scope.isEmpty) {
+            return "`$root` (${where(root)}) does not stream a holder collection"
+        }
+        val listKey = collectionSourceField(streamCall.scope.get(), HashSet())
+            ?: return "`$root` (${where(root)}) streams a collection not traced to a read-only view of a single project holder list"
+        val fieldVar = declarator(listKey) ?: return "`$root` (${where(root)}): collection `$listKey` is not a project static field"
+        val fieldDecl = fieldVar.parentNode.orElse(null) as? FieldDeclaration
+        if (fieldDecl == null || !fieldDecl.isPrivate || !fieldDecl.isStatic || !fieldDecl.isFinal) {
+            return "`$root` (${where(root)}): holder collection `$listKey` must be private static final"
+        }
+        val init = fieldVar.initializer.orElse(null)?.let(::unwrap)
+        val emptyInit = (init is ObjectCreationExpr && init.arguments.isEmpty()) ||
+            (init is MethodCallExpr && init.nameAsString == "of" && init.arguments.isEmpty()) ||
+            (init is MethodCallExpr && init.nameAsString == "newArrayList" && init.arguments.isEmpty())
+        if (!emptyInit) {
+            return "`$root` (${where(root)}): holder collection `$listKey` must initialize cleanly to an empty collection"
+        }
+        val ownerClass = listKey.substringBeforeLast('.')
+        if (ownerClass !in attachedOwners && attachedOwners.none { ownerClass.startsWith("$it.") }) {
+            return "`$root` (${where(root)}): owner `$ownerClass` of `$listKey` has no bus-attached DeferredRegister"
+        }
+        val fieldName = listKey.substringAfterLast('.')
+        val matchingRefs = units.flatMap { it.findAll(NameExpr::class.java) }.filter { ref ->
+            if (ref.nameAsString != fieldName) return@filter false
+            val parent = ref.parentNode.orElse(null)
+            val fullExpr: Expression = if (parent is FieldAccessExpr && parent.nameAsString == fieldName) parent else ref
+            staticField(fullExpr)?.first == listKey
+        }
+        var addedAny = false
+        for (ref in matchingRefs) {
+            val parent = ref.parentNode.orElse(null)
+            val expr: Expression = if (parent is FieldAccessExpr && parent.nameAsString == fieldName) parent else ref
+            val useParent = expr.parentNode.orElse(null)
+            when {
+                useParent is MethodCallExpr && useParent.scope.orElse(null) === expr -> when {
+                    useParent.nameAsString in setOf("stream", "size", "isEmpty", "iterator") && useParent.arguments.isEmpty() -> Unit
+                    useParent.nameAsString == "add" && useParent.arguments.size == 1 -> {
+                        addedAny = true
+                        holderElementReason(useParent.getArgument(0))?.let {
+                            return "`$root` (${where(root)}): `$listKey.add(...)` at ${where(useParent)}: $it"
+                        }
+                    }
+                    else -> return "`$root` (${where(root)}): unverified operation `${useParent.nameAsString}` on `$listKey`"
+                }
+                useParent is MethodCallExpr && isImmutableCopyCall(useParent, expr) -> Unit
+                else -> return "`$root` (${where(root)}): `$listKey` escapes at ${where(expr)}"
+            }
+        }
+        if (!addedAny) return "`$root` (${where(root)}): `$listKey` has no proven added item holders"
+        return null
+    }
+
+    private fun isItemArrayTarget(arg: Expression): Boolean = when (val held = unwrap(arg)) {
+        is com.github.javaparser.ast.expr.ArrayCreationExpr -> held.initializer.isEmpty && runCatching {
+            val t = held.calculateResolvedType().asArrayType().componentType
+            t.isReferenceType && t.asReferenceType().typeDeclaration.orElse(null)?.let {
+                ITEM in ancestors(it) || it.qualifiedName == ITEM_LIKE
+            } == true
+        }.getOrDefault(false)
+        is MethodReferenceExpr -> held.identifier == "new" && runCatching {
+            val t = (held.scope as? com.github.javaparser.ast.expr.TypeExpr)?.type?.resolve()
+            t != null && t.isArray && t.asArrayType().componentType.let { c ->
+                c.isReferenceType && c.asReferenceType().typeDeclaration.orElse(null)?.let {
+                    ITEM in ancestors(it) || it.qualifiedName == ITEM_LIKE
+                } == true
+            }
+        }.getOrDefault(false)
+        else -> false
+    }
+
+    private fun isListCollector(arg: Expression): Boolean {
+        val call = unwrap(arg) as? MethodCallExpr ?: return false
+        return call.arguments.isEmpty() && call.nameAsString in setOf("toList", "toUnmodifiableList") &&
+            call.scope.map { it.toString().endsWith("Collectors") }.orElse(false)
+    }
+
+    private fun isImmutableCopyCall(call: MethodCallExpr, targetArg: Expression): Boolean =
+        call.arguments.size == 1 && call.getArgument(0) === targetArg &&
+            call.nameAsString in setOf("copyOf", "unmodifiableList", "unmodifiableCollection", "unmodifiableSet") &&
+            call.scope.map {
+                val s = it.toString()
+                s.endsWith("ImmutableList") || s.endsWith("ImmutableSet") || s == "List" || s == "java.util.List" || s.endsWith("Collections")
+            }.orElse(false)
+
+    private fun isHolderGetMapper(arg: Expression): Boolean = when (val held = unwrap(arg)) {
+        is MethodReferenceExpr -> held.identifier in setOf("get", "value")
+        is LambdaExpr -> held.parameters.size == 1 && produced(held).let { res ->
+            res.size == 1 && (unwrap(res.single()) as? MethodCallExpr)?.let { call ->
+                call.nameAsString in setOf("get", "value") && call.arguments.isEmpty() &&
+                    (call.scope.orElse(null) as? NameExpr)?.nameAsString == held.parameters.single().nameAsString
+            } == true
+        }
+        else -> false
+    }
+
+    private fun collectionSourceField(expr: Expression, seen: MutableSet<MethodDeclaration>): String? {
+        val held = unwrap(expr)
+        staticField(held)?.first?.let { return it }
+        val call = held as? MethodCallExpr ?: return null
+        if (call.arguments.size == 1 && isImmutableCopyCall(call, call.getArgument(0))) {
+            return collectionSourceField(call.getArgument(0), seen)
+        }
+        val method = resolveProjectStaticMethod(call) ?: return null
+        if (!seen.add(method)) return null
+        val returns = method.body.orElse(null)?.findAll(ReturnStmt::class.java)
+            ?.filter { it.findAncestor(LambdaExpr::class.java).isEmpty } ?: return null
+        if (returns.isEmpty()) return null
+        val targets = returns.map { stmt ->
+            val retExpr = stmt.expression.orElse(null) ?: return null
+            collectionSourceField(retExpr, seen) ?: return null
+        }.distinct()
+        return targets.singleOrNull()
+    }
+
+    private fun holderElementReason(expr: Expression): String? {
+        val held = unwrap(expr)
+        staticField(held)?.first?.let { key ->
+            val init = declarator(key)?.initializer?.orElse(null) ?: return "holder field `$key` has no initializer"
+            return freshRegistration(init, HashSet(), requireAttachedItemRegister = true)
+        }
+        localValue(held)?.let { init ->
+            return freshRegistration(init, HashSet(), requireAttachedItemRegister = true)
+        }
+        return freshRegistration(held, HashSet(), requireAttachedItemRegister = true)
     }
 
     private fun itemReason(argument: Expression, type: String): String? {
@@ -281,7 +459,12 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
     }
 
     /** Null when [initializer] is a DeferredRegister registration whose supplier creates a fresh object, else why not. */
-    private fun freshRegistration(initializer: Expression, seen: MutableSet<String>): String? {
+    private fun freshRegistration(
+        initializer: Expression,
+        seen: MutableSet<String>,
+        params: Map<String, Expression> = emptyMap(),
+        requireAttachedItemRegister: Boolean = false
+    ): String? {
         val call = unwrap(initializer) as? MethodCallExpr ?: return "`$initializer` is not a registration"
         // The solver can leave a registration with a constructor reference unresolved among DeferredRegister's overloads; its
         // receiver, a project DeferredRegister field, decides the owner then.
@@ -289,12 +472,15 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
         val method = runCatching { call.resolve() }.getOrNull()
         val owner = method?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() } ?: if (register != null) DEFERRED_REGISTER else null
         if (owner != null && owner.startsWith(DEFERRED_REGISTER)) {
+            if (requireAttachedItemRegister && (register == null || register !in attachedRegisters || !itemRegister(register))) {
+                return "`$call` does not register on a bus-attached item DeferredRegister"
+            }
             val supplier = when {
                 call.nameAsString == "register" && call.arguments.size == 2 -> call.getArgument(1)
                 call.nameAsString == "registerItem" && call.arguments.size in 2..3 -> call.getArgument(1)
                 else -> return "`$call` is no supplier registration this port classifies"
             }
-            return if (fresh(supplier)) null else "the supplier `$supplier` of `$call` does not create a fresh object"
+            return if (fresh(supplier, params)) null else "the supplier `$supplier` of `$call` does not create a fresh object"
         }
         val declaration = (method?.let {
             runCatching { (it as? com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserMethodDeclaration)?.wrappedNode }.getOrNull()
@@ -304,17 +490,27 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
             ?: (declaration.findAncestor(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)
                 .flatMap { it.fullyQualifiedName }.orElse("") + "#" + declaration.nameAsString + "/" + declaration.parameters.size)
         if (!seen.add(signature)) return "`$call` recurses"
+        val nextParams = declaration.parameters.withIndex().mapNotNull { (idx, p) ->
+            val arg = call.arguments.getOrNull(idx) ?: return@mapNotNull null
+            val assigned = declaration.body.map { b ->
+                b.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == p.nameAsString }
+            }.orElse(true)
+            if (assigned) return@mapNotNull null
+            val forwarded = (unwrap(arg) as? NameExpr)?.let { params[it.nameAsString] } ?: arg
+            p.nameAsString to forwarded
+        }.toMap()
         val returns = declaration.findAll(ReturnStmt::class.java).filter { it.findAncestor(LambdaExpr::class.java).isEmpty }
         if (returns.isEmpty()) return "${declaration.nameAsString} returns nothing"
         for (statement in returns) {
             val value = statement.expression.orElse(null) ?: return "${declaration.nameAsString} returns no value"
-            freshRegistration(value, seen)?.let { return "${declaration.nameAsString}: $it" }
+            freshRegistration(value, seen, nextParams, requireAttachedItemRegister)?.let { return "${declaration.nameAsString}: $it" }
         }
         return null
     }
 
     /** A supplier whose every result is a fresh instance creation (`X::new`, `() -> new X(..)`). */
-    private fun fresh(supplier: Expression): Boolean = when (val held = unwrap(supplier)) {
+    private fun fresh(supplier: Expression, params: Map<String, Expression> = emptyMap()): Boolean = when (val held = unwrap(supplier)) {
+        is NameExpr -> params[held.nameAsString]?.let { fresh(it) } == true
         is MethodReferenceExpr -> held.identifier == "new"
         is LambdaExpr -> produced(held).let { values -> values.isNotEmpty() && values.all { unwrap(it) is ObjectCreationExpr } }
         else -> false
@@ -555,6 +751,7 @@ internal class Neo2612NonAirItems(private val units: List<CompilationUnit>) {
 
     companion object {
         const val ITEM = "net.minecraft.world.item.Item"
+        const val ITEM_LIKE = "net.minecraft.world.level.ItemLike"
         const val AIR_ITEM = "net.minecraft.world.item.AirItem"
         const val ITEMS = "net.minecraft.world.item.Items"
         const val BLOCK = "net.minecraft.world.level.block.Block"

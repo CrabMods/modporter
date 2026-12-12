@@ -88,6 +88,42 @@ class DatagenLogAuditTests(unittest.TestCase):
         self.assertEqual([f['severity'] for f in result['findings']], ['warning', 'fatal'])
         self.assertEqual(result['allowedConditionCount'], 0)
 
+    def test_platform_mixinextras_warning_requires_identical_jar_and_no_candidate_copy(self):
+        external = self.root / 'mixinextras-neoforge-0.5.5.jar'
+        external.write_bytes(jar_bytes({CLASS: b'\xca\xfe'}))
+        platform = self.root / 'neoforge-26.1.2.126-universal.jar'
+        nested = f'META-INF/jarjar/{external.name}'
+        platform.write_bytes(jar_bytes({
+            nested: external.read_bytes(),
+            'META-INF/jarjar/metadata.json': json.dumps({'jars': [{
+                'identifier': {'group': 'io.github.llamalad7', 'artifact': 'mixinextras-neoforge'},
+                'path': nested,
+            }]}),
+        }))
+        log = self.root / 'latest.log'
+        log.write_text('\n'.join([
+            '[00:00:00] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Starting FancyModLoader version 11.0.15 (CLIENT in DEV)',
+            '[00:00:01] [main/WARN] [net.neoforged.jarjar.selection.JarSelector/]: Attempted to select a dependency jar '
+            f'for JarJar which was passed in as source: library:mixinextras.neoforge. Using jar({external.as_posix()})',
+            '[00:00:02] [main/INFO] [net.neoforged.fml.loading.FMLLoader/]: Building game content classloader:',
+            f' - neoforge (composite(filtered(jar({platform.as_posix()}))))',
+            f' - mixinextras.neoforge (jar({external.as_posix()}))',
+            '[00:00:03] [main/INFO] [net.neoforged.neoforge.data.loading.DatagenModLoader/]: Initializing Data Gatherer for mods [example]',
+            '[00:00:04] [main/INFO] [net.neoforged.neoforge.common.NeoForgeMod/NEOFORGE-MOD]: NeoForge mod loading, version 26.1.2.126, for MC 26.1.2',
+        ]), encoding='utf-8')
+        policy = self.write_policy()
+        result = audit.audit(self.candidate, '', log, policy)
+        self.assertTrue(result['passed'], result['findings'])
+        self.assertEqual(result['allowedConditions'][0]['evidence']['rule'], audit.PLATFORM_MIXINEXTRAS_RULE)
+        candidate_jar = self.root / 'candidate.jar'
+        candidate_jar.write_bytes(jar_bytes({'example.properties': b'x=y'}))
+        self.assertTrue(audit.verify_not_shipped(result, [candidate_jar], policy)[0]['notShipped'])
+        candidate_jar.write_bytes(jar_bytes({nested: external.read_bytes()}))
+        with self.assertRaisesRegex(ValueError, 'ships classes'):
+            audit.verify_not_shipped(result, [candidate_jar], policy)
+        external.write_bytes(jar_bytes({CLASS: b'changed'}))
+        self.assertFalse(audit.audit(self.candidate, '', log, policy)['passed'])
+
     def test_dependency_not_loaded_or_another_jar_is_refused(self):
         result = self.run_audit(f'[00:00:02] [main/WARN] [Devdep/]: {MESSAGE}', loaded=False)
         self.assertFalse(result['passed'])

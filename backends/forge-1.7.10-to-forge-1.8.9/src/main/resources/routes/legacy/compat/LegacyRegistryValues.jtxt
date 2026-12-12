@@ -1,0 +1,28 @@
+package $C;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+/** Item registry object references that a legacy access transformer made writable. */
+public final class LegacyRegistryValues {
+    private LegacyRegistryValues() {}
+    public static <T> T replace(Class<?> registry, String name, String srg, T value) {
+        Field field = ReflectionHelper.findField(registry,name,srg);
+        if (!Modifier.isStatic(field.getModifiers()) || !field.getType().isInstance(value))
+            throw new IllegalArgumentException("Incompatible item holder " + name);
+        try {
+            // Forge 1.8.9 runs under Java 8. Omit FINAL only on the local reflective handle.
+            if (Modifier.isFinal(field.getModifiers())) {
+                Field flags = Field.class.getDeclaredField("modifiers");
+                flags.setAccessible(true);
+                flags.setInt(field, field.getModifiers() & ~Modifier.FINAL);
+            }
+            field.set(null,value);
+            if (field.get(null) != value) throw new IllegalStateException("Registry field not updated: " + name);
+            return value;
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot update registry field " + name, error);
+        }
+    }
+}

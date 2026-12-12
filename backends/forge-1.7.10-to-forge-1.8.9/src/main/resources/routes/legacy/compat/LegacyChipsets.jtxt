@@ -1,0 +1,22 @@
+package $C;
+
+import buildcraft.silicon.ItemRedstoneChipset.Chipset;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.fml.common.Loader;
+
+/** BuildCraft's exposed chipset enum retains the original custom stack names. */
+public final class LegacyChipsets {
+    private LegacyChipsets() {}
+    public static ItemStack find(String module, String key, int size) {
+        ItemStack registered = LegacyRegistry.findItemStack(module, key, size);
+        if (registered != null || !Loader.isModLoaded(module)) return registered;
+        for (Chipset chipset : Chipset.values()) {
+            if (chipset.getChipsetName().equals(key)) {
+                ItemStack stack = chipset.getStack().copy();
+                stack.stackSize = Math.min(size, stack.getMaxStackSize());
+                return stack;
+            }
+        }
+        return null;
+    }
+}

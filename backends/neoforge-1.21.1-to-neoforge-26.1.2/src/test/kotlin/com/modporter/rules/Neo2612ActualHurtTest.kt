@@ -88,6 +88,35 @@ class Neo2612ActualHurtTest {
         return Applied(planner, mixins, printed)
     }
 
+    @Test fun `a delegating damage hook forwards the level exactly once before its existing callback`() {
+        val source = """
+            package example;
+            import net.minecraft.world.damagesource.DamageSource;
+            import net.minecraft.world.entity.LivingEntity;
+            public class Listener extends LivingEntity {
+                @Override protected void actuallyHurt(DamageSource input, float amount) {
+                    super.actuallyHurt(input, amount);
+                    int serverLevel = 1;
+                    if (amount > 0) callbacks().forEach(action -> action.accept(input, amount));
+                }
+                java.util.List<java.util.function.BiConsumer<DamageSource,Float>> callbacks() { return java.util.List.of(); }
+            }
+        """.trimIndent()
+        val path = "example/Listener.java"
+        val project = fixture("delegate", sources = mapOf(path to source))
+        val applied = apply(project)
+        val output = applied.printed.getValue(path)
+        assertTrue(output.contains("actuallyHurt(net.minecraft.server.level.ServerLevel serverLevel2, DamageSource input, float amount)"), output)
+        assertTrue(output.contains("super.actuallyHurt(serverLevel2, input, amount);"), output)
+        assertTrue(output.contains("callbacks().forEach(action -> action.accept(input, amount))"), output)
+        assertTrue(applied.planner.generated().isEmpty(), output)
+        for ((i, body) in listOf("amount / 2", "amount); super.actuallyHurt(input, amount").withIndex()) {
+            val changed = source.replace("super.actuallyHurt(input, amount);", "super.actuallyHurt(input, $body);")
+            val rejected = fixture("invalid-delegate-$i", sources = mapOf(path to changed))
+            kotlin.test.assertFailsWith<IllegalArgumentException> { apply(rejected) }
+        }
+    }
+
     @Test fun `planner retains original bodies and call nodes with collision-safe level and legal printed source`() {
         val project = fixture(
             "identity",
