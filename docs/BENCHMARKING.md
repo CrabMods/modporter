@@ -379,6 +379,15 @@ archive set and recorded build steps. If native datagen changed staged resources
 the direct archive must reproduce the earlier source digest. Every integration
 profile still requires its own matching runtime evidence and final verification.
 
+The 26.1.2 candidate build collects diagnostics in one Gradle invocation with
+`--continue`. A failed non-core check may be attributed to the 1.21.1 input
+only after a successful upstream assembly and reproduction of the same
+failure. For tests, both runs must report the same failed cases, exceptions,
+assertion sites and suite counts. An upstream test compilation failure cannot
+explain a failing test in the migrated project. The strict receipt retains the
+original logs and their hashes. Reuse checks the proof again. These exceptions
+do not waive any required runtime scenario or gameplay observation.
+
 The Construction Wand Botania profile includes Masterful Botany, which registers
 the Alfsteel spreader referenced by Botania's axe tag. This also requires Curios and
 LibX. The local LibX prerequisite in `strict-batch2.json` changes the dynamic pack

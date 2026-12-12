@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from zipfile import ZipFile, BadZipFile
 
+from verify_neo2612_acceptance import inherited_excluded_build_tasks, module_directory
+
 from strict_case_cache import SOURCE_SCRATCH, file_sha, read, tree_sha
 
 
@@ -96,6 +98,12 @@ def match(prior, current, java):
     project = Path(current["projectRoot"])
     module = Path(current["moduleRoot"])
     build = steps["build"]["result"]
+    if build.get("inheritedBuildTasksProof") or build.get("inheritedExcludedTasks"):
+        source = Path(current["inputRoot"])
+        inherited_excluded_build_tasks(
+            read(build["archiveExport"]["path"]), Path(build["inheritedBuildTasksProof"]["path"]),
+            Path(build["buildLog"]["path"]).read_text(encoding="utf-8-sig"), source,
+            module_directory(source, current["sourceModule"]), current["sourceModule"])
     check({Path(entry["path"]).resolve() for entry in build["builtArchives"]} ==
           {jar.resolve() for jar in (module / "build/libs").glob("*.jar")}, "ambiguous archive inventory")
     direct = steps["direct-build"]["result"]

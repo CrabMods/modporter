@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 import verify_dimension_gate as dimensions
-from verify_neo2612_acceptance import verify_lane, verify_records
+from verify_neo2612_acceptance import inherited_excluded_build_tasks, module_directory, verify_lane, verify_records
 
 
 SCHEMA = "modporter.strict-case-cache.v1"
@@ -197,6 +197,23 @@ def validate_acceptance(scope, accepted):
         raise ValueError("Acceptance used a different verifier")
     for dependency in accepted["verifierDependencies"]:
         check_artifact(dependency)
+    if accepted.get("inheritedExcludedBuildTasks") or accepted.get("inheritedBuildEvidence"):
+        evidence = accepted.get("inheritedBuildEvidence")
+        if not evidence or evidence["verifier"]["sha256"] != scope["files"].get("failureVerifier"):
+            raise ValueError("Missing current inherited build evidence")
+        proof = Path(evidence["proof"]["path"])
+        if read(proof) != evidence["records"]:
+            raise ValueError("Inherited build evidence differs from its proof")
+        source = Path(evidence["records"]["inputRoot"])
+        module = scope["sourceModule"].removeprefix(":").replace(":", "/")
+        if tree_sha(source, SOURCE_SCRATCH) != scope["trees"]["input"]:
+            raise ValueError("Different upstream source for inherited failures")
+        records = inherited_excluded_build_tasks(
+            read(accepted["archiveRecord"]["path"]), proof,
+            Path(accepted["buildLog"]["path"]).read_text(encoding="utf-8-sig"),
+            source, module_directory(source, module), module)
+        if records != accepted["inheritedExcludedBuildTasks"]:
+            raise ValueError("Inherited exclusions differ from the verified task list")
     direct = accepted["directData"]
     check_artifact(direct["report"])
     data_audit = read(direct["report"]["path"])

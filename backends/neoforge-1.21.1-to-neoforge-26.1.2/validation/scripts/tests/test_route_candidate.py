@@ -252,6 +252,16 @@ mandatory=true
         self.assertNotEqual(self.archive({**record, 'schema': 'other'}, files).returncode, 0)
         self.assertNotEqual(self.archive({**record, 'projectDir': '@TOP@'}, files).returncode, 0)
 
+    def test_failed_candidate_is_diagnosed_from_one_complete_invocation(self):
+        source = RUNNER.read_text(encoding="utf-8-sig")
+        section = source.split("$baseArguments = @('build', 'modporterRouteArchive',", 1)[1]
+        first, retry = section.split("$retryArguments =", 1)
+        self.assertIn("'--continue'", first.split("$exit =", 1)[0])
+        self.assertEqual(first.count("Invoke-CandidateGradle "), 1)
+        self.assertIn("[IO.File]::Copy($buildLog, $probeLog, $false)", first)
+        self.assertIn("$failureVerifier $probeLog $inheritedTasksLog @failedTasks", first)
+        self.assertIn("modporterInheritedExcludedTasks=", retry)
+
     def test_runner_refuses_an_existing_evidence_root_and_bad_run_ids(self):
         result = subprocess.run([PWSH, '-NoProfile', '-File', str(RUNNER), '-RunId', 'Bad Id', '-ProjectRoot', '.',
                                  '-OriginalSourceRoot', '.', '-InputRoot', '.', '-Producer', str(RUNNER), '-PristineWorldPath', '.'],
