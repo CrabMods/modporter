@@ -28,15 +28,20 @@ object GradleModLayout {
     /** The directory of the Forge mod module of the build rooted at [projectDir]. */
     fun modModule(projectDir: Path): Path {
         if (projectDir.resolve("src/main/java").isDirectory() || isLoaderBuild(projectDir)) return projectDir
-        val candidates = subprojectDirs(projectDir).filter { dir ->
-            dir.resolve("src/main/java").isDirectory() && (isLoaderBuild(dir) ||
-                dir.resolve("src/main/resources/META-INF/neoforge.mods.toml").isRegularFile())
-        }
-        return candidates.singleOrNull() ?: projectDir
+        val sourceProjects = subprojectDirs(projectDir).filter { it.resolve("src/main/java").isDirectory() }
+        val declaredMods = sourceProjects.filter(::hasModDescriptor)
+        // Shared code can use ModDevGradle for the Minecraft classes without defining a mod.
+        return if (declaredMods.isNotEmpty()) declaredMods.singleOrNull() ?: projectDir
+        else sourceProjects.filter(::isLoaderBuild).singleOrNull() ?: projectDir
     }
 
     /** Whether the mod is a subproject of a multi-project build rather than the build root itself. */
     fun isMultiProject(projectDir: Path): Boolean = modModule(projectDir) != projectDir
+
+    private fun hasModDescriptor(dir: Path): Boolean =
+        listOf("src/main/resources/META-INF", "src/main/templates/META-INF").any { root ->
+            listOf("neoforge.mods.toml", "mods.toml").any { dir.resolve("$root/$it").isRegularFile() }
+        }
 
     private fun isLoaderBuild(dir: Path): Boolean = buildFiles.map { dir.resolve(it) }.filter { it.exists() }.any { file ->
         loaderBuild.containsMatchIn(SourceMask.appliedBuildCode(file.readText()))

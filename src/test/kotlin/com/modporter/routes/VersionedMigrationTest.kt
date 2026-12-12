@@ -145,6 +145,8 @@ class VersionedMigrationTest {
         metadata.writeText("modLoader=\"javafml\"\n")
         val fabric = mod("multiloader/minecraft/fabric")
         fabric.resolve("build.gradle.kts").writeText("plugins { id(\"fabric-loom\") }")
+        val common = mod("multiloader/minecraft/common", "neoforge")
+        common.resolve("build.gradle.kts").writeText("plugins { id(\"net.neoforged.moddev\") }")
         root.resolve("build.gradle.kts").writeText("""
             plugins {
                 id("net.neoforged.moddev") version "2.0.49-beta" apply(false)
@@ -155,6 +157,7 @@ class VersionedMigrationTest {
             include(
                 ":minecraft:neoforge",
                 ":minecraft:fabric",
+                ":minecraft:common",
             )
         """.trimIndent())
         root.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
