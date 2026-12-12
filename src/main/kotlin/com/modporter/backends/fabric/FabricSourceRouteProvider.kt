@@ -97,7 +97,7 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
 
     companion object {
         private val payload = listOf(
-            "fabric_port.py", "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/route.py"
+            "fabric_port.py", "fabric/__init__.py", "fabric/artifact.py", "fabric/catalog.py", "fabric/effective.py", "fabric/route.py"
         )
         private val mappingPayload = listOf("fabric_yarn_classes.py", "fabric_yarn_route_preflight.py")
     }
