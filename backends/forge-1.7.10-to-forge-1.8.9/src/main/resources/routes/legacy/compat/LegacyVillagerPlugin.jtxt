@@ -1,0 +1,97 @@
+package $C;
+
+import java.util.Map;
+import net.minecraft.launchwrapper.IClassTransformer;
+import net.minecraftforge.fml.relauncher.IFMLLoadingPlugin;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.*;
+
+/** Apply the numeric profession bridge after Forge has mapped class names. */
+@IFMLLoadingPlugin.MCVersion("1.8.9")
+@IFMLLoadingPlugin.SortingIndex(1001)
+@IFMLLoadingPlugin.TransformerExclusions({"$C.LegacyVillagerPlugin"})
+public final class LegacyVillagerPlugin implements IFMLLoadingPlugin, IClassTransformer, Opcodes {
+    private static final String VILLAGER = "net/minecraft/entity/passive/EntityVillager";
+    private static final String CALLBACK = "$C.LegacyVillagers".replace('.', '/');
+
+    public String[] getASMTransformerClass() { return new String[] {getClass().getName()}; }
+    public String getModContainerClass() { return null; }
+    public String getSetupClass() { return null; }
+    public String getAccessTransformerClass() { return null; }
+    public void injectData(Map<String, Object> data) {}
+
+    private static AbstractInsnNode next(AbstractInsnNode cursor) {
+        do { cursor = cursor.getNext(); } while (cursor != null && cursor.getOpcode() < 0);
+        if (cursor == null) throw new IllegalStateException("Truncated villager method");
+        return cursor;
+    }
+
+    public byte[] transform(String original, String mapped, byte[] bytes) {
+        if (bytes == null || !"net.minecraft.entity.passive.EntityVillager".equals(mapped)) return bytes;
+        ClassNode type = new ClassNode();
+        new ClassReader(bytes).accept(type, 0);
+        if (!type.name.equals(VILLAGER)) throw new IllegalStateException("Unmapped villager class");
+        MethodNode getter = null, offers = null;
+        MethodInsnNode choose = null;
+        for (MethodNode method : type.methods) {
+            if (method.desc.equals("()I") && (method.name.equals("getProfession") || method.name.equals("func_70946_n"))) getter = method;
+            if (method.desc.equals("()V") && (method.name.equals("populateBuyingList") || method.name.equals("func_175554_cu"))) offers = method;
+            for (AbstractInsnNode insn : method.instructions.toArray()) {
+                if (insn.getOpcode() != INVOKESTATIC) continue;
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (!call.desc.equals("(L" + VILLAGER + ";Ljava/util/Random;)V")) continue;
+                // Another converted dependency already installed the shared ABI.
+                if (call.owner.endsWith("/LegacyVillagers") && call.name.equals("applyRandomTrade")) return bytes;
+                if (call.owner.equals("net/minecraftforge/fml/common/registry/VillagerRegistry")
+                        && call.name.equals("setRandomProfession")) {
+                    if (choose != null) throw new IllegalStateException("Ambiguous profession selection");
+                    choose = call;
+                }
+            }
+        }
+        if (getter == null || offers == null || choose == null) throw new IllegalStateException("Missing Forge villager routines");
+
+        AbstractInsnNode raw = null;
+        for (AbstractInsnNode insn : getter.instructions.toArray()) {
+            if (!(insn instanceof IntInsnNode) || ((IntInsnNode) insn).operand != 16) continue;
+            AbstractInsnNode read = next(insn);
+            if (read.getOpcode() != INVOKEVIRTUAL || !((MethodInsnNode) read).owner.equals("net/minecraft/entity/DataWatcher")
+                    || !((MethodInsnNode) read).desc.equals("(I)I") || next(read).getOpcode() != ICONST_5
+                    || next(next(read)).getOpcode() != IREM) continue;
+            if (raw != null) throw new IllegalStateException("Ambiguous profession watcher");
+            raw = read;
+        }
+        AbstractInsnNode table = offers.instructions.getFirst();
+        if (table != null && table.getOpcode() < 0) table = next(table);
+        if (raw == null || table == null || table.getOpcode() != GETSTATIC || !((FieldInsnNode) table).owner.equals(VILLAGER)
+                || next(table).getOpcode() != ALOAD || next(next(table)).getOpcode() != INVOKEVIRTUAL
+                || !((MethodInsnNode) next(next(table))).name.equals(getter.name) || next(next(next(table))).getOpcode() != AALOAD)
+            throw new IllegalStateException("Unexpected native profession or offer lookup");
+        InsnList keep = new InsnList();
+        LabelNode clamp = new LabelNode();
+        keep.add(new InsnNode(DUP));
+        keep.add(new MethodInsnNode(INVOKESTATIC, CALLBACK, "registered", "(I)Z", false));
+        keep.add(new JumpInsnNode(IFEQ, clamp));
+        keep.add(new InsnNode(IRETURN));
+        keep.add(clamp);
+        keep.add(new FrameNode(F_SAME1, 0, null, 1, new Object[]{INTEGER}));
+        getter.instructions.insert(raw, keep);
+
+        InsnList trade = new InsnList();
+        LabelNode vanilla = new LabelNode();
+        trade.add(new VarInsnNode(ALOAD, 0));
+        trade.add(new MethodInsnNode(INVOKESTATIC, CALLBACK, "populate", "(L" + VILLAGER + ";)Z", false));
+        trade.add(new JumpInsnNode(IFEQ, vanilla));
+        trade.add(new InsnNode(RETURN));
+        trade.add(vanilla);
+        trade.add(new FrameNode(F_SAME, 0, null, 0, null));
+        offers.instructions.insertBefore(table, trade);
+        choose.owner = CALLBACK;
+        choose.name = "applyRandomTrade";
+        ClassWriter out = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        type.accept(out);
+        return out.toByteArray();
+    }
+}

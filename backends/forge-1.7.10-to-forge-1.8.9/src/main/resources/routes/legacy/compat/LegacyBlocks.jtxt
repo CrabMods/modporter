@@ -1,0 +1,356 @@
+package $C;
+
+import java.util.List;
+import java.util.Objects;
+import net.minecraft.block.Block;
+import net.minecraft.block.properties.PropertyInteger;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.util.AxisAlignedBB;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.world.IBlockAccess;
+import net.minecraft.world.World;
+
+/** Source SDK block entry points on blocks the port does not own. */
+public final class LegacyBlocks {
+    public static final PropertyInteger METADATA = PropertyInteger.create("legacy_metadata", 0, 15);
+
+    public static boolean hasTileEntity(Block block, int meta) {
+        return block.hasTileEntity(block.getStateFromMeta(meta));
+    }
+
+    public static int metadata(IBlockState state) {
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    private LegacyBlocks() {
+    }
+
+    /** Source render type 0 and custom renderers draw through the model bridge; -1 stays invisible. */
+    /** A block with the metadata of a state, as source code combined a block with separate metadata. */
+    public static net.minecraft.block.state.IBlockState withBlock(net.minecraft.block.state.IBlockState state, net.minecraft.block.Block block) {
+        if (state.getBlock() == block) return state;
+        return block.getStateFromMeta(net.minecraft.block.Block.getStateId(state) >> 12 & 15);
+    }
+
+    public static int renderType(int legacy) {
+        return legacy < 0 ? -1 : 3;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static boolean canRenderInPass(Block block, int pass) {
+        if (block instanceof LegacyBlock) return ((LegacyBlock) block).canRenderInPass(pass);
+        Objects.requireNonNull(block);
+        if (pass == 1) return block.canRenderInLayer(net.minecraft.util.EnumWorldBlockLayer.TRANSLUCENT);
+        return pass == 0 && (block.canRenderInLayer(net.minecraft.util.EnumWorldBlockLayer.SOLID)
+            || block.canRenderInLayer(net.minecraft.util.EnumWorldBlockLayer.CUTOUT)
+            || block.canRenderInLayer(net.minecraft.util.EnumWorldBlockLayer.CUTOUT_MIPPED));
+    }
+
+    private static final ThreadLocal<Object[]> RENDER_SITE = new ThreadLocal<Object[]>();
+
+    /**
+     * Remembers where the target renderer is about to draw [state]. The source SDK draws custom blocks with
+     * their world and position; the model bridge reads them back on the same thread (getModelFromBlockState).
+     */
+    public static IBlockState renderSite(IBlockState state, IBlockAccess world, BlockPos pos) {
+        RENDER_SITE.set(new Object[] {state, world, pos});
+        return state;
+    }
+
+    /** The world and position last remembered for [state], read once. */
+    static Object[] takeRenderSite(IBlockState state) {
+        Object[] site = RENDER_SITE.get();
+        RENDER_SITE.remove();
+        return site != null && site[0] == state ? site : null;
+    }
+
+    public static void onBlockHarvested(Block block, World world, int x, int y, int z, int meta, EntityPlayer player) {
+        block.onBlockHarvested(world, new BlockPos(x, y, z), block.getStateFromMeta(meta), player);
+    }
+
+    /**
+     * The source bed direction, a horizontal index: the target bed facing, else (a ported block, or a block
+     * without a facing) the low bits of the metadata there, the source default.
+     */
+    public static int bedDirection(Block block, net.minecraft.world.IBlockAccess world, int x, int y, int z) {
+        if (!(block instanceof LegacyBlock)) {
+            try {
+                return block.getBedDirection(world, new net.minecraft.util.BlockPos(x, y, z)).getHorizontalIndex();
+            } catch (IllegalArgumentException noFacing) {
+                // the state has no facing: the source default below
+            }
+        }
+        return LegacyWorld.getBlockMetadata(world, x, y, z) & 3;
+    }
+
+    /** The source SDK icon of a block side, or null when the block has no source SDK icons. */
+    public static IIcon icon(Block block, int side, int meta) {
+        return block instanceof LegacyBlock ? ((LegacyBlock) block).getIcon(side, meta) : null;
+    }
+
+    public static Block setTextureName(Block block, String name) {
+        return ((LegacyBlock) java.util.Objects.requireNonNull(block)).setBlockTextureName(name);
+    }
+
+    public static void registerDefaultIcon(Block block, IIconRegister registry) {
+        LegacyBlock legacy = (LegacyBlock) block;
+        legacy.legacySetBlockIcon(registry.registerIcon(legacy.getTextureName()));
+    }
+
+    private static final ThreadLocal<IBlockState> BROKEN = new ThreadLocal<IBlockState>();
+
+    /** Remembers the target state a block replacement callback received for the source callbacks it runs. */
+    public static void breaking(IBlockState state) {
+        BROKEN.set(state);
+    }
+
+    /** The state being replaced when it is still [block] with [meta], otherwise the state the metadata names. */
+    public static IBlockState brokenState(Block block, int meta) {
+        IBlockState state = BROKEN.get();
+        BROKEN.remove();
+        return state != null && state.getBlock() == block && block.getMetaFromState(state) == meta
+            ? state : block.getStateFromMeta(meta);
+    }
+
+    /** An explicit source pre-destroy call: only legacy blocks had one; target blocks hear of removal in breakBlock. */
+    public static void preDestroy(Block target, World world, int x, int y, int z, int meta) {
+        if (target instanceof LegacyBlock) ((LegacyBlock) target).legacyPreDestroy(world, x, y, z, meta);
+    }
+
+    /** A source super call to the empty pre-destroy and post-placement defaults. */
+    public static void noCallback(World world, int x, int y, int z, int meta) {
+    }
+
+    /** An explicit source post-placement call: only legacy blocks had one. */
+    public static void postPlaced(Block target, World world, int x, int y, int z, int meta) {
+        if (target instanceof LegacyBlock) ((LegacyBlock) target).legacyPostPlaced(world, x, y, z, meta);
+    }
+
+    /**
+     * An explicit source placed-by call runs only that callback, as the source did; the target's own placement
+     * reaches legacy blocks through their dispatcher, which runs the post-placement callback after it.
+     */
+    public static void placedBy(Block target, World world, int x, int y, int z, net.minecraft.entity.EntityLivingBase placer,
+                                net.minecraft.item.ItemStack stack) {
+        if (target instanceof LegacyBlock) {
+            ((LegacyBlock) target).legacyPlacedBy(world, x, y, z, placer, stack);
+            return;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        target.onBlockPlacedBy(world, pos, world.getBlockState(pos), placer, stack);
+    }
+
+    /** The source harvest check, which knew a block's metadata but not its position. */
+    public static boolean canHarvestBlock(Block block, net.minecraft.entity.player.EntityPlayer player, int meta) {
+        if (block.getMaterial().isToolNotRequired()) return true;
+        net.minecraft.item.ItemStack stack = player.inventory.getCurrentItem();
+        IBlockState state = block.getStateFromMeta(meta);
+        String tool = block.getHarvestTool(state);
+        if (stack == null || tool == null) return player.canHarvestBlock(block);
+        int toolLevel = stack.getItem().getHarvestLevel(stack, tool);
+        if (toolLevel < 0) return player.canHarvestBlock(block);
+        return toolLevel >= block.getHarvestLevel(state);
+    }
+
+    /** The source harvest ran after the block was removed, so its tile entity, if any, is the one still there. */
+    public static void harvestBlock(Block block, World world, net.minecraft.entity.player.EntityPlayer player, int x, int y, int z, int meta) {
+        BlockPos pos = new BlockPos(x, y, z);
+        block.harvestBlock(world, player, pos, block.getStateFromMeta(meta), world.getTileEntity(pos));
+    }
+
+    /**
+     * The side the source comparator reported to the block it read: the direction from that block back to the
+     * comparator, found here from a comparator that reads the block, directly or through one solid block.
+     */
+    public static int comparatorSide(World world, BlockPos pos) {
+        for (EnumFacing side : EnumFacing.Plane.HORIZONTAL) {
+            for (int distance = 1; distance <= 2; ++distance) {
+                BlockPos at = pos.offset(side, distance);
+                IBlockState state = world.getBlockState(at);
+                if (state.getBlock() instanceof net.minecraft.block.BlockRedstoneComparator &&
+                    state.getValue(net.minecraft.block.BlockDirectional.FACING) == side.getOpposite()) {
+                    if (distance == 1 || world.getBlockState(pos.offset(side)).getBlock().isNormalCube()) return side.getHorizontalIndex();
+                }
+            }
+        }
+        return 0;
+    }
+
+    public static String itemIconName(Block block) {
+        return block instanceof LegacyBlock ? ((LegacyBlock) block).getItemIconName() : null;
+    }
+
+    private static final java.util.Map<net.minecraft.item.ItemBlock, IIcon> ITEM_BLOCK_ICONS =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<net.minecraft.item.ItemBlock, IIcon>());
+
+    /** The source item block registered its own icon when its block named one, and drew the block's top otherwise. */
+    public static void registerItemBlockIcon(net.minecraft.item.ItemBlock item, IIconRegister register) {
+        String name = itemIconName(item.getBlock());
+        if (name != null) ITEM_BLOCK_ICONS.put(item, register.registerIcon(name));
+    }
+
+    public static IIcon itemBlockIcon(net.minecraft.item.ItemBlock item) {
+        IIcon own = ITEM_BLOCK_ICONS.get(item);
+        return own != null ? own : icon(item.getBlock(), 1, 0);
+    }
+
+    /** An explicit source breakBlock call: legacy blocks run only their source callback, as the source did. */
+    public static void breakBlock(Block target, World world, int x, int y, int z, Block block, int meta) {
+        if (target instanceof LegacyBlock) ((LegacyBlock) target).legacyBreakBlock(world, x, y, z, block, meta);
+        else target.breakBlock(world, new BlockPos(x, y, z), block.getStateFromMeta(meta));
+    }
+
+    public static AxisAlignedBB collisionBox(Block block, World world, int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        return block.getCollisionBoundingBox(world, pos, world.getBlockState(pos));
+    }
+
+    public static void updateTick(Block block, World world, int x, int y, int z, java.util.Random random) {
+        Objects.requireNonNull(block);
+        BlockPos pos = new BlockPos(x, y, z);
+        block.updateTick(world, pos, world.getBlockState(pos), random);
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void randomDisplayTick(Block block, World world, int x, int y, int z, java.util.Random random) {
+        Objects.requireNonNull(block);
+        BlockPos pos = new BlockPos(x, y, z);
+        block.randomDisplayTick(world, pos, world.getBlockState(pos), random);
+    }
+
+    public static boolean activate(Block block, World world, int x, int y, int z, EntityPlayer player,
+                                   int side, float hitX, float hitY, float hitZ) {
+        Objects.requireNonNull(block);
+        BlockPos pos = new BlockPos(x, y, z);
+        return block.onBlockActivated(world, pos, world.getBlockState(pos), player, EnumFacing.getFront(side), hitX, hitY, hitZ);
+    }
+
+    public static boolean blockEvent(Block block, World world, int x, int y, int z, int event, int value) {
+        Objects.requireNonNull(block);
+        BlockPos pos = new BlockPos(x, y, z);
+        return block.onBlockEventReceived(world, pos, world.getBlockState(pos), event, value);
+    }
+
+    public static void addCollisionBoxes(Block block, World world, int x, int y, int z, AxisAlignedBB mask,
+                                         List<AxisAlignedBB> boxes, Entity entity) {
+        Objects.requireNonNull(block);
+        BlockPos pos = new BlockPos(x, y, z);
+        block.addCollisionBoxesToList(world, pos, world.getBlockState(pos), mask, boxes, entity);
+    }
+
+    /** The target answers replaceability for worlds; elsewhere the source default (the material) applies. */
+    public static boolean isReplaceable(Block block, IBlockAccess world, int x, int y, int z) {
+        return world instanceof World ? block.isReplaceable((World) world, new BlockPos(x, y, z))
+            : block.getMaterial().isReplaceable();
+    }
+
+    public static int weakPower(Block block, IBlockAccess world, int x, int y, int z, int side) {
+        BlockPos pos = new BlockPos(x, y, z);
+        return block.getWeakPower(world, pos, world.getBlockState(pos), EnumFacing.getFront(side));
+    }
+
+    public static int strongPower(Block block, IBlockAccess world, int x, int y, int z, int side) {
+        BlockPos pos = new BlockPos(x, y, z);
+        return block.getStrongPower(world, pos, world.getBlockState(pos), EnumFacing.getFront(side));
+    }
+
+    public static void dropBlockAsItem(Block block, World world, int x, int y, int z, int meta, int fortune) {
+        block.dropBlockAsItem(world, new BlockPos(x, y, z), block.getStateFromMeta(meta), fortune);
+    }
+
+    public static void collided(Block block, World world, int x, int y, int z, Entity entity) {
+        BlockPos pos = new BlockPos(x, y, z);
+        block.onEntityCollidedWithBlock(world, pos, world.getBlockState(pos), entity);
+    }
+
+    public static java.util.ArrayList<net.minecraft.item.ItemStack> drops(Block block, World world, int x, int y, int z,
+                                                                         int meta, int fortune) {
+        return new java.util.ArrayList<net.minecraft.item.ItemStack>(
+            block.getDrops(world, new BlockPos(x, y, z), block.getStateFromMeta(meta), fortune));
+    }
+
+    public static boolean canSilkHarvest(Block block, World world, EntityPlayer player, int x, int y, int z, int meta) {
+        return block.canSilkHarvest(world, new BlockPos(x, y, z), block.getStateFromMeta(meta), player);
+    }
+
+    public static boolean canGrow(net.minecraft.block.IGrowable growable, World world, int x, int y, int z, boolean client) {
+        BlockPos pos = new BlockPos(x, y, z);
+        return growable.canGrow(world, pos, world.getBlockState(pos), client);
+    }
+
+    public static boolean canUseBonemeal(net.minecraft.block.IGrowable growable, World world, java.util.Random rand,
+                                         int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        return growable.canUseBonemeal(world, rand, pos, world.getBlockState(pos));
+    }
+
+    public static void grow(net.minecraft.block.IGrowable growable, World world, java.util.Random rand, int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        growable.grow(world, rand, pos, world.getBlockState(pos));
+    }
+
+    /** Source rail test: any rail block. */
+    public static boolean isRail(Block block) {
+        return block instanceof net.minecraft.block.BlockRailBase;
+    }
+
+    public static boolean isRail(World world, int x, int y, int z) {
+        return isRail(world.getBlockState(new BlockPos(x, y, z)).getBlock());
+    }
+
+    /** The source bed tables: head offset from the foot for each horizontal direction index. */
+    public static final int[][] BED_HEAD_OFFSETS = {{0, 1}, {-1, 0}, {0, -1}, {1, 0}};
+
+    public static void setBedOccupied(World world, int x, int y, int z, boolean occupied) {
+        int meta = LegacyWorld.getBlockMetadata(world, x, y, z);
+        meta = occupied ? meta | 4 : meta & -5;
+        LegacyWorld.setBlockMetadataWithNotify(world, x, y, z, meta, 4);
+    }
+
+    /**
+     * Source block-stay test. The target keeps it on the block classes that have one (where a mod override now
+     * lands); the cake and carpet tests it made private are the source's. Any other block stays, as in the source.
+     */
+    public static boolean canBlockStay(Block block, World world, int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        if (block instanceof net.minecraft.block.BlockBush) {
+            return ((net.minecraft.block.BlockBush) block).canBlockStay(world, pos, world.getBlockState(pos));
+        }
+        if (block instanceof net.minecraft.block.BlockCocoa) {
+            return ((net.minecraft.block.BlockCocoa) block).canBlockStay(world, pos, world.getBlockState(pos));
+        }
+        if (block instanceof net.minecraft.block.BlockCactus) return ((net.minecraft.block.BlockCactus) block).canBlockStay(world, pos);
+        if (block instanceof net.minecraft.block.BlockReed) return ((net.minecraft.block.BlockReed) block).canBlockStay(world, pos);
+        if (block instanceof net.minecraft.block.BlockRedstoneDiode) {
+            return ((net.minecraft.block.BlockRedstoneDiode) block).canBlockStay(world, pos);
+        }
+        if (block instanceof net.minecraft.block.BlockCake) return world.getBlockState(pos.down()).getBlock().getMaterial().isSolid();
+        if (block instanceof net.minecraft.block.BlockCarpet) return !world.isAirBlock(pos.down());
+        return true;
+    }
+
+    /**
+     * The source piston facing for a placer: up or down when the placer's eyes (feet plus 1.82 in the source) are
+     * well above or below, else the side facing the placer, as a source direction index.
+     */
+    public static int pistonOrientation(World world, int x, int y, int z, net.minecraft.entity.EntityLivingBase placer) {
+        if (net.minecraft.util.MathHelper.abs((float) placer.posX - (float) x) < 2.0F
+                && net.minecraft.util.MathHelper.abs((float) placer.posZ - (float) z) < 2.0F) {
+            double eyes = placer.posY + 1.82D;
+            if (eyes - (double) y > 2.0D) return 1;
+            if ((double) y - eyes > 0.0D) return 0;
+        }
+        int quarter = net.minecraft.util.MathHelper.floor_double((double) (placer.rotationYaw * 4.0F / 360.0F) + 0.5D) & 3;
+        return quarter == 0 ? 2 : (quarter == 1 ? 5 : (quarter == 2 ? 3 : (quarter == 3 ? 4 : 0)));
+    }
+
+    /** The metadata a source caller asked a block to place: the state the target block chooses, as metadata. */
+    public static int onBlockPlaced(Block block, World world, int x, int y, int z, int side, float hitX, float hitY,
+                                    float hitZ, int meta, net.minecraft.entity.EntityLivingBase placer) {
+        IBlockState state = block.onBlockPlaced(world, new BlockPos(x, y, z), EnumFacing.getFront(side), hitX, hitY, hitZ, meta, placer);
+        return block.getMetaFromState(state);
+    }
+}

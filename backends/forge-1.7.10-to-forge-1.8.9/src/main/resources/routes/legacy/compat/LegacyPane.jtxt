@@ -1,0 +1,31 @@
+package $C;
+
+import net.minecraft.block.BlockPane;
+import net.minecraft.block.material.Material;
+
+/** The source pane: it names its face and edge icons when constructed and registers them itself. */
+public class LegacyPane extends BlockPane {
+    protected IIcon blockIcon;
+    private final String legacyFaceIconName;
+    private final String legacyEdgeIconName;
+    private IIcon legacyEdgeIcon;
+
+    protected LegacyPane(String faceIcon, String edgeIcon, Material material, boolean drops) {
+        super(material, drops);
+        this.legacyFaceIconName = faceIcon;
+        this.legacyEdgeIconName = edgeIcon;
+    }
+
+    public void registerBlockIcons(IIconRegister register) {
+        this.blockIcon = register.registerIcon(this.legacyFaceIconName);
+        this.legacyEdgeIcon = register.registerIcon(this.legacyEdgeIconName);
+    }
+
+    public IIcon func_150097_e() {
+        return this.legacyEdgeIcon;
+    }
+
+    public int legacyRenderType() {
+        return this.blockMaterial == Material.glass ? 41 : 18;
+    }
+}

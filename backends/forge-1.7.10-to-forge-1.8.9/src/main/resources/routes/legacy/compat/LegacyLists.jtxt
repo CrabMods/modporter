@@ -1,0 +1,29 @@
+package $C;
+
+import java.util.ArrayList;
+import java.util.LinkedList;
+import java.util.List;
+
+/** Source API lists of one kind that the target API passes as any list: the override sees its kind, writes go back. */
+public final class LegacyLists {
+    private LegacyLists() {
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> LinkedList<T> linkedList(List<T> list) {
+        if (list == null || list instanceof LinkedList) return (LinkedList<T>) list;
+        return new LinkedList<>(list);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static <T> ArrayList<T> arrayList(List<T> list) {
+        if (list == null || list instanceof ArrayList) return (ArrayList<T>) list;
+        return new ArrayList<>(list);
+    }
+
+    public static <T> void writeBack(List<T> list, List<T> copy) {
+        if (list == null || copy == list || copy.equals(list)) return;
+        list.clear();
+        list.addAll(copy);
+    }
+}

@@ -354,3 +354,24 @@ repackage.com.nothome.delta.PatchException
 repackage.com.nothome.delta.RandomAccessFileSeekableSource
 repackage.com.nothome.delta.SeekableSource
 server.FMLServerHandler
+
+# Package imports whose public top-level names and type kinds match in both SDKs.
+client.config.*
+client.event.*
+common.asm.transformers.deobf.*
+common.discovery.*
+common.discovery.asm.*
+common.event.*
+common.eventhandler.*
+common.functions.*
+common.gameevent.*
+common.launcher.*
+common.network.handshake.*
+common.network.internal.*
+common.network.simpleimpl.*
+common.patcher.*
+common.toposort.*
+common.versioning.*
+relauncher.*
+repackage.com.nothome.delta.*
+server.*

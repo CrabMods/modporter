@@ -91,7 +91,7 @@ object ProjectInspector {
         for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
             val raw = file.readText()
             val active = SourceMask.mask(raw, literals = false)
-            val legacyForge = LegacyForgeGradleEvidence.inspect(raw, gradleProperties)
+            val legacyForge = LegacyForgeGradleEvidence.inspect(raw, gradleProperties) { name -> dir.resolve(name).takeIf { it.isRegularFile() }?.readText() }
             if (legacyForge.sdk != null) legacySdkVersions += legacyForge.sdk.minecraft
             if (legacyForge.isLegacyForgeBuild) loader("forge", file)
             legacyForge.minecraftVersions.forEach { version(it, file) }

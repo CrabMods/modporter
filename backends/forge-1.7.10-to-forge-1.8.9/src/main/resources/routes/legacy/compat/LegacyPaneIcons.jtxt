@@ -1,0 +1,10 @@
+package $C;
+
+public final class LegacyPaneIcons {
+    private LegacyPaneIcons() {}
+    public static IIcon edge(net.minecraft.block.BlockPane pane) {
+        if (pane instanceof LegacyPane) return ((LegacyPane) pane).func_150097_e();
+        return LegacyTextures.wrapSprite(net.minecraft.client.Minecraft.getMinecraft()
+            .getBlockRendererDispatcher().getBlockModelShapes().getTexture(pane.getDefaultState()));
+    }
+}

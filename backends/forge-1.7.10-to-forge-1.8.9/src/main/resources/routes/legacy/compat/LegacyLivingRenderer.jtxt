@@ -1,0 +1,22 @@
+package $C;
+
+import net.minecraft.client.model.ModelBase;
+import net.minecraft.entity.EntityLivingBase;
+
+/**
+ * A ported living renderer that keeps the source render passes: shouldRenderPass, its pass model and the pass hooks
+ * the source renderer ran after the main model. LegacyRenderPasses draws them as the renderer's first layer.
+ */
+public interface LegacyLivingRenderer {
+    ModelBase legacyRenderPassModel();
+
+    /** The source shouldRenderPass: below zero skips the pass, otherwise the low bits ask for glint or a second draw. */
+    default int legacyRenderPass(EntityLivingBase entity, int pass, float partialTicks) {
+        return -1;
+    }
+
+    /** The source func_82408_c, run before a pass's second draw. */
+    default void legacyPassSpecial(EntityLivingBase entity, int pass, float partialTicks) {
+        LegacyRenderPasses.armorOverlay(this, entity, pass);
+    }
+}

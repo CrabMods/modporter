@@ -7,7 +7,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from standalone_release_gate import ROUTES, verify_release_route_coverage
-from verify_legacy_rule_scope import BACKEND, findings
+from verify_legacy_rule_scope import BACKEND, findings, packaged_findings
 
 
 class LegacyRuleScopeTest(unittest.TestCase):
@@ -35,6 +35,33 @@ class LegacyRuleScopeTest(unittest.TestCase):
                  "target.tsv: project replay inventory"],
                 [hit.rsplit("/", 1)[-1] for hit in findings(repo)],
             )
+
+    def test_checks_packaged_rules_and_compatibility_templates(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            resources = root / BACKEND / "resources/routes/legacy"
+            resources.mkdir(parents=True)
+            for filename in ("api.rules", "Bridge.jtxt", "index.txt"):
+                (resources / filename).write_text("net.minecraft.block.Block\nvswe.production\n", encoding="utf-8")
+            self.assertCountEqual(
+                ["api.rules:2: benchmark mod identity", "Bridge.jtxt:2: benchmark mod identity",
+                 "index.txt:2: benchmark mod identity"],
+                [hit.rsplit("/", 1)[-1] for hit in findings(root)],
+            )
+
+    def test_checks_shipped_aliases_including_scala_and_runtime_class_literals(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            source = root / BACKEND / "scala"
+            source.mkdir(parents=True)
+            (source / "Rule.scala").write_text('val id = "Tubes"\n', encoding="utf8")
+            self.assertEqual(1, len(list(findings(root))))
+            jar = root / "candidate.jar"
+            with ZipFile(jar, "w") as packaged:
+                packaged.writestr("com/modporter/rules/legacy/Rule.class", b"\xca\xfe\0bcadditions\0")
+                packaged.writestr("routes/legacy/compat/Renderer.jtxt", "cuchaz-ships")
+                packaged.writestr("com/modporter/rules/other/Tests.class", "Tubes")
+            self.assertEqual(2, len(list(packaged_findings(jar))))
 
     def test_research_fixtures_are_outside_production(self):
         with tempfile.TemporaryDirectory() as scratch:

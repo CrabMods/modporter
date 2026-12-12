@@ -1,0 +1,10 @@
+package $C;
+
+/** A source SDK custom model rendered with the current GL state. */
+public interface IModelCustom {
+    String getType();
+    void renderAll();
+    void renderOnly(String... groupNames);
+    void renderPart(String partName);
+    void renderAllExcept(String... excludedGroupNames);
+}

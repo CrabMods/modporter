@@ -51,6 +51,34 @@ class Forge1710To189FmlImportsTest {
         assertEquals(legacy.replace("cpw.mods.fml.", "net.minecraftforge.fml."), result.source)
     }
 
+    @Test fun mapsQualifiedPackageAnnotationsWithoutChangingTheirArguments() {
+        val legacy = """
+            @cpw.mods.fml.common.API(owner = "cpw.mods.fml.common.API", provides = "sample", apiVersion = "1")
+            package example.api;
+        """.trimIndent()
+        val result = Forge1710To189FmlImports.rewrite(legacy)
+        assertEquals(legacy.replaceFirst("@cpw.mods.fml.", "@net.minecraftforge.fml."), result.source)
+        assertEquals(1, result.edits.size)
+        assertTrue(result.unresolved.isEmpty())
+        assertTrue(Forge1710To189FmlImports.rewrite(result.source).edits.isEmpty())
+    }
+
+    @Test fun relocatesOnlyWildcardsWithTheSamePublicPackageSurface() {
+        val input = """
+            import cpw.mods.fml.common.event.*;
+            import cpw.mods.fml.relauncher.*;
+            import cpw.mods.fml.common.registry.*;
+            import static cpw.mods.fml.common.event.Bare.*;
+            class Demo {}
+        """.trimIndent()
+        val result = Forge1710To189FmlImports.rewrite(input)
+        assertEquals(2, result.edits.size)
+        assertTrue("import net.minecraftforge.fml.common.event.*;" in result.source)
+        assertTrue("import net.minecraftforge.fml.relauncher.*;" in result.source)
+        assertTrue("cpw.mods.fml.common.registry.*" in result.unresolved)
+        assertTrue("static cpw.mods.fml.common.event.Bare.*" in result.unresolved)
+    }
+
     @Test fun explicitlyUnresolvedImportsLeaveWholePassUnchanged() {
         val known = project.resolve("src/main/java/Demo.java")
         known.parent.createDirectories()

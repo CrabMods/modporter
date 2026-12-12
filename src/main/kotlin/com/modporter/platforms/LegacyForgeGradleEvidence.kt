@@ -7,6 +7,8 @@ internal object LegacyForgeGradleEvidence {
     private val legacyPlugin = Regex("""\bapply\s+plugin\s*:\s*["'](?:forge|net\.minecraftforge\.gradle\.forge)["']""")
     private val legacyClasspath = Regex("""\bclasspath\s*(?:\(\s*)?["']net\.minecraftforge\.gradle:ForgeGradle:[12]\.[^"'\r\n]+["']""")
     private val targetBlock = Regex("""(?m)^[ \t]*minecraft[ \t]*\{""")
+    private val extraBlock = Regex("""(?m)^[ \t]*(?:project\.)?ext[ \t]*\{""")
+    private val extraLiteral = Regex("""(?m)(?:^|;)[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(['"])([0-9][\w.-]*)\2[ \t]*(?=;|\r?$)""")
     private val versionWrite = Regex("""\bversion[ \t]*=(?!=)""")
     private val versionAssignment = Regex("""\bversion[ \t]*=[ \t]*(?:(['"])([^"'\r\n]*)\1|([A-Za-z_]\w*))[ \t]*(?=[\r\n;}]|$)""")
     private val loaderVersion = Regex("""(1\.7\.10|1\.8\.9)-([0-9]+(?:\.[0-9]+){2,})(?:-(1\.7\.10|1\.8\.9))?""")
@@ -14,13 +16,18 @@ internal object LegacyForgeGradleEvidence {
     private val deferred = Regex("""\$\{([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\}""")
     private val constDeclaration = Regex("""(?m)^[ \t]*(?:final[ \t]+)?def[ \t]+([A-Za-z_]\w*)[ \t]*=[ \t]*(['"])([0-9][\w.-]*)\2[ \t]*$""")
     private val propertyInput = Regex(
-        """(?m)^[ \t]*(?:def[ \t]+|ext\.)([A-Za-z_]\w*)[ \t]*=[ \t]*file[ \t]+(['"])gradle\.properties\2[ \t]*$"""
+        """(?m)^[ \t]*(?:def[ \t]+|ext\.)([A-Za-z_]\w*)[ \t]*=[ \t]*file(?:[ \t]*\([ \t]*(['"])([\w-]+(?:\.[\w-]+)*\.properties)\2[ \t]*\)|[ \t]+(['"])([\w-]+(?:\.[\w-]+)*\.properties)\4)[ \t]*$"""
+    )
+    /** A script method returning `new ConfigSlurper().parse(properties)` read from its File parameter. */
+    private val propertyHelper = Regex(
+        """(?m)^[ \t]*def[ \t]+([A-Za-z_]\w*)[ \t]*\([ \t]*(?:File[ \t]+)?([A-Za-z_]\w*)[ \t]*\)[ \t]*\{\s*\2\.withReader[ \t]*\{\s*def[ \t]+([A-Za-z_]\w*)[ \t]*=[ \t]*new[ \t]+Properties\(\)\s+\3\.load\(it\)\s+(?:return[ \t]+)?(?:\([ \t]*new[ \t]+ConfigSlurper\(\)\.parse[ \t]*\([ \t]*\3[ \t]*\)[ \t]*\)|new[ \t]+ConfigSlurper\(\)\.parse[ \t]*(?:\([ \t]*\3[ \t]*\)|[ \t]+\3))\s*\}\s*\}"""
     )
 
     data class Sdk(val range: IntRange, val minecraft: String)
     data class Facts(val isLegacyForgeBuild: Boolean, val minecraftVersions: Set<String>, val sdk: Sdk? = null)
 
-    fun inspect(source: String, propertiesSource: String = ""): Facts {
+    /** [propertyFiles] reads a project-root `*.properties` file the script loads by name, or null when absent. */
+    fun inspect(source: String, propertiesSource: String = "", propertyFiles: (String) -> String? = { null }): Facts {
         val uncommented = SourceMask.mask(source, literals = false)
         val code = SourceMask.mask(source)
         fun hasStatement(pattern: Regex, keyword: String) =
@@ -58,9 +65,16 @@ internal object LegacyForgeGradleEvidence {
         fun assignments(owner: String) =
             Regex("""(?<![\w.])(?:ext\.)?${Regex.escape(owner)}(?:\.[A-Za-z_]\w*)*[ \t]*(?:=(?!=)|[+\-*/]=|\+\+|--)""")
                 .findAll(code).count()
-        val propertyReaders = propertyInput.findAll(uncommented).filter {
+        /** Writes to exactly [path] (`owner` or `owner.key`), not to other keys below it. */
+        fun exactAssignments(path: String) =
+            Regex("""(?<![\w.])(?:ext\.)?${Regex.escape(path)}[ \t]*(?:=(?!=)|[+\-*/]=|\+\+|--)""").findAll(code).count()
+        val inputs = propertyInput.findAll(uncommented).filter {
             isDirect(code, 0, it.range.first) && code.substring(it.range.first, it.range.last + 1).isNotBlank()
-        }.mapNotNull { input ->
+        }.toList()
+        fun fileName(input: MatchResult) = input.groupValues[3].ifEmpty { input.groupValues[5] }
+        fun contents(name: String) = if (name == "gradle.properties") properties
+            else propertyFiles(name)?.let { literalProperties(it) }
+        val inline = inputs.mapNotNull { input ->
             val file = input.groupValues[1]
             val body = Regex(
                 """(?m)^[ \t]*${Regex.escape(file)}\.withReader[ \t]*\{\s*def[ \t]+([A-Za-z_]\w*)[ \t]*=[ \t]*new[ \t]+Properties\(\)\s+\1\.load\(it\)\s+ext\.([A-Za-z_]\w*)[ \t]*=[ \t]*new[ \t]+ConfigSlurper\(\)\.parse[ \t]*(?:\([ \t]*\1[ \t]*\)|[ \t]+\1)\s*\}"""
@@ -68,14 +82,57 @@ internal object LegacyForgeGradleEvidence {
                 it.range.first > input.range.last && isDirect(code, 0, it.range.first)
             } ?: return@mapNotNull null
             val owner = body.groupValues[2]
-            if (assignments(file) != 1 || assignments(owner) != 1) return@mapNotNull null
-            owner to body.range.last
-        }.toMap()
+            if (assignments(file) != 1 || exactAssignments(owner) != 1) return@mapNotNull null
+            owner to (body.range.last to (contents(fileName(input)) ?: return@mapNotNull null))
+        }
+        val helpers = propertyHelper.findAll(code).filter { isDirect(code, 0, it.range.first) }
+            .groupBy { it.groupValues[1] }.filterValues { it.size == 1 }.keys
+        val viaHelper = helpers.flatMap { helper ->
+            Regex("""(?m)^[ \t]*(?:def[ \t]+|ext\.)([A-Za-z_]\w*)[ \t]*=[ \t]*${Regex.escape(helper)}[ \t]*\([ \t]*(?:([A-Za-z_]\w*)|file[ \t]*\([ \t]*(['"])([\w-]+(?:\.[\w-]+)*\.properties)\3[ \t]*\))[ \t]*\)[ \t]*$""")
+                .findAll(uncommented).filter {
+                    isDirect(code, 0, it.range.first) && code.substring(it.range.first, it.range.last + 1).isNotBlank()
+                }.mapNotNull { call ->
+                    val owner = call.groupValues[1]
+                    val name = if (call.groupValues[2].isEmpty()) call.groupValues[4] else {
+                        val input = inputs.singleOrNull { it.groupValues[1] == call.groupValues[2] } ?: return@mapNotNull null
+                        if (input.range.last > call.range.first || assignments(call.groupValues[2]) != 1) return@mapNotNull null
+                        fileName(input)
+                    }
+                    if (exactAssignments(owner) != 1) return@mapNotNull null
+                    owner to (call.range.last to (contents(name) ?: return@mapNotNull null))
+                }.toList()
+        }
+        val propertyReaders = (inline + viaHelper).groupBy({ it.first }, { it.second })
+            .mapNotNull { (owner, loads) -> loads.singleOrNull()?.let { owner to it } }.toMap()
+
+        // Extra properties are evaluated in order. Only consume a literal assigned directly on
+        // the project before the SDK declaration, with no second write through another spelling.
+        val extras = extraBlock.findAll(code).filter { isDirect(code, 0, it.range.first) }.flatMap { block ->
+            val start = block.range.last + 1
+            val end = blockEnd(code, start) ?: return@flatMap emptySequence()
+            extraLiteral.findAll(uncommented.substring(start, end)).mapNotNull { assignment ->
+                val key = assignment.groups[1] ?: return@mapNotNull null
+                val at = start + key.range.first
+                if (!code.startsWith(key.value, at) || !isDirect(code, start, at)) return@mapNotNull null
+                key.value to (end to assignment.groupValues[3])
+            }
+        }.groupBy({ it.first }, { it.second })
 
         fun lookup(identifier: String, useAt: Int): String? {
+            if (identifier.startsWith("project.ext.") || identifier.startsWith("ext.")) {
+                val key = identifier.substringAfter("ext.")
+                val (end, value) = extras[key]?.singleOrNull() ?: return null
+                val write = Regex("""(?<![\w.])(?:project\.)?(?:ext\.)?${Regex.escape(key)}[ \t]*(?:=(?!=)|[+\-*/]=|\+\+|--)""")
+                if (end >= useAt || write.findAll(code).count() != 1) return null
+                if (Regex("""\bext\s*(?:\[|\.(?:set|setProperty)\b)""").containsMatchIn(code)) return null
+                return value
+            }
             if ('.' in identifier) {
-                val loadedAt = propertyReaders[identifier.substringBefore('.')] ?: return null
-                return properties[identifier.substringAfter('.')].takeIf { loadedAt < useAt }
+                val (loadedAt, loaded) = propertyReaders[identifier.substringBefore('.')] ?: return null
+                // The key and every enclosing ConfigSlurper node stay as loaded.
+                val parts = identifier.split('.')
+                if ((2..parts.size).any { exactAssignments(parts.take(it).joinToString(".")) != 0 }) return null
+                return loaded[identifier.substringAfter('.')].takeIf { loadedAt < useAt }
             }
             val writes = assignments(identifier)
             if (identifier in constants) {
