@@ -88,8 +88,12 @@ def match(prior, current, java):
     if generated.get("applicable"):
         check(file_sha(generated["runtimeLog"]) == generated["runtimeLogSha256"], "changed datagen log")
         verify_artifacts(generated.get("logAudit"))
-    check(source_matches(project, module, snapshot["trees"]["candidateProject"], direct["jar"]["path"], generated),
-          "source does not reproduce the pre-datagen fingerprint")
+    if "packagedSourceSha256" in build:
+        check(build["packagedSourceSha256"] == tree_sha(project, SOURCE_SCRATCH),
+              "source does not match the packaged project fingerprint")
+    else:
+        check(source_matches(project, module, snapshot["trees"]["candidateProject"], direct["jar"]["path"], generated),
+              "source does not reproduce the pre-datagen fingerprint")
     return prior
 
 
@@ -109,4 +113,7 @@ def find(ledger, java):
 
 
 if __name__ == "__main__":
-    print(json.dumps({"ledger": str(find(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2])))}))
+    if sys.argv[1] == "--hash-project":
+        print(tree_sha(Path(sys.argv[2]), SOURCE_SCRATCH))
+    else:
+        print(json.dumps({"ledger": str(find(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2])))}))

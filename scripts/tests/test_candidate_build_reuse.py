@@ -70,6 +70,17 @@ class AssemblyReuseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing successful build"):
             reuse.find(self.current, self.java)
 
+    def test_sealed_post_datagen_tree_supports_deleted_and_added_generated_files(self):
+        previous = json.loads(self.old.read_text())
+        added = self.generated.with_name("after.json")
+        added.write_text('{"new":true}', encoding="utf-8")
+        previous["steps"]["build"]["result"]["packagedSourceSha256"] = tree_sha(self.project, SOURCE_SCRATCH)
+        self.old.write_text(json.dumps(previous))
+        self.assertEqual(reuse.find(self.current, self.java), self.old)
+        added.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "packaged project fingerprint"):
+            reuse.find(self.current, self.java)
+
     def test_changes_to_code_generated_resources_archives_or_jdk_reject_reuse(self):
         for file in (self.source, self.generated, self.canonical, self.java, self.direct, self.provenance):
             old = file.read_bytes()

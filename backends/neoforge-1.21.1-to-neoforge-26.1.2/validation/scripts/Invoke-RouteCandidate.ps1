@@ -1139,7 +1139,13 @@ $jar = if ($priorBuild) {
     }
     if ($exit -ne 0) { throw "Candidate build failed with exit code $exit; see $buildLog" }
     $archive = Get-CandidateArchive $archiveExport $ModuleRoot $gradleProjectPath
+    # Native datagen may add, replace and remove files that never appeared in the direct JAR.
+    # Seal the complete post-build tree before any lane can start or fail.
+    $hashTool = Join-Path $PSScriptRoot '../../../../scripts/reuse_candidate_build.py'
+    $packagedSource = & $python -B $hashTool --hash-project $ProjectRoot
+    if ($LASTEXITCODE -ne 0 -or $packagedSource -cnotmatch '^[0-9a-f]{64}$') { throw 'Failed to seal the packaged project' }
     [ordered]@{ jar = Get-Artifact $archive.path; archiveTask = $archive.task; archiveExport = Get-Artifact $archiveExport
+        packagedSourceSha256 = $packagedSource
         excludedLintTasks = $archive.excludedLintTasks
         inheritedExcludedTasks = $archive.inheritedExcludedTasks
         inheritedBuildTasksProof = $inheritedTasksRecord
