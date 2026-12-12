@@ -18,10 +18,37 @@ import java.nio.file.Path
  */
 class Neo2612InventoryLists {
     private var used = false
+    private val listeners = mutableSetOf<Path>()
+    private val listener = "net.minecraft.world.ContainerListener"
+    private val container = "net.minecraft.world.SimpleContainer"
     private fun pkg(project: Path) = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.inventory"
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, mixins: Neo2612GeneratedMixins): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
+        if (unit.imports.any { it.nameAsString == listener } ||
+            unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java).any {
+                it.nameAsString == "ContainerListener" && runCatching { it.resolve().describe() }.getOrNull() == listener
+            }) listeners.add(project)
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString !in setOf("addListener", "removeListener") || call.arguments.size != 1) continue
+            val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
+            if (method.declaringType().qualifiedName != container || method.numberOfParams != 1 ||
+                method.getParam(0).type.describe() != listener) continue
+            val receiver = call.scope.orElse(null)
+            require(receiver !is SuperExpr || receiver.typeName.isEmpty) { "Qualified super listener call: $call" }
+            listeners.add(project)
+            mixins.register(project, Neo2612GeneratedMixins.Mixin(
+                name = "LegacyContainerListenerMixin",
+                source = template(project, "LegacyContainerListenerMixin").replace("@INVENTORY@", pkg(project)),
+                target = container, targetSource = "net/minecraft/world/SimpleContainer.java",
+                targetSourceSha256 = "9a1faca8a4aa7fb724816e9a747ba6de4c0249a7d161aec0597b0ea6296e38b7",
+                family = "SimpleContainer change listeners"))
+            actions += {
+                val scope = call.scope.orElse(null)
+                call.setScope(StaticJavaParser.parseExpression(pkg(project) + ".LegacyContainerListener"))
+                call.arguments.add(0, if (scope == null || scope is SuperExpr) ThisExpr() else scope)
+            }
+        }
         for (field in unit.findAll(FieldAccessExpr::class.java)) {
             if (field.nameAsString !in setOf("armor", "offhand")) continue
             val binding = try {
@@ -55,10 +82,17 @@ class Neo2612InventoryLists {
         }.drop(1).any { types.tryToSolveType(it.toString()).isSolved }
     }.getOrDefault(false)
 
-    fun generated(project: Path): Map<Path, String> {
-        if (!used) return emptyMap()
-        val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyInventoryLists.java.template"))
-            .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg(project))
-        return mapOf(project.resolve("src/main/java/${pkg(project).replace('.', '/')}/LegacyInventoryLists.java") to template)
+    private fun template(project: Path, name: String) =
+        requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
+            .bufferedReader().use { it.readText() }
+            .replace("@ID@", Neo2612Datagen().modId(project).replace(Regex("[^a-zA-Z0-9_]"), "_"))
+
+    fun generated(project: Path): Map<Path, String> = buildMap {
+        fun emit(name: String) {
+            val target = project.resolve("src/main/java/${pkg(project).replace('.', '/')}/$name.java")
+            put(target, template(project, name).replace("@PACKAGE@", pkg(project)))
+        }
+        if (used) emit("LegacyInventoryLists")
+        if (project in listeners) emit("LegacyContainerListener")
     }
 }

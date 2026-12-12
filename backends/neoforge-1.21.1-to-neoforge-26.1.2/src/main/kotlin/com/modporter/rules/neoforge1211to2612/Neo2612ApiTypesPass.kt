@@ -1343,7 +1343,7 @@ class Neo2612ApiTypesPass(
                     actions += legacyPackageMotion.plan(unit)
                     actions += spawnEggs.plan(project, unit, visuals)
                     spawnEggs.observeLibraryUse(project, unit, types())
-                    actions += inventories.plan(project, unit, types())
+                    actions += inventories.plan(project, unit, types(), mixins)
                     actions += inventoryTicks.plan(unit)
                     actions += entityDrops.plan(unit)
                     actions += lootTables.plan(unit)

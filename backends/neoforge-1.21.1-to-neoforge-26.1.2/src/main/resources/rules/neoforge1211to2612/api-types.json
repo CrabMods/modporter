@@ -105,6 +105,12 @@
       "targetSourceSha256": "4aceebf278fd4438109e427e3317dcdcce8872298f5a80a7765e57d0d9371a2c"
     },
     {
+      "from": "net.minecraft.world.ContainerListener",
+      "to": "com.modporter.generated.@MODID@.v2612.inventory.LegacyContainerListener",
+      "targetSource": "/rules/neoforge1211to2612/LegacyContainerListener.java.template",
+      "targetSourceSha256": "00e12a02a9d0e1912f61b4c7c12becc15bb3f5c4183220509b1279911a00fc09"
+    },
+    {
       "from": "net.minecraft.ResourceLocationException",
       "to": "net.minecraft.IdentifierException",
       "targetSource": "net/minecraft/IdentifierException.java",

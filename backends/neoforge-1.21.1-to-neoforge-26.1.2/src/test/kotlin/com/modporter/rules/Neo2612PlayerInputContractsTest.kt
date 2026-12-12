@@ -42,6 +42,46 @@ class Neo2612PlayerInputContractsTest {
         ).forEach { (path, value) -> put(api, path, value) }
         return source to api
     }
+    @Test fun `container callbacks follow SimpleContainer without rewriting unrelated event buses`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/Container.java", "package net.minecraft.world; public interface Container {}")
+        put(api, "net/minecraft/world/ContainerListener.java",
+            "package net.minecraft.world; public interface ContainerListener { void containerChanged(Container c); }")
+        put(api, "net/minecraft/world/SimpleContainer.java", """
+            package net.minecraft.world;
+            public class SimpleContainer implements Container {
+                public void addListener(ContainerListener l) {}
+                public void removeListener(ContainerListener l) {}
+            }
+        """.trimIndent())
+        val input = put(source, "src/main/java/example/Watcher.java", """
+            package example;
+            import net.minecraft.world.ContainerListener;
+            import net.minecraft.world.SimpleContainer;
+            public class Watcher implements ContainerListener {
+                public void containerChanged(net.minecraft.world.Container c) {}
+                void addListener(Object value) {}
+                void register(SimpleContainer previous, SimpleContainer next) {
+                    previous.removeListener(this);
+                    next.addListener(this);
+                    this.addListener(next);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = input.readText()
+        assertContains(output, "LegacyContainerListener.removeListener(previous, this)")
+        assertContains(output, "LegacyContainerListener.addListener(next, this)")
+        assertContains(output, "this.addListener(next)")
+        val root = source.resolve("src/main/java/com/modporter/generated/example/v2612")
+        assertContains(root.resolve("inventory/LegacyContainerListener.java").readText(), "void containerChanged(Container container);")
+        val mixin = root.resolve("mixin/LegacyContainerListenerMixin.java").readText()
+        assertContains(mixin, "setChanged()V")
+        assertContains(mixin, "listener.containerChanged((SimpleContainer)(Object)this);")
+        assertFalse("@ID@" in mixin || "@INVENTORY@" in mixin)
+    }
+
     private fun pass(source: Path, api: Path) = run {
         val solver = CombinedTypeSolver()
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21).setSymbolResolver(JavaSymbolSolver(solver))
