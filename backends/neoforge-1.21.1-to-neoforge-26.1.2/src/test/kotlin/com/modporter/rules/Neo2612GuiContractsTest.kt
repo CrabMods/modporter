@@ -124,6 +124,53 @@ class Neo2612GuiContractsTest {
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
     }
 
+    @Test fun `centered sign editor offsets become vertical hooks and custom depth still refuses`() {
+        val stubs = mapOf(
+            "net/minecraft/client/gui/screens/inventory/AbstractSignEditScreen.java" to """
+                package net.minecraft.client.gui.screens.inventory;
+                import net.minecraft.client.gui.GuiGraphics;
+                import net.minecraft.world.level.block.state.BlockState;
+                public abstract class AbstractSignEditScreen {
+                    protected int width;
+                    protected abstract void renderSignBackground(GuiGraphics graphics, BlockState state);
+                    protected void offsetSign(GuiGraphics graphics, BlockState state) {}
+                }
+            """,
+            "net/minecraft/world/level/block/state/BlockState.java" to "package net.minecraft.world.level.block.state; public class BlockState {}"
+        )
+        val example = """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
+            import net.minecraft.world.level.block.state.BlockState;
+            public class SignEditor extends AbstractSignEditScreen {
+                @Override protected void offsetSign(GuiGraphics graphics, BlockState block) {
+                    graphics.pose().translate((float)this.width / 2.0F, 101.0F, 50.0F);
+                }
+                @Override protected void renderSignBackground(GuiGraphics graphics, BlockState block) {
+                    graphics.pose().translate(0.0F, -9.0F, 0.0F);
+                    graphics.pose().scale(3.0F, 3.0F, 1.0F);
+                }
+            }
+        """.trimIndent()
+        val root = project("sign", mapOf("SignEditor.java" to example))
+        val file = root.resolve("src/main/java/example/SignEditor.java")
+        val wrong = example.replace("50.0F", "48.0F")
+        file.writeText(wrong)
+        val failed = pass(root, stubs)
+        assertTrue(failed.errors.any { "centered vanilla sign transform" in it }, failed.errors.joinToString())
+        assertEquals(wrong, file.readText())
+        file.writeText(example)
+        val result = pass(root, stubs)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertContains(output, "float getSignYOffset()")
+        assertContains(output, "return 101.0F;")
+        assertContains(output, "extractSignBackground(GuiGraphicsExtractor graphics)")
+        assertContains(output, "graphics.pose().scale(3.0F, 3.0F)")
+        assertFalse("offsetSign" in output)
+    }
+
     @Test fun `legacy character shortcut guards receive a snapshot and synthetic events keep their flags`() {
         val source = project("character-modifiers", mapOf("Editor.java" to """
             package example;
