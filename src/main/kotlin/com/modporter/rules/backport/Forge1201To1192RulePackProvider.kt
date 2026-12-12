@@ -41,6 +41,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192ItemRendererContext,
         Forge1192PoseAxes,
         Forge1192PagedControls,
-        Forge1192SharedEffectResources
+        Forge1192SharedEffectResources,
+        Forge1192GameTestPlayers
     )
 }

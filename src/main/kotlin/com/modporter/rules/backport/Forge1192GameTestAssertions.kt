@@ -71,7 +71,7 @@ internal object Forge1192GameTestAssertions : Pass {
         return p
     }
 
-    private fun verifyFlow(holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>): Set<String> {
+    internal fun verifyFlow(holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>): Set<String> {
         val helpers = holder.methods.filter { m -> m.parameters.any { it.type.toString() == "GameTestHelper" } }
         require(helpers.isNotEmpty())
         val roots = mutableSetOf<String>()
