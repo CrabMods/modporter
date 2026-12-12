@@ -102,10 +102,14 @@ internal class Forge1165ConfiguredFeatures(
         }
     }
 
+    var pickaxes: Set<String> = emptySet()
+        private set
+
     fun bind(
         units: Map<CompilationUnitTree, TypeElement>,
         inputs: Map<Path, String>,
         file: (CompilationUnitTree) -> Path,
+        biomes: Boolean = false,
     ): Map<Path, Pair<String, List<String>>> {
         require(units.size >= 5) { "Expected a complete feature registry, data, block and live configuration graph" }
         fun imported(fqn: String) = requireNotNull(units.keys.singleOrNull { u ->
@@ -114,7 +118,16 @@ internal class Forge1165ConfiguredFeatures(
         val definition = imported(spec)
         val water = imported(if (old) "net.minecraft.block.IWaterLoggable" else Forge1165WaterAttachment.targetInterface)
         val record = imported(local(api))
-        val registry = imported("net.minecraftforge.registries.DeferredRegister")
+        val deferred = "net.minecraftforge.registries.DeferredRegister"
+        val subscriber = if (biomes) imported(Forge1165BiomeFeatures.event) else null
+        val blockRegistry = if (biomes) units.keys.single { unit ->
+            val names = unit.imports.map { it.qualifiedIdentifier.toString() }
+            deferred in names && local(root + "block.Block") in names
+        } else null
+        val registry = if (!biomes) imported(deferred) else units.keys.single { unit ->
+            unit !== blockRegistry && unit.imports.any { it.qualifiedIdentifier.toString() == deferred }
+        }
+        if (biomes) require(setOf(definition, water, record, registry, subscriber, blockRegistry).size == 6)
         require(setOf(definition, water, record, registry).size == 4)
         holder = units.getValue(definition)
         block = units.getValue(water)
@@ -142,13 +155,28 @@ internal class Forge1165ConfiguredFeatures(
             }
         }
         read(record, true)
-        for (u in units.keys) if (u !== registry && file(u) !in result) read(u, false)
+        for (u in units.keys) if (u !== registry && u !== subscriber && u !== blockRegistry && file(u) !in result)
+            read(u, false)
         val r = file(registry)
         val bindings = Forge1165DeferredRegistrar.FeatureBindings(codecField, constructors)
         val registrar = units.getValue(registry)
         result[r] = checked(registrar, "feature registration") {
             Forge1165DeferredRegistrar(task, trees, old, registry, registrar, producer, id,
                 mutableSetOf(), configured = bindings).bind(inputs.getValue(r))
+        }
+        if (subscriber != null) {
+            requireNotNull(blockRegistry)
+            val owner = units.getValue(blockRegistry)
+            val blocks = Forge1165DeferredRegistrar(task, trees, old, blockRegistry, owner, producer, id, mutableSetOf(), block)
+            val s = file(blockRegistry)
+            result[s] = checked(owner, "block registration") { blocks.bind(inputs.getValue(s)) }
+            pickaxes = blocks.pickaxes
+            val eventOwner = units.getValue(subscriber)
+            val f = file(subscriber)
+            result[f] = checked(eventOwner, "biome subscriber") {
+                Forge1165BiomeFeatures(task, trees, old, subscriber, eventOwner, producer, id,
+                    data, section, holder, block, registrar, owner).bind(inputs.getValue(f))
+            }
         }
         return result
     }

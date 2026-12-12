@@ -415,4 +415,149 @@ class Forge1165ConfiguredFeaturesTest {
             preceding.flatMap { it.errors }.joinToString())
         return preceding
     }
+
+    private val terrain get() = javaRoot.resolve("terrain/Bands.java")
+    private val stones get() = javaRoot.resolve("yard/Fixtures.java")
+    private val pickaxe get() = Forge1165MineableBlocks.target(project)
+
+    private fun biome() {
+        install()
+        Files.writeString(marker, Files.readString(marker).replaceFirst(profile, Forge1165BiomeFeatures.profile))
+        Files.createDirectories(stones.parent)
+        Files.writeString(stones, """
+            package yard;
+            import legacy.Label;
+            import stone.Medallion;
+            import net.minecraft.block.AbstractBlock.Properties;
+            import net.minecraft.block.Block;
+            import net.minecraft.block.Blocks;
+            import net.minecraftforge.fml.RegistryObject;
+            import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            public final class Fixtures {
+                public static final DeferredRegister<Block> SET = DeferredRegister.create(ForgeRegistries.BLOCKS, Label.ID);
+                public static final RegistryObject<Block> PAD = SET.register("beam", () -> new Block(Properties.copy(Blocks.IRON_BLOCK)));
+                public static final RegistryObject<Medallion> TOKEN = SET.register("star", Medallion::new);
+                public static void attach() { SET.register(FMLJavaModLoadingContext.get().getModEventBus()); }
+            }
+        """.trimIndent())
+        Files.createDirectories(terrain.parent)
+        Files.writeString(terrain, """
+            package terrain;
+            import legacy.Label;
+            import draw.Range;
+            import settings.Strip;
+            import settings.Strip.Scene.Span;
+            import stone.Medallion;
+            import palette.Features;
+            import yard.Fixtures;
+            import net.minecraft.util.ResourceLocation;
+            import net.minecraft.util.registry.Registry;
+            import net.minecraft.util.registry.WorldGenRegistries;
+            import net.minecraft.world.biome.Biome.Category;
+            import net.minecraft.world.gen.GenerationStage.Decoration;
+            import net.minecraft.world.gen.feature.ConfiguredFeature;
+            import net.minecraft.world.gen.feature.Feature;
+            import net.minecraftforge.event.world.BiomeLoadingEvent;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            import net.minecraftforge.fml.common.Mod;
+
+            @Mod.EventBusSubscriber(modid = Label.ID)
+            public final class Bands {
+                public static ConfiguredFeature<Range, ?> dawn;
+                public static ConfiguredFeature<Range, ?> dusk;
+                private static ConfiguredFeature<Range, ?> attach(String path, Feature<Range> generator, Medallion tile, Span limits) {
+                    return Registry.register(WorldGenRegistries.CONFIGURED_FEATURE, new ResourceLocation(Label.ID, path), generator.configured(new Range(limits, tile)));
+                }
+                public static void connect() {
+                    dawn = attach("light/a", Features.CENTER.get(), Fixtures.TOKEN.get(), Strip.SCENE.top);
+                    dusk = attach("light/b", Features.CENTER.get(), Fixtures.TOKEN.get(), Strip.SCENE.top);
+                }
+                @SubscribeEvent
+                public static void load(BiomeLoadingEvent update) {
+                    // Category.OCEAN must remain a comment.
+                    if (update.getCategory() == Category.BEACH) {
+                        update.getGeneration().addFeature(Decoration.VEGETAL_DECORATION, dusk);
+                        update.getGeneration().addFeature(Decoration.VEGETAL_DECORATION, dawn);
+                    }
+                }
+            }
+        """.trimIndent() + "\n")
+    }
+
+    @Test fun configuredAndPlacedKeysStayIndependentFromBlocksAndCallbackOrder() {
+        biome()
+        val original = snapshot()
+        val preview = run(true)
+        assertEquals(original, snapshot())
+        val result = run()
+        assertEquals(8, result.totalChanges, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(0, result.totalErrors + result.totalSkipped)
+        assertEquals(preview.passResults.flatMap { it.changes }, result.passResults.flatMap { it.changes })
+        val active = result.passResults.flatMap { it.ruleOutcomes() }.filter { it.changes > 0 }
+        assertEquals(mapOf(Forge1165BiomeFeatures.profile to 8), active.associate { it.ruleId to it.accepted })
+        val migrated = snapshot()
+        val out = migrated.getValue(terrain)
+        assertTrue("@Mod.EventBusSubscriber(modid = \"garden\")" in out)
+        assertTrue("new ConfiguredFeature<>(generator, new Range(limits, tile))" in out)
+        assertTrue("Feature registry collision: garden:light/b" in out)
+        assertTrue(out.indexOf("garden:light/b") < out.indexOf("dawn = attach("))
+        assertTrue("new ResourceLocation(\"garden\", path)" in out)
+        assertTrue("new net.minecraft.world.level.levelgen.placement.PlacedFeature(value, java.util.List.of())" in out)
+        assertTrue("update.getCategory() == BiomeCategory.BEACH" in out)
+        assertTrue("// Category.OCEAN must remain a comment." in out)
+        assertTrue(out.indexOf("modporter\$placed(dusk)") in 1 until out.indexOf("modporter\$placed(dawn)"))
+        assertEquals("""{"replace":false,"values":["garden:beam"]}""" + "\n", migrated.getValue(pickaxe))
+        val again = run()
+        assertEquals(0, again.totalErrors + again.totalChanges + again.totalSkipped)
+        assertEquals(migrated, snapshot())
+        reject(terrain, "placed.get().value().feature().value() == value", "true")
+        reject(terrain, "garden:light/b", "garden:light/a")
+        reject(terrain, "modporter\$placed(dusk)", "modporter\$placed(dawn)")
+        reject(pickaxe, "garden:beam", "garden:star")
+    }
+
+    @Test fun noPartialBiomeGraphWhenLifecycleOrCurrentValuesAreUnproved() {
+        biome()
+        reject(terrain, "modid = Label.ID", "modid = Label.OTHER")
+        reject(terrain, "modid = Label.ID", "modid = Label.ID, bus = Mod.EventBusSubscriber.Bus.MOD")
+        reject(terrain, "@SubscribeEvent", "@SubscribeEvent(receiveCanceled = true)")
+        reject(terrain, "Category.BEACH", "Category.BEACH || update.getCategory() == Category.OCEAN")
+        reject(terrain, "DECORATION, dusk", "DECORATION, dawn")
+        reject(terrain, "DECORATION, dusk", "DECORATION, (dusk == null ? dawn : dusk)")
+        reject(terrain, "light/b", "light/a")
+        reject(terrain, "light/b", "../b")
+        reject(terrain, "Features.CENTER.get()", "((Features) null).CENTER.get()")
+        reject(terrain, "Strip.SCENE.top", "true ? Strip.SCENE.top : null")
+        reject(terrain, "new Range(limits, tile)", "new Range(limits, new Medallion())")
+        Files.createDirectories(pickaxe.parent)
+        Files.writeString(pickaxe, """{"replace":false,"values":["garden:beam"]}""" + "\n")
+        hold()
+        Files.delete(pickaxe)
+        Files.delete(stones)
+        hold()
+    }
+
+    @Test fun aLateWriterRestoresAllEarlierJavaAndWithdrawsTheOwnedMiningTag() {
+        biome()
+        val original = snapshot()
+        val finalPath = original.keys.maxOrNull()!!
+        val concurrent = original.getValue(finalPath) + "\n// concurrent edit\n"
+        var writes = 0
+        val writer = Forge1165NamespaceWriteback { from, to ->
+            Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            if (to in original && ++writes == original.size - 1) {
+                assertTrue(Files.exists(pickaxe))
+                Files.writeString(finalPath, concurrent)
+            }
+        }
+        val pass = Forge1165SlotRecordsPass(marker, writer, configuredFeatures = true, biomeFeatures = true)
+        val result = pass.apply(project, inventory(pass))
+        assertTrue(writes >= original.size - 1)
+        assertTrue(result.errorCount > 0 && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+        assertFalse(Files.exists(pickaxe))
+        assertEquals(original + (finalPath to concurrent), snapshot())
+    }
 }

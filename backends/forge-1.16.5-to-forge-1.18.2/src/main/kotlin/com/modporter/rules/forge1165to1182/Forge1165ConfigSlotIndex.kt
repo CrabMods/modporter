@@ -60,13 +60,14 @@ internal object Forge1165ConfigSlotIndex {
              registryId: String? = null, waterAttachment: Boolean = false,
              toolKeys: MutableSet<String>? = null, armor: Boolean = false,
              energy: Boolean = false, inventory: Boolean = false,
-             features: Boolean = false): Map<Path, String> {
+             features: Boolean = false, biomes: Boolean = false): Map<Path, String> {
+        require(!biomes || features && sources.size in 7..80)
         require(!features || !inventory && !energy && !armor && !waterAttachment && !loadout && !playerModel &&
             producer != null && registryId != null && descriptor == null && sources.size in 5..80)
         require(!inventory || !energy && registryId != null && !armor && !waterAttachment && sources.size == 3)
         require(!energy || registryId != null && !armor && !waterAttachment && sources.size in 4..5)
         require(!armor || registryId != null && !waterAttachment && sources.size == 3)
-        require((toolKeys != null) == (waterAttachment && registryId != null))
+        require((toolKeys != null) == (biomes || waterAttachment && registryId != null))
         require(toolKeys == null || toolKeys.isEmpty())
         require(!waterAttachment || descriptor == null && !loadout && !playerModel)
         require(producer == null || descriptor != null || registryId != null)
@@ -79,11 +80,11 @@ internal object Forge1165ConfigSlotIndex {
         val old = listOf(paths[3]) + paths.subList(4, 9) + (if (playerModel || complete) listOf(paths[15]) else emptyList())
         val next = listOf(paths[2], paths[3]) + paths.subList(9, 15) + (if (complete) paths.subList(16, 18)
             else if (playerModel) listOf(paths[16]) else emptyList())
-        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory, features)
+        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory, features, biomes)
         if (client != null) {
             require((client.clientOverride != null) == armor)
             val server = bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView,
-                equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory, features, client.clientOverride)
+                equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory, features, biomes, client.clientOverride)
             require(client.copy(clientOverride = null) == server) {
                 "Client/server config index bindings disagree"
             }
@@ -92,7 +93,7 @@ internal object Forge1165ConfigSlotIndex {
             "Java roles and pack metadata must start in the same generation"
         }
         val generated = client?.output ?: sources
-        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory, features))
+        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory, features, biomes))
         require(target.output == generated && (client == null ||
             client.roles == target.roles && client.pickaxes == target.pickaxes)) {
             "Target does not preserve the complete typed configuration index contract"
@@ -105,7 +106,7 @@ internal object Forge1165ConfigSlotIndex {
                      playerModel: Boolean, providerView: Boolean, equippedState: Boolean,
                      descriptor: Forge1165ConfigPackage?, marker: Path?, producer: Forge1165AnnotationOwner?,
                      registryId: String?, waterAttachment: Boolean, armor: Boolean, energy: Boolean, inventory: Boolean,
-                     features: Boolean, clientOverride: Pair<Path, IntRange>? = null): Binding? {
+                     features: Boolean, biomes: Boolean, clientOverride: Pair<Path, IntRange>? = null): Binding? {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
         val diagnostics = DiagnosticCollector<JavaFileObject>()
         compiler.getStandardFileManager(diagnostics, null, Charsets.UTF_8).use { fm ->
@@ -160,17 +161,19 @@ internal object Forge1165ConfigSlotIndex {
                 val c = u.typeDecls.single() as ClassTree
                 val pkg = requireNotNull(u.packageName).toString()
                 require((playerModel || (c.kind == Tree.Kind.CLASS || energy && c.kind == Tree.Kind.INTERFACE) &&
-                    c.modifiers.annotations.isEmpty()) &&
+                    (c.modifiers.annotations.isEmpty() || biomes && c.modifiers.annotations.size == 1 &&
+                        Forge1165BiomeFeatures.event in imports.getValue(u))) &&
                     u.packageAnnotations.isEmpty() && pkg.substringBefore('.') !in forbidden &&
                     file(u) == java.resolve(pkg.replace('.', '/')).resolve(c.simpleName.toString() + ".java"))
                 trees.getElement(TreePath(TreePath(u), c)) as TypeElement
             }
             require(types.values.toSet().size == units.size)
             if (features) {
-                val plans = Forge1165ConfiguredFeatures(task, trees, old, requireNotNull(producer),
-                    requireNotNull(registryId)).bind(types, sources, ::file)
+                val graph = Forge1165ConfiguredFeatures(task, trees, old, requireNotNull(producer),
+                    requireNotNull(registryId))
+                val plans = graph.bind(types, sources, ::file, biomes)
                 require(plans.keys == sources.keys && diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR })
-                return Binding(plans.mapValues { it.value.first }, plans.mapValues { it.value.second })
+                return Binding(plans.mapValues { it.value.first }, plans.mapValues { it.value.second }, graph.pickaxes)
             }
             if (energy || inventory) {
                 val plans = Forge1165EnergyCells(task, trees, old, requireNotNull(producer),

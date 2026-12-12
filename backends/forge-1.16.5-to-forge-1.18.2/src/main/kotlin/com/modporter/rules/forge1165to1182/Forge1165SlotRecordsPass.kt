@@ -43,12 +43,14 @@ internal class Forge1165SlotRecordsPass(
     private val energyCells: Boolean = false,
     private val stackInventory: Boolean = false,
     private val configuredFeatures: Boolean = false,
+    private val biomeFeatures: Boolean = false,
 ) : OutcomeGatePass {
     init {
         require((!loadout || configIndex) && (!playerModel || loadout) && (!providerView || playerModel) &&
             (!equippedState || providerView) && (!packaged || equippedState) && (!breakSpeed || packaged) &&
             (!soundRegistry || !configIndex) && (!waterAttachment || !configIndex && !soundRegistry) &&
             (!registeredBlocks || waterAttachment) &&
+            (!biomeFeatures || configuredFeatures) &&
             (!configuredFeatures || !stackInventory && !energyCells && !armorMaterials && !configIndex &&
                 !waterAttachment && !soundRegistry) &&
             (!stackInventory || !energyCells && !armorMaterials && !configIndex && !waterAttachment && !soundRegistry) &&
@@ -56,6 +58,7 @@ internal class Forge1165SlotRecordsPass(
             (!armorMaterials || !configIndex && !waterAttachment && !soundRegistry))
     }
     private val selectedProfile = when {
+        biomeFeatures -> Forge1165BiomeFeatures.profile
         configuredFeatures -> Forge1165ConfiguredFeatures.profile
         stackInventory -> Forge1165EnergyCells.inventoryProfile
         energyCells -> Forge1165EnergyCells.profile
@@ -72,7 +75,8 @@ internal class Forge1165SlotRecordsPass(
         configIndex -> Forge1165ConfigSlotIndex.profile
         else -> profile
     }
-    override val name = if (configuredFeatures) "Forge native feature configuration and placement"
+    override val name = if (biomeFeatures) "Forge native biome feature bindings"
+        else if (configuredFeatures) "Forge native feature configuration and placement"
         else if (stackInventory) "Forge native stack inventories and lazy provider"
         else if (energyCells) "Forge native energy cells and lazy provider"
         else if (armorMaterials) "Forge native configured armor materials"
@@ -103,7 +107,8 @@ internal class Forge1165SlotRecordsPass(
     /** Only a complete two-sided binding may exclude unrelated named passes. */
     fun route(minecraft: List<Pass>, resources: Pass, noOtherSdk: Boolean): List<Pass> {
         val inventory = object : ProjectScopedPass {
-            override val name = if (configuredFeatures) "Bound feature, block and live configuration graph"
+            override val name = if (biomeFeatures) "Bound biome callbacks and feature registries"
+                else if (configuredFeatures) "Bound feature, block and live configuration graph"
                 else if (stackInventory) "Bound stack inventory, provider key and registration phase"
                 else if (energyCells) "Bound energy contract, storage and registration phase"
                 else if (armorMaterials) "Bound armor, configuration and physical sides"
@@ -126,7 +131,8 @@ internal class Forge1165SlotRecordsPass(
                     require(noOtherSdk) { "Do not mix an independent named producer with the stock record proof" }
                     current = prepare(project)
                     PassResult(name, emptyList(), notes = listOf(ReportNote("Owner inventory",
-                        if (configuredFeatures) "Bound deferred feature suppliers; verify block registration, placement callers and terrain separately."
+                        if (biomeFeatures) "Bound biome additions, block and feature registrations and the tool tag. Verify setup timing, terrain and external packs separately."
+                        else if (configuredFeatures) "Bound deferred feature suppliers; verify block registration, placement callers and terrain separately."
                         else if (stackInventory) "Complete stack handler, key provider and generic view. Rebuild all consumers separately."
                         else if (energyCells) "Complete cell, API, key provider and generic view; stock cell optional. Rebuild all consumers separately."
                         else if (armorMaterials) "Three complete source units: armor contract, stock configuration and catalog. Rebuild all outside callers."
@@ -201,13 +207,18 @@ internal class Forge1165SlotRecordsPass(
             val match = tag?.let { execution.match(selectedProfile, it.path, 1) }
             val result = when {
                 !write -> Forge1165NamespaceWriteback.Outcome(selected.keys + setOfNotNull(tag?.path), emptyList())
+                tag != null && biomeFeatures -> {
+                    val expected = proof.before.filter { (path, value) -> proof.after.getValue(path) != value }.keys
+                    tag.publishBound(writer, edits, expected, proof.verify)
+                }
                 tag != null -> tag.publish(writer, edits, proof.verify)
                 else -> writer.publishChecked(edits, proof.verify)
             }
             val changes = edits.filter { it.path in result.written }.map {
                 selected.getValue(it.path).accept()
                 if (language != null && it.path == language.file) language
-                else Change(it.path, 1, if (configuredFeatures) "Bind the feature context and keep the live draw and block protocols"
+                else Change(it.path, 1, if (biomeFeatures) "Bind current configured values to the same ordered biome additions"
+                    else if (configuredFeatures) "Bind the feature context and keep the live draw and block protocols"
                     else if (stackInventory) "Keep lazy tag reloads, slot writeback and pre-registration key capture"
                     else if (energyCells) "Preserve energy tags, simulated transfers and pre-registration key capture"
                     else if (armorMaterials) "Keep live configuration reads, slot indices and a side-safe material name"
@@ -246,7 +257,7 @@ internal class Forge1165SlotRecordsPass(
                 if (file in owned || packageData != null && (file == packageData.pack || file in packageData.evidence))
                     return FileVisitResult.CONTINUE
                 require(attrs.isRegularFile && !attrs.isSymbolicLink && file.toRealPath() == file)
-                if (registeredBlocks && file == Forge1165MineableBlocks.target(root)) return FileVisitResult.CONTINUE
+                if ((registeredBlocks || biomeFeatures) && file == Forge1165MineableBlocks.target(root)) return FileVisitResult.CONTINUE
                 val name = file.fileName.toString()
                 if (file.parent == root && name in setOf("LICENSE", "LICENSE.md", "README.md", ".gitignore"))
                     return FileVisitResult.CONTINUE
@@ -297,9 +308,9 @@ internal class Forge1165SlotRecordsPass(
         val java = root.resolve("src/main/java")
         val packageData = if (packaged) Forge1165ConfigPackage.read(root) else null
         val input = sources(root, emptySet(), packageData)
-        val tools = if (registeredBlocks) mutableSetOf<String>() else null
+        val tools = if (registeredBlocks || biomeFeatures) mutableSetOf<String>() else null
         val output = if (configIndex || soundRegistry || waterAttachment || armorMaterials || energyCells || stackInventory || configuredFeatures) Forge1165ConfigSlotIndex.plan(
-            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, registryId, waterAttachment, tools, armorMaterials, energyCells, stackInventory, configuredFeatures
+            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, registryId, waterAttachment, tools, armorMaterials, energyCells, stackInventory, configuredFeatures, biomeFeatures
         )
         else {
             fun bind(values: Map<Path, String>, index: Int) =

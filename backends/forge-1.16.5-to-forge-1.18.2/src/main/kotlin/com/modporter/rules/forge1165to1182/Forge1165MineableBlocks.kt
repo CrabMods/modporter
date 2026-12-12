@@ -61,12 +61,22 @@ internal class Forge1165MineableBlocks(root: Path, keys: Set<String>, val fresh:
         }
     }
 
-    /** Publish the append first. The Java writer can still undo both replacements
-     * if the append, any input or any Java postimage changes at the last gate.
-     */
     fun publish(writer: Forge1165NamespaceWriteback, edits: List<Forge1165NamespaceWriteback.Plan>,
                 verifyGraph: (Set<Path>, Boolean) -> Unit): Forge1165NamespaceWriteback.Outcome {
-        require(fresh && fileKey == null && edits.size == 2)
+        require(edits.size == 2)
+        return publishBound(writer, edits, edits.map { it.path }.toSet(), verifyGraph)
+    }
+
+    /** Publish the append first. The Java writer still owns every replacement
+     * when it checks the postimages, including the tag. Never publish a subset
+     * of a proved graph, even when it contains more than two producers.
+     */
+    fun publishBound(writer: Forge1165NamespaceWriteback, edits: List<Forge1165NamespaceWriteback.Plan>,
+                     expected: Set<Path>, verifyGraph: (Set<Path>, Boolean) -> Unit): Forge1165NamespaceWriteback.Outcome {
+        require(fresh && fileKey == null && expected.size in 2..80 && path !in expected &&
+            edits.size == expected.size && edits.map { it.path }.toSet() == expected) {
+            "A tool tag requires the complete typed edit set"
+        }
         val created = mutableListOf<Path>()
         val errors = mutableListOf<String>()
         var written = emptySet<Path>()
