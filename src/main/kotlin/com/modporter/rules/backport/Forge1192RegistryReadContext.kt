@@ -146,11 +146,13 @@ internal object Forge1192RegistryReadContext {
     fun conflict(graph: Map<Path, String>, owners: Set<String>): String? {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setPreprocessUnicodeEscapes(true))
-        val names = scopes.intersect(owners).map { it.substringAfterLast('.') }.toSet()
+        val names = (scopes + "java.lang.AutoCloseable").intersect(owners).map { it.substringAfterLast('.') }.toSet()
         for ((path, source) in graph) {
             val parsed = parser.parse(source)
             if (!parsed.isSuccessful || parsed.result.isEmpty) return "Unparsed registry peer at $path"
             val unit = parsed.result.get()
+            if (Forge1192WorldRegistryKeys.WORLD_DATA in owners && Forge1192WorldRegistryKeys.liveConflict(unit))
+                return "Unverified world registry dispatch at $path"
             val clash = unit.findAll(TypeDeclaration::class.java).firstOrNull { it.nameAsString in names }
             if (clash != null) return "A project declaration may replace ${clash.nameAsString} at $path"
             if (BUF in owners && unit.findAll(MethodDeclaration::class.java).any {

@@ -37,7 +37,7 @@ internal object Forge1192RegistryOwners : Pass {
     private const val KEY = "forge1192-native-tag-key-owner"
     private const val TYPE_KEY = "forge1192-native-entity-type-key"
     private const val SCOPED_READ = "forge1192-lexical-registry-read"
-    override val registeredRuleIds = setOf(FIELD, KEY, TYPE_KEY, SCOPED_READ, Forge1192RegistryIdentifiers.ID)
+    override val registeredRuleIds = setOf(FIELD, KEY, TYPE_KEY, SCOPED_READ, Forge1192WorldRegistryKeys.ID, Forge1192WorldRegistryKeys.LIVE, Forge1192RegistryIdentifiers.ID)
     private const val old = "net.minecraft.core.registries.BuiltInRegistries"
     private const val target = "net.minecraft.core.Registry"
     private const val oldSimple = "BuiltInRegistries"
@@ -187,6 +187,7 @@ internal object Forge1192RegistryOwners : Pass {
         val owners = linkedSetOf<String>()
         val graph = linkedMapOf<Path, String>()
         val scopedOwners = linkedSetOf<String>()
+        val worldHolds = mutableListOf<RuleRefusal>()
         Files.walk(source).use { paths ->
             for (file in paths.filter { Files.isRegularFile(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()) {
                 val initial = file.readText()
@@ -197,7 +198,23 @@ internal object Forge1192RegistryOwners : Pass {
                     if (!p.isSuccessful || p.result.isEmpty) {
                         return PassResult(name, emptyList(), errors = listOf("Cannot safely parse native tag keys in $file"))
                     }
-                    adaptTagKeyOwners(p.result.get(), file)?.let { (updated, changesForTags) ->
+                    val world = Forge1192WorldRegistryKeys.stage(p.result.get(), file, initial)
+                    if (world != null) {
+                        val issue = world.reason
+                        if (issue != null) {
+                            if (!world.mixed || oldPattern.containsMatchIn(initial))
+                                return refuse(file, world.line, issue, Forge1192WorldRegistryKeys.ID)
+                            worldHolds += RuleRefusal(Forge1192WorldRegistryKeys.ID, file, world.line, issue)
+                            continue
+                        }
+                        scopedOwners += Forge1192WorldRegistryKeys.owners
+                        if (world.changes.any { it.ruleId == Forge1192WorldRegistryKeys.LIVE })
+                            scopedOwners += setOf(Forge1192WorldRegistryKeys.WORLD_DATA, Forge1192WorldRegistryKeys.WORLD_GEN)
+                        originals[file] = initial
+                        before = world.text
+                        outputs[file] = before
+                        changes += world.changes
+                    } else adaptTagKeyOwners(p.result.get(), file)?.let { (updated, changesForTags) ->
                         if ("\\u" in initial) return refuse(file, changesForTags.first().line,
                             "Unicode escapes prevent a lexical tag-owner proof", KEY)
                         owners += setOf(sourceKeys, nativeTagKey, target)
@@ -288,7 +305,7 @@ internal object Forge1192RegistryOwners : Pass {
                 outputs[file] = LexicalPreservingPrinter.print(unit)
             }
         }
-        if (outputs.isEmpty()) return PassResult(name, emptyList())
+        if (outputs.isEmpty()) return PassResult(name, emptyList(), refusals = worldHolds)
         val identityFailure = Forge1192RegistryIdentifiers.stage(source, originals, outputs, changes)
         if (identityFailure != null) return PassResult(name, emptyList(), refusals = listOf(identityFailure))
         if (changes.any { it.ruleId == Forge1192RegistryIdentifiers.ID }) owners += Forge1192RegistryIdentifiers.OWNER
@@ -299,9 +316,10 @@ internal object Forge1192RegistryOwners : Pass {
             return refuse(first.file, first.line, "Registry declaration not owned by the SDK: $conflict", first.ruleId)
         }
         val lookup = changes.firstOrNull { it.ruleId == TYPE_KEY }
-        val scoped = changes.firstOrNull { it.ruleId == SCOPED_READ }
+        val scoped = changes.firstOrNull { it.ruleId == SCOPED_READ || it.ruleId == Forge1192WorldRegistryKeys.ID ||
+                it.ruleId == Forge1192WorldRegistryKeys.LIVE }
         if (scoped != null) {
-            fun hold(reason: String) = refuse(scoped.file, scoped.line, reason, SCOPED_READ)
+            fun hold(reason: String) = refuse(scoped.file, scoped.line, reason, scoped.ruleId)
             val all = peers ?: return hold("Registry reads require an unlinked Java-only source graph")
             if (all.filterKeys { it.startsWith(source) } != graph || originals.any { (file, text) -> graph[file] != text })
                 return hold("Registry subject changed before publication")
@@ -310,18 +328,18 @@ internal object Forge1192RegistryOwners : Pass {
             Forge1192RegistryReadContext.conflict(all, scopedOwners)?.let { return hold(it) }
             if (write && !Forge1192JavaSources.publishMainWithPeers(projectDir, all, outputs))
                 return hold("Registry owner source graph changed during publication")
-            return PassResult(name, changes)
+            return PassResult(name, changes, refusals = worldHolds)
         }
         if (lookup != null) {
             if (!Forge1192JavaSources.closedRoot(projectDir) || originals.any { (file, text) -> graph[file] != text } ||
                 write && !Forge1192JavaSources.publish(projectDir, graph, outputs))
                 return refuse(lookup.file, lookup.line, "Entity lookup needs a stable, closed Java source graph", TYPE_KEY)
-            return PassResult(name, changes)
+            return PassResult(name, changes, refusals = worldHolds)
         }
         if (write) for ((file, original) in originals) {
             if (file.readText() != original) return refuse(file, 1, "Registry source changed before publication")
         }
         if (write) outputs.forEach { (file, output) -> file.writeText(output) }
-        return PassResult(name, changes)
+        return PassResult(name, changes, refusals = worldHolds)
     }
 }
