@@ -35,7 +35,9 @@ public final class LegacyVillagerPlugin implements IFMLLoadingPlugin, IClassTran
         if (!type.name.equals(VILLAGER)) throw new IllegalStateException("Unmapped villager class");
         MethodNode getter = null, offers = null;
         MethodInsnNode choose = null;
-        for (MethodNode method : type.methods) {
+        // Some runtime distributions strip the optional generic signature from ASM.
+        for (Object member : type.methods) {
+            MethodNode method = (MethodNode) member;
             if (method.desc.equals("()I") && (method.name.equals("getProfession") || method.name.equals("func_70946_n"))) getter = method;
             if (method.desc.equals("()V") && (method.name.equals("populateBuyingList") || method.name.equals("func_175554_cu"))) offers = method;
             for (AbstractInsnNode insn : method.instructions.toArray()) {
