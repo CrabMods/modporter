@@ -11,7 +11,7 @@ import javax.lang.model.type.TypeMirror;
 
 import static com.modporter.rules.forge1122to1165.StableProjectAttribution.*;
 
-/** Opaque, declaration-only source API, never an event or a use-site rewrite. */
+/** Callback declarations; only the separate client mode may also authorize a linked listener. */
 final class CallbackDescriptorAttribution {
     private static final String NONNULL = "javax.annotation.Nonnull";
     private static final String LIST = "java.util.List";
@@ -46,6 +46,16 @@ final class CallbackDescriptorAttribution {
                                    Set<Path> selected, boolean legacy) throws IOException {
         return session.compile(binaries, sources, selected, legacy, (unit, old) ->
             new CallbackDescriptorAttribution(unit, old).verify());
+    }
+
+    static Map<Path, Plan> inspectClient(Session session, List<Path> binaries, Map<Path, String> sources,
+                                         Set<Path> selected, Path listener, boolean legacy) throws IOException {
+        require(selected.contains(listener) && selected.size() >= 2, "Missing listener/predicate pair");
+        return session.compile(binaries, sources, selected, legacy, (unit, old) ->
+            Path.of(unit.declarations().getSourceFile().toUri()).equals(listener)
+                ? new HighlightDispatchAttribution(unit, old, selected).verify()
+                : new CallbackDescriptorAttribution(unit, old).verify(),
+            (unit, old) -> HighlightDispatchAttribution.verifyCompanion(unit, selected));
     }
 
     static Set<String> names(boolean legacy) {

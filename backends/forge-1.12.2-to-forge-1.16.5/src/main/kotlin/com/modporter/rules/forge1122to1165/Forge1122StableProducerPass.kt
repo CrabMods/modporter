@@ -68,9 +68,11 @@ internal class Forge1122StableProducerPass(
         val annotations: Path?,
         val highlightForge: Path?,
         val highlightBus: Path?,
+        val nestedNames: Path?,
     )
 
-    private val highlight = DESCRIPTORS_MODE in chosen &&
+    private val api = DESCRIPTORS_MODE in chosen || DISPATCH_MODE in chosen
+    private val highlight = api &&
         (System.getenv(HIGHLIGHT_FORGE) != null || System.getenv(HIGHLIGHT_BUS) != null)
 
     private fun verified() = Inputs(
@@ -99,7 +101,7 @@ internal class Forge1122StableProducerPass(
         if (strings) StockResourceFiles.checked(System.getenv(STRING_AT),
             "f8023079655a7ac5dbaa3a2b9e98982d85b834064435170d236a2dd22de79133",
             "official AT string constructor overlay") else null,
-        if (DESCRIPTORS_MODE in chosen) StockResourceFiles.checked(System.getenv(API_ANNOTATIONS),
+        if (api) StockResourceFiles.checked(System.getenv(API_ANNOTATIONS),
             "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
             "JSR-305 3.0.2 callback annotations") else null,
         if (highlight) StockResourceFiles.checked(System.getenv(HIGHLIGHT_FORGE),
@@ -108,6 +110,11 @@ internal class Forge1122StableProducerPass(
         if (highlight) StockResourceFiles.checked(System.getenv(HIGHLIGHT_BUS),
             "8754a57ff4d15dffcab15f50b691f4a9c1108b057fbcfff5c915ce928c41f84e",
             "Forge event bus 4.0.0") else null,
+        // Only javac sees this view: the two stable-39 RayTraceResult classes with
+        // the mapped InnerClasses simple name. Originals remain the runtime owners.
+        if (mode == DISPATCH_MODE) StockResourceFiles.checked(System.getenv(HIT_NAMES),
+            "8eb4db4fb770399279234195fb91b2c6b3bbc6f21e8b8feb9127910671faa053",
+            "stable-39 RayTraceResult.Type compiler metadata") else null,
     )
 
     /**
@@ -127,7 +134,7 @@ internal class Forge1122StableProducerPass(
 
     // This owner covers the entire callback graph, even when the graph fails.
     // The generic compound pass must never commit one implementation beforehand.
-    internal val reservesCallbackDescriptors get() = mode == DESCRIPTORS_MODE
+    internal val reservesCallbackDescriptors get() = mode == DESCRIPTORS_MODE || mode == DISPATCH_MODE
     internal val reservesNativeTagGraph get() = integral || CALLBACKS_MODE in chosen
 
     private fun prepare(module: Path, rule: String, session: StableProjectAttribution.Session): Plan {
@@ -144,10 +151,13 @@ internal class Forge1122StableProducerPass(
         require(COLLECTOR_MODE in chosen || logApi == null) {
             "The log API control requires a tag collector profile"
         }
-        require(DESCRIPTORS_MODE !in chosen || chosen.size == 1) {
+        require(!api || chosen.size == 1) {
             "Opaque API declarations require an independent source contract"
         }
+        val dispatch = rule == DISPATCH
+        val listeners = linkedSetOf<Path>()
         val (note, summary) = when (rule) {
+            DISPATCH -> DISPATCH_NOTE to "Bind an already delivered block hit to its source-owned predicate"
             DESCRIPTORS -> API_NOTE to "Rebind complete abstract callback descriptors and retain nullability annotations"
             INTEGRAL -> if (strings) STRING_NOTE to
                 "Preserve live string references, null diagnostics and the original packet limits"
@@ -175,12 +185,25 @@ internal class Forge1122StableProducerPass(
             Map<Path, StableProjectAttribution.Plan> {
             // Dedicated distributions can bundle their own Netty copy. Resolve the pinned API first.
             val dependencies = listOfNotNull(if (legacy) pins.oldNetty else pins.stockNetty,
-                if (legacy) null else pins.logApi, pins.guava, pins.annotations, if (legacy) null else pins.stringOverlay, path,
+                if (legacy) null else pins.logApi, pins.guava, pins.annotations, if (legacy) null else pins.stringOverlay,
+                if (legacy && dispatch) pins.nestedNames else null, path,
                 if (legacy) null else pins.highlightForge, if (legacy) null else pins.highlightBus)
             return when (rule) {
                 INTEGRAL -> IntegralFrameAttribution.inspect(session, dependencies, sources, files, legacy, directions, strings)
                 CALLBACKS -> OpaqueTagAttribution.inspect(session, dependencies, sources, files, legacy)
                 DESCRIPTORS -> CallbackDescriptorAttribution.inspect(session, dependencies, sources, files, legacy)
+                DISPATCH -> {
+                    val listener = listeners.single()
+                    if (!legacy && path == pins.server) {
+                        // There is no camera type on a physical server. The entire client graph
+                        // must already have passed. Recompile every other source against the
+                        // dedicated SDK alone; a link back to the listener must fail.
+                        require(listener in sources && listener in files)
+                        CallbackDescriptorAttribution.inspect(session, dependencies,
+                            sources.filterKeys { it != listener }, files.filterNot { it == listener }.toSet(), false)
+                    } else CallbackDescriptorAttribution.inspectClient(session, dependencies, sources,
+                        files, listener, legacy)
+                }
                 EQUIPMENT -> EquipmentCallbackAttribution.inspect(session, dependencies, sources, files, legacy)
                 COLLECTOR -> TagCollectorAttribution.inspect(session, dependencies, sources, files, legacy)
                 TRANSFORM -> VectorTransformAttribution.inspect(session, dependencies, sources, files, legacy)
@@ -201,8 +224,8 @@ internal class Forge1122StableProducerPass(
         var seenHighlight = false
         val parser = JavaParser(ParserConfiguration().setStoreTokens(true)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
-        val legacySlots = if (rule == DESCRIPTORS) CallbackDescriptorAttribution.names(true) else emptySet()
-        val targetSlots = if (rule == DESCRIPTORS) CallbackDescriptorAttribution.names(false) else emptySet()
+        val legacySlots = if (api) CallbackDescriptorAttribution.names(true) else emptySet()
+        val targetSlots = if (api) CallbackDescriptorAttribution.names(false) else emptySet()
         for (file in graph.paths) {
             val text = graph.read(file).decodeToString(throwOnInvalidSequence = true)
             require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(text) &&
@@ -213,7 +236,7 @@ internal class Forge1122StableProducerPass(
             // an old binary dependency on the second run. javac proves the actual owner below.
             val candidate = directional && ("EnumFacing" in text || "Direction" in text) || when (rule) {
                 CALLBACKS, INTEGRAL -> "NBTTagCompound" in text || "CompoundNBT" in text || "NBTBase" in text || "INBT" in text
-                DESCRIPTORS -> legacySlots.any { it in text } || targetSlots.any { it in text }
+                DESCRIPTORS, DISPATCH -> legacySlots.any { it in text } || targetSlots.any { it in text }
                 EQUIPMENT -> "EntityEquipmentSlot" in text || "EquipmentSlotType" in text
                 COLLECTOR -> "Collector" in text && ("NBTTagList" in text || "ListNBT" in text)
                 TRANSFORM -> "Vec3d" in text || "Vector3d" in text
@@ -238,7 +261,8 @@ internal class Forge1122StableProducerPass(
                 if (integral && CALLBACKS_MODE in chosen && (rule == INTEGRAL) != ("PacketBuffer" in tokens)) continue
                 if ("NBTTagCompound" in tokens || "NBTBase" in tokens) selected.add(file)
                 if ("CompoundNBT" in tokens || "INBT" in tokens) mapped.add(file)
-            } else if (rule == DESCRIPTORS) {
+            } else if (api) {
+                if (dispatch && "SubscribeEvent" in tokens) listeners.add(file)
                 if ("DrawBlockHighlightEvent" in tokens || "DrawHighlightEvent" in tokens) seenHighlight = true
                 if (legacySlots.any { it in tokens }) selected.add(file)
                 if (targetSlots.any { it in tokens }) mapped.add(file)
@@ -278,17 +302,21 @@ internal class Forge1122StableProducerPass(
             mapped.isNotEmpty() && StockDirectionDirective(module, directive).present) {
             "String frames require a native transfer graph and the matching access declaration"
         }
-        if (rule == DESCRIPTORS) require(seenHighlight == highlight) {
+        if (dispatch) require(highlight && listeners.size == 1) {
+            "Client selection requires a single direct listener and both client event pins"
+        }
+        if (api) require(seenHighlight == highlight) {
             "The highlight declaration and both dedicated compiler inputs must be selected together"
         }
-        if (rule == DESCRIPTORS) require(selected.isNotEmpty() || mapped.isNotEmpty()) {
+        if (api) require(selected.isNotEmpty() || mapped.isNotEmpty()) {
             "No callback slot references a supported migrating native role"
         }
         if (selected.isEmpty() && mapped.isEmpty()) return Plan.sources(graph, note)
         Forge1122NativeOwnerSourceGuard.check(root, if (strings) PROTECTED + mapOf(
             "net.minecraft.nbt" to (PROTECTED.getValue("net.minecraft.nbt") + "StringNBT"),
             "java.util" to (PROTECTED["java.util"].orEmpty() + "Objects"),
-        ) else if (rule == DESCRIPTORS) PROTECTED + API_PROTECTED else PROTECTED)
+        ) else if (dispatch) PROTECTED + API_PROTECTED + CLIENT_PROTECTED
+            else if (api) PROTECTED + API_PROTECTED else PROTECTED)
         val originals = graph.compilerInputs()
         val proof = if (selected.isEmpty()) emptyMap() else inspect(pins.source, originals, selected, true)
         for ((file, plan) in proof) {
@@ -305,11 +333,17 @@ internal class Forge1122StableProducerPass(
             })
         }
         graph.onProjection(rule) { sources ->
+            val files = selected.ifEmpty { mapped }
+            var verifiedClient: Map<Path, StableProjectAttribution.Plan>? = null
             for (target in targets) {
-                val result = inspect(target, sources, selected.ifEmpty { mapped }, false)
-                require(proof.all { (file, plan) -> result.getValue(file).evidence() == plan.evidence() }) {
-                    "$rule producer semantics changed on the target"
-                }
+                val dedicated = dispatch && target == pins.server
+                val baseline = if (dedicated) requireNotNull(verifiedClient) else proof
+                val result = inspect(target, sources, files, false)
+                val required = if (dedicated) files.filterNot { it in listeners }.toSet() else files
+                require(result.keys == required && result.all { (file, plan) ->
+                    baseline.isEmpty() || baseline.getValue(file).evidence() == plan.evidence()
+                }) { "$rule producer semantics changed on the target" }
+                if (dispatch && target == pins.client) verifiedClient = result
             }
         }
         return Plan.sources(graph, note)
@@ -340,10 +374,17 @@ internal class Forge1122StableProducerPass(
         private val COLLECTOR_NOTE = ReportNote("Native tag collectors",
             "Preserve ListTag's non-throwing refusal, diagnostics, bound-reference checks and merge aliasing. " +
                 "Only native tag values, ordinary buffer collectors and closed source graphs are covered.")
+        const val DISPATCH_MODE = "client-selection-dispatch"
+        const val DISPATCH = "forge1122-1165.stable-client-selection-dispatch"
+        private val DISPATCH_NOTE = ReportNote("Physical client callback only",
+            "Checks one already delivered, native player-view block hit and its opaque predicate. " +
+                "The dedicated compiler checks every other source without this listener. No registration, " +
+                "render timing, underwater eligibility, graphics or runtime side safety is inferred.")
         const val DESCRIPTORS_MODE = "callback-descriptors"
         const val DESCRIPTORS = "forge1122-1165.stable-callback-descriptors"
         const val API_ANNOTATIONS = "MODPORTER_FORGE1122_API_ANNOTATIONS"
         const val HIGHLIGHT_FORGE = "MODPORTER_FORGE1122_API_HIGHLIGHT_FORGE"
+        const val HIT_NAMES = "MODPORTER_FORGE1122_DISPATCH_NESTED_NAMES"
         const val HIGHLIGHT_BUS = "MODPORTER_FORGE1122_API_HIGHLIGHT_BUS"
         private val API_NOTE = ReportNote("Opaque callback descriptors",
             "Rebind abstract source signatures only. Keep local enum labels, parameter order and JSR-305 annotations. " +
@@ -378,7 +419,7 @@ internal class Forge1122StableProducerPass(
         private val RULES = linkedMapOf(
             MODE to SERIALIZER, ROCK_MODE to ROCK, POSITION_MODE to POSITION, FINITE_MODE to FINITE,
             TRANSFORM_MODE to TRANSFORM, COLLECTOR_MODE to COLLECTOR, EQUIPMENT_MODE to EQUIPMENT, CALLBACKS_MODE to CALLBACKS,
-            INTEGRAL_MODE to INTEGRAL, DESCRIPTORS_MODE to DESCRIPTORS)
+            INTEGRAL_MODE to INTEGRAL, DESCRIPTORS_MODE to DESCRIPTORS, DISPATCH_MODE to DISPATCH)
         private val FINITE_NOTE = ReportNote("Direction enum maps",
             "Native labels, explicit default, null selection and local enum mappings are preserved. " +
                 "Ordinal tables, stateful constants and unverified consumers are not covered.")
@@ -417,6 +458,13 @@ internal class Forge1122StableProducerPass(
             "java.util" to setOf("List"),
             "net.minecraft.util" to (PROTECTED.getValue("net.minecraft.util") + setOf("EnumHand", "Hand")),
         )
+        private val CLIENT_PROTECTED = mapOf(
+            "net.minecraft.client.renderer" to setOf("ActiveRenderInfo"),
+            "net.minecraft.util.math" to (PROTECTED.getValue("net.minecraft.util.math") +
+                setOf("RayTraceResult", "BlockRayTraceResult")),
+            "net.minecraftforge.fml.common.eventhandler" to setOf("Event", "Cancelable", "SubscribeEvent"),
+            "net.minecraftforge.eventbus.api" to setOf("Event", "Cancelable", "SubscribeEvent"),
+        )
         private val ROCK_NOTE = ReportNote("Rock constructor properties",
             "Only the verified constructor, effective blast resistance, tool requirement and pillar axis " +
                 "are migrated. Harvest events, registration, metadata conversion and existing saves are not covered.")
@@ -437,8 +485,11 @@ internal class Forge1122StableProducerPass(
             // Only an independent persistence graph can be combined with this source forwarder.
             // A translated dependency, a second source root or any other Java writer stays held.
             val setting = System.getenv(ENV)
-            val annotationControls = if (setting == DESCRIPTORS_MODE)
-                setOf(API_ANNOTATIONS, HIGHLIGHT_FORGE, HIGHLIGHT_BUS) else emptySet()
+            val annotationControls = when (setting) {
+                DESCRIPTORS_MODE -> setOf(API_ANNOTATIONS, HIGHLIGHT_FORGE, HIGHLIGHT_BUS)
+                DISPATCH_MODE -> setOf(API_ANNOTATIONS, HIGHLIGHT_FORGE, HIGHLIGHT_BUS, HIT_NAMES)
+                else -> emptySet()
+            }
             val fields = setting?.removeSuffix(",$STRING_FRAMES")
             val profile = fields?.removeSuffix(",$DIRECTION_BITS")
             val directionControls = if (fields != profile && profile in setOf(

@@ -605,3 +605,59 @@ Verifying the declaration against a stock server projection with the supplied
 compiler dependencies does not certify runtime side safety. Do not install a
 client-only listener on a dedicated server. Rebuild callers against the new
 descriptor and audit the event subtype and side at each real dispatch site.
+
+### Optional physical-client block-selection dispatch
+
+`MODPORTER_FORGE1122_STABLE_PRODUCERS=client-selection-dispatch` is a
+separate mode. It does not extend the opaque carrier mode. Use the ordinary
+Analyze and Port commands on a closed callback graph containing one matching
+event listener. Supply both highlight pins above and the same
+`MODPORTER_FORGE1122_SOURCE_ABI`, `MODPORTER_FORGE1122_STABLE39_CLIENT`,
+`MODPORTER_FORGE1122_API_ANNOTATIONS`, `MODPORTER_FORGE1165_STOCK_MCP_CLIENT`
+and `MODPORTER_FORGE1165_STOCK_MCP_SERVER` inputs as for descriptors.
+
+Stable-39 exposes `RayTraceResult$Type` with a stale `InnerClasses` short
+name. From the repository root, point `MCP_CONFIG` at the original
+`de.oceanlabs.mcp:mcp_config:1.12.2-20200226.224830@zip` archive (SHA-256
+`e2ddd3a7bb65618ad0de1d8fc0334527e5c346180300d94bfc7d3727b1976b42`).
+
+```sh
+python3 scripts/prepare_forge1122_hit_names.py \
+  "$MODPORTER_FORGE1122_STABLE39_CLIENT" "$MCP_CONFIG" "$PWD/hit-names.jar"
+export MODPORTER_FORGE1122_DISPATCH_NESTED_NAMES="$PWD/hit-names.jar"
+export MODPORTER_FORGE1122_STABLE_PRODUCERS=client-selection-dispatch
+```
+
+The script verifies the mapping rows and both original classes. It creates
+a new two-class compiler view, never overwrites an existing file and does
+not edit the SDK. Only the nested simple name is projected; all instructions,
+descriptors, flags and binary names stay intact. The required view SHA-256 is
+`8eb4db4fb770399279234195fb91b2c6b3bbc6f21e8b8feb9127910671faa053`.
+This is not an official distribution. Never add it to the runtime classpath,
+package it in a mod, or ship it to other users.
+
+The transaction covers the predicate, its passive listener and the admitted
+companion declarations. The listener must have a single instance subscriber
+using the default event policy. It reads the target once, tests for a block,
+looks up that position in the view player's world, calls the matching
+predicate on the block, then forwards the boolean to `setCanceled`.
+Re-attribution checks the actual method owners, arguments, receiver identity
+and order. Static handlers, additional effects, registration, dynamic class
+discovery, incompatible imports and unverified escaped references are not
+included.
+
+The target checks both `instanceof BlockRayTraceResult` and
+`getType() == RayTraceResult.Type.BLOCK`: a miss can be represented by
+a block-hit object. It reads the event's own camera entity once; it will not
+substitute the local singleton or invoke the callback for a non-player camera.
+The contract is deliberately about an already delivered native player-view
+block hit. It makes no assertion that the two renderers emit events on the
+same frames or under identical water and material conditions.
+
+All Java files remain in the output. The complete graph must validate on
+the client SDK. Only the non-listener graph can be compiled against a
+stock dedicated SDK without client classes. Recheck the finished mod's
+physical-side isolation separately: never load or register the listener on
+a dedicated server. Camera initialization, listener registration, a live
+world block callback, render output and whole-mod acceptance require
+independent runtime evidence.
