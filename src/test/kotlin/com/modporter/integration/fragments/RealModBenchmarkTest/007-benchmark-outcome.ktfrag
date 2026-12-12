@@ -355,7 +355,7 @@
 
     data class RuntimeLogAudit(
         val findings: List<String>,
-        val allowedIssues: List<String>
+        val allowedIssues: List<String>, val inheritedLines: Map<Int, String> = emptyMap()
     )
 
     private fun CheckResult.allowedRuntimeIssueNote(): String? {

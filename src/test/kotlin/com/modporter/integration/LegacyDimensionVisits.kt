@@ -2,6 +2,8 @@ package com.modporter.integration
 
 import java.nio.file.Path
 import java.util.Base64
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /** Stage the common native dimension probe in the existing client-only benchmark compilation unit. */
 internal object LegacyDimensionVisits {
@@ -82,6 +84,15 @@ internal object LegacyDimensionVisits {
             }
             return 5L * (seen.size - count)
         }
+    }
+
+    fun origins(log: Path): Path = log.resolveSibling(log.fileName.toString() + ".origins.json")
+
+    fun recordOrigins(log: Path, evidence: Map<Int, String>) {
+        val lines = evidence.mapKeys { it.key.toString() } + mapOf(
+            "policy" to "verified-upstream-and-vanilla.v2", "sha256" to LegacyBenchmarkReceiptCache.hash(log)
+        )
+        java.nio.file.Files.writeString(origins(log), Json.encodeToString(lines), java.nio.file.StandardOpenOption.CREATE_NEW)
     }
 
     fun verifier(repo: Path): Path = repo.resolve("scripts/verify_dimension_gate.py")

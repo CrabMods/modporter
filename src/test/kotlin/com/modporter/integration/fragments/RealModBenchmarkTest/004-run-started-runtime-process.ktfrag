@@ -123,6 +123,9 @@
             )
         }
 
+        if (logFile.fileName.toString().endsWith("-runClientWorld.log") && audit.inheritedLines.isNotEmpty()) {
+            LegacyDimensionVisits.recordOrigins(logFile, audit.inheritedLines)
+        }
         val missingReady = runtimeLogPolicy.missingReadyChecks(logFile)
         if (missingReady.isNotEmpty()) {
             val progressNote = if (progressTimeoutTriggered) {

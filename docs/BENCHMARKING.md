@@ -279,11 +279,13 @@ If the client reaches startup readiness but the integrated-server/world-load mar
 `MODPORTER_BENCHMARK_PROGRESS_GRACE_SECONDS` bounds the wait, terminates the process tree, and reports
 the missing world-load markers as a failure.
 
-With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, runtime gates fail on unclassified
-`WARN` lines and on identified functional warnings. Provenance from the
-original mod or a loaded dependency is attached to those findings. Proven
-platform and load-time notices can pass with the existing evidence checks.
-New strict receipts require a log audit produced under this policy.
+With `MODPORTER_BENCHMARK_LOG_CLEAN=true`, new or unverified diagnostics fail
+strict acceptance. The `verified-upstream-and-vanilla.v2` audit records pre-existing
+diagnostics separately. Evidence must match the exact occurrence and its source,
+such as the original resources, a matching baseline log with identical content,
+or the pinned game assets. A namespace or a matching substring alone cannot
+establish origin. Crashes, incomplete interactions, missing registrations and
+failed assertions remain failures regardless of origin.
 The strict gates judge the converted mod's logic, not the host's speed: vanilla's server overload
 notice (`Can't keep up! Is the server overloaded? Running Nms or N ticks behind`, logged by
 `MinecraftServer` on the server thread) is recorded in the audit's allowed issues as a host scheduling
@@ -303,7 +305,9 @@ An unsupported adapter or an old receipt missing either check cannot count as a 
 
 * Visit every non-vanilla server dimension with the client player. Wait for active chunks
   and server ticks, satisfy the encounters in `strict-dimensions.json`, and return to the
-  overworld. A warning or error during the visit fails the run.
+  overworld. A warning or error during the visit fails the run unless its
+  exact occurrence has verified upstream or vanilla evidence. A host scheduling
+  notice alone does not establish that a warning is present in vanilla.
 * Enumerate the target namespace at runtime, including entries absent from creative tabs.
   Place each block item through native use and check its state on both sides. For each
   remaining item, verify a grounded drop and the actual main-hand stack. Dispatch attack

@@ -1218,7 +1218,7 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
             expectedContentManifest=dict(noItemRegistrations=False)
         )), encoding="utf-8")
         (client / "log-audit.json").write_text(json.dumps(dict(
-            passed=True, findingCount=0, runtimeWarningPolicy="functional-warnings-block.v1"
+            passed=True, findingCount=0, runtimeWarningPolicy="verified-upstream-and-vanilla.v2"
         )), encoding="utf-8")
         harness = dict(
             sessionId="s1", allScenariosPassed=True, failedCount=0, cleanupFailureCount=0,

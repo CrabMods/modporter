@@ -64,6 +64,9 @@ internal class LegacyBenchmarkReceiptCache private constructor(
             val file = Path.of(prior.evidence.getValue(task).path)
             Files.copy(file, reports.resolve("$caseId-$task.log"))
         }
+        prior.evidence["worldOrigins"]?.let {
+            Files.copy(Path.of(it.path), LegacyDimensionVisits.origins(reports.resolve("$caseId-runClientWorld.log")))
+        }
         Files.copy(record, reports.resolve("$caseId-reused-runtime.json"))
         prior.verdict
     }.getOrNull()
@@ -78,6 +81,8 @@ internal class LegacyBenchmarkReceiptCache private constructor(
             evidence[name] = Artifact(path.toAbsolutePath().toString(), digest)
         }
         for (task in requestedTasks) add(task, reports.resolve("$caseId-$task.log"))
+        val origins = LegacyDimensionVisits.origins(reports.resolve("$caseId-runClientWorld.log"))
+        if ("runClientWorld" in requestedTasks && Files.isRegularFile(origins, NOFOLLOW_LINKS)) add("worldOrigins", origins)
         fun addRecorded(name: String, path: String?, digest: String?) {
             if (path != null) add(name, Path.of(path), requireNotNull(digest))
         }

@@ -578,7 +578,7 @@ try {
     if ($Lane -eq 'client') {
         $staged = Get-Content -LiteralPath $stagingReceipt -Raw | ConvertFrom-Json
         $dimensionArgs = @('-B', $dimensionVerifier, '--log', $runtimeLog, '--log', $gameLog,
-            '--harness', $harnessReceipt, '--input', $staged.sourceJarPath, '--input', $originalModuleRoot,
+            '--harness', $harnessReceipt, '--audit', $logAuditReceipt, '--input', $staged.sourceJarPath, '--input', $originalModuleRoot,
             '--manifest', $staged.expectedContentManifest.path, '--namespace', $staged.targetModId,
             '--output', $dimensionReceipt)
         if ($InputRoot) {

@@ -128,6 +128,46 @@ class WorldGatesTest(unittest.TestCase):
             mob.update(companionUuid="11111111-1111-4444-8888-999999999999")
             self.assertTrue(self.check(self.transcript())["passed"])
 
+    def test_a_proven_warning_only_covers_its_recorded_log_line(self):
+        import hashlib
+        text = self.transcript()
+        warning = "[Render thread/WARN] [minecraft/SoundEngine]: Missing sound for event: aether:existing"
+        marker = "[Server thread/INFO] [ModPorterDimensions] SERVER"
+        log = self.root / "example-runClientWorld.log"
+        origin = log.with_name(log.name + ".origins.json")
+        reviewed = text.replace(marker, warning + "\n" + marker)
+        line = str(reviewed.splitlines().index(warning) + 1)
+
+        def bind(content):
+            log.write_text(content, encoding="utf-8")
+            record = {"policy": gate.vanilla.POLICY, "sha256": hashlib.sha256(log.read_bytes()).hexdigest(),
+                      line: "source-inherited missing sound definition warning (aether:existing)"}
+            origin.write_text(json.dumps(record), encoding="utf-8")
+
+        bind(reviewed)
+        self.assertTrue(gate.verify([log], [self.jar], manifest=self.manifest)["passed"])
+        log.write_text(reviewed + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "different log bytes"):
+            gate.verify([log], [self.jar])
+        for text in (reviewed.replace(warning, warning + "\n" + warning),
+                     reviewed.replace(warning, "[Server thread/FATAL] Ticking entity"),
+                     reviewed.replace(warning, "[Render thread/ERROR] Failed to create screen for menu type: aether:test")):
+            bind(text)
+            with self.assertRaisesRegex(ValueError, "warning or error"):
+                gate.verify([log], [self.jar])
+
+    def test_a_clean_flag_or_ordinary_host_note_cannot_waive_dimension_warnings(self):
+        import hashlib
+        text = self.transcript().replace("[ModPorterDimensions] SERVER",
+                                         "[Server thread/WARN] missing biome\n[ModPorterDimensions] SERVER")
+        self.log.write_text(text, encoding="utf-8")
+        self.game.write_text(text, encoding="utf-8")
+        digest = hashlib.sha256(self.log.read_bytes()).hexdigest()
+        audit = dict(runtimeWarningPolicy=gate.vanilla.POLICY, logSha256=digest, gameLog=dict(sha256=digest),
+                     passed=True, findingCount=0, allowedConditions=[dict(line=3, conditionId="host-warning")])
+        with self.assertRaisesRegex(ValueError, "warning or error"):
+            gate.verify([self.log, self.game], [self.jar], harness={}, audit=audit)
+
     def test_native_key_events_cannot_cover_a_missing_menu_screen(self):
         valid = self.transcript()
         for log in ["[Render thread/WARN] [minecraft/MenuScreens]: Failed to create screen for menu type: aether:book",

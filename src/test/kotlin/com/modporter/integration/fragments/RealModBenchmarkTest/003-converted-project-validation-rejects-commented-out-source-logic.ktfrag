@@ -602,6 +602,7 @@
             keyParts += immutableRoots.values
             keyParts += hash(LegacyDimensionVisits.verifier(repo))
             keyParts += hash(repo.resolve("scripts/verify_world_content.py"))
+            keyParts += hash(repo.resolve("scripts/vanilla_sound_evidence.py"))
             keyParts += requestedRuns.sorted()
             for ((task, value) in doc.getValue("runs").jsonObject.toSortedMap()) {
                 keyParts += task

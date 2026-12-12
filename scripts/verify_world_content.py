@@ -43,7 +43,14 @@ def validate_sample(key, sample):
                 require(sample.get(action) is True, f"Missing {action} observation for {key}")
 
 
-def parse(path):
+def inherited(number, line, reviewed):
+    # Fatal lines and runtime exceptions cannot be downgraded to resource diagnostics.
+    return (number in reviewed and re.search(r"/(?:WARN|ERROR)\]", line) is not None
+            and not re.search(r"(?i)(?:Exception in thread|Ticking entity|/FATAL\]|Encountered an unexpected exception"
+                              r"|Failed to create screen for menu type:|\[ModPorterContent\])", line))
+
+
+def parse(path, reviewed=()):
     inventory = None
     observations = {}
     namespace = None
@@ -53,7 +60,7 @@ def parse(path):
     with Path(path).open(encoding="utf-8-sig", errors="strict") as log:
         for number, raw in enumerate(log, 1):
             line = ANSI.sub("", raw).rstrip()
-            if inventory is not None and not complete and ERROR.search(line):
+            if inventory is not None and not complete and ERROR.search(line) and not inherited(number, line, reviewed):
                 raise ValueError(f"In-world registry error at {path}:{number}: {line[:400]}")
             marker = MARKER.search(line)
             if not marker:
@@ -95,10 +102,10 @@ def parse(path):
                 observations=observations, player=restored_player, restored=True)
 
 
-def verify(logs, harness=None, manifest=None, namespace=None):
+def verify(logs, harness=None, manifest=None, namespace=None, reviewed=None):
     result = None
     for log in logs:
-        observed = parse(log)
+        observed = parse(log, (reviewed or {}).get(Path(log), ()))
         require(result is None or result == observed, "Console and game registry evidence disagree")
         result = observed
     require(result is not None, "Missing registry evidence")

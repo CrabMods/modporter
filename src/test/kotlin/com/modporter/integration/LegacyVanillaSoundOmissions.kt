@@ -1,6 +1,7 @@
 package com.modporter.integration
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonObject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -8,6 +9,9 @@ import java.nio.file.Path
 internal object LegacyVanillaSoundOmissions {
     private val missingEvent = Regex(
         """^\[[^\]]+] \[Render thread/WARN] \[minecraft/SoundEngine]: Missing sound for event: minecraft:([a-z0-9_.]+)$"""
+    )
+    private val emptyEvent = Regex(
+        """^\[[^\]]+] \[Render thread/WARN] \[minecraft/SoundEngine]: Unable to play empty soundEvent: minecraft:([a-z0-9_./-]+)$"""
     )
     private val vanillaOmissions = setOf("item.goat_horn.play", "entity.goat.screaming.horn_break")
     private val assetsArgument = Regex("""(?:^|, )--assetsDir, ([^,\]]+)(?:, |$)""")
@@ -17,24 +21,32 @@ internal object LegacyVanillaSoundOmissions {
 
     fun soundName(line: String): String? =
         missingEvent.matchEntire(line)?.groupValues?.get(1)?.takeIf { it in vanillaOmissions }
+            ?: emptyEvent.matchEntire(line)?.groupValues?.get(1)
+
+    fun matchesKind(line: String, sound: String): Boolean =
+        if (sound in vanillaOmissions) missingEvent.matches(line) else emptyEvent.matches(line)
 
     /** The 1.21.1 SoundEngine checks every registered event, including these omissions in Mojang's asset index. */
-    fun verified(lines: List<String>): Boolean {
+    fun verified(lines: List<String>): Boolean = verifiedEvents(lines).containsAll(vanillaOmissions)
+
+    fun verifiedEvents(lines: List<String>): Set<String> {
         val arguments = lines.firstOrNull { it.contains("/MODLAUNCHER]: ModLauncher running: args [") }
-            ?.substringAfter("ModLauncher running: args [")?.removeSuffix("]") ?: return false
+            ?.substringAfter("ModLauncher running: args [")?.removeSuffix("]") ?: return emptySet()
         val tokens = arguments.split(", ").zipWithNext().toMap()
         if (tokens["--launchTarget"] != "forgeclientdev" || tokens["--fml.mcVersion"] != "1.21.1" ||
-            tokens["--fml.neoForgeVersion"] != "21.1.230" || tokens["--assetIndex"] != "17") return false
-        val recordedRoot = assetsArgument.find(arguments)?.groupValues?.get(1) ?: return false
+            tokens["--fml.neoForgeVersion"] != "21.1.230" || tokens["--assetIndex"] != "17") return emptySet()
+        val recordedRoot = assetsArgument.find(arguments)?.groupValues?.get(1) ?: return emptySet()
         return runCatching {
             val root = Path.of(recordedRoot)
-            if (!root.isAbsolute) return false
+            if (!root.isAbsolute) return emptySet()
             val index = root.resolve("indexes/17.json")
             val sounds = root.resolve("objects/09/$mojangSoundObject")
             if (Files.size(index) != 449757L || LegacyBenchmarkReceiptCache.hash(index) != indexSha ||
-                Files.size(sounds) != 514016L || LegacyBenchmarkReceiptCache.hash(sounds) != soundsSha) return false
+                Files.size(sounds) != 514016L || LegacyBenchmarkReceiptCache.hash(sounds) != soundsSha) return emptySet()
             val definitions = Json.parseToJsonElement(Files.readString(sounds)).jsonObject
-            vanillaOmissions.none { it in definitions }
-        }.getOrDefault(false)
+            if (vanillaOmissions.any { it in definitions }) return emptySet()
+            val empty = definitions.filterValues { (it.jsonObject["sounds"] as? JsonArray)?.isEmpty() == true }.keys
+            vanillaOmissions + empty
+        }.getOrDefault(emptySet())
     }
 }

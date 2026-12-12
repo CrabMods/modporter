@@ -886,7 +886,7 @@ def verify_lane(directory, lane, jar_sha, mod_id):
             and harness["target"]["jarSha256"] == jar_sha
             and harness["target"]["originIsExpectedRegularJar"] is True,
             f"Wrong loaded JAR: {lane}")
-    require(audit.get("runtimeWarningPolicy") == "functional-warnings-block.v1",
+    require(audit.get("runtimeWarningPolicy") == "verified-upstream-and-vanilla.v2",
             f"Runtime log audit predates the functional warning policy: {lane}")
     require(audit["passed"] is True and audit["findingCount"] == 0, f"Strict log failure: {lane}")
     dependencies = verify_pinned_dependencies(run, harness, lane)
@@ -906,6 +906,8 @@ def verify_lane(directory, lane, jar_sha, mod_id):
                 and set(observed) <= set(expected), "JEI feature evidence does not prove visible target items")
     verify_records(harness)
     verify_records(audit)
+    import vanilla_sound_evidence
+    vanilla_sound_evidence.verify_audit(audit, harness, directory)
     verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness)
     verify_missing_model_texture_conditions(audit, harness, lane, jar_sha, mod_id)
     verify_external_mixin_refmap_conditions(audit, run, harness, lane, jar_sha, mod_id)
