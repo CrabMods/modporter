@@ -20,6 +20,30 @@ import kotlin.test.assertTrue
 class Neo2612ResolutionTest {
     @TempDir lateinit var temp: Path
 
+    @Test fun `a concrete collection copied into var keeps local and foreach element types`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = parser.parse("""
+            package example;
+            import java.util.*;
+            class Snapshot {
+                record Row(String key, Map<String,Integer> index) {}
+                static class Group { final Map<String,Integer> members = new HashMap<>(); }
+                void scan(List<Row> rows, Map<String,Group> groups) {
+                    var copy = List.copyOf(rows);
+                    copy.stream().map(r -> r.index().get(r.key())).toList();
+                    for (var group : List.copyOf(groups.values())) group.members.get("name");
+                }
+            }
+        """.trimIndent()).result.orElseThrow()
+        val reads = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "get" }
+        assertEquals(2, reads.size)
+        for (read in reads) {
+            assertTrue(Neo2612Resolution.cannotBeOwnedBy(read, setOf("net.minecraft.core.Registry"), solver), read.toString())
+        }
+    }
+
     @Test fun `a qualified construction can use a static nested type inherited from a parent`() {
         val sources = temp.resolve("members").createDirectories()
         val pkg = sources.resolve("example").createDirectories()

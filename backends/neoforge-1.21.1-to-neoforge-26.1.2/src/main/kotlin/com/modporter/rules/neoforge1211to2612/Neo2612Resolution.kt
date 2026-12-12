@@ -1121,15 +1121,36 @@ internal object Neo2612Resolution {
         val declarator = declarations.singleOrNull()?.takeIf { it.type.isVarType } ?: return null
         val loop = (declarator.parentNode.orElse(null) as? VariableDeclarationExpr)?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
         val type = if (loop != null && loop.variable.variables.any { it === declarator }) {
-            val iterable = typeOf(loop.iterable, types) ?: return null
+            val iterable = copiedList(loop.iterable, types) ?: typeOf(loop.iterable, types) ?: return null
             when {
                 iterable.isArray -> iterable.asArrayType().componentType
                 iterable.isReferenceType -> iterable.asReferenceType().getAllAncestors().plus(iterable.asReferenceType())
                     .firstOrNull { it.qualifiedName == "java.lang.Iterable" }?.typeParametersValues()?.singleOrNull() ?: return null
                 else -> return null
             }
-        } else typeOf(declarator.initializer.orElse(null) ?: return null, types) ?: return null
+        } else {
+            val value = declarator.initializer.orElse(null) ?: return null
+            copiedList(value, types) ?: typeOf(value, types) ?: return null
+        }
         return type.takeUnless { mentionsTypeVariable(it) || it.isWildcard }
+    }
+
+    /** With no target type, List.copyOf(Collection<? extends E>) infers the concrete
+     * element type of its argument. Do not carry the unbound E into a stream callback. */
+    private fun copiedList(value: Expression, types: TypeSolver): ResolvedType? {
+        val call = value as? MethodCallExpr ?: return null
+        if (call.nameAsString != "copyOf" || call.arguments.size != 1 || call.typeArguments.isPresent) return null
+        val scope = call.scope.orElse(null) ?: return null
+        val context = JavaParserFactory.getContext(call, types)
+        if (scope.toString() !in setOf("List", "java.util.List") ||
+            context.solveSymbol(scope.toString().substringBefore('.')).isSolved ||
+            solveStaticType(context, scope.toString())?.qualifiedName != "java.util.List") return null
+        val source = typeOf(call.getArgument(0), types)?.takeIf { it.isReferenceType }?.asReferenceType() ?: return null
+        val collection = (listOf(source) + source.allAncestors).firstOrNull { it.qualifiedName == "java.util.Collection" }
+            ?: return null
+        val element = collection.typeParametersValues().singleOrNull() ?: return null
+        if (element.isWildcard || mentionsTypeVariable(element)) return null
+        return ReferenceTypeImpl(types.solveType("java.util.List"), listOf(element))
     }
 
     /**
