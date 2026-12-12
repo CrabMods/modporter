@@ -93,6 +93,7 @@ abstract class ModPorterContentGate {
     private int aimTicks;
     private boolean restoring;
     private CompletableFuture<Boolean> serverRestored;
+    private CompletableFuture<Boolean> inventoryRestored;
     private int lastNetworkId = -1;
     private int settle;
     private boolean done;
@@ -159,7 +160,10 @@ abstract class ModPorterContentGate {
             issued = null;
             observed = false;
             restoring = current == null;
-            if (restoring) serverRestored = null;
+            if (restoring) {
+                inventoryRestored = null;
+                serverRestored = null;
+            }
         }
         if (++waiting > 240) {
             throw new IllegalStateException("Timed out verifying " + current + " inputs=" + dispatched
@@ -175,8 +179,20 @@ abstract class ModPorterContentGate {
                     java.util.Arrays.toString(server.getRunningThread().getStackTrace()));
         }
         if (restoring) {
-            // Wait for the client to observe the returned inventory and teleport.
-            // Verify the server after that synchronization, then recheck both sides.
+            // The return trip can pick up drops at the spawn point after the server
+            // teleports the player. Restore the original inventory exactly once, after
+            // the client acknowledges the position and the return area has settled.
+            if (center != null) {
+                if (mc.player.distanceToSqr(x, y, z) > 1.0) return false;
+                if (inventoryRestored == null) {
+                    if (++settle < 12) return false;
+                    settle = 0;
+                    inventoryRestored = server.submit(this::restoreInventory);
+                    return false;
+                }
+                if (!inventoryRestored.isDone() || !inventoryRestored.join()) return false;
+            }
+            // Both sides must stay clean after restoration. Never retry an inventory write.
             if (!restored(mc.player) || (center != null && (!clear(mc.level) ||
                     (lastNetworkId != -1 && mc.level.getEntity(lastNetworkId) != null)))) {
                 settle = 0;
@@ -700,6 +716,30 @@ abstract class ModPorterContentGate {
         return true;
     }
 
+    private boolean restoreInventory() {
+        ServerPlayer player = player();
+        if (player.distanceToSqr(x, y, z) > 1.0 || player.containerMenu != player.inventoryMenu ||
+                player.getInventory().getContainerSize() != savedSlots.size()) {
+            throw new IllegalStateException("Player did not return to the original inventory and position");
+        }
+        // A landing can displace a player slightly. Return to the recorded point
+        // once, then require the original strict position tolerance on both sides.
+        if (player.distanceToSqr(x, y, z) > 0.01) {
+            LOG.info("[ModPorterContent] Reposition after landing at {}", player.position());
+            player.setDeltaMovement(Vec3.ZERO);
+            player.teleportTo(x, y, z);
+        }
+        for (int slot = 0; slot < savedSlots.size(); slot++) {
+            ItemStack present = player.getInventory().getItem(slot);
+            if (!present.isEmpty() && !ItemStack.matches(present, savedSlots.get(slot))) {
+                LOG.info("[ModPorterContent] Restoring slot {} after return with {}", slot, present);
+            }
+            player.getInventory().setItem(slot, savedSlots.get(slot).copy());
+        }
+        player.inventoryMenu.broadcastChanges();
+        return true;
+    }
+
     private boolean restored(net.minecraft.world.entity.player.Player player) {
         if (center == null) return true;
         if (player.distanceToSqr(x, y, z) > 0.01 || player.getAbilities().flying != flying ||
@@ -795,7 +835,6 @@ abstract class ModPorterContentGate {
         LOG.info("[ModPorterContent] OK {} {}", key, JSON.toJson(result));
         if (!last) return prepare(player);
         lastNetworkId = live.networkId();
-        for (int slot = 0; slot < savedSlots.size(); slot++) player.getInventory().setItem(slot, savedSlots.get(slot).copy());
         player.inventoryMenu.broadcastChanges();
         player.getAbilities().flying = flying;
         player.onUpdateAbilities();
