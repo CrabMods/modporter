@@ -28,6 +28,16 @@ class Neo2612AccessTransformersTest {
     }
 
     @Test
+    fun `nested outline property moves from the render type to the native setup`() {
+        val old = "net.minecraft.client.renderer.RenderType\$OutlineProperty"
+        val target = "net.minecraft.client.renderer.rendertype.RenderSetup\$OutlineProperty"
+        val source = Neo2612AccessTransformers.SourceMembers(listOf(legacyJar(mapOf(old to emptyList()))))
+        val result = Neo2612AccessTransformers.migrate("public $old", source)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(target in result.text, result.text)
+    }
+
+    @Test
     fun `a missing field or class, or a target still narrower than requested, fails closed`() {
         val result = Neo2612AccessTransformers.migrate(
             """

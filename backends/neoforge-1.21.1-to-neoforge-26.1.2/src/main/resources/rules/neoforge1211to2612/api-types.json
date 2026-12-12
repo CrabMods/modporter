@@ -369,6 +369,12 @@
       "targetSourceSha256": "46cd8f5edc8c12d4092a57a81190e645d4fdb35d85d1611e9af6fdb7bee922e1"
     },
     {
+      "from": "net.minecraft.client.renderer.RenderType.OutlineProperty",
+      "to": "net.minecraft.client.renderer.rendertype.RenderSetup.OutlineProperty",
+      "targetSource": "net/minecraft/client/renderer/rendertype/RenderSetup.java",
+      "targetSourceSha256": "38e1f31288da10bbf4e5b0c9a7282f571b51c4702d4d9edd230b9099f41601dc"
+    },
+    {
       "from": "net.minecraft.client.renderer.RenderType",
       "to": "net.minecraft.client.renderer.rendertype.RenderType",
       "targetSource": "net/minecraft/client/renderer/rendertype/RenderType.java",
