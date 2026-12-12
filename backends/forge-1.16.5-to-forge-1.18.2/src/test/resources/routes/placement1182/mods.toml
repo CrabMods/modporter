@@ -1,0 +1,19 @@
+modLoader="javafml"
+loaderVersion="[40,41)"
+license="Test-only fixture"
+[[mods]]
+modId="mp_place1182"
+version="1.0.0"
+displayName="Forge 1.18.2 placement observation"
+[[dependencies.mp_place1182]]
+modId="forge"
+mandatory=true
+versionRange="[40.3.0]"
+ordering="NONE"
+side="BOTH"
+[[dependencies.mp_place1182]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.18.2]"
+ordering="NONE"
+side="BOTH"
