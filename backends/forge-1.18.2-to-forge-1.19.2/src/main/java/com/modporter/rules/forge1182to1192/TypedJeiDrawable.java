@@ -36,9 +36,12 @@ final class TypedJeiDrawable {
                    String owner, String member, String argument, String plugin) {}
     record Plan(List<Binding> bindings, List<Edit> edits) {
         void verify(List<HistoricJavaAttribution.Unit> units) {
+            verify(units, false);
+        }
+        void verify(List<HistoricJavaAttribution.Unit> units, boolean itemLayout) {
             Set<String> owners = new TreeSet<>();
             for (var b : bindings) owners.add(b.category);
-            var rebound = inspect(units, owners, true);
+            var rebound = inspect(units, owners, true, itemLayout);
             check(bindings.equals(rebound.bindings) && rebound.edits.isEmpty(),
                 "Changed item, helper, field, or publication after drawable migration");
         }
@@ -57,6 +60,11 @@ final class TypedJeiDrawable {
         return e == null ? "" : name(e.getEnclosingElement());
     }
     static Plan inspect(List<HistoricJavaAttribution.Unit> units, Set<String> owners, boolean edited) {
+        return inspect(units, owners, edited, false);
+    }
+    private static Plan inspect(List<HistoricJavaAttribution.Unit> units, Set<String> owners, boolean edited,
+                                boolean itemLayout) {
+        check(!itemLayout || edited, "A layout provider is only valid in the final target graph");
         var entries = new TreeMap<String, String>();
         var kinds = new TreeMap<String, Proof>();
         for (var u : units) {
@@ -72,7 +80,7 @@ final class TypedJeiDrawable {
                 @Override public Void visitNewClass(NewClassTree t, Void v) {
                     String key = declaring(u.trees().getElement(getCurrentPath()));
                     if (owners.contains(key)) {
-                        String plugin = p.entry(t, getCurrentPath());
+                        String plugin = p.entry(t, getCurrentPath(), itemLayout);
                         check(entries.put(key, plugin) == null, "Multiple category constructions");
                     }
                     return super.visitNewClass(t,v);
@@ -113,7 +121,7 @@ final class TypedJeiDrawable {
             var proof = e.getValue();
             if (proof.only == null) continue;
             check(entries.containsKey(e.getKey()), "No direct JEI category publication");
-            bindings.add(proof.verify(entries.get(e.getKey()), edited, edits));
+            bindings.add(proof.verify(entries.get(e.getKey()), edited, edits, itemLayout));
         }
         check(!bindings.isEmpty(), "No attributable category drawable");
         return new Plan(List.copyOf(bindings), List.copyOf(edits));
@@ -167,13 +175,13 @@ final class TypedJeiDrawable {
             check(is(type(recv),role),"Unproved receiver: " + role);
             return recv;
         }
-        String entry(NewClassTree t, TreePath constructorPath) {
+        String entry(NewClassTree t, TreePath constructorPath, boolean itemLayout) {
             check(t.getClassBody() == null && t.getEnclosingExpression() == null && t.getTypeArguments().isEmpty() &&
                 t.getArguments().size()==1 && t.getArguments().get(0) instanceof MethodInvocationTree,
                 "Indirect category construction");
             var gui = (MethodInvocationTree)t.getArguments().get(0);
-            var helpers = receiver(gui,HELPERS,"getGuiHelper",0);
-            check(helpers instanceof MethodInvocationTree && is(type(gui),GUI),"Unproved helper argument");
+            ExpressionTree helpers = itemLayout ? gui : receiver(gui,HELPERS,"getGuiHelper",0);
+            check(helpers instanceof MethodInvocationTree && is(type(gui),itemLayout ? HELPERS : GUI),"Unproved helper argument");
             var origin = receiver((MethodInvocationTree)helpers,REG,"getJeiHelpers",0);
             var at = constructorPath.getParentPath();
             check(at.getLeaf() instanceof MethodInvocationTree add && add.getArguments().size()==1 &&
@@ -227,7 +235,7 @@ final class TypedJeiDrawable {
             return new Stack(raw(value),sourceOwner,field.getSimpleName().toString(),type(payload).toString());
         }
 
-        Binding verify(String entry, boolean edited, List<Edit> edits) {
+        Binding verify(String entry, boolean edited, List<Edit> edits, boolean itemLayout) {
             var categoryType = (TypeElement)symbol(category);
             check(categoryType.getNestingKind() == NestingKind.TOP_LEVEL &&
                 !categoryType.getModifiers().contains(Modifier.PUBLIC) &&
@@ -284,8 +292,13 @@ final class TypedJeiDrawable {
             check(blockPath.getLeaf() instanceof BlockTree block && blockPath.getParentPath().getLeaf() instanceof MethodTree method &&
                 block==method.getBody() && symbol(method) instanceof ExecutableElement init &&
                 init.getKind()==ElementKind.CONSTRUCTOR && init.getEnclosingElement().equals(categoryType) &&
-                init.getParameters().size()==1 && init.getParameters().get(0).equals(symbol(gui)),
-                "Receiver must be the direct GUI helper constructor parameter");
+                init.getParameters().size()==1 &&
+                (itemLayout ? is(init.getParameters().get(0).asType(),HELPERS) &&
+                    block.getStatements().size()>=2 && block.getStatements().get(1) instanceof VariableTree local &&
+                    symbol(local).equals(symbol(gui)) && local.getInitializer() instanceof MethodInvocationTree call &&
+                    init.getParameters().get(0).equals(symbol(receiver(call,HELPERS,"getGuiHelper",0)))
+                    : init.getParameters().get(0).equals(symbol(gui))),
+                "Receiver must come directly from the verified constructor helper");
             var ctor=(MethodTree)blockPath.getParentPath().getLeaf();
             new TreePathScanner<Void,Void>() {
                 @Override public Void visitAssignment(AssignmentTree t,Void unused) {

@@ -89,6 +89,22 @@ final class NamedResourceClasspath {
         }
         return new Side(List.copyOf(paths), ct, jei);
     }
+    /** The opt-in compatibility role is target-only, never an extra source or SDK. */
+    static Path itemRuntime(String evidence) throws Exception {
+        final String expected = "81c8543ce4c5e6a0e26266bdb84219b1dfe883eeebbc78892118bd939d874604";
+        final int size = 7928;
+        var fields = evidence.split("\t", -1);
+        check(fields.length == 2 && fields[0].equals(expected),
+            "Expected the exact legacy JEI item layout runtime and an absolute path");
+        var jar = Path.of(fields[1]);
+        check(physical(jar) && jar.toString().equals(fields[1]) && jar.getFileName().toString().endsWith(".jar")
+            && Files.size(jar) == size, "Missing or nonphysical legacy JEI item layout runtime");
+        try (var in = Files.newInputStream(jar, LinkOption.NOFOLLOW_LINKS)) {
+            var bytes = in.readNBytes(size + 1);
+            check(bytes.length == size && sha(bytes).equals(expected), "Changed legacy JEI item layout runtime");
+        }
+        return jar;
+    }
     private static boolean physical(Path p) throws Exception {
         return p.isAbsolute() && p.normalize().equals(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) &&
             p.toRealPath().equals(p);

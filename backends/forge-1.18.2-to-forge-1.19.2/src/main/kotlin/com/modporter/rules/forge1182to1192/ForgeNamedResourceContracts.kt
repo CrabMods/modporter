@@ -21,7 +21,8 @@ internal class ForgeNamedResourceContracts(
     private val scriptData: Boolean = false,
     val registeredEntityNames: Boolean = false,
     private val catalysts: Boolean = false,
-    private val liveLists: Boolean = false
+    private val liveLists: Boolean = false,
+    private val itemLayout: String? = null
 ) : ProjectScopedPass {
     override val name = when {
         original != null -> "Original Forge named graph"
@@ -39,7 +40,9 @@ internal class ForgeNamedResourceContracts(
     private val entityRule = "forge-stock-active-entity-name"
     private val catalystRule = "forge-stock-jei-category-catalyst"
     private val liveRule = "forge-stock-jei-live-recipe-list"
+    private val layoutRule = "forge-stock-jei-legacy-item-layout"
     override val registeredRuleIds = buildSet {
+        if (itemLayout != null) add(layoutRule)
         if (liveLists) add(liveRule)
         if (catalysts) add(catalystRule)
         if (registeredEntityNames) add(entityRule)
@@ -60,7 +63,8 @@ internal class ForgeNamedResourceContracts(
         val scripts: TypedScriptCompound.Plan?,
         val entities: TypedRegisteredEntityName.Plan?,
         val catalyst: TypedJeiCatalyst.Plan?,
-        val live: TypedJeiLiveRecipes.Plan?
+        val live: TypedJeiLiveRecipes.Plan?,
+        val layout: TypedJeiItemLayout.Plan?
     )
     private data class Stage(val images: Map<String, HistoricJavaAttribution.Postimage>,
                              val tokens: Set<TypedJeiIngredientAlias.Position>,
@@ -93,7 +97,9 @@ internal class ForgeNamedResourceContracts(
         val catalyst = if (catalysts)
             TypedJeiCatalyst.inspect(units, requireNotNull(category), requireNotNull(icons)) else null
         val live = if (liveLists) TypedJeiLiveRecipes.inspect(units, requireNotNull(catalyst)) else null
-        return Snapshot(named, category, publisherPlans, icons, scripts, entities, catalyst, live)
+        val layout = if (itemLayout != null)
+            TypedJeiItemLayout.inspect(units, requireNotNull(category), requireNotNull(live)) else null
+        return Snapshot(named, category, publisherPlans, icons, scripts, entities, catalyst, live, layout)
     }
 
     private data class NoticePreview(
@@ -147,6 +153,7 @@ internal class ForgeNamedResourceContracts(
             post[relative] = HistoricJavaAttribution.Postimage(first.sha, after)
             for (e in edits) {
                 val description = when (e.rule) {
+                    layoutRule -> "Separate JEI item indexing from legacy display slots and preserve item roles"
                     liveRule -> "Capture the live list before the UID and bind it to the original payload class"
                     catalystRule -> "Keep the original fresh stack and bind its catalyst to the published category token"
                     entityRule -> "Capture the active entity type once and project its actual registration key without defaulting"
@@ -173,6 +180,8 @@ internal class ForgeNamedResourceContracts(
         if (Files.notExists(root, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         return try {
             require(!conflict) { "Overlapping explicit source compiler profiles" }
+            require(itemLayout == null || liveLists) { "A stock layout requires the live JEI publisher" }
+            val runtime = itemLayout?.let(NamedResourceClasspath::itemRuntime)
             require(!liveLists || catalysts) { "A live list requires the attributed JEI publisher and catalyst" }
             require(!catalysts || drawables) { "A catalyst requires the attributed stock JEI publisher" }
             require(!drawables || (categories && original != null)) { "Stock drawable requires original JEI category attribution" }
@@ -232,7 +241,11 @@ internal class ForgeNamedResourceContracts(
             val entities = snapshot.entities?.edits()?.map { edit ->
                 Site(edit.path(), edit.sha(), edit.original(), edit.line(), edit.start(), edit.end(), edit.text(), entityRule)
             }.orEmpty()
-            val all = members + extra + scripts + entities
+            val layouts = snapshot.layout?.edits()?.map { edit ->
+                Site(edit.file(), edit.sha(), edit.original(), edit.line(), edit.start(), edit.end(),
+                    edit.replacement(), layoutRule)
+            }.orEmpty()
+            val all = members + extra + scripts + entities + layouts
             if (all.isEmpty()) return PassResult(name, emptyList())
             val proposed = stage(root, all)
             val notes = mutableListOf<ReportNote>()
@@ -291,10 +304,14 @@ internal class ForgeNamedResourceContracts(
                     "not copied or frozen. Only already valid non-null payloads with no concurrent or reentrant " +
                     "changes during registration. Not a proof of the layout, external writes, or script reload.")
             if (category.isNotEmpty() || publishers != null || scripts.isNotEmpty() || entities.isNotEmpty()) {
-                val diagnostics = NamedJeiTargetBindings.verifyTogether(cp.target(), snapshot.jei,
+                val target = if (runtime == null) cp.target() else cp.target() + listOf(runtime)
+                val diagnostics = NamedJeiTargetBindings.verifyTogether(target, snapshot.jei,
                     all.map { NamedJeiTargetBindings.Delta(it.path, it.start, it.end, it.text) },
                     proposed.images, proposed.tokens, publishers, snapshot.icons, snapshot.scripts, snapshot.entities,
-                    snapshot.catalyst, snapshot.live)
+                    snapshot.catalyst, snapshot.live, snapshot.layout)
+                if (runtime != null) notes += ReportNote("Stock JEI item layout",
+                    "Legacy item rows, ordered slots and explicit display output. Requires the pinned 0.1.0 " +
+                        "shared JEI runtime on the target and stock JEI 11.81.0.1103. This is not full client verification.")
                 if (entities.isNotEmpty()) notes += ReportNote("Active entity identity",
                     "Only non-null, registered EntityType values after registry freeze. Explicitly assigned names, " +
                         "replacement entries, unobserved external callers and null exception text are not covered. " +
@@ -312,10 +329,10 @@ internal class ForgeNamedResourceContracts(
                 if (category.isNotEmpty()) {
                     val prior = requireNotNull(snapshot.jei)
                     val title = "Typed JEI identity and ingredient members"
-                    val boundary = if (prior.legacyLayouts().isNotEmpty())
+                    val boundary = if (runtime == null && prior.legacyLayouts().isNotEmpty())
                         "Legacy layout and ingredient callbacks remain unchanged and require separate migration. "
                         else ""
-                    for (claim in prior.categories()) if (claim.identity().owner() in prior.legacyLayouts()) {
+                    for (claim in prior.categories()) if (runtime == null && claim.identity().owner() in prior.legacyLayouts()) {
                         val subject = claim.identity().path() + ":" + claim.line()
                         skipped += subject + ": " + boundary + diagnostics + " target javac errors remain in the staged graph."
                     }
@@ -326,7 +343,8 @@ internal class ForgeNamedResourceContracts(
             if (named.isNotEmpty()) {
                 // The factory exists on the intermediate SDK, not necessarily on the original.
                 // Target-only publisher edits must never enter either historical attribution.
-                val intermediate = if (extra.isEmpty() && scripts.isEmpty() && entities.isEmpty()) proposed else stage(root, members)
+                val intermediate = if (extra.isEmpty() && scripts.isEmpty() && entities.isEmpty() && layouts.isEmpty())
+                    proposed else stage(root, members)
                 val checked = HistoricJavaAttribution.compilePostimage(
                     root, cp.old(), graph, intermediate.images, "Named source postimage did not compile"
                 ) { TypedNamedResourceCalls.inspect(it, catalog) }
@@ -340,7 +358,8 @@ internal class ForgeNamedResourceContracts(
             if (source != null) notes += ReportNote("Historical named evidence",
                 "Original 40.0.36 and intermediate 40.3.0 Java graphs independently bound the same plans. " +
                     "The intermediate member image is not a 40.0.36 build; publisher changes are target-only.")
-            require(cp == NamedResourceClasspath.admit(evidence) &&
+            require(runtime == itemLayout?.let(NamedResourceClasspath::itemRuntime) &&
+                cp == NamedResourceClasspath.admit(evidence) &&
                 source == original?.let { NamedResourceClasspath.admitOriginal(it, cp) } &&
                 freezeNamedJavaGraph(root) == graph) {
                 "Named compiler inputs changed"
@@ -365,7 +384,7 @@ internal class ForgeNamedResourceContracts(
                 acceptedMatches = installed.map { it.ruleId })
         } catch (ex: Exception) {
             PassResult(name, emptyList(), refusals = listOf(
-                RuleRefusal(if (liveLists) liveRule else if (catalysts) catalystRule else if (registeredEntityNames) entityRule else if (scriptData) scriptRule else if (drawables) iconRule else if (categories) identityRule else keyRule, root, 1,
+                RuleRefusal(if (itemLayout != null) layoutRule else if (liveLists) liveRule else if (catalysts) catalystRule else if (registeredEntityNames) entityRule else if (scriptData) scriptRule else if (drawables) iconRule else if (categories) identityRule else keyRule, root, 1,
                     ex.message?.takeIf { it.isNotBlank() } ?: "Unproven named resource graph")
             ))
         }

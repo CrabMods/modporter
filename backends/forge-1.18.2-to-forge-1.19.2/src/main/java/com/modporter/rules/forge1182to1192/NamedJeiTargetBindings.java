@@ -79,6 +79,16 @@ final class NamedJeiTargetBindings {
                               TypedJeiDrawable.Plan drawables, TypedScriptCompound.Plan scripts,
                               TypedRegisteredEntityName.Plan entityNames, TypedJeiCatalyst.Plan catalyst,
                               TypedJeiLiveRecipes.Plan live) throws Exception {
+        return verifyTogether(target,claim,spans,post,expected,publishers,drawables,scripts,entityNames,catalyst,live,null);
+    }
+
+    static int verifyTogether(List<Path> target, NamedJeiClaims.Contract claim, List<Delta> spans,
+                              Map<String,HistoricJavaAttribution.Postimage> post,
+                              Set<TypedJeiIngredientAlias.Position> expected,
+                              TypedNativeInteraction.Bundle publishers,
+                              TypedJeiDrawable.Plan drawables, TypedScriptCompound.Plan scripts,
+                              TypedRegisteredEntityName.Plan entityNames, TypedJeiCatalyst.Plan catalyst,
+                              TypedJeiLiveRecipes.Plan live, TypedJeiItemLayout.Plan layout) throws Exception {
         check(claim != null || publishers != null || scripts != null || entityNames != null, "No declared binding authority");
         if (drawables != null) {
             check(claim != null && !drawables.edits().isEmpty(), "Missing category for selected icon proof");
@@ -102,6 +112,14 @@ final class NamedJeiTargetBindings {
                 edit != null && edit.original().equals(claim.sources().get(edit.file())) &&
                 Collections.frequency(spans,new Delta(edit.file(),edit.start(),edit.end(),edit.replacement()))==1,
                 "Missing or conflicting published recipe authority");
+        }
+        if (layout != null) {
+            check(live != null && live.equals(layout.live()) && !layout.edits().isEmpty(),
+                "Missing published item layout authority");
+            for (var d : layout.edits())
+                check(d.original().equals(claim.sources().get(d.file())) &&
+                    Collections.frequency(spans, new Delta(d.file(),d.start(),d.end(),d.replacement())) == 1,
+                    "Missing or conflicting legacy layout edit");
         }
         var sources = claim != null ? claim.sources() : publishers != null ? publishers.sources()
             : scripts != null ? scripts.sources() : entityNames.sources();
@@ -146,8 +164,8 @@ final class NamedJeiTargetBindings {
             check(text.append(old, pos, old.length()).toString().equals(next.source()), "Mismatched staged member");
             after.put(item.getKey(), next.source());
         }
-        var previous = read(target, sources, null, Set.of(), Map.of(),null,null,null,null,null,null);
-        var current = read(target, after, claim, expected, changes, publishers, drawables, scripts, entityNames, catalyst, live);
+        var previous = read(target, sources, null, Set.of(), Map.of(),null,null,null,null,null,null,null);
+        var current = read(target, after, claim, expected, changes, publishers, drawables, scripts, entityNames, catalyst, live, layout);
         for (var error : current.errors().entrySet()) {
             var key = error.getKey();
             check((publishers == null || !publishers.affected().contains(key.path())) &&
@@ -155,6 +173,7 @@ final class NamedJeiTargetBindings {
                 (entityNames == null || !entityNames.protectedAt(key.path(), key.position())) &&
                 (catalyst == null || !catalyst.protectedAt(key.path(), key.position())) &&
                 (live == null || !live.protectedAt(key.path(), key.position())) &&
+                (layout == null || !layout.protectedAt(key.path(), key.position())) &&
                 error.getValue() <= previous.errors().getOrDefault(key, 0),
                 "New target error "+key.code()+" in "+key.path()+" at original position "+key.position());
         }
@@ -168,7 +187,7 @@ final class NamedJeiTargetBindings {
                                    Map<String,List<Delta>> changes, TypedNativeInteraction.Bundle schedule,
                                    TypedJeiDrawable.Plan drawables, TypedScriptCompound.Plan scripts,
                                    TypedRegisteredEntityName.Plan entityNames, TypedJeiCatalyst.Plan catalyst,
-                                   TypedJeiLiveRecipes.Plan live) throws Exception {
+                                   TypedJeiLiveRecipes.Plan live, TypedJeiItemLayout.Plan layout) throws Exception {
         var compiler = ToolProvider.getSystemJavaCompiler();
         check(compiler != null, "Named category proof requires a full JDK");
         var errors = new DiagnosticCollector<JavaFileObject>();
@@ -200,9 +219,10 @@ final class NamedJeiTargetBindings {
                 if (entityNames != null) entityNames.verify(units);
                 if (claim != null) {
                     TypedJeiRecipeIdentity.verifyNamedMembers(units, claim.categories());
-                    if (drawables != null) drawables.verify(units);
+                    if (drawables != null) drawables.verify(units, layout != null);
                     if (catalyst != null) catalyst.verify(units);
                     if (live != null) live.verify(units);
+                    if (layout != null) layout.verify(units);
                     var aliases = TypedJeiIngredientAlias.inspectFieldBindings(units);
                     check(aliases.holds().isEmpty() && aliases.verified().containsAll(expected) &&
                         expected.size() == claim.ingredients().edits().size(), "Unbound JEI 11 ingredient cast or holder");

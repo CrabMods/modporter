@@ -25,6 +25,11 @@ class Family(NamedTuple):
     artifact: str
 
 FAMILIES = {
+    "jei": Family(
+        "9cc5e5139064407e8c3f88dace0ff7dd7f5431fecd4abbc569cb09b0b031fb39",
+        "81c8543ce4c5e6a0e26266bdb84219b1dfe883eeebbc78892118bd939d874604",
+        "jei", "JEI item layout", "LegacyItemLayout",
+        ("LegacyItemLayout$Rows", "LegacyItemLayout$Slot", "LegacyItemLayout$Inset", "LegacyItemLayout$Contents"), "legacy-jei-layout"),
     "predicate": Family(
         "8f7ed1529ef9a614c039eda9ee235772245f3c2ad91ccb6c61178ec065265967",
         "67e2db6f50b004dc6b1ed6021455aefc79627f43fcb647a7a0d0f73915c667ca",
@@ -119,9 +124,10 @@ def build(args):
     MOD_ID, MODULE, API, _, _ = runtime_parts(spec)
     java = physical(args.java)
     javac = physical(java.with_name("javac"))
-    sdk = pinned(args.named_sdk, SDK)
+    sdk = pinned(args.named_sdk,
+        "03abb3b7f7ebbf59ecd1dbf2c2c0321e8918168a2bc90842c930864fc30ed7f2" if spec.short == "jei" else SDK)
     bridge = pinned(args.mapping, "9d8a44999f713d65954f535d2baf65707bb5f2307b56205fa9f1859a50cec2c7"
-                    if spec.short == "renderquads" else MAPPING)
+                    if spec.short in {"jei", "renderquads"} else MAPPING)
     fart = pinned(args.fart, FART)
     source = pinned(args.source, spec.source)
     final = new_output(args.output)
@@ -134,6 +140,13 @@ def build(args):
         jar = pinned(Path(row), sha)
         require(jar not in cp and len(cp) < 161, "Duplicate or excessive compiler operands")
         cp.append(jar)
+    jei_libs = []
+    if spec.short == "jei":
+        ordered = "".join(digest(jar) + "\n" for jar in cp[1:]).encode("ascii")
+        require(len(cp) == 103 and sha256(ordered).hexdigest() ==
+                "e9a556e66836c5a434a19d9a9f0e13053e2e2d7fe40ae78f34a8bc703509b223",
+                "Expected the ordered stock target classpath followed by JEI common and Forge APIs")
+        jei_libs = ["--lib", str(cp[-2]), "--lib", str(cp[-1])]
     expected_classes = {f"{API}/{name}.class" for name in (spec.primary, *spec.private_names)}
     with TemporaryDirectory(prefix="forge1192-shared-legacy-predicate-") as temporary:
         tmp = Path(temporary)
@@ -145,7 +158,7 @@ def build(args):
         zip_bytes(named, {f.relative_to(classes).as_posix(): f.read_bytes() for f in classes.rglob("*.class")})
         srg = tmp / "srg.jar"
         subprocess.run([str(java), "-Xmx455m", "-jar", str(fart), "--input", str(named), "--output", str(srg),
-                        "--map", str(bridge), "--reverse", "--threads", "2", "--lib", str(sdk)], check=True)
+                        "--map", str(bridge), "--reverse", "--threads", "2", "--lib", str(sdk), *jei_libs], check=True)
         content = {k: val for k, val in load_zip(srg).items() if k.endswith(".class")}
         require(set(content) == expected_classes, "Shared runtime class set changed")
         content[MANIFEST] = f"Manifest-Version: 1.0\r\nAutomatic-Module-Name: {MODULE}\r\n\r\n".encode()
@@ -167,6 +180,15 @@ side="BOTH"
         if spec.short == "renderquads":
             content[MODS] = content[MODS].replace(b"legacy quad copies runtime", b"legacy quad copies")
             content["pack.mcmeta"] = b'{"pack":{"pack_format":9,"description":"ModPorter legacy render quads"}}'
+        if spec.short == "jei":
+            content[MODS] += f"""[[dependencies.{MOD_ID}]]
+modId="jei"
+mandatory=false
+versionRange="[11.81.0.1103]"
+ordering="AFTER"
+side="CLIENT"
+""".encode()
+            content["pack.mcmeta"] = b'{"pack":{"pack_format":9,"description":"ModPorter legacy JEI item layout"}}'
         staged = tmp / "ready.jar"
         zip_bytes(staged, content)
         require(digest(staged) == spec.runtime, "Reviewed runtime bytes did not reproduce")
