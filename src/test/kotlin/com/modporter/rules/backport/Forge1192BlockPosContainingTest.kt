@@ -137,4 +137,46 @@ class Forge1192BlockPosContainingTest {
         assertContains(caller.readText(), "BlockPos.containing(next())")
         assertContains(caller.readText(), "new BlockPos(1.1, 2.2, 3.3)")
     }
+
+    private fun extra(source: String) = project.resolve("src/extension/java/foreign/Other.java").also {
+        it.parent.createDirectories()
+        it.writeText(source)
+    }
+
+    @Test fun aDifferentSourceSetCanOwnTheStaticFactory() {
+        val f = add("Invoke", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            class Invoke { int f() { return BlockPos.containing(1.25, -4.0, 0.75); } }
+        """)
+        val a = f.readText()
+        val foreign = extra("package net.minecraft.core; class BlockPos {}")
+        for (owner in listOf(
+            "package net.minecraft.core; public class BlockPos { public static int containing(double a, double b, double c) {return 17;} }",
+            "package net /* package */ .minecraft.core; class Bl" + "\\" + "u006fckPos {}",
+            "package net.minecraft; class core { static class BlockPos {} }",
+            "package net.minecraft.core; class BlockPos {",
+        )) {
+            foreign.writeText(owner)
+            assertTrue(rule.analyze(project).changes.isEmpty())
+            assertTrue(rule.apply(project).changes.isEmpty())
+            assertEquals(owner, foreign.readText())
+            assertEquals(a, f.readText())
+        }
+    }
+
+    @Test fun keepPeerUnchangedAndHoldUnknownWriters() {
+        val extra = extra("package tools; class BlockPos {}")
+        val f = add("Caller", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            class Caller { Object f() { return BlockPos.containing(1.25, -4.0, 0.75); } }
+        """)
+        val before = f.readText()
+        assertEquals(1, rule.analyze(project).changes.size)
+        extra.resolveSibling("Foreign.kt").writeText("package net.minecraft.core\nclass BlockPos")
+        assertTrue(rule.apply(project).changes.isEmpty())
+        assertEquals(before, f.readText())
+        assertEquals("package tools; class BlockPos {}", extra.readText())
+    }
 }

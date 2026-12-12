@@ -18,8 +18,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Path
 
 /** Map the two authentic BlockPos.containing factories to equivalent old constructors. */
@@ -29,6 +28,8 @@ internal object Forge1192BlockPosContaining : Pass {
     private const val blockPos = "net.minecraft.core.BlockPos"
     private const val position = "net.minecraft.core.Position"
     private const val textureParticle = "net.minecraft.client.particle.TextureSheetParticle"
+
+    private const val id = "forge1192-blockpos-containing"
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
@@ -45,10 +46,10 @@ internal object Forge1192BlockPosContaining : Pass {
             unit.findAll(Parameter::class.java).map { it.nameAsString } +
             unit.findAll(TypePatternExpr::class.java).map { it.nameAsString }).toSet()
 
-    // The only inherited lexical scope used by the authored particle callers is
+    // In plain and particle callers the inspected inherited lexical scope is
     // the inspected native TextureSheetParticle -> SingleQuadParticle -> Particle
     // ancestry, with no field/type named BlockPos. Do not guess external fields.
-    private fun clearContainingScopes(call: MethodCallExpr, unit: CompilationUnit, names: Set<String>, authored: Set<String>): Boolean {
+    private fun clearContainingScopes(call: MethodCallExpr, unit: CompilationUnit, names: Set<String>, particleAllowed: () -> Boolean): Boolean {
         var parent = call.parentNode.orElse(null)
         while (parent != null) {
             when (parent) {
@@ -56,7 +57,7 @@ internal object Forge1192BlockPosContaining : Pass {
                     if (parent.isInterface || parent.implementedTypes.isNotEmpty()) return false
                     if (parent.extendedTypes.isNotEmpty() &&
                         !(parent.extendedTypes.singleOrNull()?.nameWithScope == "TextureSheetParticle" &&
-                            textureParticle !in authored && "TextureSheetParticle" !in names && exactlyImported(unit, textureParticle))) return false
+                            particleAllowed() && "TextureSheetParticle" !in names && exactlyImported(unit, textureParticle))) return false
                 }
                 is TypeDeclaration<*>, is EnumConstantDeclaration -> return false
                 is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent) return false
@@ -66,52 +67,39 @@ internal object Forge1192BlockPosContaining : Pass {
         return true
     }
 
-    // Imports alone cannot prove the declaring class: current main source units
-    // can define the very same package and top-level name. This is an exclusion
-    // check for the normal source root, not a claim about external or generated roots.
-    private fun authoredNativeNames(files: List<Path>): Set<String> {
-        val declared = mutableSetOf<String>()
-        val guardedTypes = setOf(blockPos, position, textureParticle)
-        val interestingNames = guardedTypes.map { it.substringAfterLast('.') }
-        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
-            .setPreprocessUnicodeEscapes(true))
-        for (file in files) {
-            val text = Files.readString(file)
-            // Unicode escapes may spell any part of a declaration; do not let the
-            // literal prefilter accidentally admit their alternate spelling.
-            if ("\\u" !in text && ("minecraft" !in text || interestingNames.none { it in text })) continue
-            val unit = parser.parse(text).result.orElse(null) ?: continue
-            val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: continue
-            for (type in unit.types) {
-                val name = "$pkg.${type.nameAsString}"
-                if (name in guardedTypes) declared += name
-            }
-        }
-        return declared
-    }
-
     private data class Edit(val start: Int, val end: Int, val replacement: String)
 
     private fun run(projectDir: Path, write: Boolean): PassResult {
         val source = projectDir.resolve("src/main/java")
-        if (!Files.isDirectory(source, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
-        val files = Files.walk(source).use { paths ->
-            paths.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()
-        }
-        val authored = authoredNativeNames(files)
-        if (blockPos in authored) return PassResult(name, emptyList())
+        val none = PassResult(name, emptyList())
+        val input = Forge1192JavaSources.readSources(projectDir)
+        val candidates = input.filterValues { blockPos in it && "containing" in it }
+        if (candidates.isEmpty()) return none
+        fun hold(path: Path, reason: String) =
+            PassResult(name, emptyList(), refusals = listOf(RuleRefusal(id, path, 1, reason)))
+        val first = candidates.keys.first()
+        val graph = Forge1192JavaSources.snapshotWithPeers(projectDir)
+            ?: return hold(first, "Unresolved native coordinate owner graph")
+        if (graph.filterKeys { it.startsWith(source) } != input)
+            return hold(first, "Coordinate inputs changed during inspection")
+
+        // Attribute the actual package and top-level declaration across all
+        // Java source sets. A foreign Position affects only the one-arg form.
+        val blockConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(blockPos)) }
+        val positionConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(position)) }
+        val particleConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(textureParticle)) }
         val changes = mutableListOf<Change>()
         val outputs = linkedMapOf<Path, String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         run {
-            for (file in files) {
-                val before = Files.readString(file)
-                if (blockPos !in before || "containing" !in before) continue
+            for ((file, before) in candidates) {
                 fun fail() = PassResult(name, emptyList(), errors = listOf("Unproved native BlockPos factory tokens: $file"))
                 val parsed = parser.parse(before)
                 if (!parsed.isSuccessful || parsed.result.isEmpty) return fail()
                 val unit = parsed.result.get()
                 val names = declaredNames(unit)
+                if (before.any(Character::isIdentifierIgnorable) || "\\u" in before)
+                    return hold(file, "Unproved encoded coordinate source")
                 if (!exactlyImported(unit, blockPos) || "BlockPos" in names ||
                     unit.imports.any { it.isAsterisk && it.isStatic }) continue
                 val safeQualifiedName = "net" !in names && unit.imports.none {
@@ -134,14 +122,15 @@ internal object Forge1192BlockPosContaining : Pass {
                     if (call.nameAsString != "containing" || call.typeArguments.isPresent ||
                         call.arguments.size !in setOf(1, 3)) continue
                     val owner = call.scope.orElse(null) as? NameExpr ?: continue
-                    if (owner.nameAsString != "BlockPos" || !clearContainingScopes(call, unit, names, authored)) continue
+                    if (owner.nameAsString != "BlockPos") continue
+                    if (!clearContainingScopes(call, unit, names) { particleConflict == null }) continue
                     val start = offsets(owner)?.first ?: return fail()
                     val end = offsets(call.name)?.second ?: return fail()
                     // Unknown spelling or intervening trivia is left intact.
                     if (start >= end || before.substring(start, end) != "BlockPos.containing") continue
                     val line = call.name.begin.orElse(null)?.line ?: return fail()
                     if (call.arguments.size == 1) {
-                        if (!safeQualifiedName || position in authored) continue
+                        if (!safeQualifiedName || positionConflict != null) continue
                         val (argStart, argEnd) = offsets(call.arguments.single()) ?: return fail()
                         if (end >= argStart) return fail()
                         // Force old Position, never the more-specific Vec3 overload
@@ -153,7 +142,7 @@ internal object Forge1192BlockPosContaining : Pass {
                     changes += Change(file, line, "Preserve native floor and coordinate reads",
                         if (call.arguments.size == 1) "BlockPos.containing(Position)" else "BlockPos.containing(x, y, z)",
                         if (call.arguments.size == 1) "new BlockPos((Position) value)" else "new BlockPos(x, y, z)",
-                        Confidence.HIGH, "forge1192-blockpos-containing")
+                        Confidence.HIGH, id)
                 }
                 if (edits.isEmpty()) continue
                 val out = StringBuilder(before)
@@ -163,10 +152,15 @@ internal object Forge1192BlockPosContaining : Pass {
                     out.replace(edit.start, edit.end, edit.replacement)
                     previous = edit.start
                 }
-                outputs[file] = out.toString()
+                val post = out.toString()
+                if (!parser.parse(post).isSuccessful) return fail()
+                outputs[file] = post
             }
         }
-        if (write) outputs.forEach { (file, output) -> Files.writeString(file, output) }
+        if (outputs.isEmpty()) return none
+        blockConflict?.let { return hold(first, it) }
+        if (write && !Forge1192JavaSources.publishMainWithPeers(projectDir, graph, outputs))
+            return hold(first, "Coordinate graph changed before publication")
         return PassResult(name, changes)
     }
 }
