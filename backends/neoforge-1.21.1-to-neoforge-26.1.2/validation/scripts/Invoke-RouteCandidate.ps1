@@ -421,6 +421,10 @@ function Get-RouteReuse($NativeJar, $LibraryBuild = $null) {
         cacheCode = Join-Path $PSScriptRoot '../../../../scripts/strict_case_cache.py'
         failureVerifier = Join-Path $PSScriptRoot '../../../../scripts/verify_inherited_build.py'
     }
+    if ($env:MODPORTER_CLIENT_DEPENDENCY_CONTROL) {
+        $files.clientDependencyControl = Join-Path $env:MODPORTER_CLIENT_DEPENDENCY_CONTROL 'validation-run.json'
+        $files.clientControlVerifier = Join-Path $PSScriptRoot '../../../../scripts/external_client_control.py'
+    }
     if ($LibraryBuild) {
         $files.library = $LibraryBuild.library.path
         $files.libraryRuntime = Join-Path $libraryGateDirectory 'runtime-classpath.txt'

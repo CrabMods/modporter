@@ -285,7 +285,17 @@ diagnostics separately. Evidence must match the exact occurrence and its source,
 such as the original resources, a matching baseline log with identical content,
 or the pinned game assets. A namespace or a matching substring alone cannot
 establish origin. Crashes, incomplete interactions, missing registrations and
-failed assertions remain failures regardless of origin.
+failed runtime assertions remain failures regardless of origin.
+
+For an external client dependency diagnostic, run the same pinned dependencies
+with a different zero-item target in an isolated client session. Set
+`MODPORTER_CLIENT_DEPENDENCY_CONTROL` to its validation evidence directory when
+running the affected profile. The verifier requires a completed client session,
+the same loaded dependency JARs, game, loader, Java, classpath JARs, assets and
+world fixture. Only recognized pre-world diagnostics that match in both the
+console and game logs of both runs with identical occurrence counts qualify.
+The control can supply origin evidence even when its log audit failed. It never
+counts as profile acceptance. Unset the variable for unrelated profiles.
 The strict gates judge the converted mod's logic, not the host's speed: vanilla's server overload
 notice (`Can't keep up! Is the server overloaded? Running Nms or N ticks behind`, logged by
 `MinecraftServer` on the server thread) is recorded in the audit's allowed issues as a host scheduling

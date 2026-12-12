@@ -420,6 +420,10 @@ try {
                 verifier = $verifier; runtimePolicy = Join-Path $projectRoot 'config/known-log-conditions.json'
                 cacheCode = Join-Path $PSScriptRoot '../../../../scripts/strict_case_cache.py'
             }
+            if ($Lane -eq 'client' -and $env:MODPORTER_CLIENT_DEPENDENCY_CONTROL) {
+                $files.clientDependencyControl = Join-Path $env:MODPORTER_CLIENT_DEPENDENCY_CONTROL 'validation-run.json'
+                $files.clientControlVerifier = Join-Path $PSScriptRoot '../../../../scripts/external_client_control.py'
+            }
             foreach ($item in @(@('acceptedGameTestLog', $AcceptedGameTestLog), @('acceptedClientLog', $AcceptedClientLog), @('portCatalog', $PortCatalog))) {
                 if ($item[1]) { $files[$item[0]] = $item[1] }
             }
