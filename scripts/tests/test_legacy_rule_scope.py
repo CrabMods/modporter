@@ -82,9 +82,12 @@ class StandaloneRouteCoverageTest(unittest.TestCase):
             jar = Path(scratch) / "candidate.jar"
             with ZipFile(jar, "w") as candidate:
                 candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
-            verify_release_route_coverage(jar)
-
+            self.assertFalse(verify_release_route_coverage(jar))
             extra["status"] = "EXPERIMENTAL"
+            with ZipFile(jar, "w") as candidate:
+                candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
+            self.assertTrue(verify_release_route_coverage(jar))
+            extra["to"] = "forge@1.9.4"
             with ZipFile(jar, "w") as candidate:
                 candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
             with self.assertRaisesRegex(RuntimeError, "No standalone coverage for forge@1.7.10"):

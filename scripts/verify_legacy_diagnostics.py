@@ -139,6 +139,25 @@ def eligible(line, domains):
     return False
 
 
+def verify_localizations(product, source, empty, foreign):
+    # A language extension may ship human-readable pages for a dependency. It can only
+    # be held constant across trials by mirroring the exact upstream pages in the empty
+    # control. No JSON, models, block states, textures or other foreign assets qualify.
+    pages = {path for path in empty.namelist() if path.startswith(("assets/", "data/")) and not path.endswith("/")}
+    require(pages == set(foreign) and len(pages) == len(foreign), "Unequal control resources")
+    inventory = {}
+    for path in foreign:
+        require(re.fullmatch(r"assets/[\w.-]+/localizations/[a-z]{2}_[A-Z]{2}/[\w.+ -]+\.txt", path),
+                "Candidate supplies dependency resources: " + path)
+        data = product.read(path)
+        require(b"\0" not in data and data == empty.read(path)
+                and data.replace(b"\r\n", b"\n") == source.read(path).replace(b"\r\n", b"\n"),
+                "Changed localization page: " + path)
+        data.decode("utf-8")
+        inventory[path] = hashlib.sha256(data).hexdigest()
+    return inventory
+
+
 def verify_world_control(runtime, candidate, control, expected):
     target = sha(candidate)
     zero = expected["controlTarget"]
@@ -156,12 +175,19 @@ def verify_world_control(runtime, candidate, control, expected):
     for line in inherited:
         require(eligible(line, resources), "Unrecognized dependency control diagnostic: " + line[:150])
         require(results[line] == inherited[line], "Inexact dependency diagnostic count")
+    matched = {}
     with zipfile.ZipFile(candidate) as archive:
-        for path in archive.namelist():
-            parts = path.split("/")
-            require(len(parts) < 3 or parts[0] not in {"assets", "data"} or parts[1].lower() not in resources,
-                    "Candidate supplies dependency resources")
-    return dict(environment=actual, loaded=dependencies, zeroItemTarget=zero, clientConsole=sha(runtime / "windows-client.log"))
+        foreign = [path for path in archive.namelist() if not path.endswith("/") and
+                   path.partition("/")[0] in {"assets", "data"} and path.split("/")[1].lower() in resources]
+        if foreign:
+            reference = Path(expected.get("referenceProduct", ""))
+            require(reference.is_file() and sha(reference) == expected["originalJars"].get(reference.name),
+                    "Unbound original localization resources")
+            fixture, = [p for p in (control / "mods").rglob("*.jar") if sha(p) == zero]
+            with zipfile.ZipFile(reference) as source, zipfile.ZipFile(fixture) as empty:
+                matched = verify_localizations(archive, source, empty, foreign)
+    return dict(environment=actual, loaded=dependencies, zeroItemTarget=zero, matchedLocalizations=matched,
+                clientConsole=sha(runtime / "windows-client.log"))
 
 
 def verify(runtime, candidate, control, original, servers, expected, failures):

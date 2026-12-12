@@ -13,6 +13,28 @@ spec.loader.exec_module(world)
 
 
 class TestDiagnosticOrigin(unittest.TestCase):
+    def test_only_verified_translation_pages_can_be_shared_by_the_control(self):
+        spec = importlib.util.spec_from_file_location("origins", Path(__file__).parents[1] / "verify_legacy_diagnostics.py")
+        origins = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(origins)
+        def archive(name, data):
+            return Mock(**{"namelist.return_value": [name], "read.return_value": data})
+        path = "assets/example/localizations/en_US/example.txt"
+        for name, raw, other, ok in [
+            (path, b"abc\n", b"abc\r\n", True),
+            (path, b"abc", b"different", False),
+            (path.replace("localizations", "models"), b"abc", b"abc", False),
+            (path.replace(".txt", ".json"), b"abc", b"abc", False),
+        ]:
+            product, source = archive(name, raw), archive(name, other)
+            if ok:
+                self.assertIn(name, origins.verify_localizations(product, source, product, [name]))
+            else:
+                with self.assertRaises(ValueError):
+                    origins.verify_localizations(product, source, product, [name])
+            with self.assertRaises(ValueError):
+                origins.verify_localizations(product, source, archive(name, b"mismatch"), [name])
+
     def test_conservation_of_model_errors_and_two_server_phases(self):
         from collections import Counter
         spec = importlib.util.spec_from_file_location("origins", Path(__file__).parents[1] / "verify_legacy_diagnostics.py")

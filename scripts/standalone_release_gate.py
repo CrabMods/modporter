@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import zipfile
+import legacy_forge_standalone as legacy
 from standalone_release_inputs import (
     FIXTURE_ARCHIVE,
     FIXTURE_REVISION,
@@ -41,10 +42,14 @@ def verify_release_route_coverage(jar):
         require(status in {"PLANNED", "EXPERIMENTAL", "AVAILABLE"}, f"Unknown release route status: {status}")
         if status != "PLANNED":
             enabled.add(pair)
+    legacy_enabled = legacy.ROUTE in enabled
+    if legacy_enabled:
+        expected.add(legacy.ROUTE)
     unexpected = sorted(enabled - expected)
     if unexpected:
         raise RuntimeError("No standalone coverage for " + ", ".join(" -> ".join(pair) for pair in unexpected))
     require(enabled == expected, "The release JAR does not enable all independently verified routes")
+    return legacy_enabled
 
 
 def java(home, major):
@@ -111,6 +116,8 @@ def main():
                         help="Use the public Maven Central mirror in the fresh Gradle home")
     parser.add_argument("--work-dir",type=Path,required=True)
     parser.add_argument("--receipt",type=Path,required=True)
+    parser.add_argument("--java-8", type=Path, help="JDK 8 for a package containing the old Forge route")
+    parser.add_argument("--legacy-cache", type=Path, help="Reusable raw archive cache for Forge")
     parser.add_argument("--java-17",type=Path,required=True)
     parser.add_argument("--java-21",type=Path,required=True)
     parser.add_argument("--java-25",type=Path,required=True)
@@ -123,7 +130,9 @@ def main():
     original_sha=sha256(published)
     require(args.checksums.read_text(encoding="ascii").split()==[original_sha,published.name],
             "Packaged release bytes do not match SHA256SUMS")
-    verify_release_route_coverage(published)
+    legacy_enabled = verify_release_route_coverage(published)
+    if legacy_enabled:
+        require(args.java_8, "The enabled Forge 1.8.9 route requires --java-8")
     consumer=work/"consumer"
     consumer.mkdir()
     jar=shutil.copy2(published,consumer/published.name)
@@ -181,6 +190,10 @@ def main():
         results.append({"from":start,"to":end,"reportSha256":sha256(report),
                         "built":[{"name":f.name,"sha256":sha256(f)} for f in sorted(binaries)]})
         source=out
+    if legacy_enabled:
+        java8 = args.java_8.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
+        cache = args.legacy_cache or work / "raw-legacy-inputs"
+        results.append(legacy.run_legacy(work / "legacy", cache, Path(jar), java8, hosts["17"], env))
     require(sha256(Path(jar))==original_sha and sha256(published)==original_sha,
             "Release JAR bytes changed during the smoke")
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
