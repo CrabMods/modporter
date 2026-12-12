@@ -76,6 +76,19 @@ final class TypedCommittedBlockRoundTrip {
     }
 
     private static String authorize(HistoricJavaAttribution.Unit u,TreePath path,ExpressionTree raw){
+        return authorize(u,path,raw,false);
+    }
+
+    static String holderReason(HistoricJavaAttribution.Unit u,TreePath path,ExpressionTree raw) {
+        return authorize(u,path,raw,true);
+    }
+
+    private static boolean checked(HistoricJavaAttribution.Unit u,ExpressionTree expr) {
+        return bare(expr) instanceof MethodInvocationTree call &&
+            member(u,call,NULL_CHECK,"requireNonNull",1) && staticSelect(u,call);
+    }
+
+    private static String authorize(HistoricJavaAttribution.Unit u,TreePath path,ExpressionTree raw,boolean holder){
         var receiver=unwrapNull(u,raw);
         if (!(receiver instanceof IdentifierTree)||!(binding(u,receiver) instanceof VariableElement block)||
               block.getKind()!=ElementKind.LOCAL_VARIABLE)
@@ -100,9 +113,10 @@ final class TypedCommittedBlockRoundTrip {
             return "Block lookup has no common straight-line statement list";
         var statements=surrounding.getStatements();
         int slot=positionOf(statements,statement);
-        if(slot<2 || !exactStockBlockGuard(u,statements.get(slot-1),block))
+        if(holder && slot<1) return "No preceding registry lookup";
+        if(!holder && (slot<2 || !exactStockBlockGuard(u,statements.get(slot-1),block)))
             return "Registered Block subclasses may observe reverse lookup through hashCode; existing exact Block.class guard required";
-        var prior=statements.get(slot-2);
+        var prior=statements.get(slot-(holder?1:2));
         ExpressionTree init=null;
         if(prior instanceof VariableTree d&&block.equals(binding(u,d))) init=d.getInitializer();
         if(prior instanceof ExpressionStatementTree st&&st.getExpression() instanceof AssignmentTree assignment&&
@@ -110,9 +124,10 @@ final class TypedCommittedBlockRoundTrip {
             init=assignment.getExpression();
         if(init==null||!(unwrapNull(u,init) instanceof MethodInvocationTree from)||!nativeLookup(u,from))
             return "Preceding value is not the exact native Forge block forward lookup";
-        if(unwrapNull(u,raw)==raw&&unwrapNull(u,init)==init)
+        // Parentheses alone do not prove a non-null boundary in the holder profile.
+        if(holder ? !checked(u,raw) && !checked(u,init) : unwrapNull(u,raw)==raw&&unwrapNull(u,init)==init)
             return "The original non-null block boundary is not explicit";
-        if(!sameStatementSafeBefore(u,path,at)) return "Unproved expression evaluation before registry read";
+        if(!sameStatementSafeBefore(u,path,at,holder)) return "Unproved expression evaluation before registry read";
         return null;
     }
 
@@ -137,11 +152,12 @@ final class TypedCommittedBlockRoundTrip {
         return e;
     }
 
-    private static boolean sameStatementSafeBefore(HistoricJavaAttribution.Unit u,TreePath read,TreePath statement){
+    private static boolean sameStatementSafeBefore(HistoricJavaAttribution.Unit u,TreePath read,TreePath statement,boolean holder){
         for(var p=read;p!=statement;p=p.getParentPath()){
             var actual=p.getLeaf();
             var parent=p.getParentPath().getLeaf();
             if(parent instanceof ParenthesizedTree||parent instanceof ExpressionStatementTree)continue;
+            if(holder && parent instanceof ReturnTree ret && ret.getExpression()==actual) continue;
             if(parent instanceof VariableTree variable&&variable.getInitializer()==actual)continue;
             if(parent instanceof AssignmentTree assign&&assign.getExpression()==actual&&assign.getVariable() instanceof IdentifierTree)continue;
             if(parent instanceof MethodInvocationTree call&&
@@ -171,7 +187,7 @@ final class TypedCommittedBlockRoundTrip {
            !(from.getMethodSelect() instanceof MemberSelectTree select))return false;
         return nativeRegistry(u,select.getExpression());
     }
-    private static boolean nativeRegistry(HistoricJavaAttribution.Unit u,ExpressionTree receiver){
+    static boolean nativeRegistry(HistoricJavaAttribution.Unit u,ExpressionTree receiver){
         return binding(u,receiver) instanceof VariableElement field&&
             field.getSimpleName().contentEquals("BLOCKS")&&field.getModifiers().contains(Modifier.STATIC)&&
             field.getModifiers().contains(Modifier.FINAL)&&owner(u,field,REGISTRIES)&&
@@ -192,25 +208,25 @@ final class TypedCommittedBlockRoundTrip {
         for(int i=0;i<nodes.size();i++)if(nodes.get(i)==node)return i;
         return -1;
     }
-    private static Element binding(HistoricJavaAttribution.Unit u,Tree tree){
+    static Element binding(HistoricJavaAttribution.Unit u,Tree tree){
         var p=TreePath.getPath(u.tree(),tree);
         return p==null?null:u.trees().getElement(p);
     }
-    private static TypeMirror type(HistoricJavaAttribution.Unit u,Tree tree){
+    static TypeMirror type(HistoricJavaAttribution.Unit u,Tree tree){
         var p=TreePath.getPath(u.tree(),tree);
         return p==null?null:u.trees().getTypeMirror(p);
     }
-    private static boolean exact(HistoricJavaAttribution.Unit u,TypeMirror mirror,String fqn){
+    static boolean exact(HistoricJavaAttribution.Unit u,TypeMirror mirror,String fqn){
         return mirror instanceof DeclaredType d&&d.asElement() instanceof TypeElement e&&e.getQualifiedName().contentEquals(fqn)&&u.trees().getPath(e)==null;
     }
-    private static boolean owner(HistoricJavaAttribution.Unit u,Element which,String expected){
+    static boolean owner(HistoricJavaAttribution.Unit u,Element which,String expected){
         return which.getEnclosingElement() instanceof TypeElement t&&exact(u,t.asType(),expected);
     }
-    private static boolean member(HistoricJavaAttribution.Unit u,MethodInvocationTree c,String expected,String name,int arity){
+    static boolean member(HistoricJavaAttribution.Unit u,MethodInvocationTree c,String expected,String name,int arity){
         return c.getArguments().size()==arity&&binding(u,c.getMethodSelect()) instanceof ExecutableElement member&&
             owner(u,member,expected)&&member.getSimpleName().contentEquals(name)&&member.getParameters().size()==arity;
     }
-    private static int position(HistoricJavaAttribution.Unit u,Tree t,boolean end){
+    static int position(HistoricJavaAttribution.Unit u,Tree t,boolean end){
         var source=u.trees().getSourcePositions();
         return (int)(end?source.getEndPosition(u.tree(),t):source.getStartPosition(u.tree(),t));
     }

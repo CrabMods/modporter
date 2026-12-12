@@ -85,6 +85,10 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
     }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
+        val holders = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
+            System.getProperty(ForgeBlockHolderLookup.property)?.let { ForgeBlockHolderLookup(it) } else null
+        if (holders?.conflictingProfile == true) return listOf(holders)
         if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2") {
             val cohort = System.getProperty("modporter.forge1182.namedJeiCategoryEvidence")
@@ -322,7 +326,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                     context.target.resourcePackFormat ?: -1, context.target.dataPackFormat ?: -1))
             } else null
         val interactionOwner = playerInteractions != null || nativeProfile?.interactions == true
-        return listOfNotNull(registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + typed + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, playerTransitions, playerInteractions, craftRemainder, blockPath, oreEntropy, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
+        return listOfNotNull(holders, registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + typed + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, playerTransitions, playerInteractions, craftRemainder, blockPath, oreEntropy, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)

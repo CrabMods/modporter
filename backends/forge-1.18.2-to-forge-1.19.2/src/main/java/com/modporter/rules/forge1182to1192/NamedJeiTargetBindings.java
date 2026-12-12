@@ -182,12 +182,44 @@ final class NamedJeiTargetBindings {
         return current.count();
     }
 
+    /** Only previously observed diagnostics outside every selected method may remain. */
+    static int verifyBlockHolders(List<Path> cp, TypedBlockHolderLookup.Plan plan) throws Exception {
+        var changes = new TreeMap<String,List<Delta>>();
+        for (var r : plan.reads()) changes.computeIfAbsent(r.file(), ignored -> new ArrayList<>())
+            .add(new Delta(r.file(), r.start(), r.end(), r.replacement()));
+        var old = read(cp, plan.sources(), null, Set.of(), Map.of(), null,null,null,null,null,null,null);
+        var next = read(cp, plan.staged(), null, Set.of(), changes, null,null,null,null,null,null,null,plan);
+        var outstanding = new HashMap<>(old.errors());
+        for (var site : plan.reads()) {
+            var missing = outstanding.keySet().stream().filter(f ->
+                f.path().equals(site.file()) && site.start() <= f.position() && f.position() < site.end() &&
+                f.code().startsWith("compiler.err.cant.resolve") && f.message().contains("getRegistryName()")).toList();
+            check(missing.size()==1 && outstanding.remove(missing.get(0))==1,
+                "Expected one missing legacy getter at each block site");
+        }
+        check(outstanding.equals(next.errors()), "Unrelated target block diagnostics changed");
+        for (var e : outstanding.keySet())
+            check(plan.reads().stream().noneMatch(r -> r.protects(e.path(),e.position())),
+                "Unresolved target diagnostic inside a selected block method");
+        return next.count();
+    }
+
     private static Inspection read(List<Path> cp, Map<String,String> sources, NamedJeiClaims.Contract claim,
                                    Set<TypedJeiIngredientAlias.Position> expected,
                                    Map<String,List<Delta>> changes, TypedNativeInteraction.Bundle schedule,
                                    TypedJeiDrawable.Plan drawables, TypedScriptCompound.Plan scripts,
                                    TypedRegisteredEntityName.Plan entityNames, TypedJeiCatalyst.Plan catalyst,
                                    TypedJeiLiveRecipes.Plan live, TypedJeiItemLayout.Plan layout) throws Exception {
+        return read(cp, sources, claim, expected, changes, schedule, drawables, scripts, entityNames, catalyst, live, layout, null);
+    }
+
+    private static Inspection read(List<Path> cp, Map<String,String> sources, NamedJeiClaims.Contract claim,
+                                   Set<TypedJeiIngredientAlias.Position> expected,
+                                   Map<String,List<Delta>> changes, TypedNativeInteraction.Bundle schedule,
+                                   TypedJeiDrawable.Plan drawables, TypedScriptCompound.Plan scripts,
+                                   TypedRegisteredEntityName.Plan entityNames, TypedJeiCatalyst.Plan catalyst,
+                                   TypedJeiLiveRecipes.Plan live, TypedJeiItemLayout.Plan layout,
+                                   TypedBlockHolderLookup.Plan blocks) throws Exception {
         var compiler = ToolProvider.getSystemJavaCompiler();
         check(compiler != null, "Named category proof requires a full JDK");
         var errors = new DiagnosticCollector<JavaFileObject>();
@@ -206,7 +238,7 @@ final class NamedJeiTargetBindings {
             task.parse().forEach(parsed::add);
             task.analyze();
             check(parsed.size() == sources.size(), "Unparsed category source");
-            if (claim != null || schedule != null || scripts != null || entityNames != null) {
+            if (claim != null || schedule != null || scripts != null || entityNames != null || blocks != null) {
                 var units = new ArrayList<HistoricJavaAttribution.Unit>();
                 for (var tree : parsed) {
                     var src = inputs.get(tree.getSourceFile().toUri());
@@ -214,6 +246,7 @@ final class NamedJeiTargetBindings {
                     units.add(new HistoricJavaAttribution.Unit(tree, Trees.instance(task), task.getTypes(), task.getElements(),
                         src.relative, TypedDictionaryProof.textSha(src.text), src.text));
                 }
+                if (blocks != null) blocks.verify(units);
                 if (schedule != null) schedule.verify(units);
                 if (scripts != null) scripts.verify(units);
                 if (entityNames != null) entityNames.verify(units);
