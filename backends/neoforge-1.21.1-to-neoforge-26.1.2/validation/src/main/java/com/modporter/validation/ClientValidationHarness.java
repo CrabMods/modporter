@@ -89,6 +89,7 @@ public final class ClientValidationHarness {
     private static ExpectedContentManifest expectedContent;
     private static Map<String, Object> expectedContentManifestArtifact;
     private static Map<String, Object> jeiFeatureEvidence;
+    private static final EntityOverlayEvidence overlayEvidence = new EntityOverlayEvidence();
     private static Phase phase = Phase.VERIFY_JAR;
     private static ModPorterDimensionGate dimensionGate;
     private static ModPorterContentGate contentGate;
@@ -437,6 +438,7 @@ public final class ClientValidationHarness {
             extra.put("naturalExitRequested", true);
             extra.put("dimensionVisits", dimensionGate.evidence());
             extra.put("worldContent", contentGate.evidence());
+            if (overlayEvidence.required(config.expectedModId())) extra.put("entityOverlayEvidence", overlayEvidence.result());
             extra.put("nativeOverworldSaveObserved", true);
             extra.put("integratedServerStoppedEventObserved", true);
             extra.put("renderFrameCount", renderFrameCount);
@@ -642,7 +644,9 @@ public final class ClientValidationHarness {
             }
             @Override net.minecraft.world.entity.Entity spawn(net.minecraft.world.entity.EntityType<?> type,
                     ServerLevel level, net.minecraft.core.BlockPos pos) {
-                return type.spawn(level, pos, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                var entity = type.spawn(level, pos, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                if (entity != null && overlayEvidence.required(config.expectedModId())) overlayEvidence.prepare(entity);
+                return entity;
             }
         };
         phase = Phase.EXERCISE_CONTENT;
@@ -656,7 +660,9 @@ public final class ClientValidationHarness {
     }
 
     private static void exerciseContent(Minecraft minecraft) {
+        if (overlayEvidence.required(config.expectedModId())) overlayEvidence.inspect(minecraft);
         if (!contentGate.tick(minecraft)) return;
+        if (overlayEvidence.required(config.expectedModId())) overlayEvidence.result();
         requireLoadedWorld(minecraft);
         HolderLookup.Provider registries = minecraft.level.registryAccess();
         baselinePlayerInventory = playerInventorySnapshots(

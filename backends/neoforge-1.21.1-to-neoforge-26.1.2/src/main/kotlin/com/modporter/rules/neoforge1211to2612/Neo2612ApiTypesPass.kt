@@ -505,7 +505,7 @@ class Neo2612ApiTypesPass(
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
         val ownedContainers by lazy { Neo2612OwnedContainers(projectUnits) }
-        val clientEventWiring = Neo2612ClientEventWiring(projectUnits)
+        val clientEventWiring = Neo2612ClientEventWiring(project, projectUnits)
         val uiResources = Neo2612UiResources()
         val clientSends by lazy { Neo2612PayloadContracts.clientOnlySends(callsByName, types()) }
         val fluidStorage = Neo2612FluidStorage(projectUnits)

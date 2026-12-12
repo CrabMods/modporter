@@ -282,6 +282,7 @@ apply from: 'gradle/modporter-testing.gradle'
 // Independent compilation lane; the client SDK adapter remains part of the full validation project.
 if (providers.gradleProperty('validationCompileLane').orElse('all').get() == 'server') {
     sourceSets.main.java.exclude('com/modporter/validation/ClientValidationHarness.java')
+    sourceSets.main.java.exclude('com/modporter/validation/EntityOverlayEvidence.java')
 }
 neoForge.runs.configureEach { jvmArguments.add('-Dterminal.jline=false') }
 

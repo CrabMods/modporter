@@ -502,6 +502,25 @@ class GameTestReportTests(unittest.TestCase):
 
 
 class PinnedDependencyTests(unittest.TestCase):
+    def test_overlay_proof_requires_registered_content_for_the_exact_mob_and_both_probe_modes(self):
+        loaded = [dict(modIds=[key], observedInModList=True) for key in ("jade", "theoneprobe")]
+        subject = dict(observations={"MOB/golems:golem": dict(clientLoaded=True, uuid="unique")})
+        jade = dict(uid="golems:jade_entity_provider", rows=2)
+        top = dict(uid="golems", rows=dict(NORMAL=2, EXTENDED=3))
+        for key, details in (("jade", jade), ("theoneprobe", top)):
+            proof = dict(entity="golems:golem", material="golems:coal", uuid="unique", providers={key: details})
+            def verify(value, mods=loaded):
+                return audit.verify_entity_overlays(dict(entityOverlayEvidence=value), mods, subject, [key])
+            self.assertEqual(verify(proof), proof)
+            with self.assertRaises(ValueError):
+                verify(proof, [])
+            for replacement in (dict(uuid="other"), dict(material="golems:stone"), dict(providers={}),
+                                dict(providers={key: dict(details, uid="another")}),
+                                dict(providers={key: dict(details, rows=False)}),
+                                dict(providers={key: dict(details, rows=dict(NORMAL=1, EXTENDED=0))})):
+                with self.assertRaises(ValueError):
+                    verify(dict(proof, **replacement))
+
     def test_botania_provider_requires_observed_dependencies_and_real_mana_consumption(self):
         mods = [dict(modIds=[mid], observedInModList=True) for mid in ("botania", "patchouli")]
         evidence = dict(passed=True, provider="botania:dirt_rod", manaBefore=150,

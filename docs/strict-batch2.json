@@ -323,12 +323,18 @@
           "id": "jade",
           "installedMods": [
             "jade"
+          ],
+          "requiredEvidence": [
+            "The registered Jade provider adds a nonempty tooltip for the coal golem observed on both sides"
           ]
         },
         {
           "id": "theoneprobe",
           "installedMods": [
             "theoneprobe"
+          ],
+          "requiredEvidence": [
+            "The registered The One Probe provider adds normal and extended descriptions for the same coal golem"
           ]
         }
       ],

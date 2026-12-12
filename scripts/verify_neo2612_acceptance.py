@@ -825,6 +825,31 @@ def verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness=None):
             require(len(texts) == 1, f"Inherited resource line is not verbatim in the 1.21.1 baseline: {lane}")
 
 
+def verify_entity_overlays(harness, dependencies, content, integrations):
+    """Tie the registered description providers to the mob seen on both sides."""
+    requested = set(integrations) & {"jade", "theoneprobe"}
+    loaded = {mid for dep in dependencies if dep["observedInModList"] for mid in dep["modIds"]}
+    require(requested and requested <= loaded, "Entity overlay dependency was not loaded")
+    evidence = harness.get("entityOverlayEvidence")
+    subject = content.get("observations", {}).get("MOB/golems:golem", {})
+    require(isinstance(evidence, dict) and evidence.get("entity") == "golems:golem"
+            and evidence.get("material") == "golems:coal" and subject.get("clientLoaded") is True
+            and subject.get("uuid") and evidence.get("uuid") == subject["uuid"],
+            "The overlay must describe the observed coal golem")
+    providers = evidence.get("providers")
+    require(isinstance(providers, dict) and set(providers) == requested, "Missing or unexpected entity overlay")
+    if "jade" in requested:
+        jade = providers["jade"]
+        require(isinstance(jade, dict) and jade.get("uid") == "golems:jade_entity_provider"
+                and type(jade.get("rows")) is int and jade["rows"] > 0, "Missing Jade golem tooltip")
+    if "theoneprobe" in requested:
+        top = providers["theoneprobe"]
+        require(isinstance(top, dict) and top.get("uid") == "golems" and isinstance(top.get("rows"), dict)
+                and all(type(top["rows"].get(mode)) is int and top["rows"][mode] > 0 for mode in ("NORMAL", "EXTENDED")),
+                "Missing normal or extended The One Probe golem description")
+    return evidence
+
+
 def verify_botania_block_provider(harness, dependencies):
     loaded = {mid for dependency in dependencies if dependency["observedInModList"] for mid in dependency["modIds"]}
     require({"botania", "patchouli"} <= loaded, "Botania provider proof requires both pinned mods")
@@ -1033,6 +1058,9 @@ def verify_lane(directory, lane, jar_sha, mod_id):
                   scenarioCount=len(scenarios), unknownLogFindingCount=0, logConditionNotes=list(notes.values()))
     if lane == "client":
         result["dimensionVisits"] = dimensions.verify_sealed_client(run, jar_sha)
+        if mod_id == "golems" and set(integrations) & {"jade", "theoneprobe"}:
+            result["entityOverlayEvidence"] = verify_entity_overlays(
+                harness, dependencies, result["dimensionVisits"]["worldContent"], integrations)
     if botania is not None:
         result["botaniaBlockProvider"] = botania
     if jei is not None:
