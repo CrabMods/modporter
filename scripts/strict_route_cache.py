@@ -48,8 +48,92 @@ def effective_scope(scope):
     return scope
 
 
-def lookup_receipt(current, cache):
+def bound_source_sdk(project):
+    """Validate the raw inventory, retaining ordered artifacts and every resolver setting."""
+    project = Path(project).resolve(strict=True)
+    proof = project / "MODPORTER-PROVENANCE.json"
+    inventory = project / ".modporter/source-sdk/inventory-current.json"
+    provenance = read(proof)
+    source_hash = provenance["migration"]["sourceSdkInventorySha256"]
+    payload = inventory.read_bytes()
+    if inventory.is_symlink() or proof.is_symlink() or hashlib.sha256(payload).hexdigest() != source_hash:
+        raise ValueError("Unbound source SDK inventory")
+    sdk = json.loads(payload)
+    timing = sdk["resolution"]
+    if (sdk["schema"] != "modporter.source-classpath.v1" or not sdk["artifacts"] or
+            timing["schema"] != "modporter.resolution-watchdog.v1" or timing["exited"] is not True):
+        raise ValueError("Missing completed SDK resolution")
+    # Elapsed time and the location of a copied project do not affect compilation.
+    # Keep the stall/cap limits, external locations, artifact order and source sets.
+    for name in ("elapsedSeconds", "longestSilenceSeconds"):
+        value = timing.pop(name)
+        if type(value) not in (int, float) or not 0 <= value < float("inf"):
+            raise ValueError("Invalid SDK timing evidence")
+    for entry in sdk["artifacts"] + sdk.get("sourceSetArtifacts", []):
+        if (not isinstance(entry.get("path"), str) or not isinstance(entry.get("sha256"), str)
+                or len(entry["sha256"]) != 64 or set(entry["sha256"]) - set("0123456789abcdef")):
+            raise ValueError("Missing SDK artifact digest")
+        for key in ("path", "packedFrom"):
+            if key not in entry:
+                continue
+            path = Path(entry[key])
+            if not path.is_absolute() or ".." in path.parts:
+                raise ValueError("Unbound SDK artifact location")
+            if path.is_relative_to(project):
+                entry[key] = {"projectRelative": path.relative_to(project).as_posix()}
+    return provenance, digest(sdk)
+
+
+def relocated_receipt(scope, current, cache):
+    """Reconstruct a historical native key only when the SDK proof was relocated.
+
+    The immutable original acceptance is still validated by lookup(). Never
+    change a receipt, its recorded producer, or either raw SDK inventory.
+    """
+    if (current["mode"] != "native" or current["profile"].get("gate") != "strict"
+            or "candidateProject" not in current["trees"]):
+        return None
+    project = Path(scope["trees"]["candidateProject"])
+    for path in cache.glob("*.json"):
+        try:
+            if len(path.stem) != 64 or path.is_symlink():
+                continue
+            entry = read(path)
+            previous = entry["components"]
+            # Compare everything except the converted project tree before
+            # opening its archived metadata. In particular the JAR must match.
+            historical = previous["trees"]["candidateProject"]
+            if (historical == current["trees"]["candidateProject"] or
+                    previous != {**current, "trees": {**current["trees"], "candidateProject": historical}}
+                    or digest(previous) != path.stem):
+                continue
+            prior_dir = Path(entry["accepted"]["path"]).parent
+            prior = read(prior_dir / "strict-cache-scope.json")
+            old_proof, old_sdk = bound_source_sdk(prior["trees"]["candidateProject"])
+            proof, sdk = bound_source_sdk(project)
+            if (sdk != old_sdk or proof["migration"]["sourceSdkInventorySha256"] ==
+                    old_proof["migration"]["sourceSdkInventorySha256"] or
+                    tree_sha(project, SOURCE_SCRATCH, True) != current["trees"]["candidateProject"]):
+                continue
+            # Only substitute the verified old inventory digest. Reconstruct
+            # the exact old tree with the regular producer normalization.
+            proof.pop("generator", None)
+            proof["migration"]["sourceSdkInventorySha256"] = old_proof["migration"]["sourceSdkInventorySha256"]
+            raw = json.dumps(proof, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            if tree_sha(project, SOURCE_SCRATCH, True, original_bytes={"MODPORTER-PROVENANCE.json": raw}) != historical:
+                continue
+            result = lookup(previous, path)
+            if result is not None and bound_source_sdk(project)[1] == sdk:
+                return result
+        except (AssertionError, AttributeError, OSError, KeyError, ValueError, TypeError):
+            continue
+    return None
+
+
+def lookup_receipt(current, cache, scope=None):
     result = lookup(current, cache / (digest(current) + ".json"))
+    if result is None and scope is not None:
+        result = relocated_receipt(scope, current, cache)
     profile = current["profile"]
     if (result is not None or current["mode"] != "native" or profile.get("gate") not in LANES
             or "runtimeClasspaths" not in current or "offline" in profile):
@@ -159,7 +243,7 @@ def main():
             if args.receipt is not None:
                 result = retain(scope, current, args.receipt, args.cache)
             else:
-                result = lookup_receipt(current, args.cache)
+                result = lookup_receipt(current, args.cache, scope)
                 if result is not None and fingerprint(scope) != current:
                     raise ValueError("The strict scope changed while waiting to reuse it")
         else:

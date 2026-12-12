@@ -389,6 +389,15 @@ archive set and recorded build steps. If native datagen changed staged resources
 the direct archive must reproduce the earlier source digest. Every integration
 profile still requires its own matching runtime evidence and final verification.
 
+For a native strict case copied into another working directory, a cache miss
+also checks earlier sealed projects with the same candidate JAR and profile.
+Only the local project prefix and elapsed resolution timings may differ in
+the source SDK inventory. Both raw inventory hashes must match their own
+provenance. The runner compares ordered artifact hashes, loader, source sets
+and resolution limits, reconstructs the previous project digest and checks
+the sealed acceptance again. Missing evidence or a different JVM configuration
+prevents this reuse.
+
 The 26.1.2 candidate build collects diagnostics in one Gradle invocation with
 `--continue`. A failed non-core check may be attributed to the 1.21.1 input
 only after a successful upstream assembly and reproduction of the same
