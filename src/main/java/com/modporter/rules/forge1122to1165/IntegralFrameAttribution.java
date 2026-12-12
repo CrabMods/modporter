@@ -66,7 +66,8 @@ final class IntegralFrameAttribution {
         var decoded = new LinkedHashMap<ExecutableElement, String>();
         var contracts = new LinkedHashSet<ExecutableElement>();
         var verified = session.compile(binaries, sources, closure, legacy, (u, old) ->
-            new IntegralFrameAttribution(u, old, types, closure, decoded, contracts).verify());
+            new IntegralFrameAttribution(u, old, types, closure, decoded, contracts,
+                (ClassTree) u.declarations().getTypeDecls().get(0)).verify());
         require(!decoded.isEmpty() && contracts.equals(decoded.keySet()),
             "Every native callback must have one consistent, concrete role");
         var evidence = verified.values().stream().flatMap(p -> p.evidence().stream()).toList();
@@ -89,16 +90,17 @@ final class IntegralFrameAttribution {
     private VariableElement field;
     private String wire, stored;
     private EmbeddedUuidFrame identity;
+    private boolean inheritedStorage;
 
     private IntegralFrameAttribution(Unit u, boolean legacy, Map<TypeElement, Path> types, Set<Path> closure,
-        Map<ExecutableElement, String> decoded, Set<ExecutableElement> contracts) {
+        Map<ExecutableElement, String> decoded, Set<ExecutableElement> contracts, ClassTree declaration) {
         unit = u;
         old = legacy;
         this.types = types;
         this.closure = closure;
         this.decoded = decoded;
         this.contracts = contracts;
-        tree = (ClassTree) unit.declarations().getTypeDecls().get(0);
+        tree = declaration;
         owner = (TypeElement) unit.element(tree);
         tag = unit.binary(old ? NBT + "NBTTagCompound" : TARGET);
         buf = unit.binary(BUFFER);
@@ -156,6 +158,14 @@ final class IntegralFrameAttribution {
             var parent = (DeclaredType) owner.getSuperclass();
             require(parent.asElement().equals(unit.binary("java.lang.Object")) || local(parent.asElement()),
                 "Unverified superclass");
+            if (!concrete && tree.getMembers().stream().anyMatch(ClassTree.class::isInstance)) {
+                require(imported.contains(tag) && imported.contains(buf) &&
+                    imported.stream().noneMatch(type -> type.toString().equals(EmbeddedUuidFrame.CONSTANTS)),
+                    "Expected direct packet and compound imports on the shared owner");
+                inheritedVariants(new InheritedIntegralFamily(unit, owner, evidence).inspect(tree));
+                edits.sort(Comparator.comparingInt(Edit::start));
+                return new Plan(List.copyOf(edits), List.copyOf(evidence));
+            }
             for (var member : tree.getMembers()) if (member instanceof VariableTree v) {
                 var e = (VariableElement) unit.element(v);
                 require(field == null && permittedField(e, v) &&
@@ -269,6 +279,10 @@ final class IntegralFrameAttribution {
             contracts.add(op);
             return;
         }
+        if (inheritedStorage) {
+            signedTransfer(method, op, packet);
+            return;
+        }
         if (identity != null) {
             recordTransfer(op, packet, identity.inspect(method, op, packet), false, "UUID");
             return;
@@ -324,7 +338,88 @@ final class IntegralFrameAttribution {
             }
             require(isField(value), "Write must use the same primitive field without conversion");
         }
-        recordTransfer(op, packet, read, guarded, kind(call, packet, read, unsigned));
+        recordTransfer(op, packet, read, guarded, kind(call, packet, read, unsigned, field.asType().getKind()));
+    }
+
+    private void inheritedVariants(VariableElement live) {
+        for (var entry : tree.getMembers()) if (entry instanceof ClassTree child) {
+            var nested = new IntegralFrameAttribution(unit, old, types, closure, decoded, contracts, child);
+            nested.field = live;
+            nested.inheritedStorage = true;
+            nested.evidence.add("variant:" + nested.owner.getQualifiedName());
+            var names = new HashSet<String>();
+            for (var declaration : child.getMembers()) {
+                require(declaration instanceof MethodTree, "A codec implementation cannot redeclare storage");
+                var method = (MethodTree) declaration;
+                var op = (ExecutableElement) unit.element(method);
+                if (op.getKind() == ElementKind.CONSTRUCTOR) {
+                    require(op.getParameters().isEmpty() && op.getThrownTypes().isEmpty() &&
+                        op.getTypeParameters().isEmpty() && op.getModifiers().equals(Set.of(Modifier.PUBLIC)) &&
+                        method.getReceiverParameter() == null && method.getModifiers().getAnnotations().isEmpty() &&
+                        method.getBody().getStatements().size() == 1 &&
+                        method.getBody().getStatements().get(0) instanceof ExpressionStatementTree statement &&
+                        statement.getExpression() instanceof MethodInvocationTree call &&
+                        call.getArguments().isEmpty() && call.getTypeArguments().isEmpty() &&
+                        unit.element(call.getMethodSelect()) instanceof ExecutableElement init &&
+                        init.getKind() == ElementKind.CONSTRUCTOR && init.getEnclosingElement().equals(owner),
+                        "A shared codec must only call the parent constructor");
+                    continue;
+                }
+                require(!op.getParameters().isEmpty() && names.add(op.getSimpleName().toString()),
+                    "Unexpected overload or helper in inherited storage implementation");
+                nested.verifyMethod(method, op, false);
+            }
+            require(nested.channels.equals(CHANNELS) && nested.stored.equals(nested.wire),
+                "A nested implementation must preserve both directions of its own fixed width");
+            edits.addAll(nested.edits);
+            evidence.addAll(nested.evidence);
+        }
+    }
+
+    private void signedTransfer(MethodTree method, ExecutableElement op, boolean packet) {
+        var steps = method.getBody().getStatements();
+        require(steps.size() == 1 && steps.get(0) instanceof ExpressionStatementTree,
+            "Inherited storage expects one direct transfer");
+        var value = ((ExpressionStatementTree) steps.get(0)).getExpression();
+        boolean read = value instanceof AssignmentTree;
+        if (read) {
+            var assign = (AssignmentTree) value;
+            require(isField(assign.getVariable()), "A signed read must update the inherited field");
+            value = strip(assign.getExpression());
+        }
+        var access = call(value, op, packet);
+        var arguments = access.getArguments();
+        var nativeMethod = (ExecutableElement) unit.element(access.getMethodSelect());
+        int index = packet ? 0 : 1;
+        require(arguments.size() == index + (read ? 0 : 1) &&
+            (packet || argument(access, 0, op.getParameters().get(1))), "Unexpected signed transfer key or arity");
+        TypeKind width;
+        if (read) width = result(access);
+        else {
+            var payload = strip(arguments.get(index));
+            if (packet) {
+                // All three ByteBuf write operations accept int. Resolve the width from the actual selector.
+                width = switch (nativeMethod.getSimpleName().toString()) {
+                    case "writeByte" -> TypeKind.BYTE;
+                    case "writeShort" -> TypeKind.SHORT;
+                    case "writeInt" -> TypeKind.INT;
+                    default -> throw new IllegalArgumentException("Expected a fixed-width signed packet write");
+                };
+            } else {
+                width = nativeMethod.getParameters().get(index).asType().getKind();
+                if (width != TypeKind.INT) {
+                    require(payload instanceof TypeCastTree cast && cast.getType() instanceof PrimitiveTypeTree t &&
+                        t.getPrimitiveTypeKind() == width, "A narrow tag requires the original explicit signed cast");
+                    payload = strip(((TypeCastTree) payload).getExpression());
+                }
+            }
+            require(isField(payload), "Only the live inherited field may be written");
+        }
+        require(width == TypeKind.BYTE || width == TypeKind.SHORT || width == TypeKind.INT,
+            "A shared int may only be widened from a signed native byte, short or int");
+        String format = kind(access, packet, read, false, width);
+        require(!format.equals("VarInt") && !format.equals("UnsignedByte"), "A shared field needs fixed signed widths");
+        recordTransfer(op, packet, read, false, format);
     }
 
     private void recordTransfer(ExecutableElement op, boolean packet, boolean read, boolean guarded, String kind) {
@@ -577,10 +672,9 @@ final class IntegralFrameAttribution {
         return invocation;
     }
 
-    private String kind(MethodInvocationTree call, boolean packet, boolean read, boolean unsigned) {
+    private String kind(MethodInvocationTree call, boolean packet, boolean read, boolean unsigned, TypeKind primitive) {
         var op = (ExecutableElement) unit.element(call.getMethodSelect());
         var name = op.getSimpleName().toString();
-        var primitive = field.asType().getKind();
         var family = switch (primitive) {
             case BOOLEAN -> "Boolean";
             case BYTE -> "Byte";

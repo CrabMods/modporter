@@ -339,3 +339,23 @@ two bytes, invalidating the fixed-width proof. The profile rejects such a graph
 before committing Java or resource changes. An unrelated class with a method of
 the same name is not a subclass. Visiting a declaration for this check does not
 authorize it as a producer; the allowed declarations remain top-level.
+
+### One inherited state cell with several signed widths
+
+A public abstract owner in the opt-in `integral-tag-frames` profile may keep an
+uninitialized protected `int` plus an optional private `int` snapshot. Each public
+static direct implementation must inherit that same field and implement all four
+bound callbacks. It may not shadow the field or introduce helper methods or extra
+initialization. A missing, duplicate or unbound callback blocks the whole project.
+
+Widths are proved separately for each implementation. A signed byte, short or int
+read must agree with its write on both the tag and packet sides. In particular,
+`writeByte`, `writeShort` and `writeInt` can all take an `int`; the argument
+descriptor alone cannot distinguish them. The original explicit narrowing cast
+on a narrow tag write, the key, and the live field are preserved. Unsigned reads,
+VarInts and extra cursor operations do not qualify. The migration does not rewrite
+factory thresholds, scalar helpers, snapshot comparisons, dirty tracking or bit
+arithmetic, even when the author's existing arithmetic narrows a value.
+
+This extends the typed Java source proof only. The separate resource transaction,
+provider opt-in, classpath pins and native receiver checks are unchanged.
