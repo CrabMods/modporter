@@ -25,7 +25,7 @@ uses a separate pair of verified Forge development SDKs. Run ModPorter on JDK 17
 or newer and the migrated Gradle project on JDK 8. The historical counts above
 apply to the two routes in the table.
 
-The [v0.5.5 Forge 1.8.9 results](docs/tested-mods.json) cover **7 / 7 Strict cases**
+The [v0.5.5 Forge 1.8.9 results](docs/strict-0.5.5.json) cover **7 / 7 Strict cases**
 on the Windows client and on Windows and Linux dedicated servers. The client
 tests placed 46 blocks, exercised 114 other items with six inputs each and
 checked two creature types. The route remains experimental. Some cases use
