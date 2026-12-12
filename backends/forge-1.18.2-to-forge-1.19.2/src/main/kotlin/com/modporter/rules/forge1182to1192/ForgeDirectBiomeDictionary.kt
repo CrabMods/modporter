@@ -13,21 +13,24 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.security.MessageDigest
-import java.util.jar.JarFile
 
 /** One separately pinned owner; never embeds a runtime or translates event dispatch. */
 internal class ForgeDirectBiomeDictionary(
     private val immutableOriginalGraph: String? = null,
     private val verifiedProvider: () -> Boolean = { SharedLegacyBiomeOwner.check() },
-) : Pass {
+) : ProjectScopedPass {
     constructor(verifiedProvider: () -> Boolean) : this(null, verifiedProvider)
 
+    private val originalInput = System.getProperty(SharedLegacyBiomeOwner.sourceProperty)
+    private val originalOwner = System.getProperty(SharedLegacyBiomeOwner.ownerProperty)
+    override val registeredRuleIds = setOf(SharedLegacyBiomeOwner.rule)
+    override fun finishProject(projectDir: Path) = Unit
     override val name = "Forge shared legacy biome dictionary"
     override val order = 0 // Attribute the untouched old ABI before any source-redirection passes.
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -39,10 +42,7 @@ internal class ForgeDirectBiomeDictionary(
     private val dictionary = "BiomeDictionary"
     private val staticCalls = setOf("getTypes", "hasType", "getBiomes", "addTypes", "hasAnyType")
     private val typeCalls = setOf("getType", "hasType", "getAll")
-    private val typeFields = setOf("HOT","COLD","SPARSE","DENSE","WET","DRY","SAVANNA","CONIFEROUS","JUNGLE",
-        "SPOOKY","DEAD","LUSH","MUSHROOM","MAGICAL","RARE","PLATEAU","MODIFIED","OCEAN","RIVER","WATER",
-        "MESA","FOREST","PLAINS","HILLS","SWAMP","SANDY","SNOWY","WASTELAND","BEACH","VOID","UNDERGROUND",
-        "PEAK","SLOPE","MOUNTAIN","OVERWORLD","NETHER","END")
+    private val typeFields = LegacyDictionaryAbi.TYPE_FIELDS
     private fun isScope(owner: Node, child: Node): Boolean = when (owner) {
         is FieldAccessExpr -> owner.scope === child
         is MethodCallExpr -> owner.scope.orElse(null) === child
@@ -55,23 +55,27 @@ internal class ForgeDirectBiomeDictionary(
         val files = Files.walk(root).use { it.sorted().toList() }
         if (files.any(Files::isSymbolicLink) || files.size > 12000) return PassResult(name, emptyList())
         // No source shadow of the authenticated owner and no custom project-owned relocated provider.
-        if (files.any { it.toString().endsWith("/net/minecraftforge/common/BiomeDictionary.java") ||
-                       it.toString().endsWith("/com/modporter/compat/forge1182/BiomeDictionary.java") })
+        if (files.any { it.endsWith("net/minecraftforge/common/BiomeDictionary.java") ||
+                       it.endsWith("com/modporter/compat/forge1182/BiomeDictionary.java") })
             return PassResult(name, emptyList(), skipped = listOf("Legacy biome dictionary owner shadowed"))
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val notes = mutableListOf<String>()
         val edits = mutableListOf<Change>()
+        var proofFailure: String? = null
         val bound by lazy {
-            val input = System.getProperty("modporter.forge1182.originalDictionaryClasspath") ?: return@lazy emptyMap<Path, TypedDictionaryProof.Edit>()
-            if (!verifiedProvider()) {
-                check(immutableOriginalGraph == null) { "The explicitly shared dictionary owner changed after preflight" }
-                return@lazy emptyMap<Path, TypedDictionaryProof.Edit>()
-            }
-            runCatching { TypedDictionaryProof.prove(root, Path.of(input), immutableOriginalGraph).associateBy { root.resolve(it.file()).normalize() } }
-                .getOrElse {
-                    if (immutableOriginalGraph != null) throw it
-                    emptyMap<Path, TypedDictionaryProof.Edit>()
+            try {
+                check(originalInput != null && originalInput == System.getProperty(SharedLegacyBiomeOwner.sourceProperty)
+                    && originalOwner == System.getProperty(SharedLegacyBiomeOwner.ownerProperty) && verifiedProvider())
+                TypedDictionaryProof.prove(root, Path.of(originalInput), immutableOriginalGraph)
+                    .associateBy { root.resolve(it.file()).normalize() }
+            } catch (failure: Exception) {
+                // A composite must reject all of its dependent edits together.
+                if (immutableOriginalGraph != null) throw failure
+                if (originalOwner != null && !originalInput.isNullOrBlank()) {
+                    proofFailure = "Cannot attribute this project against the pinned original Forge classpath and owner"
                 }
+                emptyMap<Path, TypedDictionaryProof.Edit>()
+            }
         }
         for (file in files.filter { it.fileName.toString().endsWith(".java") && Files.isRegularFile(it, NOFOLLOW_LINKS) }) {
             val before = Files.readString(file)
@@ -114,6 +118,11 @@ internal class ForgeDirectBiomeDictionary(
                 }
             }) continue
             val fact = bound[file.normalize()]
+            proofFailure?.let { reason ->
+                // A failed project attribution yields no facts, hence no edits before this point.
+                return PassResult(name, emptyList(), skipped = notes, refusals = listOf(
+                    RuleRefusal(SharedLegacyBiomeOwner.rule, file, imp.begin.get().line, reason)))
+            }
             if (fact == null ||
                 fact.begin() < 0 || fact.end() < fact.begin() || fact.end() > before.length ||
                 fact.replacement() != modern || fact.sourceSha() != TypedDictionaryProof.textSha(before)) {
@@ -135,33 +144,34 @@ internal class ForgeDirectBiomeDictionary(
                 Files.writeString(file, after)
             }
             edits += Change(file, imp.begin.get().line, "Use the single pinned Forge legacy biome dictionary owner",
-                before, after, Confidence.HIGH, "forge-direct-legacy-biome-dictionary")
+                before, after, Confidence.HIGH, SharedLegacyBiomeOwner.rule)
         }
-        return PassResult(name, edits, skipped = notes)
+        return PassResult(name, edits, skipped = notes, acceptedMatches = edits.map { it.ruleId })
     }
 }
 
-/** Explicit opt-in, with an external publisher/reviewer-supplied artifact digest; no JAR loading. */
+/** The operator still supplies the reviewed artifact pin. Never derive one from the project. */
 internal object SharedLegacyBiomeOwner {
-    fun check(): Boolean = runCatching {
-        val spec = System.getProperty("modporter.forge1182.sharedBiomeOwner") ?: return false
-        val (sha, location) = spec.split("\t", limit = 2).takeIf { it.size == 2 } ?: return false
-        val path = Path.of(location)
-        if (!sha.matches(Regex("[a-f0-9]{64}")) || !path.isAbsolute ||
-            !Files.isRegularFile(path, NOFOLLOW_LINKS) || Files.size(path) !in 1..2_000_000) return false
-        val actual = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)).joinToString("") { "%02x".format(it) }
-        if (actual != sha) return false
-        JarFile(path.toFile(), false).use { jar ->
-            val names = jar.entries().toList().map { it.name }
-            if (names.distinct().size != names.size || names.any { it.endsWith(".jar") }) return false
-            val metadata = jar.getJarEntry("META-INF/mods.toml") ?: return false
-            if (metadata.size !in 1..8192) return false
-            val toml = jar.getInputStream(metadata).bufferedReader().use { it.readText() }
-            val mod = toml.substringAfter("[[mods]]","").substringBefore("[[")
-            val base = "com/modporter/compat/forge1182/BiomeDictionary"
-            listOf("$base.class", "${base}\$Type.class", "COPYING.LGPL-2.1", "PROVENANCE.txt").all { it in names } &&
-                Regex("""(?m)^modId\s*=\s*"modporter_legacy_biome_1182"\s*$""").containsMatchIn(mod) &&
-                Regex("""(?m)^version\s*=\s*"1\.0\.0"\s*$""").containsMatchIn(mod)
+    const val rule = "forge-direct-legacy-biome-dictionary"
+    const val sourceProperty = "modporter.forge1182.originalDictionaryClasspath"
+    const val ownerProperty = "modporter.forge1182.sharedBiomeOwner"
+
+    fun check(): Boolean = LegacyDictionaryArchive.accepts(System.getProperty(ownerProperty))
+
+    /** Preserve non-opted-in behavior, but do not silently discard a requested, broken owner. */
+    fun rejection(): ProjectScopedPass? {
+        if (System.getProperty(sourceProperty).isNullOrBlank() || System.getProperty(ownerProperty) == null || check())
+            return null
+        return object : ProjectScopedPass {
+            override val order = Int.MIN_VALUE + 1
+            override val name = "Verify shared legacy biome owner"
+            override val registeredRuleIds = setOf(rule)
+            override val migratesBuildRoot = true
+            override fun apply(projectDir: Path) = analyze(projectDir)
+            override fun finishProject(projectDir: Path) = Unit
+            override fun analyze(projectDir: Path) = PassResult(name, emptyList(), refusals = listOf(
+                RuleRefusal(rule, projectDir.resolve("src/main/java"), 1,
+                    "The pinned dictionary owner is missing its complete archive, API or JavaFML initialization edge")))
         }
-    }.getOrDefault(false)
+    }
 }

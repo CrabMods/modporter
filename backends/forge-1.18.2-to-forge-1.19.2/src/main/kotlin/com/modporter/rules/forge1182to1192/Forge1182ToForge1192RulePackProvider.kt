@@ -93,6 +93,10 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                     context.target.resourcePackFormat ?: -1, context.target.dataPackFormat ?: -1), true)
             } else null
         if (bootstrap != null && ForgeGeneratedBlockPack.mixedOptions()) return listOf(bootstrap.preflight)
+        if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2") {
+            SharedLegacyBiomeOwner.rejection()?.let { return listOf(it) }
+        }
         val holders = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty(ForgeBlockHolderLookup.property)?.let { ForgeBlockHolderLookup(it) }
@@ -515,7 +519,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                                              playerInteractions: TypedCraftResultGetterOptIn?,
                                              craftRemainder: TypedPrivateCraftRemainderOptIn?, blockPath: TypedBlockPathHookOptIn?, oreEntropy: TypedPrivateOreEntropyOptIn?, itemMaximum: TypedItemStackLimitHookOptIn?, freshModelData: TypedFreshModelDataOptIn?, sharedLegacyTool: TypedLegacyToolSharedOptIn?, sharedPredicate: TypedSharedPredicateOptIn?, sharedDurability: TypedSharedDurabilityOptIn?): List<Pass> {
         if (!context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2") return emptyList()
-        val dictionaryEnabled = !System.getProperty("modporter.forge1182.originalDictionaryClasspath").isNullOrBlank() &&
+        val dictionaryEnabled = !System.getProperty(SharedLegacyBiomeOwner.sourceProperty).isNullOrBlank() &&
             SharedLegacyBiomeOwner.check()
         val dictionary: (String) -> Pass? = { graph ->
             if (dictionaryEnabled) ForgeDirectBiomeDictionary(immutableOriginalGraph = graph) else null
