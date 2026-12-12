@@ -2,6 +2,13 @@
   "schemaVersion": 1,
   "updatedOn": "2026-12-13",
   "milestone": "0.5.5",
+  "sort": {
+    "field": "downloads",
+    "direction": "desc",
+    "source": "CurseForge",
+    "checkedOn": "2026-12-13"
+  },
+  "pageSize": 10,
   "mods": [
     {
       "slug": "constructionwand",
@@ -14,6 +21,8 @@
       "author": "Theta-Dev",
       "commit": "bc64f11a",
       "upstreamUrl": "https://github.com/Theta-Dev/ConstructionWand/tree/bc64f11a7d799e921995821878a031bcfde4e22a",
+      "downloads": 92306090,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/construction-wand",
       "officialVersions": [
         {
           "label": {
@@ -147,6 +156,8 @@
       "author": "0999312",
       "commit": "0201301e",
       "upstreamUrl": "https://github.com/0999312/Sakura_mod/tree/0201301e",
+      "downloads": 1071071,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/sakura",
       "officialVersions": [
         {
           "label": {
@@ -272,6 +283,8 @@
       "author": "rawchickenNEG",
       "commit": "77c9f63b",
       "upstreamUrl": "https://github.com/rawchickenNEG/StarMeowCraft/tree/77c9f63b",
+      "downloads": null,
+      "downloadsUrl": null,
       "officialVersions": [
         {
           "label": {
@@ -386,6 +399,8 @@
       "author": "valeriotor",
       "commit": "f86887c1",
       "upstreamUrl": "https://github.com/valeriotor/Beyond-The-Veil/tree/f86887c1",
+      "downloads": 98738,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/beyond-the-veil",
       "officialVersions": [
         {
           "label": {
@@ -481,6 +496,8 @@
       "author": "Creators-of-Create",
       "commit": "d6a74820",
       "upstreamUrl": "https://github.com/Creators-of-Create/Create",
+      "downloads": 223632020,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/create",
       "officialVersions": [
         {
           "label": {
@@ -581,6 +598,8 @@
       "author": "TeamTwilight",
       "commit": "1bc3a4c2",
       "upstreamUrl": "https://github.com/TeamTwilight/twilightforest/tree/1bc3a4c2",
+      "downloads": 215168491,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/the-twilight-forest",
       "officialVersions": [
         {
           "label": {
@@ -683,6 +702,8 @@
       "author": "The-Aether-Team",
       "commit": "2f0be3a5",
       "upstreamUrl": "https://github.com/The-Aether-Team/The-Aether/tree/2f0be3a5",
+      "downloads": 83198086,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/aether",
       "officialVersions": [
         {
           "label": {
@@ -783,6 +804,8 @@
       "author": "EngineHub",
       "commit": "b04ab0e2",
       "upstreamUrl": "https://github.com/EngineHub/WorldEdit/tree/b04ab0e267285e51bcc064a25cf429f10f9b4aba",
+      "downloads": 67726150,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/worldedit",
       "officialVersions": [
         {
           "label": {
@@ -911,6 +934,8 @@
       "author": "CrabMods",
       "commit": "eeeafdb6",
       "upstreamUrl": "https://github.com/CrabMods/InstantWorldMirror/tree/eeeafdb6",
+      "downloads": 3391,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/instantworldmirror",
       "officialVersions": [
         {
           "label": {
@@ -1039,6 +1064,8 @@
       "author": "CrabMods",
       "commit": "7d284519",
       "upstreamUrl": "https://github.com/CrabMods/hotBath/tree/7d284519",
+      "downloads": 2875452,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/hotbath",
       "officialVersions": [
         {
           "label": {
@@ -1163,6 +1190,8 @@
       "author": "CrabMods",
       "commit": "2f17206e",
       "upstreamUrl": "https://github.com/CrabMods/ShowerCore/tree/2f17206e",
+      "downloads": 103895,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/showercore",
       "officialVersions": [
         {
           "label": {
@@ -1287,6 +1316,8 @@
       "author": "Piepenguin",
       "commit": "b00fd2f4",
       "upstreamUrl": "https://github.com/EmilyMansfield/rfwindmill/tree/b00fd2f4cd51a336df89aa720aa106e68fd48c41",
+      "downloads": 2107461,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/rf-windmills",
       "officialVersions": [
         {
           "label": {
@@ -1365,6 +1396,8 @@
       "author": "Vswe",
       "commit": null,
       "upstreamUrl": "https://github.com/Vswe/Production",
+      "downloads": 6892543,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/steves-workshop",
       "officialVersions": [
         {
           "label": {
@@ -1443,6 +1476,8 @@
       "author": "copygirl",
       "commit": "f48dcb12",
       "upstreamUrl": "https://github.com/copygirl/BetterStorage/tree/f48dcb1243df6f1fc2fc8c605de2493f49ef4503",
+      "downloads": 688215,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/better-storage",
       "officialVersions": [
         {
           "label": {
@@ -1521,6 +1556,8 @@
       "author": "Schmoller",
       "commit": "e9f50892",
       "upstreamUrl": "https://github.com/Schmoller/Tubes/tree/e9f50892e4accadcdd873980fbf9c3b4012c6e2b",
+      "downloads": 159325,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/tubes",
       "officialVersions": [
         {
           "label": {
@@ -1599,6 +1636,8 @@
       "author": "AEnterprise",
       "commit": "63e9ab1c",
       "upstreamUrl": "https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e",
+      "downloads": 948263,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/buildcraft-additions",
       "officialVersions": [
         {
           "label": {
@@ -1677,6 +1716,8 @@
       "author": "Greg Ewing",
       "commit": null,
       "upstreamUrl": "https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/",
+      "downloads": null,
+      "downloadsUrl": null,
       "officialVersions": [
         {
           "label": {
@@ -1755,6 +1796,8 @@
       "author": "Cuchaz",
       "commit": "d319e9eb",
       "upstreamUrl": "https://github.com/cuchaz/ships-mod/tree/d319e9eb8d14cb5ba75eb9264654e3c2674391c7",
+      "downloads": 447078,
+      "downloadsUrl": "https://www.curseforge.com/minecraft/mc-mods/ships-mod",
       "officialVersions": [
         {
           "label": {
