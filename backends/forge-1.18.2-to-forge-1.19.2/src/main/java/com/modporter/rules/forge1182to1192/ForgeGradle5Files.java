@@ -22,9 +22,14 @@ final class ForgeGradle5Files {
         Path root = project.toAbsolutePath().normalize();
         check(root.equals(root.toRealPath()), "Indirect project root");
         String[] parts = evidence.split("\t", -1);
-        check(parts.length == 5, "Expected build properties metadata and inventory pins");
+        check(parts.length == 5 || parts.length == 6, "Expected build properties metadata and inventory pins");
+        if (parts.length == 6) {
+            ForgeGradle5Wrapper.review(root, parts[5]);
+        } else {
+            check(Files.notExists(root.resolve("gradle"), NOFOLLOW_LINKS), "Additional owner or transformer");
+        }
         for (String other : Set.of("settings.gradle", "settings.gradle.kts", "build.gradle.kts", "buildSrc",
-                "build-logic", "gradle", "src/generated/resources/" + MODS,
+                "build-logic", "src/generated/resources/" + MODS,
                 "src/main/resources/META-INF/accesstransformer.cfg", "src/generated/resources/META-INF/accesstransformer.cfg")) {
             check(Files.notExists(root.resolve(other), NOFOLLOW_LINKS), "Additional owner or transformer");
         }

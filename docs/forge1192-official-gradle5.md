@@ -9,7 +9,7 @@ Gradle or evaluates a build expression.
 
 Before the ordinary CLI entry point, pass the JVM system property
 `modporter.forge1182.officialGradle5Evidence` as **one argument** containing
-five fields separated by literal TABs. Get all hashes from a trusted external
+five fields separated by literal TABs (six only with the wrapper profile below). Get all hashes from a trusted external
 review; never take a project's own statements as independent evidence.
 
 1. Lowercase SHA-256 of the original `build.gradle`.
@@ -50,7 +50,7 @@ version, project identity, loader constraints, run definitions, or assets.
 An access-transformer path declaration without an actual transformer file
 does not grant permission to migrate transformers.
 
-Settings scripts, wrappers under `gradle/`, buildSrc, build logic, extra
+Settings scripts, unprofiled wrapper directories, buildSrc, build logic, extra
 owners, unsupported expressions, mixed line endings, indirect input paths,
 unknown dependency roles and platform version ranges not known to admit
 both endpoints are outside this profile. Preserve and review such projects
@@ -75,3 +75,36 @@ The bare Gradle output is **not** a standalone release in that case. Verify
 the actual dependency graph, documentation, resources, nested selection,
 side behavior and save/reopen results independently. Port success by itself
 does not certify a build, an installation or full game behavior.
+
+## Optional inert stock wrapper
+
+Append a sixth TAB-separated field only after independently verifying a complete,
+unmodified Gradle 7.3.3 wrapper generated for the 7.4 binary distribution.
+Five fields retain the original refusal for a top-level `gradle/` directory.
+The extra field is the literal `stock-wrapper-1:` followed by lowercase SHA-256
+of these four records in this order:
+
+    <sha256>  gradlew
+    <sha256>  gradlew.bat
+    <sha256>  gradle/wrapper/gradle-wrapper.jar
+    <sha256>  gradle/wrapper/gradle-wrapper.properties
+
+Hashes in each record use the file's exact bytes. Use lowercase hex, two ASCII
+spaces, forward slashes and one LF after each record including the last. Do
+not submit a ledger supplied by the project. A digest alone is insufficient:
+the four files must separately match the trusted stock templates and neither
+directory under `gradle/` may contain other entries. The wrapper is never
+executed, downloaded, generated, upgraded or granted execution permission.
+
+For independent review use an empty build and trusted Gradle 7.3.3 with a
+clean user home, no applied plugins and the stock `wrapper --gradle-version 7.4 --distribution-type bin` task.
+The approved bootstrap JAR must match the published Gradle 7.3.3 wrapper
+checksum, and the distribution properties must be byte-identical. The
+Windows script may be its original CRLF or the uniform LF checkout. The
+POSIX script may use UTF-8 or the reversible single-byte Latin-1 rendering
+of this exact template's non-ASCII comments. Both checks reject any other
+change, including a mixed line-ending script. A different encoding at
+write-back still needs a new external pin. This is a source preservation
+check, not approval to execute a wrapper. In particular the stock properties
+do not pin the distribution archive. Use an independent verified launcher
+for the target build. Published checksums: https://gradle.org/release-checksums/.
