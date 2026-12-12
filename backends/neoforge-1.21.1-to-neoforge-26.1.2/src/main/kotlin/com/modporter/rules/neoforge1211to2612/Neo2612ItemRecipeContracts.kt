@@ -1626,7 +1626,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
 
     private enum class ToolKind(val source: String, val arity: Int, val target: String?) {
         DIGGER("net.minecraft.world.item.DiggerItem", 3, "LegacyDiggerItem"),
-        PICKAXE("net.minecraft.world.item.PickaxeItem", 2, "LegacyDiggerItem"),
+        PICKAXE("net.minecraft.world.item.PickaxeItem", 2, "LegacyPickaxeItem"),
         SWORD("net.minecraft.world.item.SwordItem", 2, "LegacySwordItem"),
         AXE("net.minecraft.world.item.AxeItem", 2, null),
         SHOVEL("net.minecraft.world.item.ShovelItem", 2, null),
@@ -1644,7 +1644,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         val kinds = ToolKind.entries.associateBy { it.source }
         val simpleNames = kinds.keys.map { it.substringAfterLast('.') }.toSet()
         tiers.plan(unit, actions)
-        if (tiers.used) { helpers += "LegacyTieredItem"; helpers += "LegacySwordItem" }
+        if (tiers.used) helpers += listOf("LegacyTieredItem", "LegacySwordItem", "LegacyDiggerItem", "LegacyPickaxeItem")
         // api-types.json renames DiggerItem/PickaxeItem/SwordItem to generated helpers; vanilla 26.1.2 tools
         // are plain Items, so a runtime type test against the old class cannot be preserved.
         for (type in unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString in simpleNames }) {
@@ -1652,6 +1652,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
             val kind = kinds[type.resolve().asReferenceType().qualifiedName] ?: continue
             val target = kind.target ?: continue
             helpers += target; helpers += "LegacyTieredItem"
+            if (kind == ToolKind.PICKAXE) helpers += "LegacyDiggerItem"
             if (kind == ToolKind.SWORD && swordTest(type, actions)) continue
             require(!identityContext(type)) { "${type.nameAsString} runtime identity has no 26.1.2 class: ${type.parentNode.orElse(type)}" }
         }
@@ -1672,6 +1673,16 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 if (invocation.isThis) continue
                 require(invocation.expression.isEmpty) { "Qualified tool super call needs enclosing-instance transport: $invocation" }
                 if (kind == ToolKind.TIERED) tieredSite(unit, invocation.arguments, invocation) { invocation.arguments }
+                else if (kind == ToolKind.DIGGER && invocation.arguments.size == 3 &&
+                    invocation.getArgument(2) is NameExpr && constructor.parameters.any { parameter ->
+                        parameter.nameAsString == invocation.getArgument(2).asNameExpr().nameAsString &&
+                            parameter.type.resolve().describe() == ITEM_PROPERTIES
+                    }) {
+                    // Preserve all three operands in source order. The overload sets
+                    // mining properties without replacing caller-owned attributes.
+                    helpers += "LegacyDiggerItem"
+                    helpers += "LegacyTieredItem"
+                }
                 else accepted += toolSite(unit, invocation.arguments, kind, invocation) { invocation.arguments }
             }
             // A 1.21.1 TieredItem keeps Item#hurtEnemy; only diggers and swords reported every hit.
@@ -1681,6 +1692,25 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         for (call in unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "createAttributes" && it.arguments.size == 3 && it !in accepted }) {
             val owner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() ?: continue
             if (owner !in setOf(DIGGER_ITEM, SWORD_ITEM)) continue
+            val setter = call.parentNode.orElse(null) as? MethodCallExpr
+            if (owner == DIGGER_ITEM && setter?.nameAsString == "attributes" &&
+                setter.arguments.singleOrNull() === call &&
+                runCatching { setter.resolve().declaringType().qualifiedName }.getOrNull() == ITEM_PROPERTIES &&
+                call.scope.map { scope ->
+                    if (types == null || scope !is NameExpr && scope !is FieldAccessExpr && scope !is TypeExpr) false
+                    else runCatching {
+                        val context = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(scope, types)
+                        val name = scope.toString()
+                        !context.solveSymbol(name.substringBefore('.')).isSolved && context.solveType(name).isSolved
+                    }.getOrDefault(false)
+                }.orElse(true)) {
+                helpers += "LegacyToolAttributes"
+                late.getOrPut(unit) { mutableListOf() } += {
+                    call.setScope(StaticJavaParser.parseExpression("$helperPackage.LegacyToolAttributes"))
+                    call.arguments.toList().forEach { argument -> renameTierReads(argument).takeIf { it !== argument }?.let { argument.replace(it) } }
+                }
+                continue
+            }
             require(call in accepted) { "Tool attribute modifiers outside a tool constructor have no 26.1.2 factory: $call" }
         }
         canAttackBlock(unit, actions)

@@ -1,12 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
+import java.util.List;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ToolMaterial;
+import net.minecraft.world.item.component.Tool;
+import net.minecraft.world.item.component.Weapon;
+import net.minecraft.world.level.block.Block;
 
 /** Source class identity for 1.21.1 DiggerItem and PickaxeItem subclasses; the properties carry the tool. */
 public class LegacyDiggerItem extends LegacyTieredItem {
     public LegacyDiggerItem(ToolMaterial tier, Item.Properties properties) {
         super(tier, properties);
+    }
+
+    /** The caller already supplied any attribute modifiers. Item.Properties.tool
+     * would overwrite those modifiers with a second set of attack values. */
+    public LegacyDiggerItem(ToolMaterial tier, TagKey<Block> blocks, Item.Properties properties) {
+        super(tier, withMining(tier, blocks, properties), TieredProperties.APPLY);
+    }
+
+    private static Item.Properties withMining(ToolMaterial tier, TagKey<Block> blocks, Item.Properties properties) {
+        var lookup = BuiltInRegistries.acquireBootstrapRegistrationLookup(BuiltInRegistries.BLOCK);
+        var deny = Tool.Rule.deniesDrops(lookup.getOrThrow(tier.incorrectBlocksForDrops()));
+        var mine = Tool.Rule.minesAndDrops(lookup.getOrThrow(blocks), tier.speed());
+        return properties.component(DataComponents.TOOL, new Tool(List.of(deny, mine), 1.0F, 1, true))
+            .component(DataComponents.WEAPON, new Weapon(2, 0.0F));
     }
 }

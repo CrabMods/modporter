@@ -315,6 +315,48 @@ class Neo2612ItemRecipeContractsTest {
         }
     }
 
+    @Test fun `forwarded digger properties keep caller attributes and pickaxe queries preserve the distinct subtype`() {
+        val (source, api) = fixture("forwarded-digger")
+        val item = put(source, "src/main/java/example/Chisel.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            public class Chisel extends DiggerItem {
+                static final net.minecraft.tags.TagKey<Object> WORK = new net.minecraft.tags.TagKey<>();
+                public Chisel(Tier tier, Item.Properties settings) { super(tier, WORK, settings); }
+            }
+        """)
+        val registry = put(source, "src/main/java/example/Tools.java", """
+            package example;
+            import net.minecraft.world.item.*;
+            class Tools {
+                static Item.Properties props(Tier material) {
+                    return new Item.Properties().attributes(Chisel.createAttributes(material, 0.5F, -2.0F));
+                }
+                static boolean mine(ItemStack stack) {
+                    return stack.getItem() instanceof PickaxeItem || stack.getItem() instanceof AxeItem;
+                }
+            }
+            class Miner extends PickaxeItem {
+                Miner(Tier tier, Item.Properties p) { super(tier, p.attributes(DiggerItem.createAttributes(tier, 2.0F, -2.5F))); }
+            }
+        """)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = registry.readText()
+        val pkg = "com.modporter.generated.example.v2612.items"
+        assertTrue("extends $pkg.LegacyDiggerItem" in item.readText() && "super(tier, WORK, settings);" in item.readText(), item.readText())
+        assertTrue("extends $pkg.LegacyPickaxeItem" in output, output)
+        assertTrue("$pkg.LegacyToolAttributes.createAttributes(material, 0.5F, -2.0F)" in output, output)
+        assertTrue("$pkg.LegacyTieredItems.tier(stack.getItem(), $pkg.LegacyTieredItems.Kind.PICKAXE) != null ||" in output, output)
+        val helpers = source.resolve("src/main/java/com/modporter/generated/example/v2612/items")
+        val table = helpers.resolve("LegacyTieredItems.java").readText()
+        assertTrue("table.put(Items.IRON_PICKAXE, new Entry(Kind.PICKAXE, ToolMaterial.IRON));" in table, table)
+        assertTrue("item instanceof LegacyPickaxeItem" in table && "item instanceof LegacyDiggerItem" !in table, table)
+        assertTrue("if (item == null) return null;" in table, table)
+        val diggers = helpers.resolve("LegacyDiggerItem.java").readText()
+        assertTrue("Tool.Rule.minesAndDrops" in diggers && ".attributes(" !in diggers, diggers)
+    }
+
     @Test fun `tier tests read the 1_21_1 tier table and project axes capture their material`() {
         val (source, api) = fixture("tiers")
         val tools = put(source, "src/main/java/example/Tools.java", """

@@ -438,13 +438,13 @@
       "from": "net.minecraft.world.item.DiggerItem",
       "to": "com.modporter.generated.@MODID@.v2612.items.LegacyDiggerItem",
       "targetSource": "/rules/neoforge1211to2612/LegacyDiggerItem.java.template",
-      "targetSourceSha256": "4dd16c77a1a83ea4c8ffd7b0dae074e2c5b33eb6456c1bda42c781bb1a4d23e0"
+      "targetSourceSha256": "753269b42095545bb7f165757d14a31bab00fd80e687c2e36b3227fe854b6d6e"
     },
     {
       "from": "net.minecraft.world.item.PickaxeItem",
-      "to": "com.modporter.generated.@MODID@.v2612.items.LegacyDiggerItem",
-      "targetSource": "/rules/neoforge1211to2612/LegacyDiggerItem.java.template",
-      "targetSourceSha256": "4dd16c77a1a83ea4c8ffd7b0dae074e2c5b33eb6456c1bda42c781bb1a4d23e0"
+      "to": "com.modporter.generated.@MODID@.v2612.items.LegacyPickaxeItem",
+      "targetSource": "/rules/neoforge1211to2612/LegacyPickaxeItem.java.template",
+      "targetSourceSha256": "c711b92efba718e6be45a2e2607dc00179d2cbd673e0e46b7310cd46da3f3b92"
     },
     {
       "from": "net.minecraft.world.item.SwordItem",
