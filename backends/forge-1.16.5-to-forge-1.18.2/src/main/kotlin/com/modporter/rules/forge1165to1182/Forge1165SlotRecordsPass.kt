@@ -41,16 +41,19 @@ internal class Forge1165SlotRecordsPass(
     private val registeredBlocks: Boolean = false,
     private val armorMaterials: Boolean = false,
     private val energyCells: Boolean = false,
+    private val stackInventory: Boolean = false,
 ) : OutcomeGatePass {
     init {
         require((!loadout || configIndex) && (!playerModel || loadout) && (!providerView || playerModel) &&
             (!equippedState || providerView) && (!packaged || equippedState) && (!breakSpeed || packaged) &&
             (!soundRegistry || !configIndex) && (!waterAttachment || !configIndex && !soundRegistry) &&
             (!registeredBlocks || waterAttachment) &&
+            (!stackInventory || !energyCells && !armorMaterials && !configIndex && !waterAttachment && !soundRegistry) &&
             (!energyCells || !armorMaterials && !configIndex && !waterAttachment && !soundRegistry) &&
             (!armorMaterials || !configIndex && !waterAttachment && !soundRegistry))
     }
     private val selectedProfile = when {
+        stackInventory -> Forge1165EnergyCells.inventoryProfile
         energyCells -> Forge1165EnergyCells.profile
         armorMaterials -> Forge1165ArmorMaterials.profile
         registeredBlocks -> Forge1165MineableBlocks.profile
@@ -65,7 +68,8 @@ internal class Forge1165SlotRecordsPass(
         configIndex -> Forge1165ConfigSlotIndex.profile
         else -> profile
     }
-    override val name = if (energyCells) "Forge native energy cells and lazy provider"
+    override val name = if (stackInventory) "Forge native stack inventories and lazy provider"
+        else if (energyCells) "Forge native energy cells and lazy provider"
         else if (armorMaterials) "Forge native configured armor materials"
         else if (registeredBlocks) "Forge native mixed block registrations and mining tools"
         else if (waterAttachment) "Forge native waterlogged attachments"
@@ -94,7 +98,8 @@ internal class Forge1165SlotRecordsPass(
     /** Only a complete two-sided binding may exclude unrelated named passes. */
     fun route(minecraft: List<Pass>, resources: Pass, noOtherSdk: Boolean): List<Pass> {
         val inventory = object : ProjectScopedPass {
-            override val name = if (energyCells) "Bound energy contract, storage and registration phase"
+            override val name = if (stackInventory) "Bound stack inventory, provider key and registration phase"
+                else if (energyCells) "Bound energy contract, storage and registration phase"
                 else if (armorMaterials) "Bound armor, configuration and physical sides"
                 else if (registeredBlocks) "Bound registration, attachment and mining-tool inventory"
                 else if (waterAttachment) "Bound attachment and liquid inventory"
@@ -115,7 +120,8 @@ internal class Forge1165SlotRecordsPass(
                     require(noOtherSdk) { "Do not mix an independent named producer with the stock record proof" }
                     current = prepare(project)
                     PassResult(name, emptyList(), notes = listOf(ReportNote("Owner inventory",
-                        if (energyCells) "Complete cell, API, key provider and generic view; stock cell optional. Rebuild all consumers separately."
+                        if (stackInventory) "Complete stack handler, key provider and generic view. Rebuild all consumers separately."
+                        else if (energyCells) "Complete cell, API, key provider and generic view; stock cell optional. Rebuild all consumers separately."
                         else if (armorMaterials) "Three complete source units: armor contract, stock configuration and catalog. Rebuild all outside callers."
                         else if (registeredBlocks) "Two-class registration scope plus one tool tag. Verify all callers, loot and external packs separately."
                         else if (waterAttachment) "Only a complete attachment class. Rebuild registry owners and every external caller."
@@ -194,7 +200,8 @@ internal class Forge1165SlotRecordsPass(
             val changes = edits.filter { it.path in result.written }.map {
                 selected.getValue(it.path).accept()
                 if (language != null && it.path == language.file) language
-                else Change(it.path, 1, if (energyCells) "Preserve energy tags, simulated transfers and pre-registration key capture"
+                else Change(it.path, 1, if (stackInventory) "Keep lazy tag reloads, slot writeback and pre-registration key capture"
+                    else if (energyCells) "Preserve energy tags, simulated transfers and pre-registration key capture"
                     else if (armorMaterials) "Keep live configuration reads, slot indices and a side-safe material name"
                     else if (registeredBlocks) "Preserve mixed block suppliers, keys and water behavior"
                     else if (waterAttachment) "Keep placement draws, water ticks and removal side effects"
@@ -255,22 +262,22 @@ internal class Forge1165SlotRecordsPass(
         val original = descriptor()
         val lines = original.removeSuffix("\n").split('\n')
         val envelope = when {
-            packaged || soundRegistry || waterAttachment || armorMaterials || energyCells -> Forge1165ConfigSlotIndex.archives + Forge1165PlayerStateBindings.archiveSuffix +
+            packaged || soundRegistry || waterAttachment || armorMaterials || energyCells || stackInventory -> Forge1165ConfigSlotIndex.archives + Forge1165PlayerStateBindings.archiveSuffix +
                 Forge1165StatePackage.jars
             playerModel -> Forge1165ConfigSlotIndex.archives + Forge1165PlayerStateBindings.archiveSuffix
             configIndex -> Forge1165ConfigSlotIndex.archives
             else -> archives
         }
-        val extra = if (soundRegistry || registeredBlocks || armorMaterials || energyCells) 5 else if (breakSpeed) 4 else 1
+        val extra = if (soundRegistry || registeredBlocks || armorMaterials || energyCells || stackInventory) 5 else if (breakSpeed) 4 else 1
         require(lines.size == envelope.size + extra && lines.first() == selectedProfile) {
             "Expected a complete, profile-specific set of compiler inputs"
         }
         val paths = lines.drop(1).take(envelope.size).map { Path.of(it) }
         // Compiler-only class of the original owner supplying the annotation constant.
         // Keep it off both SDK class paths; expose only this one class on legacy.
-        val producer = if (breakSpeed || soundRegistry || registeredBlocks || armorMaterials || energyCells)
+        val producer = if (breakSpeed || soundRegistry || registeredBlocks || armorMaterials || energyCells || stackInventory)
             Forge1165AnnotationOwner.read(root, lines.drop(1 + envelope.size).take(3)) else null
-        val registryId = if (soundRegistry || registeredBlocks || armorMaterials || energyCells) lines.last().also {
+        val registryId = if (soundRegistry || registeredBlocks || armorMaterials || energyCells || stackInventory) lines.last().also {
             require(Regex("[a-z][a-z0-9_]{1,63}").matches(it)) { "Expected the registering mod ID" }
         } else null
         fun verifyInputs() {
@@ -283,8 +290,8 @@ internal class Forge1165SlotRecordsPass(
         val packageData = if (packaged) Forge1165ConfigPackage.read(root) else null
         val input = sources(root, emptySet(), packageData)
         val tools = if (registeredBlocks) mutableSetOf<String>() else null
-        val output = if (configIndex || soundRegistry || waterAttachment || armorMaterials || energyCells) Forge1165ConfigSlotIndex.plan(
-            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, registryId, waterAttachment, tools, armorMaterials, energyCells
+        val output = if (configIndex || soundRegistry || waterAttachment || armorMaterials || energyCells || stackInventory) Forge1165ConfigSlotIndex.plan(
+            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, registryId, waterAttachment, tools, armorMaterials, energyCells, stackInventory
         )
         else {
             fun bind(values: Map<Path, String>, index: Int) =

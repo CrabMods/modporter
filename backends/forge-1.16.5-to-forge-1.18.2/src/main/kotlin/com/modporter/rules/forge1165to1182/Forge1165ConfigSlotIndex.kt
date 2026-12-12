@@ -59,7 +59,8 @@ internal object Forge1165ConfigSlotIndex {
              marker: Path? = null, producer: Forge1165AnnotationOwner? = null,
              registryId: String? = null, waterAttachment: Boolean = false,
              toolKeys: MutableSet<String>? = null, armor: Boolean = false,
-             energy: Boolean = false): Map<Path, String> {
+             energy: Boolean = false, inventory: Boolean = false): Map<Path, String> {
+        require(!inventory || !energy && registryId != null && !armor && !waterAttachment && sources.size == 3)
         require(!energy || registryId != null && !armor && !waterAttachment && sources.size in 4..5)
         require(!armor || registryId != null && !waterAttachment && sources.size == 3)
         require((toolKeys != null) == (waterAttachment && registryId != null))
@@ -75,11 +76,11 @@ internal object Forge1165ConfigSlotIndex {
         val old = listOf(paths[3]) + paths.subList(4, 9) + (if (playerModel || complete) listOf(paths[15]) else emptyList())
         val next = listOf(paths[2], paths[3]) + paths.subList(9, 15) + (if (complete) paths.subList(16, 18)
             else if (playerModel) listOf(paths[16]) else emptyList())
-        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy)
+        val client = bind(java, sources, listOf(paths[0]) + old, true, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory)
         if (client != null) {
             require((client.clientOverride != null) == armor)
             val server = bind(java, sources, listOf(paths[1]) + old, true, loadout, playerModel, providerView,
-                equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, client.clientOverride)
+                equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory, client.clientOverride)
             require(client.copy(clientOverride = null) == server) {
                 "Client/server config index bindings disagree"
             }
@@ -88,7 +89,7 @@ internal object Forge1165ConfigSlotIndex {
             "Java roles and pack metadata must start in the same generation"
         }
         val generated = client?.output ?: sources
-        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy))
+        val target = requireNotNull(bind(java, generated, next, false, loadout, playerModel, providerView, equippedState, descriptor, marker, producer, registryId, waterAttachment, armor, energy, inventory))
         require(target.output == generated && (client == null ||
             client.roles == target.roles && client.pickaxes == target.pickaxes)) {
             "Target does not preserve the complete typed configuration index contract"
@@ -100,7 +101,7 @@ internal object Forge1165ConfigSlotIndex {
     private fun bind(java: Path, sources: Map<Path, String>, cp: List<Path>, old: Boolean, loadout: Boolean,
                      playerModel: Boolean, providerView: Boolean, equippedState: Boolean,
                      descriptor: Forge1165ConfigPackage?, marker: Path?, producer: Forge1165AnnotationOwner?,
-                     registryId: String?, waterAttachment: Boolean, armor: Boolean, energy: Boolean,
+                     registryId: String?, waterAttachment: Boolean, armor: Boolean, energy: Boolean, inventory: Boolean,
                      clientOverride: Pair<Path, IntRange>? = null): Binding? {
         val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
         val diagnostics = DiagnosticCollector<JavaFileObject>()
@@ -142,7 +143,8 @@ internal object Forge1165ConfigSlotIndex {
                 }) return null
             task.analyze()
             require(diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR }) {
-                if (energy) "The complete energy storage graph must bind against one physical API"
+                if (inventory) "The complete inventory graph must bind against one physical API"
+                else if (energy) "The complete energy storage graph must bind against one physical API"
                 else if (armor) "The complete armor material set must bind against one physical API"
                 else if (waterAttachment) "The complete attachment set must bind against one physical block API"
                 else if (registryId != null) "The complete registrar set must bind against one physical sound API"
@@ -159,9 +161,9 @@ internal object Forge1165ConfigSlotIndex {
                 trees.getElement(TreePath(TreePath(u), c)) as TypeElement
             }
             require(types.values.toSet().size == units.size)
-            if (energy) {
+            if (energy || inventory) {
                 val plans = Forge1165EnergyCells(task, trees, old, requireNotNull(producer),
-                    requireNotNull(registryId)).bind(types, sources, ::file)
+                    requireNotNull(registryId), inventory).bind(types, sources, ::file)
                 require(plans.keys == sources.keys && diagnostics.diagnostics.none { it.kind == Diagnostic.Kind.ERROR })
                 return Binding(plans.mapValues { it.value.first }, plans.mapValues { it.value.second })
             }

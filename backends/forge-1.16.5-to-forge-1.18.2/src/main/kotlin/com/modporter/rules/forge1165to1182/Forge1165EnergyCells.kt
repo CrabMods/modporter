@@ -9,7 +9,8 @@ import javax.lang.model.element.*
 import javax.lang.model.type.DeclaredType
 
 /**
- * A storage API plus a stack-backed cell keyed by its own lazy energy provider.
+ * Stack-backed storage keyed by a typed lazy provider. The two opt-in profiles
+ * share the identity checks, not the storage protocols or their tag payloads.
  * Legacy injection writes a static nullable field. The new token exists during
  * construction, even before registration. Preserve the captured value, not a
  * fresh test at lookup time. Do not infer a general serializer or attachment.
@@ -20,12 +21,13 @@ internal class Forge1165EnergyCells(
     private val old: Boolean,
     private val producer: Forge1165AnnotationOwner,
     private val id: String,
+    private val inventory: Boolean = false,
 ) {
     companion object {
         const val profile = "forge-native-java-energy-cells-v1"
-        private const val api = "net.minecraftforge.energy.IEnergyStorage"
+        const val inventoryProfile = "forge-native-java-stack-inventories-v1"
+        private const val handler = "net.minecraftforge.items.ItemStackHandler"
         private const val standard = "net.minecraftforge.energy.EnergyStorage"
-        private const val token = "net.minecraftforge.energy.CapabilityEnergy"
         private const val capability = "net.minecraftforge.common.capabilities.Capability"
         private const val supplier = "net.minecraftforge.common.util.NonNullSupplier"
         private const val string = "java.lang.String"
@@ -41,6 +43,9 @@ internal class Forge1165EnergyCells(
         )
     }
 
+    private val api = if (inventory) "net.minecraftforge.items.IItemHandler" else "net.minecraftforge.energy.IEnergyStorage"
+    private val token = if (inventory) "net.minecraftforge.items.CapabilityItemHandler" else "net.minecraftforge.energy.CapabilityEnergy"
+    private val member = if (inventory) "ITEM_HANDLER_CAPABILITY" else "ENERGY"
     private val pub = setOf(Modifier.PUBLIC)
     private val fixed = pub + Modifier.STATIC + Modifier.FINAL
     private lateinit var contract: TypeElement
@@ -51,7 +56,7 @@ internal class Forge1165EnergyCells(
     private lateinit var identity: VariableElement
     private fun spell(name: String) = if (old) legacy[name] ?: name else name
     private fun native(name: String) = requireNotNull(task.elements.getTypeElement(spell(name))).also {
-        require(trees.getPath(it) == null) { "Expected a binary energy API" }
+        require(trees.getPath(it) == null) { "Expected a binary storage API" }
     }
     private fun text(t: Element) = t.simpleName.toString()
     private fun owner(t: Element) = (t.asType() as DeclaredType).asElement() as TypeElement
@@ -65,23 +70,32 @@ internal class Forge1165EnergyCells(
         file: (CompilationUnitTree) -> Path,
     ): Map<Path, Pair<String, List<String>>> {
         val units = types.values
-        contract = units.single { it.kind == ElementKind.INTERFACE }
         view = units.single { t -> t.interfaces.singleOrNull()?.toString() == Forge1165CapabilityViews.provider }
         handle = units.single { it.kind == ElementKind.CLASS && extendsType(it, view) }
-        val stores = units.filter { it.interfaces.singleOrNull()?.toString() == contract.qualifiedName.toString() }
-        val item = stores.single { it.superclass.toString() == "java.lang.Object" }
-        val stock = (stores - item).let { if (it.isEmpty()) null else it.single() }
-        val ordered = listOfNotNull(contract, view, handle, item, stock)
+        val item: TypeElement
+        val ordered: List<TypeElement>
+        if (inventory) {
+            require(units.size == 3 && units.all { it.kind == ElementKind.CLASS })
+            item = units.single { it != view && it != handle }
+            ordered = listOf(view, handle, item)
+        } else {
+            contract = units.single { it.kind == ElementKind.INTERFACE }
+            val stores = units.filter { it.interfaces.singleOrNull()?.toString() == contract.qualifiedName.toString() }
+            item = stores.single { it.superclass.toString() == "java.lang.Object" }
+            val stock = (stores - item).let { if (it.isEmpty()) null else it.single() }
+            ordered = listOfNotNull(contract, view, handle, item, stock)
+        }
         require(ordered.size == types.size && ordered.toSet() == units.toSet())
         return ordered.associateWith { t ->
             val u = types.entries.single { it.value == t }.key
             val source = inputs.getValue(file(u))
             if (t == view) Forge1165CapabilityViews(task, trees, u, view, old).bind(source)
             else UnitProof(u, t, source).apply {
-                when (t) {
-                    contract -> extension()
-                    handle -> provider()
-                    item -> cell()
+                when {
+                    t == handle -> provider()
+                    inventory -> inventoryCell()
+                    t == item -> cell()
+                    t == contract -> extension()
                     else -> stockCell()
                 }
             }.finish()
@@ -124,7 +138,7 @@ internal class Forge1165EnergyCells(
         init {
             require(c.typeParameters.isEmpty() && c.permitsClause.isEmpty() && c.modifiers.annotations.isEmpty())
             require(fields.size + methods.size == c.members.size)
-            if (cls == contract) require(cls.modifiers == pub + Modifier.ABSTRACT && c.extendsClause == null)
+            if (!inventory && cls == contract) require(cls.modifiers == pub + Modifier.ABSTRACT && c.extendsClause == null)
             else require(cls.modifiers == pub || cls.modifiers == pub + Modifier.FINAL)
             for (m in methods) {
                 val e = sym(m) as ExecutableElement
@@ -132,9 +146,9 @@ internal class Forge1165EnergyCells(
                     m.defaultValue == null && !e.isVarArgs && m.parameters.all {
                         it.modifiers.annotations.isEmpty() && it.modifiers.flags.all { flag -> flag == Modifier.FINAL }
                     })
-                if (cls == contract) require(m.body == null && e.modifiers == pub + Modifier.ABSTRACT)
+                if (!inventory && cls == contract) require(m.body == null && e.modifiers == pub + Modifier.ABSTRACT)
                 else require(m.body != null && e.modifiers == pub)
-                if (m.returnType == null || cls == contract) require(m.modifiers.annotations.isEmpty())
+                if (m.returnType == null || !inventory && cls == contract) require(m.modifiers.annotations.isEmpty())
                 else {
                     val a = m.modifiers.annotations.single()
                     direct(a.annotationType, native("java.lang.Override"))
@@ -263,22 +277,22 @@ internal class Forge1165EnergyCells(
             require(m.body.statements.size == 1)
             val args = base(m, view, 2)
             direct(args[1], sym(m.parameters.single()))
-            fun energy(t: Tree) {
-                require(t is MemberSelectTree && t.identifier.contentEquals("ENERGY"))
+            fun tokenValue(t: Tree) {
+                require(t is MemberSelectTree && t.identifier.contentEquals(member))
                 direct(t.expression, native(token))
-                val energy = sym(t) as VariableElement
-                require(energy.enclosingElement == native(token) &&
-                    energy.modifiers == (if (old) fixed - Modifier.FINAL else fixed) &&
-                    task.types.isSameType(energy.asType(), task.types.getDeclaredType(native(capability), native(api).asType())))
+                val entry = sym(t) as VariableElement
+                require(entry.enclosingElement == native(token) &&
+                    entry.modifiers == (if (old) fixed - Modifier.FINAL else fixed) &&
+                    task.types.isSameType(entry.asType(), task.types.getDeclaredType(native(capability), native(api).asType())))
             }
             if (old) {
-                energy(args[0])
-                val access = token.substringAfterLast('.') + ".ENERGY"
+                tokenValue(args[0])
+                val access = token.substringAfterLast('.') + "." + member
                 change(args[0], access, access + ".isRegistered() ? " + access + " : null")
             } else {
                 val guard = args[0] as ConditionalExpressionTree
-                energy(receiver(call(guard.condition, native(capability), "isRegistered", "boolean")))
-                energy(guard.trueExpression)
+                tokenValue(receiver(call(guard.condition, native(capability), "isRegistered", "boolean")))
+                tokenValue(guard.trueExpression)
                 nil(guard.falseExpression)
             }
             trace.addAll(listOf("registration-time snapshot", text(identity), id + ":" + path))
@@ -350,11 +364,11 @@ internal class Forge1165EnergyCells(
             direct(access.expression, handle)
         }
         private fun tagKind(t: Tree) {
-            require(t is MemberSelectTree && t.identifier.contentEquals("TAG_INT"))
+            require(t is MemberSelectTree && t.identifier.contentEquals(if (inventory) "TAG_COMPOUND" else "TAG_INT"))
             val cls = if (old) native(spell(tag) + ".NBT") else native(tag)
             val integer = sym(t) as VariableElement
             require(integer.enclosingElement == cls && integer.modifiers == fixed &&
-                (integer.constantValue as Number).toInt() == 3)
+                (integer.constantValue as Number).toInt() == (if (inventory) 10 else 3))
             if (old) {
                 val nbt = t.expression as MemberSelectTree
                 require(sym(nbt) == cls)
@@ -372,6 +386,105 @@ internal class Forge1165EnergyCells(
         private lateinit var capacity: VariableElement
         private lateinit var incoming: VariableElement
         private lateinit var outgoing: VariableElement
+        /** Only the explicit stack-backed get/serialize/deserialize/change protocol.
+         * In particular the argument to deserialize is intentionally ignored, the
+         * first read can reload an externally changed tag, and serialize returns null.
+         */
+        fun inventoryCell() {
+            imports(stack, compound, tag, handler)
+            val parent = native(handler)
+            direct(c.extendsClause, parent)
+            require(c.implementsClause.isEmpty() && fields.size == 2 && methods.size == 5)
+            val slot = fields.single { sym(it).asType().toString() == spell(stack) }
+            val state = fields.single { sym(it).asType().toString() == "boolean" }
+            stackField = sym(slot) as VariableElement
+            val ready = sym(state) as VariableElement
+            require(fields.all { it.modifiers.annotations.isEmpty() } && slot.initializer == null &&
+                stackField.modifiers == setOf(Modifier.PRIVATE, Modifier.FINAL) &&
+                ready.modifiers == setOf(Modifier.PRIVATE) && (state.initializer as LiteralTree).value == false)
+            type(slot.type, stack)
+
+            fun overrideOf(name: String, result: String, vararg args: String): MethodTree {
+                val original = parent.enclosedElements.filterIsInstance<ExecutableElement>().single {
+                    text(it) == name && descriptor(it) == args.map(::spell) && it.returnType.toString() == spell(result)
+                }
+                return methods.single { m ->
+                    val e = sym(m) as ExecutableElement
+                    m.returnType != null && task.elements.overrides(e, original, cls) &&
+                        descriptor(e) == descriptor(original) && e.returnType.toString() == original.returnType.toString()
+                }
+            }
+            val read = overrideOf("getStackInSlot", stack, "int")
+            val write = overrideOf("serializeNBT", compound)
+            val load = overrideOf("deserializeNBT", "void", compound)
+            val changed = overrideOf("onContentsChanged", "void", "int")
+            type(read.returnType, stack)
+            type(write.returnType, compound)
+            type(load.parameters.single().type, compound)
+            fun fromBase(t: Tree, name: String, result: String, vararg args: String): List<ExpressionTree> {
+                val invoke = call(t, parent, name, result, *args)
+                val base = receiver(invoke)
+                require(base is IdentifierTree && base.name.contentEquals("super") &&
+                    task.types.isSameType(trees.getTypeMirror(path(base)), parent.asType()))
+                return invoke.arguments
+            }
+            fun reload(t: StatementTree) {
+                val invoke = call(expr(t), cls, "deserializeNBT", "void", compound)
+                self(receiver(invoke))
+                nil(invoke.arguments.single())
+            }
+            fun save(t: StatementTree) = self(receiver(call(expr(t), cls, "serializeNBT", compound)))
+
+            val ctor = constructors.single()
+            val init = ctor.body.statements
+            require(init.size == 4 && descriptor(sym(ctor) as ExecutableElement) == listOf(spell(stack), "int"))
+            type(ctor.parameters[0].type, stack)
+            direct(base(ctor, parent, 1).single(), sym(ctor.parameters[1]))
+            val bind = expr(init[1]) as AssignmentTree
+            field(bind.variable, stackField)
+            direct(bind.expression, sym(ctor.parameters[0]))
+            val sourceTag = tagLocal(init[2], true)
+            val existing = init[3] as IfTree
+            val test = call((existing.condition as ParenthesizedTree).expression,
+                native(compound), "contains", "boolean", string, "int")
+            direct(receiver(test), sourceTag)
+            tagField(test.arguments[0])
+            tagKind(test.arguments[1])
+            reload((existing.thenStatement as BlockTree).statements.single())
+            save((existing.elseStatement as BlockTree).statements.single())
+
+            val get = read.body.statements
+            require(get.size == 2)
+            val (condition, firstRead) = branch(get[0])
+            field(not(condition), ready)
+            reload(firstRead)
+            direct(fromBase((get[1] as ReturnTree).expression, "getStackInSlot", stack, "int").single(),
+                sym(read.parameters.single()))
+
+            val serialize = write.body.statements
+            require(serialize.size == 3)
+            val out = tagLocal(serialize[0], true)
+            val wire = if (old) "net.minecraft.nbt.INBT" else tag
+            val put = call(expr(serialize[1]), native(compound), "put", wire, string, wire)
+            direct(receiver(put), out)
+            tagField(put.arguments[0])
+            fromBase(put.arguments[1], "serializeNBT", compound)
+            nil((serialize[2] as ReturnTree).expression)
+
+            val deserialize = load.body.statements
+            require(deserialize.size == 3)
+            val stored = tagLocal(deserialize[0], true)
+            val payload = fromBase(expr(deserialize[1]), "deserializeNBT", "void", compound).single()
+            val mounted = call(payload, native(compound), "getCompound", compound, string)
+            direct(receiver(mounted), stored)
+            tagField(mounted.arguments.single())
+            val set = expr(deserialize[2]) as AssignmentTree
+            field(set.variable, ready)
+            require((set.expression as LiteralTree).value == true)
+            save(changed.body.statements.single())
+            trace.addAll(listOf("stack-compound", text(identity), text(stackField), text(ready)))
+        }
+
         private fun initialize() {
             val init = constructors.single()
             require(descriptor(sym(init) as ExecutableElement) == listOf(spell(stack), "int", "int", "int", "int"))
