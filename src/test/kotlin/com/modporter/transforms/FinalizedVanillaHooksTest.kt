@@ -148,6 +148,38 @@ class FinalizedVanillaHooksTest {
     }
 
     @Test
+    fun `a reserved optional synced slot with a proven nullable round trip gets one empty default`() {
+        val src = directory.resolve("src/main/java/example")
+        src.createDirectories()
+        val code = """
+            package example;
+            import net.minecraft.world.entity.monster.Monster;
+            import net.minecraft.network.syncher.SynchedEntityData;
+            import net.minecraft.network.syncher.EntityDataAccessor;
+            import net.minecraft.network.syncher.EntityDataSerializers;
+            import java.util.Optional;
+            import java.util.UUID;
+            public class Companion extends Monster {
+                private static final EntityDataAccessor<Optional<UUID>> LEADER =
+                    SynchedEntityData.defineId(Companion.class, EntityDataSerializers.OPTIONAL_UUID);
+                public UUID leader() { return this.getEntityData().get(LEADER).orElse(null); }
+                public void setLeader(UUID id) { this.getEntityData().set(LEADER, Optional.ofNullable(id)); }
+            }
+        """.trimIndent()
+        val file = src.resolve("Companion.java")
+        file.writeText(code)
+        val untouched = src.resolve("Bound.java")
+        untouched.writeText(code.replace("Companion", "Bound").replace("orElse(null)", "orElseThrow()"))
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val printed = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        assertTrue(printed.contains("super.defineSynchedData(builder);"), printed)
+        assertTrue(printed.contains("builder.define(LEADER, java.util.Optional.empty());"), printed)
+        assertTrue(printed.contains("Optional.ofNullable(id)"), printed)
+        assertTrue("builder.define(LEADER" !in untouched.readText(), untouched.readText())
+    }
+
+    @Test
     fun `entity eating and widget rendering retain their bodies in overridable target hooks`() {
         val file = directory.resolve("src/main/java/example/Hooks.java")
         file.parent.createDirectories()

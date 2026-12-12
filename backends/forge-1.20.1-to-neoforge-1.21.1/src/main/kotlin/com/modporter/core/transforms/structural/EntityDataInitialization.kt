@@ -19,7 +19,7 @@ import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinte
  * start of the class runs once even when the constructors delegate to each other.
  */
 internal fun StructuralRefactorPass.deferEntityDataInitialization(source: String, index: JavaInheritanceIndex): String {
-    if ("defineSynchedData" !in source || "SynchedEntityData" !in source) return source
+    if ("SynchedEntityData" !in source || ("defineSynchedData" !in source && "defineId" !in source)) return source
     val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21))
     val unit = parser.parse(source).result.orElse(null) ?: return source
     val sync = "net.minecraft.network.syncher.SynchedEntityData"
@@ -45,6 +45,25 @@ internal fun StructuralRefactorPass.deferEntityDataInitialization(source: String
     for (owner in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
         val base = owner.extendedTypes.singleOrNull() ?: continue
         if (!index.inherits(base.nameWithScope, roots)) continue
+        // The target builder also requires a default for every reserved accessor ID.
+        // Infer absence only where the source explicitly round-trips null through Optional.
+        if (owner.getMethodsByName("defineSynchedData").isEmpty() && imported &&
+            index.inherits(base.nameWithScope, javaLivingEntityBaseTypes())) {
+            val slots = nullableEntitySlots(owner)
+            if (slots.isNotEmpty()) {
+                val definitions = slots.joinToString("\n") { "builder.define($it, java.util.Optional.empty());" }
+                val code = """
+                    @Override
+                    protected void defineSynchedData($sync.Builder builder) {
+                        super.defineSynchedData(builder);
+                        $definitions
+                    }
+                """.trimIndent()
+                owner.addMember(parser.parseMethodDeclaration(code).result.orElseThrow())
+                changed = true
+            }
+            continue
+        }
         val method = owner.getMethodsByName("defineSynchedData").singleOrNull { candidate ->
             candidate.isAnnotationPresent("Override") && !candidate.isStatic && candidate.type.isVoidType &&
                 candidate.parameters.singleOrNull()?.type?.asString()?.let {
@@ -67,4 +86,43 @@ internal fun StructuralRefactorPass.deferEntityDataInitialization(source: String
         changed = true
     }
     return if (changed) LexicalPreservingPrinter.print(unit) else source
+}
+
+private fun nullableEntitySlots(owner: ClassOrInterfaceDeclaration): List<String> {
+    val imports = owner.findCompilationUnit().orElseThrow().imports.filterNot { it.isStatic || it.isAsterisk }
+        .map { it.nameAsString }.toSet()
+    if (!imports.containsAll(setOf("java.util.Optional", "net.minecraft.network.syncher.EntityDataAccessor",
+            "net.minecraft.network.syncher.EntityDataSerializers"))) return emptyList()
+    val result = mutableListOf<String>()
+    for (field in owner.fields) {
+        if (!field.isStatic || !field.isPrivate || !field.isFinal) continue
+        val slot = field.variables.singleOrNull() ?: continue
+        val type = slot.type.takeIf { it.isClassOrInterfaceType }?.asClassOrInterfaceType() ?: continue
+        if (type.nameWithScope != "EntityDataAccessor" ||
+            type.typeArguments.orElse(null)?.singleOrNull()?.asString()?.startsWith("Optional<") != true) continue
+        val declaration = slot.initializer.orElse(null) as? MethodCallExpr ?: continue
+        if (declaration.nameAsString != "defineId" || declaration.scope.orElse(null)?.toString() != "SynchedEntityData" ||
+            declaration.arguments.size != 2 || declaration.getArgument(0).toString() != owner.nameAsString + ".class") continue
+        val serializer = declaration.getArgument(1) as? FieldAccessExpr ?: continue
+        if (serializer.scope.toString() != "EntityDataSerializers" || !serializer.nameAsString.startsWith("OPTIONAL_")) continue
+        val refs = owner.findAll(NameExpr::class.java).filter { it.nameAsString == slot.nameAsString }
+        if (refs.isEmpty() || owner.findAll(FieldAccessExpr::class.java).any { it.nameAsString == slot.nameAsString }) continue
+        val reads = mutableSetOf<String>()
+        for (ref in refs) {
+            val access = ref.parentNode.orElse(null) as? MethodCallExpr ?: break
+            if (access.arguments.firstOrNull() !== ref ||
+                access.scope.orElse(null)?.toString() !in setOf("this.getEntityData()", "getEntityData()", "this.entityData", "entityData")) break
+            if (access.nameAsString == "get" && access.arguments.size == 1) {
+                val unwrap = access.parentNode.orElse(null) as? MethodCallExpr ?: break
+                if (unwrap.nameAsString != "orElse" || unwrap.arguments.singleOrNull()?.isNullLiteralExpr != true) break
+                reads += "get"
+            } else if (access.nameAsString == "set" && access.arguments.size == 2) {
+                val wrap = access.getArgument(1) as? MethodCallExpr ?: break
+                if (wrap.nameAsString != "ofNullable" || wrap.scope.orElse(null)?.toString() != "Optional") break
+                reads += "set"
+            } else break
+            if (ref === refs.last() && reads.size == 2) result += slot.nameAsString
+        }
+    }
+    return result
 }
