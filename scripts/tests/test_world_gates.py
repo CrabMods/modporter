@@ -39,13 +39,14 @@ class WorldGatesTest(unittest.TestCase):
 
     def transcript(self, visits=None, samples=None):
         records = self.samples if samples is None else samples
+        namespace = self.manifest["targetModId"]
         lines = [log_text(visits if visits is not None else self.visits),
-                 "[ModPorterContent] BEGIN aether " + json.dumps(self.inventory)]
+                 f"[ModPorterContent] BEGIN {namespace} " + json.dumps(self.inventory)]
         for key, sample in records.items():
             lines.append("[ModPorterContent] CHECK " + key.replace("/", " ", 1))
             lines.append(f"[ModPorterContent] OK {key} " + json.dumps(sample))
-        lines.append(f"[ModPorterContent] RESTORED aether {self.visits['player']}")
-        lines.append(f"[ModPorterContent] PASS aether {len(records)}")
+        lines.append(f"[ModPorterContent] RESTORED {namespace} {self.visits['player']}")
+        lines.append(f"[ModPorterContent] PASS {namespace} {len(records)}")
         return "\n".join(lines) + "\n"
 
     def check(self, text, game=None):
@@ -108,6 +109,25 @@ class WorldGatesTest(unittest.TestCase):
             self.check(self.transcript())
         mob["spawnItem"] = "aether:cloud_staff"
         self.assertTrue(self.check(self.transcript())["passed"])
+
+    def test_disabled_spawner_is_a_persistent_block_and_its_mob_is_still_required(self):
+        # TeamTwilight/twilightforest@1bc3a4c21213bc443967e92125613cb9ef47891e
+        # FinalBossSpawnerBlockEntity.spawnMyBoss returns false. BossSpawnerBlockEntity.tick
+        # consumes a spawner only when that method succeeds.
+        spawner = "twilightforest:final_boss_boss_spawner"
+        mob = "twilightforest:plateau_boss"
+        self.manifest = dict(targetModId="twilightforest", expectedRegisteredItemIds=[spawner])
+        self.inventory = dict(BLOCK=[spawner], ITEM=[], MOB=[mob])
+        self.samples = {f"BLOCK/{spawner}": dict(clientLoaded=True, placed=spawner),
+                        f"MOB/{mob}": self.samples["MOB/aether:sheepuff"]}
+        self.assertTrue(self.check(self.transcript())["passed"])
+        self.samples[f"BLOCK/{spawner}"].update(spawnedType=mob, ticksResumed=True,
+                                                spawnedUuids=["12345678-1111-4444-8888-999999999999"])
+        with self.assertRaisesRegex(ValueError, "Unapproved placement"):
+            self.check(self.transcript())
+        del self.samples[f"MOB/{mob}"]
+        with self.assertRaisesRegex(ValueError, "Missing registered content"):
+            self.check(self.transcript())
 
     def test_consuming_blocks_require_placement_and_all_resulting_creatures(self):
         from unittest.mock import patch
