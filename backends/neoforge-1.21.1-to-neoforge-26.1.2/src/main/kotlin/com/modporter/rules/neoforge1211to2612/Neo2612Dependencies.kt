@@ -21,7 +21,8 @@ import kotlin.io.path.*
 @Serializable private data class RuntimeExclusion(val group: String, val module: String, val reason: String)
 @Serializable private data class DependencyPin(val module: String, val coordinate: String, val repository: String, val evidence: String,
     val stability: String = "release", val note: String = "", val runtimeExclusions: List<RuntimeExclusion> = emptyList(),
-    val runtimeDependencies: List<String> = emptyList(), val apiInMainArtifact: Boolean = false)
+    val runtimeDependencies: List<String> = emptyList(), val apiInMainArtifact: Boolean = false,
+    val sourceAliases: List<String> = emptyList())
 /** A surveyed module with no NeoForge 26.1.2 build: the evidence of the survey, never a rewrite rule. */
 @Serializable private data class UnavailableModule(val module: String, val checked: String, val evidence: List<String>, val note: String = "")
 
@@ -44,10 +45,14 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
         val document = Json.decodeFromString<DependencyPins>(requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/dependencies.json"))
             .bufferedReader().use { it.readText() })
         require(document.target == target.toString())
-        require(document.pins.map { it.module }.distinct().size == document.pins.size)
+        val sourcePins = document.pins.flatMap { pin ->
+            require(pin.sourceAliases.all { it.matches(Regex("[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+")) })
+            listOf(pin) + pin.sourceAliases.map { pin.copy(module = it, sourceAliases = emptyList()) }
+        }
+        require(sourcePins.map { it.module }.distinct().size == sourcePins.size)
         require(document.unavailable.map { it.module }.distinct().size == document.unavailable.size)
-        require(document.unavailable.none { record -> document.pins.any { it.module == record.module } }) { "A module is both pinned and unavailable" }
-        val upstream = document.pins.associate { pin ->
+        require(document.unavailable.none { record -> sourcePins.any { it.module == record.module } }) { "A module is both pinned and unavailable" }
+        val upstream = sourcePins.associate { pin ->
             require(pin.evidence.startsWith("https://") && pin.repository.startsWith("https://"))
             require(pin.stability in setOf("release", "beta", "alpha", "snapshot"))
             require(pin.coordinate.split(':').size in 3..4)

@@ -55,6 +55,19 @@ class Neo2612DependencyPolicyTest {
         Neo2612BuildPass(context(), sourceModules = { modules.toList() }).apply(root)
     private fun notes(result: PassResult, section: String) = result.notes.filter { it.section == section }.joinToString("\n") { it.text }
 
+    @Test fun `declared JEI source aliases update both shared properties without touching similar modules`() {
+        val root = project("jei-aliases", """
+            compileOnly "mezz.jei:jei-${'$'}{jei_minecraft}-common-api:${'$'}{jei_version}"
+            compileOnly "mezz.jei:jei-${'$'}{jei_minecraft}-neoforge-api:${'$'}{jei_version}"
+            compileOnly "other:jei-1.21-common-api:1.0"
+        """.trimIndent(), "minecraft_version=1.21.1\nneo_version=21.1.228\njei_minecraft=1.21\njei_version=19.8.2.99\n")
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val properties = root.resolve("gradle.properties").readText()
+        assertTrue("jei_minecraft=26.1.2" in properties && "jei_version=29.53.0.115" in properties, properties)
+        assertTrue("other:jei-1.21-common-api:1.0" in root.resolve("build.gradle").readText())
+    }
+
     @Test fun `a verified main artifact replaces the compile-only API classifier`() {
         val root = project("emi-main-api", """
             |    compileOnly("dev.emi:emi-neoforge:1.1.22+1.21.1:api")

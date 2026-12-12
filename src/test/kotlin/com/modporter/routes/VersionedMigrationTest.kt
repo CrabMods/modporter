@@ -147,6 +147,29 @@ class VersionedMigrationTest {
         assertEquals(neo, ProjectInspector.inspect(second).resolve())
     }
 
+    @Test fun `a selected module keeps its wrapper when another loader descriptor is outside settings`() {
+        val root = temp.resolve("inactive").createDirectories()
+        val neoModule = mod("inactive/neoforge", "neoforge")
+        val forgeModule = mod("inactive/forge")
+        neoModule.resolve("build.gradle.kts").writeText("plugins { id(\"net.neoforged.moddev\") }")
+        forgeModule.resolve("build.gradle.kts").writeText("plugins { id(\"net.minecraftforge.gradle\") }")
+        for ((module, file) in listOf(neoModule to "neoforge.mods.toml", forgeModule to "mods.toml")) {
+            val descriptor = module.resolve("src/main/resources/META-INF/$file")
+            descriptor.parent.createDirectories()
+            descriptor.writeText("modLoader=\"javafml\"\n")
+        }
+        val settings = root.resolve("settings.gradle.kts")
+        settings.writeText("include(\"common\")\n//include(\"forge\")\ninclude(\"neoforge\")\n")
+        assertEquals(neoModule, GradleModLayout.modModule(root))
+        assertEquals(root, ProjectInspector.inspectMigrationSource(neoModule).root)
+        assertEquals(forgeModule, ProjectInspector.inspectMigrationSource(forgeModule).root)
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(root).resolve() }
+        settings.writeText("include(\"forge\", \"neoforge\")")
+        assertEquals(root, GradleModLayout.modModule(root))
+        settings.writeText("include(\"common\")")
+        assertEquals(root, GradleModLayout.modModule(root))
+    }
+
     @Test fun `selected NeoForge module keeps its Gradle root and ignores an unrelated loader in that root`() {
         val root = temp.resolve("multiloader").createDirectories()
         val module = mod("multiloader/minecraft/neoforge", "neoforge")

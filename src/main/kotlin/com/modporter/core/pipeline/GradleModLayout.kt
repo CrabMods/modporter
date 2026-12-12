@@ -1,6 +1,7 @@
 package com.modporter.core.pipeline
 
 import com.modporter.platforms.SourceMask
+import com.modporter.platforms.ProjectInspector
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -38,6 +39,13 @@ object GradleModLayout {
         }
         if (forgeProjects.size > 1) return projectDir
         val declaredMods = sourceProjects.filter(::hasModDescriptor)
+        // A repository may keep an inactive loader's sources alongside the
+        // selected loader. Resolve ties only with an explicit settings entry.
+        // ProjectInspector still rejects an ambiguous --src at the build root.
+        if (declaredMods.size > 1) {
+            val included = ProjectInspector.includedModules(projectDir)
+            return declaredMods.singleOrNull { it in included } ?: projectDir
+        }
         // Shared code can use ModDevGradle for the Minecraft classes without defining a mod.
         return if (declaredMods.isNotEmpty()) declaredMods.singleOrNull() ?: projectDir
         else sourceProjects.filter(::isLoaderBuild).singleOrNull() ?: projectDir
