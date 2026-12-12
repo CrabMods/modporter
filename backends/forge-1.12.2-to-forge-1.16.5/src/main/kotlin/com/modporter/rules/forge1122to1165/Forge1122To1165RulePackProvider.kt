@@ -31,7 +31,8 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 System.getenv(Forge1122NativeNbtKeyViewPass.TARGET_ENV) else null
             addAll(listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(snowTarget = stockSnow),
                 Forge1122NbtCompoundPass(stableProducers = stableProducers, coordinateTarget = nativeCoordinates, borrowedPositionTarget = borrowedCoordinates,
-                    primitiveArrayOwned = primitiveArrayTarget != null, compoundMergeOwned = compoundMergeTarget != null, keyViewOwned = keyViewTarget != null), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
+                    primitiveArrayOwned = primitiveArrayTarget != null, compoundMergeOwned = compoundMergeTarget != null, keyViewOwned = keyViewTarget != null), Forge1122ResourceLocationPass(),
+                Forge1122EntityPositionPass(stableProducers = stableProducers),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
                 add(Forge1122PacketTextWireGuard())

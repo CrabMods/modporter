@@ -544,3 +544,33 @@ strings when reopening data. The Netty versions also differ in the text of
 some bounds failures on truncated payloads. Code relying on those details,
 external consumers, custom compound subclasses, runtime access installation
 and world deployment need separate verification.
+
+## Opaque source API callbacks
+
+Choose `MODPORTER_FORGE1122_STABLE_PRODUCERS=callback-descriptors` alone,
+using the standard source, stable-39 and both stock MCP controls above. Also
+supply `MODPORTER_FORGE1122_API_ANNOTATIONS` pointing at the unmodified
+`com.google.code.findbugs:jsr305:3.0.2` JAR, SHA-256
+`766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7`.
+This is a compiler input only. The selected project still owns its dependency
+declarations. No access transformer or runtime shim is needed for these types.
+
+The unit of migration is a closed source API, not a method name. Every selected
+public interface must contain only distinct, non-overloaded abstract callbacks
+and optionally its own stateless label enums. Use explicit imports and direct
+slots. Every method must have a proved migrating type. The old player and server
+player, dye, block state and facing roles become `PlayerEntity`,
+`ServerPlayerEntity`, `DyeColor`, `BlockState` and `Direction` respectively.
+Primitive slots, world, position, stack, label order and argument-free
+`@Nonnull` parameter annotations are retained. The exact selection reserves
+player declaration aliases for this transaction; actual coordinate reads still
+go through their own checks. Both target projections must re-establish the
+same ordered type roles, labels and annotations before installation.
+
+This changes JVM descriptors. It does not provide binary compatibility. Caller
+or implementer source in the graph, bodies, inheritance, unverified annotations,
+generic or array slots, native shadows and mixed generations are refused.
+External users must be audited and rebuilt separately; this does not migrate a
+registration site, an implementation or a saved representation. In particular,
+block state is no longer an interface and dye label spelling is not stable
+(`SILVER` versus `LIGHT_GRAY`). No code that interprets those values is moved.

@@ -127,6 +127,7 @@ internal class Forge1122EntityPositionPass(
     private val sourceDependencies: String? = System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV),
     private val targetAbi: String? = System.getenv(Forge1165NativeEntityReceiver.TARGET_ABI_ENV),
     private val sourceBinaryAbis: String? = System.getenv(PinnedSourceBinaryAbi.ENV),
+    private val stableProducers: Forge1122StableProducerPass? = null,
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 native Entity position reads"
     override val order = 88
@@ -166,7 +167,12 @@ internal class Forge1122EntityPositionPass(
             }.sorted().toList() }
             // Preflight all mentions, including declarations in files that do not read a coordinate.
             // Retain only lexical plans; do not keep multiple whole Java ASTs live.
-            val families = Forge1122NativePlayerPositionAlias.families
+            // The closed callback graph (and only that graph) validates every player type
+            // and both target signatures before writing anything. An earlier alias rename
+            // would split its declaration transaction. Keep position reads independently guarded.
+            val described = stableProducers?.reservesCallbackDescriptors == true
+            require(!described || witness == null) { "Competing native player and callback owners" }
+            val families = if (described) emptyList() else Forge1122NativePlayerPositionAlias.families
             val verified = families.filter { witness?.provesPlayerAlias(nativeSource,it) == true }.toSet()
             val plans = families.associateWith { mutableMapOf<Path, Pair<String, Forge1122NativePlayerPositionAlias.Plan>>() }
             val held = mutableSetOf<Forge1122NativePlayerPositionAlias>()
