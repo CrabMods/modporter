@@ -2833,19 +2833,25 @@ internal class Neo2612ServerAndDatagenContracts {
                         }
                     }
                 }
-                "EFFECT" -> {
+                "EFFECT", "INSTANT_EFFECT" -> {
                     val owner = resolveFieldOwnerFqn(fa)?.first ?: continue
                     if (owner != PARTICLE_TYPES) continue
                     val parentCall = fa.parentNode.orElse(null) as? MethodCallExpr ?: continue
-                    if (parentCall.arguments.firstOrNull() !== fa) continue
-                    if (parentCall.nameAsString !in setOf("addParticle", "addAlwaysVisibleParticle", "sendParticles")) continue
+                    val index = parentCall.arguments.indexOfFirst { it === fa }
+                    if (index < 0) continue
+                    val direct = index == 0 && parentCall.nameAsString in setOf("addParticle", "addAlwaysVisibleParticle", "sendParticles")
+                    if (!direct && !runCatching {
+                            val method = Neo2612Resolution.method(parentCall, types)
+                            method.getParam(index).type.erasure().describe() == "net.minecraft.core.particles.ParticleOptions"
+                        }.getOrDefault(false)) continue
+                    val particle = fa.nameAsString
                     actions += fa to {
                         fa.replace(
                             MethodCallExpr(
                                 StaticJavaParser.parseExpression("net.minecraft.core.particles.SpellParticleOption"),
                                 "create",
                                 NodeList(
-                                    StaticJavaParser.parseExpression("net.minecraft.core.particles.ParticleTypes.EFFECT"),
+                                    StaticJavaParser.parseExpression("net.minecraft.core.particles.ParticleTypes.$particle"),
                                     StaticJavaParser.parseExpression("-1"),
                                     StaticJavaParser.parseExpression("1.0F")
                                 )

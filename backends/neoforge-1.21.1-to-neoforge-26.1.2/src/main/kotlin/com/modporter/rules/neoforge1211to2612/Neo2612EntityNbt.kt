@@ -60,6 +60,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
     private val checked = mutableSetOf<Path>()
     private val keyUsers = mutableSetOf<Path>()
     private val flyingMobUsers = mutableSetOf<Path>()
+    private val simpleContainerUsers = mutableSetOf<Path>()
     private val notes = mutableMapOf<Path, MutableSet<com.modporter.core.pipeline.ReportNote>>()
 
     fun notes(project: Path): List<com.modporter.core.pipeline.ReportNote> = notes[key(project)].orEmpty().toList() + provenance.notes(project)
@@ -148,6 +149,16 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
                 name == "createTag" && params == listOf(PROVIDER) && owner.qualifiedName == ENDER_CHEST -> instance(call, ENDER_CHEST, "createTag", helper, types, actions)
                 name == "fromTag" && params == listOf(LIST, PROVIDER) && owner.qualifiedName == ENDER_CHEST ->
                     instance(call, ENDER_CHEST, if (current(project, unit, call, types)) "fromCurrentTag" else "fromTag", helper, types, actions)
+                owner.qualifiedName == SIMPLE_CONTAINER && (name == "createTag" && params == listOf(PROVIDER) ||
+                    name == "fromTag" && params == listOf(LIST, PROVIDER)) -> {
+                    val adapter = when {
+                        name == "createTag" -> "saveContainer"
+                        current(project, unit, call, types) -> "loadCurrentContainer"
+                        else -> "loadContainer"
+                    }
+                    instance(call, SIMPLE_CONTAINER, adapter, helper, types, actions)
+                    simpleContainerUsers.add(key(project))
+                }
                 name == "save" && params.isEmpty() && owner.qualifiedName == EFFECT -> instance(call, EFFECT, "saveEffect", helper, types, actions)
                 name == "load" && params == listOf(COMPOUND) && owner.qualifiedName == EFFECT -> {
                     val scope = call.scope.orElse(null)
@@ -183,7 +194,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             if (reference.identifier !in CALL_NAMES) continue
             val resolved = runCatching { reference.resolve() }.getOrNull() ?: continue
             val owner = resolved.declaringType().qualifiedName
-            require(owner !in setOf(ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, ENTITY_TYPE_BUILDER) &&
+            require(owner !in setOf(ENTITY_TYPE, INVENTORY, ENDER_CHEST, SIMPLE_CONTAINER, EFFECT, FOOD_DATA, ENTITY_TYPE_BUILDER) &&
                 owner != NEUTRAL_MOB &&
                 !(owner == ENTITY && reference.identifier in setOf("save", "load") + DATA_METHODS) &&
                 !(owner == ENTITY_EXTENSION && reference.identifier in setOf("serializeNBT", "deserializeNBT")) &&
@@ -205,6 +216,10 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         if (key(project) !in users) return output
         val source = template("LegacyEntityNbt").replace("@PACKAGE@", pkg)
             .replace("@ACCESSOR@", "${mixins.packageName(project)}.LegacyFoodDataAccessor")
+            .let { text ->
+                if (key(project) !in simpleContainerUsers) text
+                else text.substringBeforeLast('}') + "\n" + template("LegacySimpleContainerTags") + "\n}\n"
+            }
         output[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyEntityNbt.java")] = source
         return output
     }
@@ -460,6 +475,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         private const val ENTITY_TYPE_BUILDER = "net.minecraft.world.entity.EntityType.Builder"
         private const val INVENTORY = "net.minecraft.world.entity.player.Inventory"
         private const val ENDER_CHEST = "net.minecraft.world.inventory.PlayerEnderChestContainer"
+        private const val SIMPLE_CONTAINER = "net.minecraft.world.SimpleContainer"
         private const val EFFECT = "net.minecraft.world.effect.MobEffectInstance"
         private const val FOOD_DATA = "net.minecraft.world.food.FoodData"
         private const val BLOCK_ENTITY = "net.minecraft.world.level.block.entity.BlockEntity"
@@ -479,6 +495,6 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             "loadWithComponents", "getExhaustionLevel", "setExhaustion", "build", "addPersistentAngerSaveData", "readPersistentAngerSaveData")
 
         /** Source APIs this family migrates, for the per-file symbol gate. */
-        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, EFFECT, FOOD_DATA, BLOCK_ENTITY, FLYING_MOB, NEUTRAL_MOB)
+        val names = listOf(ENTITY, ENTITY_TYPE, INVENTORY, ENDER_CHEST, SIMPLE_CONTAINER, EFFECT, FOOD_DATA, BLOCK_ENTITY, FLYING_MOB, NEUTRAL_MOB)
     }
 }

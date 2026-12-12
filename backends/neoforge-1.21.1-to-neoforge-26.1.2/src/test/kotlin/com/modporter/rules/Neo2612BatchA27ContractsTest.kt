@@ -53,6 +53,87 @@ class Neo2612BatchA27ContractsTest {
     }
 
     @Test
+    fun `entity inputs retain source identities fuel context and typed particle arguments`() {
+        val (root, api) = setupProject("entityInputs")
+        put(api, "net/minecraft/world/level/Level.java", "package net.minecraft.world.level; public class Level {}")
+        put(api, "net/minecraft/world/InteractionHand.java", "package net.minecraft.world; public enum InteractionHand { MAIN_HAND }")
+        put(api, "net/minecraft/world/item/crafting/RecipeType.java", """
+            package net.minecraft.world.item.crafting;
+            public class RecipeType<T> { public static final RecipeType<String> SMELTING = null; }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack { public int getBurnTime(net.minecraft.world.item.crafting.RecipeType<?> type) { return 0; } }
+        """)
+        put(api, "net/minecraft/world/entity/Entity.java", """
+            package net.minecraft.world.entity;
+            public class Entity { public java.util.UUID getUUID() { return java.util.UUID.randomUUID(); } }
+        """)
+        put(api, "net/minecraft/world/entity/LivingEntity.java", """
+            package net.minecraft.world.entity;
+            public class LivingEntity extends Entity { public net.minecraft.world.item.ItemStack getItemInHand(net.minecraft.world.InteractionHand hand) { return null; } }
+        """)
+        put(api, "net/minecraft/world/entity/player/Player.java", "package net.minecraft.world.entity.player; public class Player extends net.minecraft.world.entity.LivingEntity {}")
+        put(api, "net/minecraft/world/entity/NeutralMob.java", """
+            package net.minecraft.world.entity;
+            public interface NeutralMob { void setPersistentAngerTarget(java.util.UUID id); void setRemainingPersistentAngerTime(int remaining); }
+        """)
+        put(api, "net/minecraft/world/entity/projectile/Snowball.java", """
+            package net.minecraft.world.entity.projectile;
+            public class Snowball { public Snowball(net.minecraft.world.level.Level level, net.minecraft.world.entity.LivingEntity entity) {} }
+        """)
+        put(api, "net/minecraft/util/valueproviders/IntProvider.java", "package net.minecraft.util.valueproviders; public class IntProvider { public Object getType() { return null; } }")
+        put(api, "net/minecraft/core/particles/ParticleOptions.java", "package net.minecraft.core.particles; public interface ParticleOptions {}")
+        put(api, "net/minecraft/core/particles/ParticleTypes.java", """
+            package net.minecraft.core.particles;
+            public class ParticleTypes { public static final ParticleOptions INSTANT_EFFECT = null; }
+        """)
+        val source = put(root, "src/main/java/example/Inputs.java", """
+            package example;
+            import net.minecraft.world.entity.NeutralMob;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.entity.projectile.Snowball;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.crafting.RecipeType;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.InteractionHand;
+            import net.minecraft.util.valueproviders.IntProvider;
+            import net.minecraft.core.particles.ParticleTypes;
+            import net.minecraft.core.particles.ParticleOptions;
+            class Inputs {
+                void apply(NeutralMob mob, LivingEntity target, Player player, InteractionHand hand, Level level) {
+                    mob.setRemainingPersistentAngerTime(0);
+                    mob.setPersistentAngerTarget(target.getUUID());
+                    mob.setPersistentAngerTarget(null);
+                    ItemStack held = player.getItemInHand(hand);
+                    int ticks = held.getBurnTime(RecipeType.SMELTING);
+                    Object snow = new Snowball(level, target);
+                    spawn(7, ParticleTypes.INSTANT_EFFECT);
+                    unrelated(ParticleTypes.INSTANT_EFFECT);
+                }
+                boolean same(IntProvider a, IntProvider b) { return a.getType() == b.getType(); }
+                int hash(IntProvider a) { return java.util.Objects.hash(42, a.getType()); }
+                Object expose(IntProvider a) { return a.getType(); }
+                int other(ItemStack unbound) { return unbound.getBurnTime(RecipeType.SMELTING); }
+                void spawn(int amount, ParticleOptions particle) {}
+                void unrelated(Object value) {}
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = source.readText()
+        for (expected in listOf("mob.setPersistentAngerEndTime(-1L)", "EntityReference.of(target.getUUID())",
+            "mob.setPersistentAngerTarget(null)", "held.getBurnTime(RecipeType.SMELTING, player.level().fuelValues())",
+            "new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL)",
+            "SpellParticleOption.create(net.minecraft.core.particles.ParticleTypes.INSTANT_EFFECT, -1, 1.0F)",
+            "unrelated(ParticleTypes.INSTANT_EFFECT)", "a.codec() == b.codec()", "hash(42, a.codec())",
+            "return a.getType()", "return unbound.getBurnTime(RecipeType.SMELTING)")) {
+            assertTrue(expected in output, "Missing $expected in $output")
+        }
+    }
+
+    @Test
     fun `removes Tier from enum implementations, supports ItemModelBuilder renderType, and detects inherited model providers`() {
         val (project, api) = setupProject("tier-and-datagen")
         put(api, "net/minecraft/tags/TagKey.java", "package net.minecraft.tags; public class TagKey<T> {}")

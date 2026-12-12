@@ -530,6 +530,61 @@ class Neo2612DataFamiliesTest {
         }
     }
 
+    @Test fun `simple container lists retain insertion order and reject unrelated item writers`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/nbt/ListTag.java", "package net.minecraft.nbt; public class ListTag implements Tag {}")
+        put(api, "net/minecraft/nbt/CompoundTag.java", """
+            package net.minecraft.nbt;
+            public class CompoundTag implements Tag {
+                public ListTag getList(String name, int type) { return null; }
+                public Tag put(String key, Tag data) { return data; }
+            }
+        """)
+        put(api, "net/minecraft/world/SimpleContainer.java", """
+            package net.minecraft.world;
+            import net.minecraft.nbt.ListTag;
+            import net.minecraft.core.HolderLookup;
+            public class SimpleContainer {
+                public ListTag createTag(HolderLookup.Provider provider) { return null; }
+                public void fromTag(ListTag tag, HolderLookup.Provider provider) {}
+            }
+        """)
+        val text = """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.world.SimpleContainer;
+            public abstract class Collector extends net.minecraft.world.entity.Entity {
+                abstract SimpleContainer storage();
+                abstract HolderLookup.Provider access();
+                @Override protected void readAdditionalSaveData(CompoundTag tag) { readBag(tag, access()); }
+                @Override protected void addAdditionalSaveData(CompoundTag tag) { writeBag(tag, access()); }
+                public void readBag(CompoundTag tag, HolderLookup.Provider lookup) {
+                    storage().fromTag(tag.getList("Bag", 10), lookup);
+                }
+                public void writeBag(CompoundTag tag, HolderLookup.Provider lookup) {
+                    tag.put("Bag", storage().createTag(lookup));
+                }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Collector.java", text)
+        val bad = text.replace("storage().createTag(lookup)", "new net.minecraft.nbt.ListTag()")
+        file.writeText(bad)
+        val rejected = pass(source, api)
+        assertTrue(rejected.errors.any { "provenance" in it }, rejected.errors.joinToString())
+        assertEquals(bad, file.readText())
+        file.writeText(text)
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue("LegacyEntityNbt.loadContainer(storage()," in output, output)
+        assertTrue("LegacyEntityNbt.saveContainer(storage(), lookup)" in output, output)
+        val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/entity/LegacyEntityNbt.java").readText()
+        assertTrue("container instanceof PlayerEnderChestContainer" in helper && "container.addItem(stack)" in helper, helper)
+        assertTrue("entries.add(markItem(ItemStack.CODEC.encodeStart" in helper, helper)
+        assertTrue("parseItem(registries, entries.getCompoundOrEmpty(index), legacy)" in helper, helper)
+    }
+
     @Test fun `entity compound data, creation and registered builders keep their 1_21_1 effect`() {
         val (source, api) = fixture()
         val portal = put(source, "src/main/java/example/Portal.java", """

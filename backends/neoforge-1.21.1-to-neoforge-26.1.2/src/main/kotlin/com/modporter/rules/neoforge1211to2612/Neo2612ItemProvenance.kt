@@ -2041,7 +2041,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
         val owner = method.declaringType().qualifiedName
         if (!attached && (owner == INVENTORY && call.nameAsString == "save" && call.arguments.size == 1 ||
-            owner == ENDER_CHEST && call.nameAsString == "createTag")) return true
+            owner in setOf(ENDER_CHEST, "net.minecraft.world.SimpleContainer") &&
+                call.nameAsString == "createTag" && method.numberOfParams == 1 && method.getParam(0).type.erasure().describe() == PROVIDER)) return true
         // Both 1.21.1 helpers put the result of the callback directly into the list. Only a proven stack save marks it.
         val parameters = (0 until method.numberOfParams).map { method.getParam(it).type.erasure().describe() }
         val writer = owner == CATNIP_NBT_HELPER && method.isStatic && call.nameAsString == "writeCompoundList" &&
@@ -2323,6 +2324,7 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             "net.minecraft.world.entity.LivingEntity" to setOf("equipment"),
             "net.minecraft.world.entity.Mob" to setOf("equipment"),
             "net.minecraft.world.entity.PathfinderMob" to setOf("equipment"),
+            "net.minecraft.world.entity.animal.IronGolem" to setOf("equipment"),
             "net.minecraft.world.entity.monster.Monster" to setOf("equipment"),
             "net.minecraft.world.entity.AgeableMob" to setOf("equipment"),
             "net.minecraft.world.entity.animal.Animal" to setOf("equipment"),
@@ -2345,6 +2347,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             ENTITY to "Entity.java saveWithoutId writes no item data",
             "net.minecraft.world.entity.LivingEntity" to "LivingEntity.java:768-770 \"equipment\"",
             "net.minecraft.world.entity.Mob" to "LivingEntity.java:768-770 \"equipment\"; Mob.java:378-394 writes no item data",
+            "net.minecraft.world.entity.animal.IronGolem" to "LivingEntity stores equipment. AbstractGolem has no writer and " +
+                "26.1.2 animal/golem/IronGolem.java:145-149 adds creation and anger state only.",
             "net.minecraft.world.entity.PathfinderMob" to "LivingEntity.java:768-770 \"equipment\"",
             "net.minecraft.world.entity.monster.Monster" to "LivingEntity.java:768-770 \"equipment\"",
             "net.minecraft.world.entity.AgeableMob" to "LivingEntity.java:768-770 \"equipment\"; AgeableMob.java:161-166 writes no item data",
