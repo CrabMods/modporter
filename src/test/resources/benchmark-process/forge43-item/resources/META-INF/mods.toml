@@ -1,0 +1,19 @@
+modLoader="javafml"
+loaderVersion="[43,44)"
+license="MIT"
+[[mods]]
+modId="mpitem43"
+version="0.1.0"
+displayName="ModPorter disposable-world item witness"
+[[dependencies.mpitem43]]
+modId="forge"
+mandatory=true
+versionRange="[43.5.0]"
+ordering="NONE"
+side="BOTH"
+[[dependencies.mpitem43]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.19.2]"
+ordering="NONE"
+side="BOTH"
