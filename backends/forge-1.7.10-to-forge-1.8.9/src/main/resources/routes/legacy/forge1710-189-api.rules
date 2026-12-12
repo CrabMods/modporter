@@ -2700,7 +2700,7 @@ $C.LegacyTextures.blockIcon($r, $0, $1)
 == override net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#renderTileEntityAt(net.minecraft.tileentity.TileEntity,double,double,double,float)
 @Override
 public void renderTileEntityAt(net.minecraft.tileentity.TileEntity te, double x, double y, double z, float partialTicks, int destroyStage) {
-    $C.LegacyTileRendererWorld.prepare(this, te.getWorld());
+    $C.LegacyTileRendererWorld.Calls.prepare(this, te.getWorld());
     $self(te, x, y, z, partialTicks);
 }
 
@@ -3236,7 +3236,7 @@ $r.rawBufferIndex()
 $C.LegacyTileRendererWorld
 
 == call net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#func_147496_a(net.minecraft.world.World)
-$C.LegacyTileRendererWorld.set($r, $0)
+$C.LegacyTileRendererWorld.Calls.set($r, $0)
 
 == call net.minecraft.world.chunk.IChunkProvider#loadChunk(int,int)
 $C.LegacyWorld.loadChunk($r, $0, $1)

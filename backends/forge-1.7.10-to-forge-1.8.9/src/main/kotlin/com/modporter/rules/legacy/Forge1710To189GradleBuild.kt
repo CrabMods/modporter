@@ -192,8 +192,16 @@ internal object Forge1710To189GradleBuild {
             while (close < code.length && level > 0) {
                 when (code[close++]) { '{' -> level++; '}' -> level-- }
             }
-            if (level != 0 || block.range.first < uploads.single().range.last ||
-                !Regex("""^\s*doFirst\s*\{""").containsMatchIn(code.substring(block.range.last + 1, close - 1))) {
+            if (level != 0 || block.range.first < uploads.single().range.last) {
+                return unsupported("Unbalanced or misplaced publication block")
+            }
+            val body = code.substring(block.range.last + 1, close - 1)
+            // Older releases also use declarative upload metadata. SourceMask has
+            // removed the string literals, including multiline changelogs.
+            val metadata = Regex("""(?:apiKey|projectId|changelog|releaseType|gameVersion|displayName)\s*=\s*(?:[A-Za-z_]\w*(?:\.\w+)*)?|relatedProject\s*:\s*""")
+            val statements = body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            if (!Regex("""^\s*doFirst\s*\{""").containsMatchIn(body) &&
+                !(statements.isNotEmpty() && statements.all { metadata.matches(it) })) {
                 return unsupported("Old publication block is not an isolated task action")
             }
             val references = Regex("""(?m)^curse\.dependsOn[ \t]+[A-Za-z_]\w*[ \t]*(?=\r?$)""")

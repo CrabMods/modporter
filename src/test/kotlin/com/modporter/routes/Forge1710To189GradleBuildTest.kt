@@ -179,6 +179,12 @@ class Forge1710To189GradleBuildTest {
         assertNull(result.unsupported)
         assertTrue("if (modporterLegacyUpload) { apply plugin: 'curseforge' }" in result.source)
         assertTrue("doFirst { println 'upload' }" in result.source && "curse.dependsOn verifyKey" in result.source)
+        val metadata = input.replace("doFirst { println 'upload' }",
+            "apiKey = privateConfig.key\nprojectId = '42'\nchangelog = \"\"\"\nNotes\n\"\"\"\nrelatedProject 'one': 'requiredLibrary'")
+        val declarative = Forge1710To189GradleBuild.rewrite(metadata)
+        assertNull(declarative.unsupported)
+        assertTrue("apiKey = privateConfig.key" in declarative.source)
+        assertTrue(Forge1710To189GradleBuild.rewrite(metadata.replace("privateConfig.key", "publish()")).unsupported != null)
         assertTrue("archivesBaseName = 'Sample-1.8.9'" in result.source)
         assertTrue(Forge1710To189GradleBuild.rewrite(input + "build.dependsOn curse\n").unsupported != null)
         assertTrue(Forge1710To189GradleBuild.rewrite(result.source).edits.isEmpty())

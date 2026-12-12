@@ -8,21 +8,27 @@ import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
 
 /** 1.7.10's default world callback is empty. Deliver overrides before rendering in a new world. */
 public interface LegacyTileRendererWorld {
-    Map<LegacyTileRendererWorld,WeakReference<World>> WORLDS = new WeakHashMap<>();
-
     void legacyRendererWorld(World world);
 
-    static void set(TileEntitySpecialRenderer renderer, World world) {
-        if (renderer instanceof LegacyTileRendererWorld) {
-            LegacyTileRendererWorld adapter = (LegacyTileRendererWorld) renderer;
-            adapter.legacyRendererWorld(world);
-            WORLDS.put(adapter, new WeakReference<>(world));
-        }
-    }
+    // Old class visitors cannot read invokestatic on an interface. Keep callback
+    // dispatch in a regular nested class without changing the mod's transformer.
+    final class Calls {
+        private Calls() {}
 
-    static void prepare(TileEntitySpecialRenderer renderer, World world) {
-        if (!(renderer instanceof LegacyTileRendererWorld)) return;
-        WeakReference<World> previous = WORLDS.get(renderer);
-        if (previous == null || previous.get() != world) set(renderer, world);
+        private static final Map<LegacyTileRendererWorld,WeakReference<World>> WORLDS = new WeakHashMap<>();
+
+        public static void set(TileEntitySpecialRenderer renderer, World world) {
+            if (renderer instanceof LegacyTileRendererWorld) {
+                LegacyTileRendererWorld adapter = (LegacyTileRendererWorld) renderer;
+                adapter.legacyRendererWorld(world);
+                WORLDS.put(adapter, new WeakReference<>(world));
+            }
+        }
+
+        public static void prepare(TileEntitySpecialRenderer renderer, World world) {
+            if (!(renderer instanceof LegacyTileRendererWorld)) return;
+            WeakReference<World> previous = WORLDS.get(renderer);
+            if (previous == null || previous.get() != world) set(renderer, world);
+        }
     }
 }
