@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import java.util.Set;
+import net.minecraft.world.item.Item;
+
+/** The migrated project's additions. Vanilla and data packs own the tag. */
+public final class LegacyVillagerPickup {
+    private LegacyVillagerPickup() {}
+    public static volatile Set<Item> additions = Set.of();
+}

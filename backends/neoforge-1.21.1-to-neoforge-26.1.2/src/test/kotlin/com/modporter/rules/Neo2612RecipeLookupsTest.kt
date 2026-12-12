@@ -718,6 +718,60 @@ class Neo2612RecipeLookupsTest {
         assertTrue(helper.contains("stack.getItem() instanceof AxeItem || stack.canPerformAction(AXE_DIG)") && helper.contains("ItemAbility.get(\"axe_dig\")"), helper)
     }
 
+    @Test fun `villager pickup additions keep the tag and the remaining native inventory checks`() {
+        val (source, api) = fixture("pickup")
+        put(api, "net/minecraft/world/entity/npc/Villager.java", """
+            package net.minecraft.world.entity.npc;
+            import net.minecraft.world.item.Item;
+            public class Villager {
+                public static java.util.Set<Item> WANTED_ITEMS;
+                public static java.util.Map<Item, Integer> FOOD_POINTS;
+            }
+        """)
+        put(api, "com/google/common/collect/Sets.java", """
+            package com.google.common.collect;
+            public class Sets { public static <E> java.util.HashSet<E> newHashSet(E... elements) { return null; } }
+        """)
+        put(api, "com/google/common/collect/ImmutableSet.java", """
+            package com.google.common.collect;
+            public class ImmutableSet { public static <E> java.util.Set<E> copyOf(java.util.Set<E> entries) { return entries; } }
+        """)
+        val input = """
+            package example;
+            import net.minecraft.world.entity.npc.Villager;
+            import net.minecraft.world.item.Item;
+            import com.google.common.collect.ImmutableSet;
+            import com.google.common.collect.Sets;
+            class Setup {
+                static void register(Item first, Item second) {
+                    java.util.Set<Item> items = Sets.newHashSet(first, second);
+                    items.addAll(Villager.WANTED_ITEMS);
+                    Villager.WANTED_ITEMS = ImmutableSet.copyOf(items);
+                    Villager.FOOD_POINTS.put(first, 3);
+                }
+            }
+        """.trimIndent()
+        val file = put(source, "src/main/java/example/Setup.java", input)
+        for (bad in listOf(input.replace("items.addAll", "items.removeAll"),
+            input.replace("Villager.FOOD_POINTS.put", "items.clear(); Villager.FOOD_POINTS.put"))) {
+            file.writeText(bad)
+            val rejected = apply(source, api)
+            assertTrue(rejected.errors.any { "non-escaping set union" in it }, rejected.errors.joinToString())
+            assertEquals(bad, file.readText())
+        }
+        file.writeText(input)
+        val result = apply(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = file.readText()
+        assertTrue("WANTED_ITEMS" !in output && "Villager.FOOD_POINTS.put(first, 3)" in output, output)
+        assertEquals(2, Regex("LegacyVillagerPickup\\.additions").findAll(output).count(), output)
+        val runtime = source.resolve("src/main/java/com/modporter/generated/example/v2612")
+        assertTrue(runtime.resolve("items/LegacyVillagerPickup.java").isRegularFile())
+        val mixin = runtime.resolve("mixin/LegacyVillagerPickupMixin.java").readText()
+        assertTrue("original.call(stack, tag)" in mixin && "tag == ItemTags.VILLAGER_PICKS_UP" in mixin, mixin)
+        assertTrue("require = 1, allow = 1" in mixin && "setReturnValue" !in mixin, mixin)
+    }
+
     @Test fun `recipe helper arguments keep their digging identity for later dynamic item queries`() {
         val (source, api) = fixture("stored-ability")
         val probe = put(source, "src/main/java/example/Probe.java", """

@@ -141,6 +141,7 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
         lookups.plan(unit, actions, ::replaces)
         axeDig(unit, actions)
         diggingQueries(unit, actions)
+        villagerPickup(unit, actions)
         actions += dynamicFoods.plan(unit)
         actions += staticFoods.plan(unit)
         configFoods.plan(unit).takeIf { it.isNotEmpty() }?.let { late.getOrPut(unit) { mutableListOf() } += it }
@@ -1067,6 +1068,46 @@ internal class Neo2612ItemRecipeContracts(private val project: Path, private val
                 call.replace(query)
                 query.addArgument(stack)
             }
+        }
+    }
+
+    /** The platform replaced the wanted set by a data pack tag. Preserve the
+     * timing of a source union without replacing or snapshotting that tag. */
+    private fun villagerPickup(unit: CompilationUnit, actions: MutableList<() -> Unit>) {
+        val refs = unit.findAll(FieldAccessExpr::class.java).filter { node ->
+            node.nameAsString == "WANTED_ITEMS" &&
+                runCatching { node.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.minecraft.world.entity.npc.Villager"
+        }
+        if (refs.isEmpty()) return
+        val failure = { "Villager.WANTED_ITEMS requires an additive, non-escaping set union" }
+        require(refs.size == 2 && refs.all { it.scope.toString() in setOf("Villager", "net.minecraft.world.entity.npc.Villager") }) { failure() }
+        val append = refs[0].parentNode.orElse(null) as? MethodCallExpr
+        val assignment = refs[1].parentNode.orElse(null) as? AssignExpr
+        require(append != null && assignment != null && append.nameAsString == "addAll" &&
+            append.arguments.singleOrNull() === refs[0] && assignment.operator == AssignExpr.Operator.ASSIGN &&
+            assignment.target === refs[1]) { failure() }
+        val local = append.scope.orElse(null) as? NameExpr
+        val copy = assignment.value as? MethodCallExpr
+        require(local != null && copy != null && copy.nameAsString == "copyOf" && copy.arguments.singleOrNull() == local &&
+            runCatching { copy.resolve().declaringType().qualifiedName }.getOrNull() == "com.google.common.collect.ImmutableSet") { failure() }
+        val block = append.findAncestor(BlockStmt::class.java).orElseThrow()
+        val index = block.statements.indexOfFirst { (it as? ExpressionStmt)?.expression === append }
+        val variable = (block.statements.getOrNull(index - 1) as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+        val values = variable?.variables?.singleOrNull()
+        val make = values?.initializer?.orElse(null) as? MethodCallExpr
+        require(index > 0 && (block.statements.getOrNull(index + 1) as? ExpressionStmt)?.expression === assignment &&
+            values != null && values.nameAsString == local.nameAsString && make != null && make.nameAsString == "newHashSet" &&
+            runCatching { make.resolve().declaringType().qualifiedName }.getOrNull() == "com.google.common.collect.Sets" &&
+            block.findAll(NameExpr::class.java).filter { it.nameAsString == local.nameAsString }.size == 2) { failure() }
+        val mixin = "LegacyVillagerPickupMixin"
+        val source = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$mixin.java.template"))
+            .bufferedReader().use { it.readText() }.replace("@ITEM_PACKAGE@", helperPackage)
+        mixins.register(project, Neo2612GeneratedMixins.Mixin(mixin, source, "net.minecraft.world.entity.npc.villager.Villager",
+            "net/minecraft/world/entity/npc/villager/Villager.java", "ca25ad43659e4e967e1c3b93e0afcae828f8e1f22468d0d0675793b6acd2dd0e",
+            family = "additive villager pickup items"))
+        helpers += "LegacyVillagerPickup"
+        actions += {
+            for (ref in refs) check(ref.replace(StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyVillagerPickup.additions")))
         }
     }
 
