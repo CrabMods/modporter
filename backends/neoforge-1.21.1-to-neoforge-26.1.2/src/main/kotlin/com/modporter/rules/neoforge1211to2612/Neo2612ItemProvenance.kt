@@ -178,7 +178,11 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                 val direct = if (shape == Shape.ITEM && implied == null) {
                     freshItemCompound(compound, read, types) ?: pairedItemKey(compound, read, types)
                 } else null
-                direct ?: merge(trace(compound, types, emptySet()).map { root(it, implied, shape, types, 0) }, read)
+                direct ?: run {
+                    val paths = trace(compound, types, emptySet())
+                    val fallback = if (shape == Shape.HANDLER && implied == null) rootHandlerFallback(paths, types) else null
+                    merge(paths.map { if (fallback != null && it.path.isEmpty()) fallback else root(it, implied, shape, types, 0) }, read)
+                }
             }
         } catch (failure: Unproven) {
             if (shape == Shape.FLUID) throw IllegalArgumentException("$FLUID_CHANGED: ${site(project, unit, read)} has no proven fluid data provenance: ${failure.message}")
@@ -1629,6 +1633,42 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
             (call.getArgument(1) as? NameExpr)?.nameAsString != "deferredInventoryList") return false
         val writer = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
         return writer === holder
+    }
+
+    /**
+     * Old saves can store the handler directly on the block entity, while the
+     * current writer stores a nested handler. Only the root list "Items" feeds
+     * the legacy stack parser. Prove the nested path separately as usual.
+     */
+    private fun rootHandlerFallback(paths: List<Trace>, types: TypeSolver): Proof? {
+        val direct = paths.singleOrNull { it.path.isEmpty() } ?: return null
+        val parameter = direct.root as? Root.Param ?: return null
+        val reader = parameter.method as? MethodDeclaration ?: return null
+        if (paths.size != 2 || parameter.index != 0 || parameter.receiver != null ||
+            reader.nameAsString != "loadAdditional" || reader.isStatic) return null
+        val other = paths.single { it !== direct }
+        val key = other.path.singleOrNull() as? Step.Key ?: return null
+        if (other.root != parameter || !key.compoundOnly || key.name == "Items") return null
+        val holder = reader.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (runCatching { reader.parameters.map { it.type.resolve().describe() } }.getOrNull() != listOf(COMPOUND, PROVIDER) ||
+            !runCatching { isA(holder.resolve(), BLOCK_ENTITY) }.getOrDefault(false)) return null
+        val writer = writerMethod(holder, "saveAdditional") ?: return null
+        if (writer.parameters.size != 2) return null
+        val output = writer.getParameter(0)
+        var nested = false
+        for (use in writer.findAll(NameExpr::class.java).filter { it.nameAsString == output.nameAsString }) {
+            val call = use.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if (call.scope.orElse(null) is SuperExpr && call.nameAsString == "saveAdditional" &&
+                call.arguments.firstOrNull() === use) continue
+            if (call.scope.orElse(null) !== use || !call.nameAsString.startsWith("put") || call.arguments.size != 2) return null
+            val name = constant(call.getArgument(0)) ?: return null
+            if (name == key.name && boundMethod(call, "put", 2, COMPOUND, types) &&
+                marks(call.getArgument(1), Value.HANDLER, types)) nested = true
+        }
+        if (!nested) return null
+        val vanilla = superclassKeys(holder, "saveAdditional", emptyList(), "Items")
+        val project = writers(emptyList(), "Items", Shape.ITEM_LIST, types, required = false, holder = holder)
+        return Proof(Mode.LEGACY, "root handler fallback before the nested \"${key.name}\" writer; $vanilla; $project")
     }
 
     private fun readsRecipesSection(read: MethodCallExpr, compound: Expression): Boolean {

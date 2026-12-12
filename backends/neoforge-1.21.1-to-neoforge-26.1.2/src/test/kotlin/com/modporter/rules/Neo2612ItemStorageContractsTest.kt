@@ -55,7 +55,8 @@ class Neo2612ItemStorageContractsTest {
         put(root, "gradle.properties", "mod_id=example\n")
         val api = temp.resolve("api")
         put(api, "net/minecraft/nbt/CompoundTag.java", "package net.minecraft.nbt; public class CompoundTag { " +
-            "public CompoundTag getCompound(String key) { return this; } public CompoundTag put(String key, CompoundTag value) { return value; } }")
+            "public boolean contains(String key) { return true; } public CompoundTag getCompound(String key) { return this; } " +
+            "public CompoundTag put(String key, CompoundTag value) { return value; } }")
         put(api, "net/minecraft/core/HolderLookup.java", "package net.minecraft.core; public interface HolderLookup { interface Provider {} }")
         put(api, "net/neoforged/neoforge/items/ItemStackHandler.java", """
             package net.neoforged.neoforge.items;
@@ -100,6 +101,54 @@ class Neo2612ItemStorageContractsTest {
         }
         assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyItemStackHandler.java").isRegularFile())
         assertTrue(root.resolve("src/main/java/com/modporter/generated/example/v2612/transfer/LegacyItemHandler.java").isRegularFile())
+    }
+
+    @Test fun `a nested block inventory can read older root entries only with proven Items writers`() {
+        put(temp.resolve("api"), "net/minecraft/world/level/block/entity/BlockEntity.java", """
+            package net.minecraft.world.level.block.entity;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.core.HolderLookup;
+            public class BlockEntity {
+                protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {}
+                protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {}
+            }
+        """)
+        val storage = """
+            package example;
+            import net.neoforged.neoforge.items.ItemStackHandler;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.core.HolderLookup;
+            class Storage extends net.minecraft.world.level.block.entity.BlockEntity {
+                private final ItemStackHandler handler = new ItemStackHandler(4);
+                @Override public void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
+                    super.loadAdditional(tag, registries);
+                    CompoundTag section;
+                    if (tag.contains("Storage")) section = tag.getCompound("Storage");
+                    else section = tag;
+                    handler.deserializeNBT(registries, section);
+                }
+                @Override public void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
+                    super.saveAdditional(tag, registries);
+                    tag.put("Storage", handler.serializeNBT(registries));
+                }
+                String dynamicKey() { return "Items"; }
+            }
+        """.trimIndent()
+        val (result, root) = run("root-fallback", storage)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(result.notes.any { "root handler fallback" in it.text && "Items" in it.text }, result.notes.joinToString())
+        assertContains(root.resolve("src/main/java/example/Storage.java").readText(), "LegacyItemStackHandler.deserializeNBT")
+        val write = """tag.put("Storage", handler.serializeNBT(registries));"""
+        for ((label, bad) in listOf(
+            "unmarked" to """$write tag.put("Items", new CompoundTag());""",
+            "dynamic" to """$write tag.put(dynamicKey(), new CompoundTag());""",
+            "unpaired" to write.replace("Storage", "Other"),
+            "foreign" to """tag.put("Storage", new CompoundTag());"""
+        )) {
+            val (refused, input) = run(label, storage.replace(write, bad))
+            assertTrue(refused.errors.any { "item data provenance" in it }, "$label: ${refused.errors}")
+            assertEquals(storage.replace(write, bad), input.resolve("src/main/java/example/Storage.java").readText())
+        }
     }
 
     @Test fun `an optional source inventory saves marked data or an empty compound`() {
