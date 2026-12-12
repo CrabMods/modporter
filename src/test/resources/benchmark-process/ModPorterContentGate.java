@@ -381,8 +381,13 @@ abstract class ModPorterContentGate {
     }
 
     private static BlockPos findAir(ServerLevel level, BlockPos origin) {
+        // The placement cell is two blocks ahead of the player. Keep the entire
+        // four-block grid cell above the floor and in front of the player, including
+        // at negative coordinates. Multi-block items must still place themselves.
+        int baseY = origin.getY() + Math.floorMod(-origin.getY(), 4);
+        int playerZ = origin.getZ() - Math.floorMod(origin.getZ() + 2, 4);
         for (int dy = 8; dy < 160; dy += 8) {
-            BlockPos candidate = origin.above(dy);
+            BlockPos candidate = new BlockPos(origin.getX(), baseY + dy, playerZ);
             if (level.isOutsideBuildHeight(candidate.above(5))) break;
             boolean clear = true;
             for (BlockPos pos : BlockPos.betweenClosed(candidate.offset(-3, -1, -3), candidate.offset(3, 5, 5))) {
