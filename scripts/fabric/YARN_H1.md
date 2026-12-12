@@ -29,7 +29,7 @@ projection profile. Do not combine them. The existing official-mapped
 rules, code identity and constructor scope. A Yarn intent cannot authorize
 its behavior, nor vice versa.
 
-The profile is a JSON object with exactly these keys:
+The profile is a JSON object with the following keys (only `hud_clients` is optional):
 
 - `schema`: integer 1; `kind`: `fabric-yarn-h1-inputs.v1`.
 - `source_tree_sha256`: the reviewed `fabric.route.tree_digest` of the source,
@@ -39,6 +39,10 @@ The profile is a JSON object with exactly these keys:
   corresponding Yarn v2 archive, builds 10 and 3 respectively. Verify the
   independent digests against `fabric/yarn_h1.py`. Class names and member
   identities are checked by owner, intermediary symbol and descriptor.
+- `hud_clients` (optional): both locally held, original client JARs keyed by
+  `1.20.1` and `1.21.1`, using the same path/SHA-256 record as each mapping.
+  Use the exact `HUD_CLIENTS` hashes. These are private resource inputs,
+  not compile dependencies, published files or replacement server binaries.
 - `inputs`: the isolated classpath roles of the qualified schema (same file
   specs). `tools` is the same ordered trusted toolchain. Here `old_api` and
   `new_api` are reviewed genuine **Yarn-named** API jars (including original
@@ -132,14 +136,14 @@ behavior require runtime evidence. No native acceptance follows here.
 ## Binding more than one reviewed change
 
 Read the entries in `review` by rule name. A single acceptance is the
-**exact** `review_document_utf8` including its final newline. For two or
-three separate acceptances, provide a canonical UTF-8 JSON document with
+**exact** `review_document_utf8` including its final newline. For two to
+four separate acceptances, provide a canonical UTF-8 JSON document with
 just these keys:
 
 - `schema`: integer 1; `kind`: `fabric.yarn-project-intent.v1`.
 - `basis_sha256`: the common basis in all accepted documents.
-- `review_documents_utf8`: the exact strings, in tooltip / food / debug
-  order, omitting any rule not approved. No parsed-and-serialized inner
+- `review_documents_utf8`: the exact strings, in tooltip / food / debug /
+  HUD atlas order, omitting any rule not approved. No parsed-and-serialized inner
   document, extra key, duplicate rule or missing site is accepted.
 
 Use the same encoding as `fabric.route.render_json` (sorted keys, indent
@@ -186,7 +190,7 @@ the layer for that frame. It does not run the extra line via that
 layer. Do not redraw the entire vanilla layer, change other selectors
 or suppress direct calls. Actual accessor remapping, Mixin application,
 third-party interactions and client rendering require separate checks.
-No food, tooltip or HUD review authorizes replacing removed textures.
+No food, tooltip or debug review authorizes replacing removed textures.
 
 ## One list conversion, two positioned draws
 
@@ -220,6 +224,55 @@ client drew a tooltip. Verify the refmap and both transformed bodies,
 exercise the default and explicit paths with real list entries, and test
 with and without the optional dependency before shipping.
 
+### Removed HUD atlas (`fabric.yarn-hud-atlas.v1`)
+
+This is a **separate project-specific acceptance** of a general transformer,
+not a condition on a mod ID and not an implicit part of F3 compatibility.
+An old SDK without supplied local client archives can still run the rest
+of the producer. A detected sheet is then **held**, not replaced.
+
+- Require the old literal `minecraft:textures/gui/icons.png` in a unique
+  static final Identifier. Follow the attributed field (not its spelling)
+  across the source set. The identifier itself, including its path, stays
+  available; only witnessed uses can change. Each must be a standalone
+  reviewed DrawContext overload, TextureManager bind, or RenderSystem
+  channel-zero bind. Do not replace a mod's own sheet.
+- Require 9×9 cells on the 256×256 sheet. Derive finite integer U/V sets
+  from source constants, local arithmetic, conditional assignments and
+  non-escaping private tables with data-only initialization. Check the
+  cross product, including any conservative extra combinations. Dynamic
+  coordinates, unknown cells, aliases, additional consumers, loop-carried
+  writes and conflicting metadata/resources are not a partial match.
+  This pass covers mixed or palette-bearing families only; direct-only
+  artwork does not justify a new atlas type or image accessor.
+- Review every caller, source line, invocation hash, cell, base sprite
+  name, palette identity and derived output ID. The two real client
+  archives are read locally. No game image is copied to the project.
+  Alpha and transparent pixels must agree; each visible target RGB
+  must have a single unambiguous source RGB. Use matching sprites as-is.
+  Equal palette variants of the same base share a derived sprite. The
+  review and digest also bind the generated helper, required client
+  accessor, atlas source ID, both archive hashes and classpath profile.
+- Prefer the installed readable old sheet, preserving the original UV
+  call. A client resource reloader asks the texture manager to resolve
+  it after vanilla reload. At each use, check the current manager entry,
+  not a saved boolean or stale texture reference. If absent or missing,
+  bind the native GUI atlas and draw the reviewed sprite at the original
+  x/y, size and z, in the original order.
+- Resolve the winning resource per reload, open **new** sprite contents
+  through the native opener and translate only reviewed RGB keys before
+  native animation and interpolation. Preserve unchanged/unknown colors,
+  alpha and the contents' animation and GUI metadata (including nine-slice).
+  Do not modify the shared base sprite. The bridge is registered in the
+  project's client entrypoints, with a required client-only accessor to
+  the matching sprite pixels. Add a new atlas source, never overwrite one.
+- This is not visual equivalence for arbitrary modern resource packs:
+  custom colors can weaken or change cues. Deliberate filtering, atlas
+  overrides and third parties observing legacy draw/bind paths may differ.
+  No visual exception applies outside the approved sites. Verify refmap,
+  actual reload order, pack changes, both drawing paths and compatibility
+  with other renderers in a running client before release.
+
 ## Verification
 
 - `python3 -B -m unittest discover -s scripts/fabric_tests` runs only Fabric tests.
@@ -234,7 +287,10 @@ with and without the optional dependency before shipping.
   scope isolation, exact attribution and client Mixin registration.
   For an applicable positioned pair, extra controls check a renamed
   source, unrelated side effects, indexing, registration and seven
-  in-memory dataflow mutations. Only local private inputs are used.
+  in-memory dataflow mutations. With the client pair, a small mixed-sprite
+  control and unrelated texture check draw and hold behavior for malformed
+  UV extents, unknown inputs, escapes and incomplete SDKs. Only local
+  private inputs are used.
 - A successful **plan** may contain nonzero target compiler errors. Read
   `target_javac_errors_without_processors`, `held_sites` and `remaining_gates`.
   This is not Mixin AP, working gameplay, a Loom build or Linux validation.

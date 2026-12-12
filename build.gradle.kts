@@ -285,6 +285,8 @@ tasks.processResources {
             "fabric_h1_dispatch.py", "fabric/yarn_h1.py",
             "fabric/yarn/YarnContract.java", "fabric/yarn/YarnPass.java", "fabric/yarn/PayloadPass.java",
             "fabric/yarn/FoodPass.java", "fabric/yarn/DebugPass.java", "fabric/yarn/PositionedPass.java",
+            "fabric/yarn/AtlasPass.java", "fabric/yarn/AtlasBounds.java", "fabric/yarn/AtlasCells.java",
+            "fabric/yarn/AtlasBridge.java.template",
             "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",
             "fabric/qualified/StateContract.java", "fabric/qualified/StatePropertyRules.java",
             "fabric/qualified/LegacyIdentityStrategy.java", "fabric/qualified/RecordVariantRule.java",

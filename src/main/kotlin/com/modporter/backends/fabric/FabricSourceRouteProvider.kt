@@ -127,7 +127,9 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         private val yarnRules = listOf(
             "fabric_h1_dispatch.py", "fabric/yarn_h1.py",
             "fabric/yarn/YarnContract.java", "fabric/yarn/YarnPass.java", "fabric/yarn/PayloadPass.java",
-            "fabric/yarn/FoodPass.java", "fabric/yarn/DebugPass.java", "fabric/yarn/PositionedPass.java"
+            "fabric/yarn/FoodPass.java", "fabric/yarn/DebugPass.java", "fabric/yarn/PositionedPass.java",
+            "fabric/yarn/AtlasPass.java", "fabric/yarn/AtlasBounds.java", "fabric/yarn/AtlasCells.java",
+            "fabric/yarn/AtlasBridge.java.template"
         )
         private val projectionPayload = listOf(
             "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",

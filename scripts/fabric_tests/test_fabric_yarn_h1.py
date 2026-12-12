@@ -12,7 +12,8 @@ from fabric.route import BUILD, MOD_FILE, Refused, scan, tree_digest, render_jso
 from fabric.yarn_h1 import (PROFILE, SOURCE, TARGET, YARN, identity, mapping_inputs,
                             profile_check, signatures, unconditional_clients,
                             add_payload_main, apply_payloads, payload_client, add_debug_accessor,
-                            TOOLTIP, FOOD, DEBUG, BUNDLE, approval_map, review_documents)
+                            TOOLTIP, FOOD, DEBUG, BUNDLE, approval_map, review_documents,
+                            ATLAS, HUD_CLIENTS, add_hud_initializer, apply_atlas, hud_owners)
 
 
 class YarnRulesTests(unittest.TestCase):
@@ -197,6 +198,79 @@ class YarnRulesTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(Refused):
                 self.set_config(**changes)
                 add_debug_accessor(scan(self.src), layout, facts, owner, target)
+
+    def test_atlas_pair_is_optional_but_pinned_and_separate(self):
+        original = self.profile()
+        tree = scan(self.src)
+        cases = {version: {"path": str((self.root / (version + ".jar")).resolve()),
+                           "sha256": sha} for version, sha in HUD_CLIENTS.items()}
+        profile_check(original | {"hud_clients": cases}, tree, self.lock.read_bytes())
+        for invalid in (None, [cases], {}, {SOURCE: cases[SOURCE]}, cases | {SOURCE: cases[TARGET]},
+                        cases | {TARGET: cases[TARGET] | {"path": "client.jar"}},
+                        cases | {TARGET: cases[TARGET] | {"ignore": True}}):
+            with self.subTest(value=invalid), self.assertRaises(Refused):
+                profile_check(original | {"hud_clients": invalid}, tree, self.lock.read_bytes())
+        self.assertIn(("net/minecraft/class_7764", "f", "Lnet/minecraft/class_1011;",
+                       "field_40539", "image"), signatures(True))
+        self.assertNotIn("method_52707", {s[-2] for s in signatures(False)})
+        self.assertEqual([s[-1] for s in signatures(True) if s[-2] == "method_52707"], ["drawGuiTexture"])
+
+    def test_hud_review_not_implied_by_debug_or_tooltip(self):
+        basis = "7" * 64
+        rules = [TOOLTIP, FOOD, DEBUG, ATLAS]
+        scopes = [render_json({"schema": 1, "rule": r, "basis_sha256": basis}).decode() for r in rules]
+        doc = {"kind": BUNDLE, "schema": 1, "basis_sha256": basis, "review_documents_utf8": scopes}
+        all_rules = approval_map(render_json(doc), basis)
+        subset = approval_map(render_json(doc | {"review_documents_utf8": scopes[:3]}), basis)
+        self.assertEqual(list(all_rules), rules)
+        self.assertEqual([x["applied"] for x in review_documents(scopes, basis, subset)],
+                         [True, True, True, False])
+        with self.assertRaises(Refused):
+            review_documents(scopes[:-1] + [scopes[-1] + "\n"], basis, all_rules)
+
+    def test_hud_requires_client_and_new_resource_owner(self):
+        meta = self.metadata | {"entrypoints": {"client": ["demo.Example"]}, "depends": {"fabric-api": "*"},
+                                "mixins": ["sample.config.json"]}
+        self.put(self.src, MOD_FILE, json.dumps(meta))
+        tree = scan(self.src)
+        facts, layout, _ = profile_check(self.profile(), tree, self.lock.read_bytes())
+        result = hud_owners(tree, layout, facts)
+        client, anchor, helper, accessor, key, resource, settings = result
+        self.assertEqual((client, anchor), ("demo.Example", "demo.hooks.MyMixin"))
+        self.assertEqual(helper, "demo.ModPorterHud" + settings[3])
+        self.assertEqual(accessor, "demo.hooks.ModPorterHudPixels" + settings[3])
+        self.assertEqual(key, self.metadata["id"] + ":modporter/hud_" + settings[3])
+        self.assertEqual(resource, "src/main/resources/assets/minecraft/atlases/gui.json")
+        entry = tree[MOD_FILE]
+        for existing in (resource, resource.upper().replace("SRC/MAIN/RESOURCES/", "src/main/resources/"),
+                         "src/main/resources/assets/minecraft/textures/gui/icons.png",
+                         "src/main/resources/assets/" + key.replace(":", "/textures/gui/sprites/") + "/v6937.png"):
+            with self.subTest(existing=existing):
+                self.assertIsNone(hud_owners(tree | {existing: entry}, layout, facts))
+        self.set_config(required=False)
+        self.assertIsNone(hud_owners(scan(self.src), layout, facts))
+
+    def test_hud_registration_preserves_bytes_and_requires_exact_owner(self):
+        raw = b'{"entrypoints":{"main":["demo.A"],"client":[\r\n    "demo.Client"\r\n]},"x":7}'
+        updated = add_hud_initializer(raw, "demo.Client", "demo.Helper")
+        self.assertEqual(updated, raw.replace(b'"demo.Client"', b'"demo.Client",\r\n    "demo.Helper"'))
+        for other in (updated, raw.replace(b'"demo.Client"', b'"elsewhere.Client"'),
+                      raw.replace(b'"x":7', b'"x":{"client":[]}')):
+            with self.assertRaises(Refused):
+                add_hud_initializer(other, "demo.Client", "demo.Helper")
+        with self.assertRaises(Refused):
+            add_hud_initializer(raw, "demo.Client", 'bad"]')
+
+    def test_missing_hud_pair_keeps_all_sites_held(self):
+        tree = scan(self.src)
+        before = tree_digest(tree)
+        facts, layout, _ = profile_check(self.profile(), tree, self.lock.read_bytes())
+        for n in (0, 1, 2):
+            evidence = {"atlasCandidates": [{"path": self.units, "line": i} for i in range(n)], "held": []}
+            report = apply_atlas(None, "", tree, layout, facts, evidence, *(None,) * 6, [], {}, tree, self.src, None)
+            self.assertEqual(report["status"], "HELD" if n else "NOT_APPLICABLE")
+            self.assertEqual(len(evidence["held"]), n)
+            self.assertEqual(tree_digest(tree), before)
 
     def test_dispatch_refuses_to_publish_even_with_an_intent_argument(self):
         profile = self.root / "yarn.json"

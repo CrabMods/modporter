@@ -36,7 +36,7 @@ public final class YarnPass {
     record Scope(Set<String> client, String binding, String accepted, Path before, Path after) {}
     record Report(List<Witness> sites, List<Hold> held, List<Problem> targetErrors, List<String> impacts,
                   List<Hold> payloadCandidates,List<Hold> foodCandidates,List<Hold> debugCandidates,
-                  List<PositionedPass.Proof> positioners) {}
+                  List<PositionedPass.Proof> positioners, List<Hold> atlasCandidates) {}
     record Place(String path, int offset, String symbol) {}
 
     abstract static class Visit extends TreePathScanner<Void,Void> {
@@ -211,6 +211,8 @@ public final class YarnPass {
             }
             if (trees.getElement(getCurrentPath()) instanceof ExecutableElement m
                     && name(m.getEnclosingElement()).equals(YarnContract.ID)) {
+                if (AtlasPass.sheetArgs(t.getArguments()))
+                    report.atlasCandidates().add(new Hold(path,line(start(t)),"legacy HUD atlas"));
                 String owner = raw(t.getIdentifier());
                 String prefix = text.substring(start(t), end(t.getIdentifier()));
                 if (t.getClassBody() == null && t.getEnclosingExpression() == null && t.getTypeArguments().isEmpty()
@@ -509,7 +511,8 @@ public final class YarnPass {
         YarnContract.verify(Path.of(args[2]),false);
         YarnContract.verify(Path.of(args[3]),true);
         Report report = new Report(new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),
-                new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),new ArrayList<>());
+                new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),new ArrayList<>(),
+                new ArrayList<>());
         require(args[8].matches("[0-9a-f]{64}"), "need an independently pinned input set");
         String accepted = null;
         if (args.length == 11) {

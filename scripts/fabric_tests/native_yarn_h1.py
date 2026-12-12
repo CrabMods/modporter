@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 from fabric.route import scan, tree_digest, render_json
-from fabric.yarn_h1 import stage, approval_map, TOOLTIP, FOOD, DEBUG
+from fabric.yarn_h1 import stage, approval_map, TOOLTIP, FOOD, DEBUG, ATLAS
 
 
 def check(value, error):
@@ -116,6 +116,66 @@ public final class Library {
                 data = data.replace(b"HIDE_TOOLTIP", b"HIDE_TOOLTIX")
             changed.writestr(name, data)
     scanner("altered", new_api=altered, failure="unreviewed game body")
+
+    if (folder / "hud-1.20.1.jar").exists():
+        # Never choose by project ID or caller spellings. Exercise a small,
+        # independently attributed, mixed exact + palette subset on the real
+        # old and new APIs. A changed extent or escape must hold the whole set.
+        from fabric.yarn_h1 import RULES, TEMPLATE
+        sample = '''package demo;
+import net.minecraft.util.Identifier;
+import net.minecraft.client.gui.DrawContext;
+public final class Library {
+    private static final Identifier A = new Identifier("minecraft:textures/gui/icons.png");
+    private static final Identifier B = new Identifier("demo", "textures/gui/icons.png");
+    static void icon(DrawContext out, int x, int y, boolean high) {
+        int u = 16;
+        if (high) u += 9;
+        out.drawTexture(A, x, y, u, 27, 9, 9);
+        out.drawTexture(B, x, y, u, 27, 9, 9);
+    }
+}
+'''
+        owners = work / "hud-controls"
+        owners.write_text("demo\ndemo.mix\nother_mod\nbadc0de12345\nj\nj\n", encoding="utf-8")
+        compiler = Compiler.__new__(Compiler)
+        compiler.bin = Path(os.environ["JAVA_HOME"]).resolve(strict=True) / "bin"
+        compiler.cp, compiler.work = code, folder
+
+        def project(tag, src, reason=None, api=new):
+            holder.write_text(src, encoding="utf-8")
+            result, draft = scanner("hud-" + tag)
+            check(len(result["atlasCandidates"]) == 1, tag + ": ambiguous constructor")
+            target = work / ("project-" + tag)
+            args = ("AtlasPass", base, draft, target, units, units, old, api, old_cp, new_cp, pin, owners,
+                    folder / "hud-1.20.1.jar", folder / "hud-1.21.1.jar", RULES / TEMPLATE)
+            impact = json.loads(compiler.rule(*args))
+            check(not target.exists(), "dry HUD approval created an output")
+            if reason is not None:
+                check(reason in impact.get("held", ""), tag + " did not hold: " + str(impact))
+                return
+            doc = json.loads(impact["intent"])
+            check(doc["rule"] == ATLAS and doc["field"] == "demo.Library#A" and len(doc["sites"]) == 1
+                  and doc["variants"] == 1 and [(r["u"], r["v"], r["changedPixels"]) for r in doc["cells"]]
+                  == [(16, 27, 0), (25, 27, 21)], "incorrect finite HUD scope")
+            review = work / "small-hud.intent"
+            review.write_bytes(impact["intent"].encode())
+            approved = json.loads(compiler.rule(*args, review, sha256(review.read_bytes()).hexdigest()))
+            check(approved == impact and not approved["targetErrors"], "incorrect target HUD graph")
+            edited = (target / holder.relative_to(base)).read_text(encoding="utf-8")
+            helper = approved["helper"]
+            check(edited.count(helper + ".draw(out, A, x, y, u, 27, 9, 9);") == 1 and
+                  edited.count("out.drawTexture(B, x, y, u, 27, 9, 9);") == 1, "unrelated texture edit")
+
+        project("fresh", sample)
+        project("unknown", sample.replace("u += 9", "u += x"), "dynamic coordinate")
+        project("partial", sample.replace("u, 27, 9, 9", "u, 27, 8, 9"), "non-cell draw extent")
+        project("alias", sample.replace("int u =", "Identifier extra=A; int u ="), "not a standalone draw")
+        project("unmapped", sample.replace("u += 9", "u += 1"), "unqualified food U")
+        project("postfix", sample.replace("u += 9", "(u)++"), "unknown coordinate write")
+        project("parens", sample.replace("u += 9", "(u) = x"), "unknown coordinate write")
+        project("secondary-loop", sample.replace("if (high)", "while (high)"), "loop-carried")
+        project("incomplete-api", sample, "missing verified GUI owner", api=altered)
 
     # A different package, channel, and naming scheme backed by the exact
     # game + Fabric declarations, not source stubs or a fixture dispatch.
@@ -337,7 +397,8 @@ def native():
             # Re-hashing an edited, correctly serialized secondary approval
             # must not authorize a wider change. Test each policy in isolation.
             for rule, diagnostic in ((FOOD, "stale or ambiguous food impact"),
-                                     (DEBUG, "stale or ambiguous debug impact")):
+                                     (DEBUG, "stale or ambiguous debug impact"),
+                                     (ATLAS, "stale or ambiguous HUD atlas impact")):
                 if rule in supplied:
                     copied = json.loads(supplied[rule])
                     copied["unreviewed"] = True
@@ -350,7 +411,7 @@ def native():
             check(subset["status"] == "REVIEW_REQUIRED"
                   and [row["rule"] for row in subset["review"] if row["applied"]] == [TOOLTIP],
                   "one approval leaked to other rules")
-            for role in ("food", "debug"):
+            for role in ("food", "debug", "hud_atlas"):
                 check(subset[role]["status"] in {"NOT_APPLICABLE", "HELD", "REVIEW_REQUIRED"},
                       "scope not held")
         applied = invoke(["--dry-run", *approval])
@@ -379,6 +440,8 @@ def native():
             prior = json.loads(scan(args.src)[meta].contents)
             updated = json.loads(staged[meta].contents)
             expected = prior["entrypoints"] | {"main": [wire["mainClass"]]}
+            if ATLAS in supplied:
+                expected["client"] = expected["client"] + [applied["hud_atlas"]["helper"]]
             check(updated == prior | {"entrypoints": expected}, "unrelated metadata changed")
             check(wire["mainPath"] not in scan(args.src), "overwrote existing source")
             check(len(wire["channels"]) == len(wire["handlers"]) > 0, "unpaired channel")
@@ -397,12 +460,31 @@ def native():
             config = debug["resource"]
             prior = json.loads(scan(args.src)[config].contents)
             expected = prior["client"] + [debug["mixin"].rsplit(".", 1)[1]]
+            if ATLAS in supplied and applied["hud_atlas"]["config"] == config:
+                expected.append(applied["hud_atlas"]["mixin"].rsplit(".", 1)[1])
             check(debug["status"] == "ATTRIBUTED" and json.loads(staged[config].contents)
                   == prior | {"client": expected}, "wrong Mixin list")
             check(scan(args.src)[scope["source_hook"]["path"]] == staged[scope["source_hook"]["path"]]
                   and b"shouldShowDebugHud()" not in staged[scope["source_read"]["path"]].contents,
                   "changed existing callback or conflated F3 with layer visibility")
             report["debug_accessor"] = debug["mixin"]
+        if ATLAS in supplied:
+            gui = applied["hud_atlas"]
+            scope = json.loads(supplied[ATLAS])
+            check(gui["status"] == "ATTRIBUTED" and scope["sites"] == gui["sites"]
+                  and gui["helper"] == scope["client_entrypoint"]
+                  and gui["mixin"] + "#" + gui["getter"] + "()" == scope["client_accessor"],
+                  "unmatched HUD review")
+            check(gui["resource"] not in scan(args.src) and json.loads(staged[gui["resource"]].contents)
+                  == {"sources": [{"type": scope["gui_source"]}]}, "unexpected atlas declaration")
+            expected = {q["u"] + 256*q["v"] for q in scope["cells"]}
+            check(expected == {key for site in gui["sites"] for key in site["cells"]},
+                  "incomplete or extra HUD coverage")
+            accessor = gui["mixin"].rsplit(".", 1)[1]
+            check(json.loads(staged[gui["config"]].contents)["client"][-1] == accessor,
+                  "missing mandatory client accessor")
+            report["hud_sites"], report["hud_cells"] = len(gui["sites"]), len(expected)
+            report["hud_variants"] = scope["variants"]
         positions = applied["positioned_tooltips"]
         for row in positions:
             sites = [s for s in applied["bindings"] if s["path"] == row["path"]

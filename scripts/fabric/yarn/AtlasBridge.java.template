@@ -1,0 +1,147 @@
+package @PKG@;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.texture.SpriteContents;
+import net.minecraft.client.texture.MissingSprite;
+import net.minecraft.resource.ResourceType;
+import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
+import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
+import net.minecraft.client.texture.atlas.AtlasSource;
+import net.minecraft.client.texture.atlas.AtlasSourceType;
+import net.minecraft.resource.ResourceManager;
+import net.minecraft.util.Identifier;
+
+/** Project-scoped migration of legacy HUD cells; no legacy texture bundled. */
+public final class @CLASS@ implements ClientModInitializer, SimpleSynchronousResourceReloadListener {
+    // Keep resource keys stable, never cache a pack selection, sprite, texture or image.
+    private static final Identifier SHEET = Identifier.ofVanilla("textures/gui/icons.png");
+    private static final Identifier GUI = Identifier.ofVanilla("textures/atlas/gui.png");
+
+    private static boolean old(Identifier id) {
+        if (!SHEET.equals(id)) return true;
+        var current = MinecraftClient.getInstance().getTextureManager().getOrDefault(id, null);
+        return current != null && current != MissingSprite.getMissingSpriteTexture();
+    }
+
+    public static Identifier sheet(Identifier id) {
+        return old(id) ? id : GUI;
+    }
+
+    public static void draw(DrawContext context, Identifier id, int x, int y, int u, int v, int w, int h) {
+        if (old(id)) {
+            context.drawTexture(id, x, y, u, v, w, h);
+            return;
+        }
+        context.drawGuiTexture(Slots.select(u, v, w, h, 256, 256), x, y, 0, w, h);
+    }
+
+    public static void draw(DrawContext context, Identifier id, int x, int y, int z,
+                            float u, float v, int w, int h, int tw, int th) {
+        if (old(id)) {
+            context.drawTexture(id, x, y, z, u, v, w, h, tw, th);
+            return;
+        }
+        context.drawGuiTexture(Slots.select(u, v, w, h, tw, th), x, y, z, w, h);
+    }
+
+    public static final class Palette {
+        private Palette() {}
+
+        // Named target sprite and any palette variant, not a stored sprite.
+        static String source(int slot) {
+            return switch (slot) {
+@KEYS@
+                default -> throw new IllegalArgumentException("unreviewed legacy HUD cell " + slot);
+            };
+        }
+
+        static int slot(float u, float v, int w, int h, int tw, int th) {
+            if (u < 0 || u > 247 || v < 0 || v > 247 || u != (int) u || v != (int) v ||
+                    w != 9 || h != 9 || tw != 256 || th != 256)
+                throw new IllegalArgumentException("unreviewed legacy HUD extent");
+            return (int) v * 256 + (int) u;
+        }
+
+        static String sprite(int slot) {
+            return switch (slot) {
+@VARIANTS@
+                default -> "minecraft:" + source(slot);
+            };
+        }
+
+        // True ABGR, preserve alpha and all unrecognized colors (including transparent pixels).
+        static int translate(int slot, int abgr) {
+            if ((abgr >>> 24) == 0) return abgr;
+            int bgr = abgr & 0xffffff;
+            return (abgr & 0xff000000) | switch (slot) {
+@COLORS@
+                default -> bgr;
+            };
+        }
+    }
+
+    private static final class Slots {
+        static final int[] VARIANTS = {@NUMS@};
+        private static final java.util.Map<Integer,Identifier> IDS = java.util.Map.ofEntries(
+@SLOTS@
+        );
+        private static java.util.Map.Entry<Integer,Identifier> key(int slot) {
+            return java.util.Map.entry(slot, Identifier.of(Palette.sprite(slot)));
+        }
+        static Identifier select(float u, float v, int w, int h, int tw, int th) {
+            int slot = Palette.slot(u, v, w, h, tw, th);
+            Identifier id = IDS.get(slot);
+            if (id == null) throw new IllegalArgumentException("unreviewed HUD slot " + slot);
+            return id;
+        }
+    }
+
+    @Override public void onInitializeClient() {
+        AtlasSourceTypeRegistry.register(getFabricId(), Source.TYPE);
+        ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(this);
+    }
+
+    @Override public Identifier getFabricId() {
+        return Identifier.of("@NS@:@DIR@");
+    }
+
+    @Override public void reload(ResourceManager manager) {
+        // Run after the vanilla texture manager in the apply phase. Avoid pack I/O
+        // per draw and never trust a stale boolean across an asynchronous reload.
+        if (manager.getResource(SHEET).isPresent()) {
+            MinecraftClient.getInstance().getTextureManager().getTexture(SHEET);
+        }
+    }
+
+    private static final class Source implements AtlasSource {
+        static final AtlasSourceType TYPE = new AtlasSourceType(com.mojang.serialization.MapCodec.unit(new Source()));
+        @Override public AtlasSourceType getType() { return TYPE; }
+
+        @Override public void load(ResourceManager manager, SpriteRegions regions) {
+            for (int slot : Slots.VARIANTS) {
+                Identifier path = Identifier.ofVanilla("textures/gui/sprites/" + Palette.source(slot) + ".png");
+                Identifier out = Slots.IDS.get(slot);
+                // Resolve the winning resource on every reload. The standard opener creates
+                // a NEW content object with the correct animation and GUI metadata.
+                var selected = manager.getResource(path);
+                if (selected.isEmpty()) continue; // Same missing sprite policy as a filtered native input.
+                var resource = selected.get();
+                regions.add(out, opener -> {
+                    SpriteContents contents = opener.loadSprite(out, resource);
+                    if (contents == null) return null;
+                    try {
+                        ((@ACCESS@) (Object) contents).@GET@()
+                                .apply(abgr -> Palette.translate(slot, abgr));
+                        return contents;
+                    } catch (RuntimeException | Error failure) {
+                        contents.close();
+                        throw failure;
+                    }
+                });
+            }
+        }
+    }
+}
