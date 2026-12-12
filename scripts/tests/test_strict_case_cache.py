@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from strict_case_cache import ACCEPTANCE, CHECKPOINT, LIBRARY, NATIVE_LANE, LANES, NATIVE_EVIDENCE, artifact, digest, fingerprint, lookup, remember, run_case
-from strict_route_cache import effective_scope, lookup_receipt
+from strict_route_cache import effective_scope, lookup_receipt, retain
+from strict_case_cache import SOURCE_SCRATCH, tree_sha
 from dimension_fixtures import attach, create_jar
 
 
@@ -77,6 +78,51 @@ class StrictCaseCacheTests(unittest.TestCase):
 
     def record(self):
         remember(self.scope, self.receipt, self.entry, fingerprint(self.scope))
+
+    def post_datagen_run(self):
+        project = self.root / "candidate-project"
+        project.mkdir()
+        self.scope["mode"] = "native"
+        self.scope["files"].pop("producer")
+        self.scope["trees"]["candidateProject"] = str(project)
+        self.scope["profile"]["gate"] = "strict"
+        # The CLI seals this snapshot in a separate file before the build.
+        before = json.loads(json.dumps(fingerprint(self.scope)))
+        generated = project / "generated.json"
+        generated.write_text("{}", encoding="utf-8")
+        data = self.root / "datagen.json"
+        data.write_text('{"applicable": true}', encoding="utf-8")
+        self.accepted.update(datagenEvidence=artifact(data), postDatagenBuild=artifact(generated))
+        self.receipt.write_text(json.dumps(self.accepted), encoding="utf-8")
+        steps = {
+            "direct-build": dict(jar=self.accepted["candidate"]),
+            "build": dict(jar=artifact(generated), packagedSourceSha256=tree_sha(project, SOURCE_SCRATCH)),
+            "datagen": dict(evidence=artifact(data)), "acceptance": dict(receipt=artifact(self.receipt))
+        }
+        ledger = dict(passed=True, scope="strict", producer=self.accepted["producer"], projectRoot=str(project),
+                      steps={k: dict(passed=True, result=v) for k, v in steps.items()})
+        (self.root / "route-candidate.json").write_text(json.dumps(ledger), encoding="utf-8")
+        return before, project
+
+    def test_verified_post_datagen_tree_is_reused_under_its_own_key(self):
+        before, project = self.post_datagen_run()
+        result = retain(self.scope, before, self.receipt, self.root)
+        self.assertIsNone(lookup_receipt(before, self.root))
+        self.assertEqual(lookup_receipt(fingerprint(self.scope), self.root), result)
+        (project / "unexpected").write_text("changed", encoding="utf-8")
+        self.assertIsNone(lookup_receipt(fingerprint(self.scope), self.root))
+        with self.assertRaisesRegex(ValueError, "verified datagen output"):
+            retain(self.scope, before, self.receipt, self.root)
+
+    def test_datagen_does_not_excuse_changed_inputs_or_a_different_receipt(self):
+        before, _ = self.post_datagen_run()
+        self.scope["profile"]["extra"] = "different"
+        with self.assertRaisesRegex(ValueError, "Inputs other than"):
+            retain(self.scope, before, self.receipt, self.root)
+        self.scope["profile"].pop("extra")
+        self.receipt.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Sealed evidence changed"):
+            retain(self.scope, before, self.receipt, self.root)
 
     def test_config_guard_rechecks_bytes_without_keying_on_per_run_paths(self):
         config = self.root / "original.properties"

@@ -1,10 +1,13 @@
 """Check or retain an exact 26.1.2 strict receipt for the route runner."""
 
 import argparse
+import hashlib
+import os
 import json
 from pathlib import Path
 
-from strict_case_cache import LANES, digest, fingerprint, lookup, read, remember
+from strict_case_cache import (LANES, SOURCE_SCRATCH, check_artifact, digest, file_sha,
+                               fingerprint, lookup, read, remember, tree_sha)
 
 
 def effective_scope(scope):
@@ -32,6 +35,70 @@ def lookup_receipt(current, cache):
     return None
 
 
+def packaged_fingerprint(scope, before, current, receipt):
+    """Bind a changed candidate tree only to the sealed post-datagen project.
+
+    The running mod is the pre-datagen archive. The canonical build can replace
+    generated resources on disk. Never index a new tree under the old key, or
+    accept a change to any other input or a change after the build was sealed.
+    """
+    if before == current:
+        return before
+    if before["mode"] != "native" or before["profile"].get("gate") != "strict":
+        raise ValueError("The strict scope changed during the run")
+    updated = {**before, "trees": {**before["trees"], "candidateProject": current["trees"]["candidateProject"]}}
+    if updated != current:
+        raise ValueError("Inputs other than the packaged project changed during the run")
+    project = Path(scope["trees"]["candidateProject"])
+    ledger = read(receipt.parent / "route-candidate.json")
+    steps = ledger["steps"]
+    for step in ("direct-build", "datagen", "build", "acceptance"):
+        if steps[step]["passed"] is not True:
+            raise ValueError(f"Missing passing {step} step")
+    record = steps["acceptance"]["result"]["receipt"]
+    check_artifact(record)
+    accepted = read(receipt)
+    canonical = steps["build"]["result"]
+    data = steps["datagen"]["result"]["evidence"]
+    if not (ledger["passed"] is True and ledger["scope"] == "strict"
+            and Path(ledger["projectRoot"]).samefile(project) and Path(record["path"]).samefile(receipt)
+            and canonical["packagedSourceSha256"] == tree_sha(project, SOURCE_SCRATCH)
+            and ledger["producer"]["sha256"] == accepted["producer"]["sha256"]
+            and steps["direct-build"]["result"]["jar"]["sha256"] == accepted["candidate"]["sha256"]
+            == current["files"]["candidate"]
+            and canonical["jar"]["sha256"] == accepted["postDatagenBuild"]["sha256"]
+            and data["sha256"] == accepted["datagenEvidence"]["sha256"] == file_sha(data["path"])
+            and read(data["path"])["applicable"] is True):
+        raise ValueError("A changed project is not the verified datagen output")
+    return updated
+
+
+def retain(scope, before, receipt, cache):
+    # The caller holds the original scope lease. A second key must have its own
+    # lease. Match Open-StrictReceiptCache's SHA over the serialized snapshot.
+    project = scope["trees"].get("candidateProject")
+    if (scope["mode"] != "native" or scope["profile"].get("gate") != "strict" or not project or
+            before["trees"]["candidateProject"] == tree_sha(project, SOURCE_SCRATCH, normalize_provenance=True)):
+        return remember(scope, receipt, cache / (digest(before) + ".json"), before)
+    current = packaged_fingerprint(scope, before, fingerprint(scope), receipt)
+    target = cache / (digest(current) + ".json")
+    if current == before:
+        raise ValueError("Candidate project changed during the post-build check")
+    lock_id = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+    with (cache / (lock_id + ".lock")).open("a+b") as lease:
+        if os.name == "nt":
+            import msvcrt
+            lease.seek(0)
+            msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        existing = lookup_receipt(current, cache)
+        if existing is not None:
+            return existing
+        return remember(scope, receipt, target, current)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scope", type=Path)
@@ -49,7 +116,7 @@ def main():
             if "offline" not in current["profile"]:
                 scope = effective_scope(scope)
             if args.receipt is not None:
-                result = remember(scope, args.receipt, args.cache / (digest(current) + ".json"), current)
+                result = retain(scope, current, args.receipt, args.cache)
             else:
                 result = lookup_receipt(current, args.cache)
                 if result is not None and fingerprint(scope) != current:
