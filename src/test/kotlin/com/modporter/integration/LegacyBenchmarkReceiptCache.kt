@@ -174,7 +174,9 @@ internal class LegacyBenchmarkReceiptCache private constructor(
                     if (retained != null) return retained
 
                     val generated = generate() ?: return null
-                    val snapshot = Files.createTempDirectory(root, "world-")
+                    // The reusable path is canonical. Return the same path on the initial
+                    // generation even when Windows supplied an 8.3 alias for the temp root.
+                    val snapshot = Files.createTempDirectory(root, "world-").toRealPath()
                     val world = snapshot.resolve("world")
                     Files.createDirectory(world)
                     copy(generated, world)
