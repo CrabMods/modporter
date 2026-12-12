@@ -13,8 +13,8 @@ internal object Forge1165DeferredSound {
 }
 
 /**
- * A shared, symbol-bound registrar grammar. Sound events and mixed block
- * registrars have disjoint profiles; both must preserve lazy suppliers,
+ * A shared, symbol-bound registrar grammar. Sound, block and feature
+ * registrars have disjoint profiles; all must preserve lazy suppliers,
  * registration order, IDs and the exact attachment call. The caller and
  * runtime resources outside each profile remain separate obligations.
  */
@@ -24,8 +24,19 @@ internal class Forge1165DeferredRegistrar(
     private val producer: Forge1165AnnotationOwner, private val id: String,
     private val paths: MutableSet<String>,
     private val attachment: TypeElement? = null,
+    private val configured: FeatureBindings? = null,
 ) {
+    data class FeatureBindings(
+        val codec: VariableElement,
+        val constructors: Map<TypeElement, ExecutableElement>,
+    )
+
     companion object {
+        private const val feature = "net.minecraft.world.level.levelgen.feature.Feature"
+        private val featureMoves = linkedMapOf(
+            "net.minecraft.world.gen.feature.Feature" to feature,
+            "net.minecraftforge.fml.RegistryObject" to "net.minecraftforge.registries.RegistryObject",
+        )
         private const val sound = Forge1165DeferredSound.sound
         private const val location = "net.minecraft.resources.ResourceLocation"
         private const val handle = "net.minecraftforge.registries.RegistryObject"
@@ -54,9 +65,14 @@ internal class Forge1165DeferredRegistrar(
 
     private val public = setOf(Modifier.PUBLIC)
     private val fixed = public + Modifier.STATIC + Modifier.FINAL
-    private val moves = if (attachment == null) soundMoves else blockMoves
-    private val asset = if (attachment == null) sound else block
-    private val registryKey = if (attachment == null) "SOUND_EVENTS" else "BLOCKS"
+    private val moves = when {
+        configured != null -> featureMoves
+        attachment != null -> blockMoves
+        else -> soundMoves
+    }
+    private val asset = if (configured != null) feature else if (attachment == null) sound else block
+    private val registryKey = if (configured != null) "FEATURES" else if (attachment == null) "SOUND_EVENTS" else "BLOCKS"
+    private val registered = mutableSetOf<TypeElement>()
     private val trace = mutableListOf(registryKey + ":" + owner.qualifiedName + ":" + id)
     private val tools = sortedSetOf<String>()
     val pickaxes: Set<String> get() = tools.toSet()
@@ -94,8 +110,16 @@ internal class Forge1165DeferredRegistrar(
             n.modifiers.annotations.isEmpty() && n.initializer != null)
         val generic = n.type as ParameterizedTypeTree
         exact(generic.type, type(name))
-        exact(generic.typeArguments.single(), argument)
-        require(task.types.isSameType(v.asType(), task.types.getDeclaredType(type(name), argument.asType())))
+        val binding = if (configured != null && name == deferred) {
+            val shape = generic.typeArguments.single() as ParameterizedTypeTree
+            exact(shape.type, type(feature))
+            require(shape.typeArguments.single().kind == Tree.Kind.UNBOUNDED_WILDCARD)
+            featureType()
+        } else {
+            exact(generic.typeArguments.single(), argument)
+            argument.asType()
+        }
+        require(task.types.isSameType(v.asType(), task.types.getDeclaredType(type(name), binding)))
         return v
     }
 
@@ -150,6 +174,8 @@ internal class Forge1165DeferredRegistrar(
         replace(n, cls.simpleName.toString() + "." + field.simpleName, "\"" + id + "\"")
     }
 
+    private fun featureType() = task.types.getDeclaredType(type(feature), task.types.getWildcardType(null, null))
+
     private fun selectRegistry(n: VariableTree) {
         val flags = if (attachment != null) fixed else setOf(Modifier.PRIVATE, Modifier.STATIC, Modifier.FINAL)
         holder = declaration(n, deferred, flags)
@@ -160,7 +186,7 @@ internal class Forge1165DeferredRegistrar(
         val key = sym(selected)
         require(key.kind == ElementKind.FIELD && key.modifiers == fixed && key.enclosingElement == type(registries) &&
             key.simpleName.contentEquals(registryKey) && task.types.isSameType(key.asType(),
-                task.types.getDeclaredType(type(registry), type(asset).asType()))) {
+                task.types.getDeclaredType(type(registry), if (configured == null) type(asset).asType() else featureType()))) {
             "The deferred receiver must be the selected stock registry"
         }
         namespace(create.arguments.last(), true)
@@ -179,6 +205,10 @@ internal class Forge1165DeferredRegistrar(
             registerBlock(n, key, call.arguments[1], attachment)
             return
         }
+        if (configured != null) {
+            registerFeature(n, key, call.arguments[1], configured)
+            return
+        }
         val variable = declaration(n, handle, fixed)
         val lambda = call.arguments[1] as LambdaExpressionTree
         require(lambda.parameters.isEmpty() && lambda.bodyKind == LambdaExpressionTree.BodyKind.EXPRESSION)
@@ -189,6 +219,26 @@ internal class Forge1165DeferredRegistrar(
             "The deferred key and sound location must agree"
         }
         trace.add("entry:" + variable.simpleName + ":" + key)
+    }
+
+    private fun registerFeature(n: VariableTree, key: String, value: ExpressionTree, bindings: FeatureBindings) {
+        require(value is LambdaExpressionTree && value.parameters.isEmpty() &&
+            value.bodyKind == LambdaExpressionTree.BodyKind.EXPRESSION)
+        val instance = value.body
+        require(instance is NewClassTree) { "Expected direct construction of the registered feature" }
+        require(instance.classBody == null && instance.typeArguments.isEmpty() && instance.enclosingExpression == null)
+        val local = sym(instance.identifier) as TypeElement
+        exact(instance.identifier, local)
+        val variable = declaration(n, handle, fixed, local)
+        require(sym(instance) == bindings.constructors.getValue(local)) {
+            "Only a bound feature constructor can be registered"
+        }
+        val arg = instance.arguments.single()
+        require(arg is MemberSelectTree) { "Use the codec field of the bound feature data" }
+        exact(arg.expression, bindings.codec.enclosingElement)
+        require(sym(arg) == bindings.codec) { "The lazy supplier must use the bound configuration codec" }
+        registered.add(local)
+        trace.add("feature:" + variable.simpleName + ":" + key + ":" + local.qualifiedName)
     }
 
     private fun registerBlock(n: VariableTree, key: String, value: ExpressionTree, local: TypeElement) {
@@ -240,7 +290,12 @@ internal class Forge1165DeferredRegistrar(
     private fun imports() {
         val moved = if (old) moves.keys + producer.name else moves.values.toSet()
         val expected = moved + setOf(context, deferred, registries) +
-            listOfNotNull(attachment?.qualifiedName?.toString())
+            listOfNotNull(attachment?.qualifiedName?.toString()) +
+            configured?.let { bindings ->
+                (bindings.constructors.keys + (bindings.codec.enclosingElement as TypeElement))
+                    .filter { task.elements.getPackageOf(it) != task.elements.getPackageOf(owner) }
+                    .map { it.qualifiedName.toString() }
+            }.orEmpty()
         require(unit.imports.size == expected.size && unit.imports.all {
             !it.isStatic && it.qualifiedIdentifier.toString() in expected
         })
@@ -264,7 +319,8 @@ internal class Forge1165DeferredRegistrar(
     fun bind(source: String): Pair<String, List<String>> {
         code = source
         val c = unit.typeDecls.single() as ClassTree
-        if (attachment != null) require(id !in setOf("minecraft", "forge"))
+        require(attachment == null || configured == null)
+        if (attachment != null || configured != null) require(id !in setOf("minecraft", "forge"))
         require(c.kind == Tree.Kind.CLASS && c.extendsClause == null && c.implementsClause.isEmpty() &&
             c.typeParameters.isEmpty() && c.modifiers.annotations.isEmpty() &&
             owner.modifiers in setOf(public, public + Modifier.FINAL) && owner.nestingKind == NestingKind.TOP_LEVEL)
@@ -280,6 +336,9 @@ internal class Forge1165DeferredRegistrar(
         for (variable in fields.drop(1)) register(variable)
         if (attachment != null) require(constructorReferences > 0 && tools.isNotEmpty()) {
             "Both a bound attachment constructor and an iron-properties block must be present"
+        }
+        if (configured != null) require(registered == configured.constructors.keys) {
+            "Every declared feature must be consumed by this registrar"
         }
         attach(methods.single { it !== ctor })
         var limit = source.length
