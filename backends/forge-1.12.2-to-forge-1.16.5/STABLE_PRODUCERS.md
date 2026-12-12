@@ -359,3 +359,30 @@ arithmetic, even when the author's existing arithmetic narrows a value.
 
 This extends the typed Java source proof only. The separate resource transaction,
 provider opt-in, classpath pins and native receiver checks are unchanged.
+
+### Direction sets in byte-width frames
+
+Use `integral-tag-frames,direction-bitsets` or
+`opaque-tag-callbacks,integral-tag-frames,direction-bitsets` as the exact
+`MODPORTER_FORGE1122_STABLE_PRODUCERS` value. Retain the documented stable-39
+source, both stock MCP controls, Guava and both Netty pins. Additionally set
+`MODPORTER_FORGE1165_DIRECTION_AT_CLIENT` and
+`MODPORTER_FORGE1165_DIRECTION_AT_SERVER` to the two stock controls with the
+[shared direction access](SHARED_DIRECTION.md) transformation. Do not enable a
+second geometry writer. The unsuffixed producer profiles do not grant access.
+
+A closed carrier keeps one private, initially empty enum set. Reads clear and
+refill that same set through a six-bit iterator. Writes set one bit per original
+ordinal. Only a signed byte on both native media, a live read-only view and bound
+source mutation contracts qualify. A wider sibling iterator remains unchanged,
+including its out-of-range failures. Replacing the shared table with a clone or
+a wrapping lookup, or replacing the set on each read, changes what other code
+can observe.
+
+The existing shared access-transformer writer and Java/resource transaction
+install the field directive together with typed source edits. Every direction
+table and command interface needs a verified consumer. Unknown native subclasses,
+orphan contracts, mismatched widths or resource conflicts hold the transaction.
+The compile controls are not a named Forge distribution, nor do they establish
+runtime installation of that directive, protocol registration or world-load
+acceptance.

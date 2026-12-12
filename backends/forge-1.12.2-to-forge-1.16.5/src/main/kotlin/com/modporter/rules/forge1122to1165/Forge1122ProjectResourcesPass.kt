@@ -1,6 +1,7 @@
 package com.modporter.rules.forge1122to1165
 
 import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.OutcomeGatePass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
@@ -61,6 +62,21 @@ internal abstract class Forge1122ProjectResourcesPass : OutcomeGatePass {
 
             fun absent(verify: () -> Unit) = Plan(emptyList(), null, { _, _ -> verify() }, { it() })
         }
+    }
+
+    protected fun directionAccess(module: Path): Plan {
+        val directive = StockDirectionDirective(module)
+        val file = directive.file
+        val changes = if (directive.present) emptyList() else listOf(
+            Change(file, 1, "Expose the target native ordinal array, retaining static and final",
+                "absent", StockDirectionDirective.TEXT.trim(), Confidence.HIGH, StockDirectionDirective.RULE),
+        )
+        val assets = if (directive.present) Assets(setOf(file)) else Assets(emptySet(), setOf(file))
+        return Plan(changes, ReportNote("Shared direction table access",
+            "Use this exact access transformer in ForgeGradle as well as the packaged META-INF resource. " +
+                "This does not modify the build script or prove patched Forge linkage."),
+            { installed, _ -> directive.verify(installed) }, directive::install, assets = assets,
+            checkPack = { _, installed -> directive.verify(installed) })
     }
 
     protected abstract val scopes: List<Scope>

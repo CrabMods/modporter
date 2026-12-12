@@ -21,22 +21,7 @@ internal class Forge1122StockGeometryPass(
     private val role = if (shared) TABLE_RULE else RULE
     override val scopes = buildList {
         add(Scope(role, "src/main/java", ::prepare))
-        if (shared) add(Scope(StockDirectionDirective.RULE, "src/main/resources/META-INF", ::access))
-    }
-
-    private fun access(module: Path): Plan {
-        val directive = StockDirectionDirective(module)
-        val file = directive.file
-        val changes = if (directive.present) emptyList() else listOf(
-            Change(file, 1, "Expose the target native ordinal array, retaining static and final",
-                "absent", StockDirectionDirective.TEXT.trim(), Confidence.HIGH, StockDirectionDirective.RULE),
-        )
-        val assets = if (directive.present) Assets(setOf(file)) else Assets(emptySet(), setOf(file))
-        return Plan(changes, ReportNote("Shared direction table access",
-            "Use this exact access transformer in ForgeGradle as well as the packaged META-INF resource. " +
-                "This does not modify the build script or prove patched Forge linkage."),
-            { installed, _ -> directive.verify(installed) }, directive::install, assets = assets,
-            checkPack = { _, installed -> directive.verify(installed) })
+        if (shared) add(Scope(StockDirectionDirective.RULE, "src/main/resources/META-INF", ::directionAccess))
     }
 
     private data class Inputs(val old: Path, val client: Path, val server: Path, val guava: Path)

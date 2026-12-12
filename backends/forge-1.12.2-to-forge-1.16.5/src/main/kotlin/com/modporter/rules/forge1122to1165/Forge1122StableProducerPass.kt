@@ -21,11 +21,16 @@ internal class Forge1122StableProducerPass(
     private val stockNetty: String? = System.getenv(STOCK_NETTY)
     private val logApi: String? = System.getenv(LOG_API)
     private val guava: String? = System.getenv(Forge1122StockGeometryPass.GUAVA)
-    private val chosen = RULES.filterKeys { it in mode.split(',') }
+    private val directions = mode.endsWith(",$DIRECTION_BITS")
+    private val profile = mode.removeSuffix(",$DIRECTION_BITS")
+    private val chosen = RULES.filterKeys { it in profile.split(',') }
     private val integral = INTEGRAL_MODE in chosen
     private val transport = POSITION_MODE in chosen || COLLECTOR_MODE in chosen || reservesNativeTagGraph
-    override val scopes = chosen.values.ifEmpty { listOf(SERIALIZER) }.map { id ->
-        Scope.attributed(id, "src/main/java") { module, session -> prepare(module, id, session) }
+    override val scopes = buildList {
+        for (id in chosen.values.ifEmpty { listOf(SERIALIZER) }) {
+            add(Scope.attributed(id, "src/main/java") { module, session -> prepare(module, id, session) })
+        }
+        if (directions) add(Scope(StockDirectionDirective.RULE, "src/main/resources/META-INF", ::directionAccess))
     }
 
     private data class Inputs(
@@ -81,7 +86,7 @@ internal class Forge1122StableProducerPass(
     internal val reservesNativeTagGraph get() = integral || CALLBACKS_MODE in chosen
 
     private fun prepare(module: Path, rule: String, session: StableProjectAttribution.Session): Plan {
-        require(chosen.isNotEmpty() && chosen.keys.joinToString(",") == mode) {
+        require(chosen.isNotEmpty() && chosen.keys.joinToString(",") == profile && (!directions || integral)) {
             "Select unique stable-39 producers in order: " + RULES.keys.joinToString(",")
         }
         require(!reservesNativeTagGraph || chosen.keys.all { it == CALLBACKS_MODE || it == INTEGRAL_MODE }) {
@@ -95,7 +100,9 @@ internal class Forge1122StableProducerPass(
             "The log API control requires a tag collector profile"
         }
         val (note, summary) = when (rule) {
-            INTEGRAL -> INTEGRAL_NOTE to "Rebind integral, array or paired UUID fields without changing ownership or packet layout"
+            INTEGRAL -> if (directions) DIRECTION_NOTE to
+                "Preserve signed direction masks, live set views and native table aliases alongside integral frames"
+            else INTEGRAL_NOTE to "Rebind integral, array or paired UUID fields without changing ownership or packet layout"
             CALLBACKS -> CALLBACKS_NOTE to "Rebind opaque native tag parameters and preserve delegate descriptors"
             EQUIPMENT -> EQUIPMENT_NOTE to "Keep the ordered entity, stack and slot callback descriptor"
             COLLECTOR -> COLLECTOR_NOTE to "Keep rejected tags non-throwing and preserve collector identities"
@@ -109,13 +116,17 @@ internal class Forge1122StableProducerPass(
             System.getenv(PinnedSourceBinaryAbi.ENV) == null) { "Unclosed producer dependency" }
         val root = module.toRealPath().resolve("src/main/java")
         val pins = verified()
+        val controls = if (directions) StockDirectionAccess.capture(
+            System.getenv(StockDirectionAccess.CLIENT), System.getenv(StockDirectionAccess.SERVER)
+        ) else emptyList()
+        val targets = if (directions) controls.map { it.path } else listOf(pins.client, pins.server)
         fun inspect(path: Path, sources: Map<Path, String>, files: Set<Path>, legacy: Boolean):
             Map<Path, StableProjectAttribution.Plan> {
             // Dedicated distributions can bundle their own Netty copy. Resolve the pinned API first.
             val dependencies = listOfNotNull(if (legacy) pins.oldNetty else pins.stockNetty,
                 if (legacy) null else pins.logApi, pins.guava, path)
             return when (rule) {
-                INTEGRAL -> IntegralFrameAttribution.inspect(session, dependencies, sources, files, legacy)
+                INTEGRAL -> IntegralFrameAttribution.inspect(session, dependencies, sources, files, legacy, directions)
                 CALLBACKS -> OpaqueTagAttribution.inspect(session, dependencies, sources, files, legacy)
                 EQUIPMENT -> EquipmentCallbackAttribution.inspect(session, dependencies, sources, files, legacy)
                 COLLECTOR -> TagCollectorAttribution.inspect(session, dependencies, sources, files, legacy)
@@ -126,9 +137,14 @@ internal class Forge1122StableProducerPass(
                 else -> SimpleRockAttribution.inspect(session, dependencies, sources, files, legacy)
             }
         }
-        val graph = NativeSubscriptionCohort(root) { require(verified() == pins) }
+        val graph = NativeSubscriptionCohort(root) {
+            require(verified() == pins)
+            controls.forEach { it.verify() }
+        }
         val selected = linkedSetOf<Path>()
         val mapped = linkedSetOf<Path>()
+        val directional = directions && rule == INTEGRAL
+        var seenTableType = false
         val parser = JavaParser(ParserConfiguration().setStoreTokens(true)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
         for (file in graph.paths) {
@@ -139,7 +155,7 @@ internal class Forge1122StableProducerPass(
             }
             // Exact lexical tokens only; a retained Javadoc link or string literal is not
             // an old binary dependency on the second run. javac proves the actual owner below.
-            val candidate = when (rule) {
+            val candidate = directional && ("EnumFacing" in text || "Direction" in text) || when (rule) {
                 CALLBACKS, INTEGRAL -> "NBTTagCompound" in text || "CompoundNBT" in text || "NBTBase" in text || "INBT" in text
                 EQUIPMENT -> "EntityEquipmentSlot" in text || "EquipmentSlotType" in text
                 COLLECTOR -> "Collector" in text && ("NBTTagList" in text || "ListNBT" in text)
@@ -155,7 +171,11 @@ internal class Forge1122StableProducerPass(
             require(parsed.isSuccessful && parsed.result.isPresent) { "Unparsed producer candidate" }
             val unit = parsed.result.get()
             val tokens = unit.tokenRange.orElseThrow().map { it.text }.toSet()
-            if (rule == CALLBACKS || rule == INTEGRAL) {
+            if (directional && ("EnumFacing" in tokens || "Direction" in tokens)) {
+                if ("EnumFacing" in tokens || "NBTTagCompound" in tokens) selected.add(file)
+                if ("Direction" in tokens || "CompoundNBT" in tokens) mapped.add(file)
+                seenTableType = true
+            } else if (rule == CALLBACKS || rule == INTEGRAL) {
                 // Partition the inventory, not authorization. An unrelated buffer import
                 // cannot satisfy either role: both still require exact resolved declarations.
                 if (integral && CALLBACKS_MODE in chosen && (rule == INTEGRAL) != ("PacketBuffer" in tokens)) continue
@@ -190,6 +210,9 @@ internal class Forge1122StableProducerPass(
             }
         }
         require(selected.isEmpty() || mapped.isEmpty()) { "Mixed $rule preimages need coordinated review" }
+        if (directional) require(seenTableType && (selected.isNotEmpty() || StockDirectionDirective(module).present)) {
+            "Direction frames require an attributed native direction set and its access transformer"
+        }
         if (selected.isEmpty() && mapped.isEmpty()) return Plan.sources(graph, note)
         Forge1122NativeOwnerSourceGuard.check(root, PROTECTED)
         val originals = graph.compilerInputs()
@@ -208,7 +231,7 @@ internal class Forge1122StableProducerPass(
             })
         }
         graph.onProjection(rule) { sources ->
-            for (target in listOf(pins.client, pins.server)) {
+            for (target in targets) {
                 val result = inspect(target, sources, selected.ifEmpty { mapped }, false)
                 require(proof.all { (file, plan) -> result.getValue(file).evidence() == plan.evidence() }) {
                     "$rule producer semantics changed on the target"
@@ -253,8 +276,13 @@ internal class Forge1122StableProducerPass(
         private val CALLBACKS_NOTE = ReportNote("Opaque tag callback family",
             "Rebind native parameter types, generic delegates and inherited contracts without operating on tag data. " +
                 "No tag payload conversion, third-party callback implementation, transport or world state is inferred.")
+        const val DIRECTION_BITS = "direction-bitsets"
         const val INTEGRAL_MODE = "integral-tag-frames"
         const val INTEGRAL = "forge1122-1165.stable-integral-tag-frames"
+        private val DIRECTION_NOTE = ReportNote("Integral and native direction frames",
+            "Bind the same live enum set to a signed tag byte and packet byte, keeping six valid bits and " +
+                "the original native table. Requires the shared access transformer. No external caller, " +
+                "runtime registration, installed access or world-save compatibility is inferred.")
         private val INTEGRAL_NOTE = ReportNote("Integral tag and packet codecs",
             "Bind both directions for one primitive field. Keep unsigned byte masks, missing-key behavior, " +
                 "dirty notifications, array references, paired UUID tags and packet layout. No floating or string codec, " +
@@ -307,7 +335,11 @@ internal class Forge1122StableProducerPass(
             )
             // Only an independent persistence graph can be combined with this source forwarder.
             // A translated dependency, a second source root or any other Java writer stays held.
-            val profile = System.getenv(ENV)
+            val setting = System.getenv(ENV)
+            val profile = setting?.removeSuffix(",$DIRECTION_BITS")
+            val directionControls = if (setting != profile && profile in setOf(
+                INTEGRAL_MODE, "$CALLBACKS_MODE,$INTEGRAL_MODE"
+            )) setOf(StockDirectionAccess.CLIENT, StockDirectionAccess.SERVER) else emptySet()
             val persistence = profile in setOf(CALLBACKS_MODE, INTEGRAL_MODE, "$CALLBACKS_MODE,$INTEGRAL_MODE")
             val library = if (persistence && profile != CALLBACKS_MODE) setOf(Forge1122StockGeometryPass.GUAVA)
                 else emptySet()
@@ -315,7 +347,8 @@ internal class Forge1122StableProducerPass(
                 setOf(Forge1122CommonTranslationPass.ENV, CommonTranslationAbi.SERVER)
             } else emptySet()
             require(keys.none {
-                (it.startsWith("MODPORTER_FORGE1122_") || it.startsWith("MODPORTER_FORGE1165_")) && it !in allowed && it !in common && it !in library
+                (it.startsWith("MODPORTER_FORGE1122_") || it.startsWith("MODPORTER_FORGE1165_")) && it !in allowed &&
+                    it !in common && it !in library && it !in directionControls
             }) { "Separate the stable-39 producer profile from independent Forge Java writers" }
         }
     }

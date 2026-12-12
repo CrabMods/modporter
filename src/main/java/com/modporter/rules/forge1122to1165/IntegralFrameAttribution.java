@@ -27,6 +27,11 @@ final class IntegralFrameAttribution {
 
     static Map<Path, Plan> inspect(Session session, List<Path> binaries, Map<Path, String> sources,
                                   Set<Path> selected, boolean legacy) throws IOException {
+        return inspect(session, binaries, sources, selected, legacy, false);
+    }
+
+    static Map<Path, Plan> inspect(Session session, List<Path> binaries, Map<Path, String> sources,
+                                  Set<Path> selected, boolean legacy, boolean directions) throws IOException {
         var types = new LinkedHashMap<TypeElement, Path>();
         session.compile(binaries, sources, Set.of(), legacy,
             (u, ignored) -> { throw new IllegalArgumentException("Unexpected selected carrier"); }, (u, old) -> {
@@ -65,9 +70,14 @@ final class IntegralFrameAttribution {
 
         var decoded = new LinkedHashMap<ExecutableElement, String>();
         var contracts = new LinkedHashSet<ExecutableElement>();
-        var verified = session.compile(binaries, sources, closure, legacy, (u, old) ->
-            new IntegralFrameAttribution(u, old, types, closure, decoded, contracts,
-                (ClassTree) u.declarations().getTypeDecls().get(0)).verify());
+        var inventory = directions ? new DirectionSetFrame.Inventory() : null;
+        var verified = session.compile(binaries, sources, closure, legacy, (u, old) -> {
+            var reader = new IntegralFrameAttribution(u, old, types, closure, decoded, contracts,
+                (ClassTree) u.declarations().getTypeDecls().get(0));
+            return inventory != null && DirectionSetFrame.applies(u, old) ?
+                reader.directionPlan(inventory) : reader.verify();
+        });
+        if (inventory != null) inventory.finish();
         require(!decoded.isEmpty() && contracts.equals(decoded.keySet()),
             "Every native callback must have one consistent, concrete role");
         var evidence = verified.values().stream().flatMap(p -> p.evidence().stream()).toList();
@@ -91,6 +101,7 @@ final class IntegralFrameAttribution {
     private String wire, stored;
     private EmbeddedUuidFrame identity;
     private boolean inheritedStorage;
+    private DirectionSetFrame directions;
 
     private IntegralFrameAttribution(Unit u, boolean legacy, Map<TypeElement, Path> types, Set<Path> closure,
         Map<ExecutableElement, String> decoded, Set<ExecutableElement> contracts, ClassTree declaration) {
@@ -114,6 +125,26 @@ final class IntegralFrameAttribution {
 
     private boolean local(Element e) {
         return types.containsKey(e) && closure.contains(types.get(e));
+    }
+
+    private Plan directionPlan(DirectionSetFrame.Inventory inventory) {
+        directions = new DirectionSetFrame(unit, tree, owner, old, inventory, edits, evidence);
+        if (directions.supportDeclaration()) return directions.result();
+        require(local(((DeclaredType) owner.getSuperclass()).asElement()),
+            "A direction set must belong to the closed callback graph");
+        directions.inspectCarrier(tag, buf);
+        var names = new HashSet<String>();
+        for (var member : tree.getMembers()) if (member instanceof MethodTree method) {
+            var op = (ExecutableElement) unit.element(method);
+            require(names.add(op.getSimpleName().toString()), "Ambiguous direction-set method");
+            if (op.getParameters().stream().anyMatch(p -> same(p.asType(), tag) || same(p.asType(), buf)))
+                verifyMethod(method, op, false);
+            else directions.inspectOperation(method, op);
+        }
+        require(channels.equals(CHANNELS) && "Byte".equals(stored) && "Byte".equals(wire),
+            "Require all four direction-set transfers at signed byte width");
+        directions.finish();
+        return directions.result();
     }
 
     private Plan verify() {
@@ -277,6 +308,17 @@ final class IntegralFrameAttribution {
         evidence.add("callback:" + op.getSimpleName() + (packet ? ":packet" : ":tag,key"));
         if (api) {
             contracts.add(op);
+            return;
+        }
+        if (directions != null) {
+            var transfer = directions.transfer(method);
+            var nativeCall = call(transfer.invocation(), op, packet);
+            int key = packet ? 0 : 1;
+            require(nativeCall.getArguments().size() == key + (transfer.read() ? 0 : 1) &&
+                (packet || argument(nativeCall, 0, parameters.get(1))), "Expected the original direction-set key");
+            if (!transfer.read()) directions.verifyWrite(nativeCall.getArguments().get(key), packet);
+            recordTransfer(op, packet, transfer.read(), false,
+                kind(nativeCall, packet, transfer.read(), false, TypeKind.BYTE));
             return;
         }
         if (inheritedStorage) {
