@@ -50,7 +50,7 @@ internal class Neo2612MemberRenames {
             if (replaced(call)) continue
             val candidates = byName[call.nameAsString]?.filter { it.parameters.size == call.arguments.size } ?: continue
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
-                if (Neo2612Resolution.excludesRegistryGet(call, candidates.map { it.owner to it.parameters })) continue
+                if (Neo2612Resolution.excludesRegistryGet(call, candidates.map { it.owner to it.parameters }, types)) continue
                 if (Neo2612Resolution.cannotBeOwnedBy(call, candidates.map { it.owner }.toSet(), types)) continue
                 // The target compiler rejects a source name that no target owner keeps.
                 if (candidates.all { absentInTarget(it) }) continue

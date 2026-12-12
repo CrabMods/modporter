@@ -20,6 +20,24 @@ class Neo2612RecipeDataTest {
     }
     private fun read(file: Path) = Json.parseToJsonElement(file.readText()).jsonObject
 
+    @Test fun `a leading UTF8 marker never discards recipes or alters embedded text`() {
+        val root = temp.resolve("bom").createDirectories()
+        val original = "\uFEFF" + """{"type":"example:diy","result":{"id":"example:clock","count":1}}"""
+        val unchanged = recipe(root, "diy/clock", original)
+        val native = recipe(root, "ingredients", "\uFEFF" +
+            """{"type":"crafting_shapeless","group":"a\uFEFFb","ingredients":[{"item":"minecraft:stone"}],"result":{"id":"example:clock"}}""")
+        val pass = Neo2612ResourcesPass(context())
+        val outcome = pass.apply(root)
+        assertTrue(outcome.errors.isEmpty(), outcome.errors.toString())
+        assertEquals(original, unchanged.readText())
+        assertEquals("minecraft:stone", read(native).getValue("ingredients").jsonArray.single().jsonPrimitive.content)
+        assertEquals("a\uFEFFb", read(native).getValue("group").jsonPrimitive.content)
+        assertTrue(pass.apply(root).errors.isEmpty())
+        val invalid = recipe(root, "invalid", "\uFEFF{broken}")
+        assertTrue(pass.apply(root).errors.isNotEmpty())
+        assertEquals("\uFEFF{broken}", invalid.readText())
+    }
+
     @Test fun `vanilla recipe ingredients take the 26_1_2 holder set and compound forms`() {
         val root = temp.resolve("accepted").createDirectories()
         val shaped = recipe(root, "core_angel", """

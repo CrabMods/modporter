@@ -50,13 +50,17 @@ class Neo2612ResolutionTest {
                 }
             }
         """.trimIndent()).result.orElseThrow(), solver)
-        for (key in listOf("\"key\"", "0", "name", "index", "id", "missingPrefix + \".suffix\"")) {
+        for (key in listOf("\"key\"", "0", "name", "index", "index++", "id", "missingPrefix + \".suffix\"")) {
             assertTrue(check(key).isEmpty(), key)
         }
         for (key in listOf("null", "unknown", "unbound()")) {
             val error = kotlin.test.assertFailsWith<IllegalArgumentException> { check(key) }
             assertTrue("Cannot bind" in error.message.orEmpty(), error.message)
         }
+        val future = parser.parse("class Timed { void test(){ missing.get(3, timeoutUnit); } }").result.orElseThrow()
+        assertTrue(Neo2612HolderLookups.plan(future, solver).isEmpty())
+        val unknown = parser.parse("class Registry { void test(){ missing.get(first, second); } }").result.orElseThrow()
+        kotlin.test.assertFailsWith<IllegalArgumentException> { Neo2612HolderLookups.plan(unknown, solver) }
     }
 
     @Test fun `an invariant class token binds a delegated recipe predicate to its enclosing generic receiver`() {

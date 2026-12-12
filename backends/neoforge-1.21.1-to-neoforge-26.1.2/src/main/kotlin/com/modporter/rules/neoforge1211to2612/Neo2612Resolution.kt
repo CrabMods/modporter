@@ -251,21 +251,26 @@ internal object Neo2612Resolution {
      */
     /** A lost lambda receiver does not make a string key or index a ResourceKey.
      * Keep ambiguous calls (including null and unbound method invocations) under the ownership gate. */
-    fun excludesRegistryGet(call: MethodCallExpr, candidates: List<Pair<String, List<String>>>): Boolean {
+    fun excludesRegistryGet(call: MethodCallExpr, candidates: List<Pair<String, List<String>>>, types: TypeSolver): Boolean {
         if (call.nameAsString != "get" || call.arguments.size != 1 || candidates.isEmpty() ||
             candidates.any { (owner, params) ->
                 owner !in setOf("net.minecraft.core.Registry", "net.minecraft.core.DefaultedRegistry",
                     "net.minecraft.core.MappedRegistry", "net.minecraft.core.DefaultedMappedRegistry") ||
                     params.singleOrNull() !in setOf("net.minecraft.resources.ResourceKey", "net.minecraft.resources.ResourceLocation")
             }) return false
-        val key = call.getArgument(0)
+        return incompatibleRegistryKey(call.getArgument(0), types)
+    }
+
+    fun incompatibleRegistryKey(key: Expression, types: TypeSolver): Boolean {
         if (key is LiteralExpr) return key !is NullLiteralExpr
+        // All Java unary operators yield numeric or boolean values, including index++.
+        if (key is UnaryExpr) return true
         if (key is BinaryExpr && key.operator == BinaryExpr.Operator.PLUS &&
             (key.left is StringLiteralExpr || key.right is StringLiteralExpr)) return true
         // Do not use a context-dependent type inferred for a generic method invocation.
         if (key !is NameExpr && key !is FieldAccessExpr && key !is MethodCallExpr) return false
         val type = runCatching {
-            if (key is MethodCallExpr) key.resolve().returnType else key.calculateResolvedType()
+            if (key is MethodCallExpr) method(key, types).returnType else key.calculateResolvedType()
         }.getOrNull() ?: return false
         return type.isPrimitive || type.isReferenceType && type.asReferenceType().qualifiedName in setOf("java.lang.String", "java.util.UUID")
     }

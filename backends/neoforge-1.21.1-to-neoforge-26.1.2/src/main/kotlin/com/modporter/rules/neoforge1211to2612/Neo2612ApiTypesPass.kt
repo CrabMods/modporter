@@ -1092,7 +1092,7 @@ class Neo2612ApiTypesPass(
                         if (itemRecipes.replaces(call)) continue
                         // A call that cannot be any candidate owner's method needs no resolution to be left alone.
                         val resolved = try { Neo2612Resolution.method(call, types()) } catch (failure: RuntimeException) {
-                            if (Neo2612Resolution.excludesRegistryGet(call, possible.map { it.owner to it.parameters }) ||
+                            if (Neo2612Resolution.excludesRegistryGet(call, possible.map { it.owner to it.parameters }, types()) ||
                                 Neo2612Resolution.cannotBeOwnedBy(call, possible.map { it.owner }.toSet(), types())) continue else throw failure
                         }
                         val owner = resolved.declaringType().qualifiedName

@@ -20,8 +20,12 @@ internal class Neo2612NbtStrings(private val project:Path) {
             } catch (failure: RuntimeException) {
                 // Implicit lambda / var receivers can defeat JavaParser. Only a typed Tag or
                 // JsonElement can compile against the two overloads in the generated adapter.
-                if (call.scope.isEmpty || unit.imports.none { it.nameAsString == "com.google.gson" ||
-                        it.nameAsString.startsWith("com.google.gson.") }) throw failure
+                if (call.scope.isEmpty) throw failure
+                val usesGson = unit.imports.any { it.nameAsString == "com.google.gson" ||
+                    it.nameAsString.startsWith("com.google.gson.") } ||
+                    unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
+                        .any { it.nameWithScope.startsWith("com.google.gson.") }
+                if (!usesGson) throw failure
                 null
             }
             if (owner != null && owner !in setOf("net.minecraft.nbt.Tag","net.minecraft.nbt.StringTag")) continue
