@@ -67,7 +67,7 @@ jobs:
       - name: Prepare verified build dependencies
         uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
         with:
-          pipeline: forge-1.20.1-to-1.19.2
+          pipeline: forge-1.7.10-to-1.8.9
           wrapper: gradle/wrapper/gradle-wrapper.properties
           central: ${{ inputs.use-central-mirror && 'google' || 'auto' }}
 
@@ -88,6 +88,9 @@ jobs:
             throw "Java 21 is not the active build host: $javaVersion"
           }
           Write-Host $javaVersion
+
+      - name: Check Forge 1.8.9 production rule scope
+        run: python -B scripts/verify_legacy_rule_scope.py
 
       - name: Test public build and publication tools
         run: python -B -m unittest discover -s scripts/tests -p "test_*.py"
@@ -115,6 +118,8 @@ jobs:
           if ($jars.Count -ne 1) {
             throw "Expected exactly one ModPorter fat JAR, found $($jars.Count)"
           }
+          python -B scripts/verify_legacy_rule_scope.py --jar $jars[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "Legacy backend archive scope failed" }
           $hash = (Get-FileHash $jars[0] -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($jars[0].Name)" |
             Set-Content "build/libs/SHA256SUMS" -Encoding ascii

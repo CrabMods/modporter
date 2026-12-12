@@ -87,7 +87,10 @@ internal object Neo2612ButtonContracts {
             if (pTypes[0] !in setOf("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.GuiGraphicsExtractor") ||
                 pTypes.drop(1) != listOf("int", "int", "float")) continue
             val superCalls = method.findAll(MethodCallExpr::class.java).filter {
-                it.nameAsString == "renderWidget" && it.arguments.size == 4 && it.scope.orElse(null) is SuperExpr
+                // A 1.21 port may still call the final render dispatcher from its renderWidget override.
+                // Treat that stale super call as the parent implementation, never as a fresh dispatch.
+                it.nameAsString in setOf("renderWidget", "render") && it.arguments.size == 4 &&
+                    it.scope.orElse(null) is SuperExpr && it.findAncestor(MethodDeclaration::class.java).orElse(null) === method
             }
             if (ABSTRACT_BUTTON !in lineage) {
                 if (ABSTRACT_WIDGET !in lineage) continue

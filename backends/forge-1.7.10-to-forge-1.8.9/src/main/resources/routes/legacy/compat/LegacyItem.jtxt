@@ -1,0 +1,23 @@
+package $C;
+
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemStack;
+
+/** Source SDK item icon members, re-declared on every topmost mod item. */
+public interface LegacyItem {
+    default boolean legacyEmptyArmorIcons() { return false; }
+    net.minecraft.item.Item setTextureName(String name);
+    void registerIcons(IIconRegister register);
+    IIcon getIconFromDamage(int damage);
+    IIcon getIconFromDamageForRenderPass(int damage, int pass);
+    IIcon getIcon(ItemStack stack, int pass);
+    default IIcon getIcon(ItemStack stack, int pass, EntityPlayer player, ItemStack using, int remaining) {
+        return getIcon(stack, pass);
+    }
+    IIcon getIconIndex(ItemStack stack);
+    boolean requiresMultipleRenderPasses();
+    int getRenderPasses(int metadata);
+    int getSpriteNumber();
+    boolean hasEffect(ItemStack stack, int pass);
+    boolean doesContainerItemLeaveCraftingGrid(ItemStack stack);
+}

@@ -1,4 +1,4 @@
-"""Stage custom mod dimensions into a 26.1.2 GameTest flat world preset pack."""
+"""Preserve the native dimension registry and validate the GameTest inventory."""
 import json
 from pathlib import Path
 import shutil
@@ -36,12 +36,12 @@ class GameTestDimensionsStagingTests(unittest.TestCase):
                     for rel, text in entries.items():
                         archive.writestr(rel, text)
                 jars.append(str(jar_path))
-            packs = temp / 'gametest-packs'
+            inventory = temp / 'gametest-dimensions.json'
             jar_expr = '@(' + ', '.join("'" + p.replace("'", "''") + "'" for p in jars) + ')'
             cmd = (
                 f"& {{ . '{SCRIPT}'; "
-                f"Write-GameTestCustomDimensionsPack -JarPaths {jar_expr} "
-                f"-PacksDirectory '{packs}' -FlatPresetFixturePath '{FIXTURE}' | Out-Null }}"
+                f"Write-GameTestDimensionInventory -JarPaths {jar_expr} "
+                f"-RuntimeDirectory '{temp}' | Out-Null }}"
             )
             result = subprocess.run(
                 [PWSH, '-NoProfile', '-Command', cmd],
@@ -49,14 +49,10 @@ class GameTestDimensionsStagingTests(unittest.TestCase):
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            pack_root = packs / 'modporter_gametest_dimensions'
-            if not pack_root.exists():
-                return None, None
-            mcmeta = json.loads((pack_root / 'pack.mcmeta').read_text(encoding='utf-8'))
-            flat = json.loads((pack_root / 'data/minecraft/worldgen/world_preset/flat.json').read_text(encoding='utf-8'))
-            return mcmeta, flat
+            self.assertFalse((temp / "gametest-packs/modporter_gametest_dimensions").exists())
+            return json.loads(inventory.read_text(encoding="utf-8"))
 
-    def test_stages_custom_dimensions_with_2612_pack_format_and_single_element_arrays(self):
+    def test_records_both_conditional_and_unconditional_stems_without_early_decoding(self):
         dim_json = {
             'type': 'examplemod:mirror_world',
             'generator': {
@@ -66,20 +62,12 @@ class GameTestDimensionsStagingTests(unittest.TestCase):
                 'settings': 'minecraft:overworld',
             },
         }
-        mcmeta, flat = self._run_stage([{'data/examplemod/dimension/test_dim.json': json.dumps(dim_json)}])
-        self.assertIsNotNone(mcmeta)
-        self.assertEqual(mcmeta['pack']['min_format'], [101, 1])
-        self.assertEqual(mcmeta['pack']['max_format'], [101, 1])
-        self.assertNotIn('pack_format', mcmeta['pack'])
-        self.assertNotIn('supported_formats', mcmeta['pack'])
-        dims = flat['dimensions']
-        self.assertIn('minecraft:overworld', dims)
-        self.assertIn('minecraft:the_end', dims)
-        self.assertIn('minecraft:the_nether', dims)
-        self.assertEqual(dims['examplemod:test_dim'], dim_json)
-        self.assertEqual(dims['examplemod:test_dim']['generator']['single_layer'], [{'block': 'minecraft:stone', 'height': 1}])
+        conditional = {"neoforge:conditions": [{"type": "examplemod:module_enabled"}],
+                       "type": "examplemod:conditional", "generator": {"type": "examplemod:custom"}}
+        dims = self._run_stage([{'data/examplemod/dimension/test_dim.json': json.dumps(dim_json)},
+                                {'data/other/dimension/special.json': json.dumps(conditional)}])
+        self.assertEqual(dims, {"examplemod:test_dim": dim_json, "other:special": conditional})
 
-    def test_skips_pack_when_no_custom_dimensions_present(self):
-        mcmeta, flat = self._run_stage([{'data/examplemod/recipe/thing.json': '{"type":"minecraft:crafting_shapeless"}'}])
-        self.assertIsNone(mcmeta)
-        self.assertIsNone(flat)
+    def test_empty_inventory_excludes_vanilla_dimensions_and_recipes(self):
+        self.assertEqual(self._run_stage([{"data/examplemod/recipe/thing.json": "{}",
+                                           "data/minecraft/dimension/overworld.json": "{}"}]), {})

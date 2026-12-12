@@ -1,0 +1,61 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemStack;
+import net.minecraft.potion.Potion;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.Vec3;
+import net.minecraftforge.event.ForgeEventFactory;
+
+public final class LegacyPlayers {
+    /** The old slot-click protocol had two legal distribution modes. */
+    public static boolean validDragMode(int mode) {
+        return mode == 0 || mode == 1;
+    }
+
+    private LegacyPlayers() {
+    }
+
+    public static Vec3 position(EntityPlayer player, float partialTicks) {
+        float adjustment = player.getEyeHeight() - player.getDefaultEyeHeight();
+        if (partialTicks == 1F) {
+            return new Vec3(player.posX, player.posY + adjustment, player.posZ);
+        }
+        return new Vec3(player.prevPosX + (player.posX - player.prevPosX) * partialTicks,
+            player.prevPosY + (player.posY - player.prevPosY) * partialTicks + adjustment,
+            player.prevPosZ + (player.posZ - player.prevPosZ) * partialTicks);
+    }
+
+    /** The source overload starts at metadata zero and has no world position or harvest-flag effect. */
+    public static float breakSpeed(EntityPlayer player, Block block, boolean ignoredHarvestFlag) {
+        IBlockState state = block.getStateFromMeta(0);
+        ItemStack selected = player.inventory.getCurrentItem();
+        float speed = selected == null ? 1F : selected.getItem().getDigSpeed(selected, state);
+        if (speed > 1F) {
+            int level = EnchantmentHelper.getEfficiencyModifier(player);
+            if (level > 0 && player.inventory.getCurrentItem() != null) {
+                speed += level * level + 1;
+            }
+        }
+        if (player.isPotionActive(Potion.digSpeed)) {
+            int level = player.getActivePotionEffect(Potion.digSpeed).getAmplifier() + 1;
+            speed *= 1F + level * 0.2F;
+        }
+        if (player.isPotionActive(Potion.digSlowdown)) {
+            int level = player.getActivePotionEffect(Potion.digSlowdown).getAmplifier() + 1;
+            speed *= 1F - level * 0.2F;
+        }
+        if (player.isInsideOfMaterial(Material.water) && !EnchantmentHelper.getAquaAffinityModifier(player)) {
+            speed /= 5F;
+        }
+        if (!player.onGround) {
+            speed /= 5F;
+        }
+        float result = ForgeEventFactory.getBreakSpeed(player, state, speed, new BlockPos(0, -1, 0));
+        return result < 0F ? 0F : result;
+    }
+}

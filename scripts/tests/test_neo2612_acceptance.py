@@ -10,6 +10,7 @@ sys.path.insert(0, str(SCRIPTS))
 spec = importlib.util.spec_from_file_location("neo2612_acceptance", SCRIPTS / "verify_neo2612_acceptance.py")
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
+from dimension_fixtures import attach
 
 
 class InheritedLogConditionTests(unittest.TestCase):
@@ -501,6 +502,25 @@ class GameTestReportTests(unittest.TestCase):
 
 
 class PinnedDependencyTests(unittest.TestCase):
+    def test_botania_provider_requires_observed_dependencies_and_real_mana_consumption(self):
+        mods = [dict(modIds=[mid], observedInModList=True) for mid in ("botania", "patchouli")]
+        evidence = dict(passed=True, provider="botania:dirt_rod", manaBefore=150,
+                        availableBefore=2, stoneRemaining=1, manaAfterStone=150,
+                        dirtRemaining=0, manaAfterDirt=75, availableAfter=0,
+                        boundary={"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 1})
+        harness = dict(botaniaBlockProvider=evidence)
+        self.assertEqual(evidence, audit.verify_botania_block_provider(harness, mods))
+        with self.assertRaises(ValueError):
+            audit.verify_botania_block_provider({}, mods)
+        for mod in mods:
+            with self.assertRaises(ValueError):
+                audit.verify_botania_block_provider(harness, [mod])
+        for bad in (dict(manaAfterDirt=150), dict(manaAfterStone=75), dict(stoneRemaining=True),
+                    dict(dirtRemaining=1), dict(availableBefore=0), dict(availableAfter=1), dict(boundary={}),
+                    dict(boundary={"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 0})):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                audit.verify_botania_block_provider(dict(botaniaBlockProvider={**evidence, **bad}), mods)
+
     """Every mod of a pinned file: runtime dependency must be loaded by FML from exactly that JAR."""
 
     def setUp(self):
@@ -707,6 +727,30 @@ class ExcludedLintTests(unittest.TestCase):
 class InheritedExcludedBuildTaskTests(unittest.TestCase):
     """Non-lint, non-core tasks may be excluded only with a verified 1.21.1 failure proof."""
 
+    def test_only_the_same_executed_test_and_cause_are_inherited(self):
+        import json
+        with tempfile.TemporaryDirectory(prefix="modporter-test-compare-") as directory:
+            candidate = Path(directory) / "candidate.log"
+            upstream = Path(directory) / "source.log"
+            rows = [{"kind": "failure", "task": ":test", "className": "Foo", "name": "test1",
+                     "causes": [{"type": "AssertionError", "message": "missing foo", "site": "Foo:8"}]},
+                    {"kind": "summary", "task": ":test", "failed": 1, "total": 5, "skipped": 0, "result": "FAILURE"}]
+            text = ("> Task :test FAILED\n" +
+                    "".join(audit.inherited_build.MARKER + json.dumps(event) + "\n" for event in rows) +
+                    "Execution failed for task ':test'.\n> There were failing tests. See the report at: file:///x\nBUILD FAILED\n")
+            candidate.write_text(text, encoding="utf-8")
+            upstream.write_text(text.replace("file:///x", "file:///y"), encoding="utf-8")
+            audit.inherited_build.compare(candidate, upstream, [":test"])
+            for other in [text.replace("test1", "test2"), text.replace("missing foo", "missing bar"),
+                          text.replace('":test"', '":other"'), text.replace('"failed": 1', '"failed": 2'),
+                          text.replace(":test FAILED", ":compileTestJava FAILED"),
+                          text.replace("There were failing tests", "Test executor crashed")]:
+                upstream.write_text(other, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    audit.inherited_build.compare(candidate, upstream, [":test"])
+            with self.assertRaisesRegex(ValueError, "distinct logs"):
+                audit.inherited_build.compare(candidate, candidate, [":test"])
+
     def test_proven_inherited_failure_passes_and_unproven_or_core_tasks_fail_closed(self):
         import json
         with tempfile.TemporaryDirectory(prefix="modporter-inherited-tasks-") as directory:
@@ -718,11 +762,15 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
             assemble_log = root / "assemble.log"
             assemble_log.write_text("> Task :assemble\nBUILD SUCCESSFUL\n", encoding="utf-8")
             tasks_log = root / "tasks.log"
-            tasks_log.write_text("> Task :customCheck FAILED\nFAILURE: Build failed\n", encoding="utf-8")
+            current_log = root / "probe.log"
+            for log in (current_log, tasks_log):
+                log.write_text("> Task :customCheck FAILED\nExecution failed for task ':customCheck'.\n"
+                               "> Missing required entry: original.json\nBUILD FAILED\n", encoding="utf-8")
             candidate_log = "> Task :compileJava\n> Task :customCheck SKIPPED\n> Task :test\nBUILD SUCCESSFUL\n"
             proof = root / "proof.json"
             proof.write_text(json.dumps({
-                "schema": "modporter.inherited-1211-build-tasks.v1",
+                "schema": audit.inherited_build.SCHEMA,
+                "probeLog": audit.artifact(current_log),
                 "inputRoot": str(input_root),
                 "sourceModule": ":",
                 "inputBuildScript": audit.artifact(build_gradle),
@@ -751,7 +799,8 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
             test_tasks_log.write_text("> Task :compileTestJava FAILED\nFAILURE: Build failed\n", encoding="utf-8")
             test_proof = root / "test-proof.json"
             test_proof.write_text(json.dumps({
-                "schema": "modporter.inherited-1211-build-tasks.v1",
+                "schema": audit.inherited_build.SCHEMA,
+                "probeLog": audit.artifact(current_log),
                 "inputRoot": str(input_root),
                 "sourceModule": ":",
                 "inputBuildScript": audit.artifact(build_gradle),
@@ -759,12 +808,19 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
                 "tasksLog": audit.artifact(test_tasks_log),
                 "tasks": [":test"],
             }), encoding="utf-8")
-            test_records = audit.inherited_excluded_build_tasks(
-                {"inheritedExcludedTasks": [{"path": ":test", "type": "org.gradle.api.tasks.testing.Test"}]},
-                test_proof, "> Task :compileJava\n> Task :compileTestJava\n> Task :test SKIPPED\nBUILD SUCCESSFUL\n",
-                input_root, input_root, "",
-            )
-            self.assertEqual([r["path"] for r in test_records], [":test"])
+            with self.assertRaisesRegex(ValueError, "did not fail on candidate"):
+                audit.inherited_excluded_build_tasks(
+                    {"inheritedExcludedTasks": [{"path": ":test", "type": "org.gradle.api.tasks.testing.Test"}]},
+                    test_proof, "> Task :compileJava\n> Task :compileTestJava\n> Task :test SKIPPED\nBUILD SUCCESSFUL\n",
+                    input_root, input_root, "",
+                )
+            tasks_log.write_text(current_log.read_text().replace("original.json", "migrated.json"), encoding="utf-8")
+            proof.write_text(json.dumps({
+                **json.loads(proof.read_text(encoding="utf-8")),
+                "tasksLog": audit.artifact(tasks_log),
+            }), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "changed failure"):
+                audit.inherited_excluded_build_tasks(export, proof, candidate_log, input_root, input_root, "")
             tasks_log.write_text("> Task :customCheck UP-TO-DATE\nBUILD SUCCESSFUL\n", encoding="utf-8")
             proof.write_text(json.dumps({
                 **json.loads(proof.read_text(encoding="utf-8")),
@@ -1198,7 +1254,7 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
             expectedContentManifest=dict(noItemRegistrations=False)
         )), encoding="utf-8")
         (client / "log-audit.json").write_text(json.dumps(dict(
-            passed=True, findingCount=0, runtimeWarningPolicy="functional-warnings-block.v1"
+            passed=True, findingCount=0, runtimeWarningPolicy="verified-upstream-and-vanilla.v2"
         )), encoding="utf-8")
         harness = dict(
             sessionId="s1", allScenariosPassed=True, failedCount=0, cleanupFailureCount=0,
@@ -1216,13 +1272,15 @@ class CreativeGuiAndGeneratedExcludeTests(unittest.TestCase):
             targetSlotCount=2, targetSlotIconEvidenceCount=2, targetSlotIconExceptionCount=0,
             screenshotCount=1,
         )
-        (client / "harness.json").write_text(json.dumps(harness), encoding="utf-8")
+        artifacts = {"harnessReceipt": {"path": str(client / "harness.json")}}
+        attach(client, client / "candidate.jar", artifacts, harness)
+        jar_sha = harness["target"]["jarSha256"]
         (client / "runtime-session.json").write_text(json.dumps(dict(
             passed=True, runtimeExitValidated=True, harnessValidated=True, exitCode=0,
             sessionId="s1", harnessReceiptSha256=audit.sha(client / "harness.json")
         )), encoding="utf-8")
         (client / "validation-run.json").write_text(json.dumps(dict(
-            passed=True, lane="client", noItemRegistrations=False, exitResults=dict(gradle=0),
+            passed=True, lane="client", noItemRegistrations=False, exitResults=dict(gradle=0), artifacts=artifacts,
             harnessSource=dict(unchanged=True, beforeRootSha256=hashlib.sha256(snap.encode()).hexdigest(),
                                afterRootSha256=hashlib.sha256(snap.encode()).hexdigest()),
             targetConfig=audit.artifact(client / "pristine-world-post-run.json"),

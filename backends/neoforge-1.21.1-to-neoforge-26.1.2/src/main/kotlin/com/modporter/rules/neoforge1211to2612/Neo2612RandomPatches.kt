@@ -23,8 +23,16 @@ internal class Neo2612RandomPatches {
         if (unit.imports.any { !it.isAsterisk && it.nameAsString in SOURCE_TYPES }) {
             used = true
         }
-        if (unit.findAll(MethodCallExpr::class.java).any { call ->
-                runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == NITROGEN_BUILDERS
+        // Only resolve overloads the owner actually declares. Large non-worldgen units can
+        // have tens of thousands of calls and do not need a whole-unit symbol-resolution pass.
+        val nitrogenMethods = runCatching {
+            val owner = types.tryToSolveType(NITROGEN_BUILDERS)
+            if (owner.isSolved) owner.correspondingDeclaration.declaredMethods.mapTo(mutableSetOf()) { it.name }
+            else emptySet()
+        }.getOrNull()
+        if (nitrogenMethods?.isEmpty() != true && unit.findAll(MethodCallExpr::class.java).any { call ->
+                (nitrogenMethods == null || call.nameAsString in nitrogenMethods) &&
+                    runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == NITROGEN_BUILDERS
             }) {
             used = true
         }

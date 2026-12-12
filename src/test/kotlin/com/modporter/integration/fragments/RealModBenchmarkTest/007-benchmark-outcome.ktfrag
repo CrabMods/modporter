@@ -44,6 +44,7 @@
             "manualInterventionRequired" to
                 (unresolvedReviewSignalCount() + (result?.totalSkipped ?: 0) + (result?.totalErrors ?: 0) > 0),
             "strictReviewValidation" to strictReviewValidation.toTelemetryMap(),
+            "reusedRuntimeReceiptSha256" to reusedRuntimeReceiptSha256,
             "nativeCapabilityValidation" to nativeCapabilityValidation.toTelemetryMap(),
             "allowedRuntimeIssueClasses" to allowedRuntimeIssueClasses(),
             "passes" to passRows,
@@ -315,6 +316,7 @@
         val runGameTestServer: CheckResult = CheckResult.notRun("not requested"),
         val runClient: CheckResult = CheckResult.notRun("not requested"),
         val runClientWorld: CheckResult = CheckResult.notRun("not requested"),
+        val reusedRuntimeReceiptSha256: String? = null,
         val strictReviewValidation: StrictReviewValidationSummary =
             StrictReviewValidationSummary(
                 rawMediumCount = 0,
@@ -338,6 +340,7 @@
         }
     }
 
+    @kotlinx.serialization.Serializable
     data class CheckResult(
         val status: CheckStatus,
         val note: String
@@ -352,7 +355,7 @@
 
     data class RuntimeLogAudit(
         val findings: List<String>,
-        val allowedIssues: List<String>
+        val allowedIssues: List<String>, val inheritedLines: Map<Int, String> = emptyMap()
     )
 
     private fun CheckResult.allowedRuntimeIssueNote(): String? {
@@ -545,6 +548,8 @@
                 RuntimeLogPolicy(
                     readyChecks = clientStartChecks + listOf(
                         RuntimeMarkerCheck("integrated server started", listOf(Regex("""Starting integrated minecraft server version"""))),
+                        RuntimeMarkerCheck("dimension visits", listOf(Regex("""\[ModPorterDimensions] PASS """))),
+                        RuntimeMarkerCheck("in-world registry coverage", listOf(Regex("""\[ModPorterContent] PASS """))),
                         RuntimeMarkerCheck("spawn prepared", listOf(Regex("""Time elapsed: \d+ ms"""))),
                         RuntimeMarkerCheck("player joined loaded world", listOf(Regex("""logged in with entity id"""))),
                         RuntimeMarkerCheck("creative tab browse complete", listOf(Regex("""\[ModPorterBenchmark] Creative tab browse complete:""")))
@@ -607,7 +612,39 @@
     )
 
     enum class Status { PASS, FAIL, SKIP }
+    @kotlinx.serialization.Serializable
     enum class CheckStatus { PASS, FAIL, NOT_RUN }
+
+    private val vanillaEmissiveSamplerNotice =
+        "Shader rendertype_entity_translucent_emissive could not find sampler named Sampler2 in the specified shader program."
+
+    private fun vanillaEmissiveShaderEvidence(project: Path, input: Path?): Boolean = runCatching {
+        // The platform descriptor declares Sampler2; neither of the exact shipped stages reads it.
+        val shader = "assets/minecraft/shaders/core/rendertype_entity_translucent_emissive"
+        val expected = mapOf(
+            "$shader.json" to "261beba54ad4fd1a317d32e2d2b3d1e809c314a18102ee5d486568f4d152261e",
+            "$shader.vsh" to "9dc4baf901b0c86caa6ef37fcfe9e2a0cf2b7b44fb2f36fbd2f079c38ce314fe",
+            "$shader.fsh" to "872c196de12c6dba23f662c9e8962439fa317130ca87b816f6dce78dd2eaccb3"
+        )
+        val resourceRoots = listOfNotNull(project, input).flatMap { root ->
+            listOf("src/main/resources", "src/generated/resources", "build/resources/main").map(root::resolve)
+        }
+        if (resourceRoots.any { root -> expected.keys.any { Files.exists(root.resolve(it)) } }) return@runCatching false
+        val owners = runtimeClasspathJars(project).filter { jar ->
+            ZipFile(jar.toFile()).use { zip -> expected.keys.any { zip.getEntry(it) != null } }
+        }
+        val platform = owners.singleOrNull() ?: return@runCatching false
+        if (platform.fileName.toString() != "neoforge-21.1.230-client-extra-aka-minecraft-resources.jar") return@runCatching false
+        ZipFile(platform.toFile()).use { zip ->
+            expected.all { (path, expectedHash) ->
+                val entry = zip.getEntry(path) ?: return@all false
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val bytes = zip.getInputStream(entry).use { it.readAllBytes() }
+                java.util.HexFormat.of().formatHex(digest.digest(bytes)) == expectedHash
+            }
+        }
+    }.getOrDefault(false)
+
 
     companion object {
         private const val CLIENT_SMOKE_WORLD = "modporter_smoke_world"
@@ -665,6 +702,13 @@
                 private static int browsePass;
                 private static String currentTabName = "";
                 private static boolean strictSpawnWaitLogged;
+                private static LegacyDimensionGate dimensions;
+                private static LegacyContentGate content;
+
+                @SubscribeEvent
+                public static void onItemInteraction(net.neoforged.neoforge.client.event.InputEvent.InteractionKeyMappingTriggered event) {
+                    if (content != null) content.interaction(event.getHand(), event.isAttack(), event.isUseItem());
+                }
 
                 private enum BrowseState {
                     WAITING_FOR_WORLD,
@@ -751,6 +795,11 @@
                         if (ticks < 40) {
                             return;
                         }
+                        if (dimensions == null && minecraft.screen != null) return;
+                        if (dimensions == null) dimensions = new LegacyDimensionGate();
+                        if (!dimensions.tick(minecraft)) return;
+                        if (content == null) content = new LegacyContentGate(System.getProperty("modporter.benchmark.modId"));
+                        if (!content.tick(minecraft)) return;
                         browseState = BrowseState.OPEN_SCREEN;
                     }
 

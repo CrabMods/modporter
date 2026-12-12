@@ -1,0 +1,40 @@
+package $C;
+
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+
+/** Source SDK item members read through receivers that may be target (vanilla) items. */
+public final class LegacyItems {
+    private LegacyItems() {
+    }
+
+    /** Field assignments can also be values, including the right operand of a chained assignment. */
+    public static net.minecraft.nbt.NBTTagCompound setTagCompound(ItemStack stack, net.minecraft.nbt.NBTTagCompound tag) {
+        stack.setTagCompound(tag);
+        return tag;
+    }
+
+    /** The source item-block placement: the item's block makes the state from the metadata to place. */
+    public static boolean placeBlockAt(net.minecraft.item.ItemBlock item, ItemStack stack, net.minecraft.entity.player.EntityPlayer player,
+                                       net.minecraft.world.World world, int x, int y, int z, int side,
+                                       float hitX, float hitY, float hitZ, int meta) {
+        return item.placeBlockAt(stack, player, world, new net.minecraft.util.BlockPos(x, y, z), net.minecraft.util.EnumFacing.getFront(side),
+            hitX, hitY, hitZ, item.getBlock().getStateFromMeta(meta));
+    }
+
+    public static net.minecraft.enchantment.Enchantment[] enchantmentsList() {
+        net.minecraft.enchantment.Enchantment[] list = new net.minecraft.enchantment.Enchantment[256];
+        for (int id = 0; id < list.length; ++id) list[id] = net.minecraft.enchantment.Enchantment.getEnchantmentById(id);
+        return list;
+    }
+
+    /** The registry name a source enchantment never had: its id under the mod constructing it. */
+    public static net.minecraft.util.ResourceLocation enchantmentName(int id) {
+        net.minecraftforge.fml.common.ModContainer mod = net.minecraftforge.fml.common.Loader.instance().activeModContainer();
+        return new net.minecraft.util.ResourceLocation(mod == null ? "minecraft" : mod.getModId(), "enchantment_" + id);
+    }
+
+    public static boolean doesContainerItemLeaveCraftingGrid(Item item, ItemStack stack) {
+        return item instanceof LegacyItem ? ((LegacyItem) item).doesContainerItemLeaveCraftingGrid(stack) : true;
+    }
+}

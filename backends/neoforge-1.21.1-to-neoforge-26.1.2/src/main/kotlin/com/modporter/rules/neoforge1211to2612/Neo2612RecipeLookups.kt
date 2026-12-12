@@ -167,6 +167,165 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
             if (runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() == RECIPE_MANAGER) orderNote(unit, call)
         }
         val names = IdentityHashMap<MethodCallExpr, Pair<String, String>>()
+        val plannedHelpers = mutableSetOf<Pair<MethodDeclaration, Int>>()
+        val helperCache = mutableMapOf<Pair<MethodDeclaration, Int>, List<Expression>?>()
+        val fieldCache = mutableMapOf<VariableDeclarator, FieldCarrier?>()
+
+        fun helperUses(method: MethodDeclaration, paramIndex: Int): List<Expression>? = helperCache.getOrPut(method to paramIndex) {
+            if (!method.isPrivate || method.typeParameters.isNotEmpty() || method.body.isEmpty) return@getOrPut null
+            val param = method.parameters.getOrNull(paramIndex) ?: return@getOrPut null
+            if (runCatching { param.type.resolve().asReferenceType().qualifiedName }.getOrNull() != RECIPE_MANAGER) return@getOrPut null
+            val body = method.body.get()
+            if (body.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any {
+                (it.target as? NameExpr)?.let { n -> runCatching { n.resolve().toAst().orElse(null) }.getOrNull() === param } == true
+            }) return@getOrPut null
+            val uses = body.findAll(NameExpr::class.java).filter {
+                runCatching { it.resolve().toAst().orElse(null) }.getOrNull() === param
+            }
+            if (uses.isEmpty() || uses.any { u -> (u.parentNode.orElse(null) as? MethodCallExpr)?.scope?.orElse(null) !== u }) return@getOrPut null
+            uses
+        }
+
+        fun validHelperCall(arg: Expression): Pair<MethodDeclaration, Int>? {
+            val helperCall = arg.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            val index = helperCall.arguments.indexOfFirst { it === arg }.takeIf { it >= 0 } ?: return null
+            val owner = arg.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+            val target = runCatching { helperCall.resolve().toAst().orElse(null) }.getOrNull() as? MethodDeclaration ?: return null
+            if (target.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) !== owner) return null
+            helperUses(target, index) ?: return null
+            val allCallsOk = owner.findAll(MethodCallExpr::class.java)
+                .filter { runCatching { it.resolve().toAst().orElse(null) }.getOrNull() === target }
+                .all { callSite ->
+                    val argExpr = callSite.arguments.getOrNull(index) ?: return@all false
+                    when (argExpr) {
+                        is MethodCallExpr -> argExpr.nameAsString == "getRecipeManager" && argExpr.arguments.isEmpty() && runCatching {
+                            val b = argExpr.resolve().declaringType().qualifiedName
+                            val d = if (b in levelDelegates) LEVEL else b
+                            d == LEVEL || d == CLIENT_LEVEL
+                        }.getOrDefault(false)
+                        is NameExpr -> runCatching {
+                            val ast = argExpr.resolve().toAst().orElse(null)
+                            val declarator = when (ast) {
+                                is VariableDeclarator -> ast
+                                is VariableDeclarationExpr -> ast.variables.firstOrNull { it.nameAsString == argExpr.nameAsString }
+                                is com.github.javaparser.ast.body.FieldDeclaration -> ast.variables.firstOrNull { it.nameAsString == argExpr.nameAsString }
+                                else -> null
+                            } ?: return@runCatching false
+                            val init = declarator.initializer.orElse(null) as? MethodCallExpr
+                            val par = declarator.parentNode.orElse(null)
+                            (par is VariableDeclarationExpr && init?.nameAsString == "getRecipeManager" && init.arguments.isEmpty()) ||
+                                (par is com.github.javaparser.ast.body.FieldDeclaration && par.isPrivate &&
+                                    declarator.type.resolve().asReferenceType().qualifiedName == RECIPE_MANAGER)
+                        }.getOrDefault(false)
+                        is com.github.javaparser.ast.expr.FieldAccessExpr -> runCatching {
+                            val ast = argExpr.resolve().toAst().orElse(null)
+                            val declarator = when (ast) {
+                                is VariableDeclarator -> ast
+                                is com.github.javaparser.ast.body.FieldDeclaration -> ast.variables.firstOrNull { it.nameAsString == argExpr.nameAsString }
+                                else -> null
+                            }
+                            val par = declarator?.parentNode?.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration
+                            par != null && par.isPrivate
+                        }.getOrDefault(false)
+                        else -> false
+                    }
+                }
+            return if (allCallsOk) (target to index) else null
+        }
+
+        fun planHelper(method: MethodDeclaration, paramIndex: Int) {
+            if (!plannedHelpers.add(method to paramIndex)) return
+            val uses = helperUses(method, paramIndex) ?: return
+            for (use in uses) {
+                planQuery(unit, use.parentNode.get() as MethodCallExpr, LEVEL, names, actions) { lookup ->
+                    val arg = use.clone()
+                    use.replace(lookup)
+                    lookup.addArgument(arg)
+                }
+            }
+            actions += {
+                method.getParameter(paramIndex).setType(StaticJavaParser.parseClassOrInterfaceType(LEVEL))
+            }
+        }
+
+        fun fieldCarrier(fieldVar: VariableDeclarator): FieldCarrier? = fieldCache.getOrPut(fieldVar) {
+            val fieldDecl = fieldVar.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration ?: return@getOrPut null
+            if (!fieldDecl.isPrivate || fieldDecl.variables.size != 1) return@getOrPut null
+            if (runCatching { fieldVar.type.resolve().asReferenceType().qualifiedName }.getOrNull() != RECIPE_MANAGER) return@getOrPut null
+            val owner = fieldDecl.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return@getOrPut null
+            val initCalls = mutableListOf<MethodCallExpr>()
+            val reads = mutableListOf<Expression>()
+            fun isThisField(expr: Expression): Boolean = when (expr) {
+                is NameExpr -> expr.nameAsString == fieldVar.nameAsString &&
+                    runCatching { expr.resolve().toAst().orElse(null) }.getOrNull().let { it === fieldVar || it === fieldDecl }
+                is com.github.javaparser.ast.expr.FieldAccessExpr -> expr.nameAsString == fieldVar.nameAsString &&
+                    runCatching { expr.resolve().toAst().orElse(null) }.getOrNull().let { it === fieldVar || it === fieldDecl }
+                else -> false
+            }
+            fun isLevelGetter(expr: Expression): MethodCallExpr? {
+                val m = expr as? MethodCallExpr ?: return null
+                if (m.nameAsString != "getRecipeManager" || m.arguments.isNotEmpty() || m.scope.isEmpty) return null
+                val b = runCatching { m.resolve().declaringType().qualifiedName }.getOrNull() ?: return null
+                val d = if (b in levelDelegates) LEVEL else b
+                return m.takeIf { d == LEVEL || d == CLIENT_LEVEL }
+            }
+            if (fieldVar.initializer.isPresent) {
+                val init = isLevelGetter(fieldVar.initializer.get()) ?: return@getOrPut null
+                initCalls += init
+            }
+            for (assign in owner.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java)) {
+                if (!isThisField(assign.target)) continue
+                if (assign.operator != com.github.javaparser.ast.expr.AssignExpr.Operator.ASSIGN) return@getOrPut null
+                val rhs = isLevelGetter(assign.value) ?: return@getOrPut null
+                initCalls += rhs
+            }
+            if (initCalls.isEmpty()) return@getOrPut null
+            for (expr in owner.findAll(NameExpr::class.java)) {
+                if (expr.nameAsString != fieldVar.nameAsString) continue
+                val enclosingFa = expr.parentNode.orElse(null) as? com.github.javaparser.ast.expr.FieldAccessExpr
+                val ref: Expression = if (enclosingFa != null && enclosingFa.name === expr.name) enclosingFa else expr
+                if (!isThisField(ref)) continue
+                val assign = ref.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr
+                if (assign != null && assign.target === ref) continue
+                reads += ref
+            }
+            if (reads.isEmpty()) return@getOrPut null
+            val helperArgs = mutableListOf<Pair<MethodDeclaration, Int>>()
+            for (read in reads) {
+                val direct = (read.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === read }
+                if (direct != null) continue
+                val helper = validHelperCall(read) ?: return@getOrPut null
+                helperArgs += helper
+            }
+            FieldCarrier(fieldVar, initCalls, reads, helperArgs)
+        }
+
+        fun matchingFieldInitializer(call: MethodCallExpr): FieldCarrier? {
+            val assign = call.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr
+            val refExpr: Expression? = when {
+                assign != null && assign.value === call -> assign.target
+                else -> null
+            }
+            val fieldVar = when {
+                refExpr != null -> runCatching {
+                    val ast = (refExpr as com.github.javaparser.resolution.Resolvable<*>).resolve()
+                    (ast as? com.github.javaparser.resolution.declarations.ResolvedValueDeclaration)?.toAst()?.orElse(null)
+                }.getOrNull()?.let { node ->
+                    when (node) {
+                        is VariableDeclarator -> node
+                        is com.github.javaparser.ast.body.FieldDeclaration -> node.variables.singleOrNull()
+                        else -> null
+                    }
+                }
+                else -> (call.parentNode.orElse(null) as? VariableDeclarator)?.takeIf {
+                    it.initializer.orElse(null) === call && it.parentNode.orElse(null) is com.github.javaparser.ast.body.FieldDeclaration
+                }
+            } ?: return null
+            return fieldCarrier(fieldVar)?.takeIf { call in it.initCalls }
+        }
+
+        val plannedFields = mutableSetOf<VariableDeclarator>()
+
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "getRecipeManager" || call.arguments.isNotEmpty()) continue
             if (delegates.any { it.getter === call }) continue
@@ -186,26 +345,65 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
                 // 26.1.2 RecipeManager keeps getRecipeFor and byKey for the server; only the removed queries move.
                 if (query == null || query.nameAsString !in setOf("getAllRecipesFor", "getRecipesFor", "getRemainingItemsFor")) continue
             } else {
-                val held = if (query == null) heldManager(call) else null
-                require(query != null || held != null) { "1.21.1 Level#getRecipeManager result escapes the supported recipe lookups: ${call.parentNode.orElse(call)}" }
                 require(levelOverrides.isEmpty()) {
                     "Level subclasses answer getRecipeManager themselves, which a side-dispatching recipe lookup cannot follow: ${levelOverrides.joinToString()}"
                 }
-                if (held != null) {
+                if (query == null) {
+                    val fieldCarry = matchingFieldInitializer(call)
+                    val directHelper = if (fieldCarry == null) validHelperCall(call) else null
+                    val held = if (fieldCarry == null && directHelper == null) heldManager(call, ::validHelperCall) else null
+                    require(fieldCarry != null || directHelper != null || held != null) {
+                        "1.21.1 Level#getRecipeManager result escapes the supported recipe lookups: ${call.parentNode.orElse(call)}"
+                    }
                     require(call.scope.isPresent) { "Recipe lookup needs an explicit level or server receiver: $call" }
-                    val (variable, uses) = held
-                    for (use in uses) planQuery(unit, use.parentNode.get() as MethodCallExpr, declaring, names, actions) { lookup ->
-                        // Every query asks the level's current recipes, as the live 1.21.1 manager object did.
-                        use.replace(lookup)
-                        lookup.addArgument(use)
+                    if (fieldCarry != null) {
+                        if (plannedFields.add(fieldCarry.fieldVar)) {
+                            for (read in fieldCarry.reads) {
+                                val direct = (read.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === read }
+                                if (direct != null) {
+                                    planQuery(unit, direct, LEVEL, names, actions) { lookup ->
+                                        val arg = read.clone()
+                                        read.replace(lookup)
+                                        lookup.addArgument(arg)
+                                    }
+                                }
+                            }
+                            for ((m, idx) in fieldCarry.helpers) planHelper(m, idx)
+                            actions += {
+                                fieldCarry.fieldVar.setType(StaticJavaParser.parseClassOrInterfaceType(LEVEL))
+                            }
+                        }
+                        actions += {
+                            val receiver = call.scope.orElseThrow()
+                            call.replace(receiver)
+                        }
+                        continue
                     }
-                    actions += {
-                        // The local keeps the level the source asked once; its 1.21.1 manager was that level's live manager.
-                        val receiver = call.scope.orElseThrow()
-                        variable.setType(StaticJavaParser.parseClassOrInterfaceType(declaring))
-                        call.replace(receiver)
+                    if (directHelper != null) {
+                        planHelper(directHelper.first, directHelper.second)
+                        actions += {
+                            val receiver = call.scope.orElseThrow()
+                            call.replace(receiver)
+                        }
+                        continue
                     }
-                    continue
+                    if (held != null) {
+                        val (variable, directUses, helpers) = held
+                        val localType = if (helpers.isEmpty()) declaring else LEVEL
+                        for (use in directUses) planQuery(unit, use.parentNode.get() as MethodCallExpr, localType, names, actions) { lookup ->
+                            // Every query asks the level's current recipes, as the live 1.21.1 manager object did.
+                            use.replace(lookup)
+                            lookup.addArgument(use)
+                        }
+                        for ((m, idx) in helpers) planHelper(m, idx)
+                        actions += {
+                            // The local keeps the level the source asked once; its 1.21.1 manager was that level's live manager.
+                            val receiver = call.scope.orElseThrow()
+                            variable.setType(StaticJavaParser.parseClassOrInterfaceType(localType))
+                            call.replace(receiver)
+                        }
+                        continue
+                    }
                 }
             }
             query!!
@@ -245,13 +443,24 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
     fun printed(unit: CompilationUnit, text: String): String = levelDelegates.values.filter { it.owner.findCompilationUnit().orElse(null) === unit }
         .fold(text) { current, delegate -> Neo2612PrintedSource.classHeader(delegate.owner, current) }
 
+    private data class FieldCarrier(
+        val fieldVar: VariableDeclarator,
+        val initCalls: List<MethodCallExpr>,
+        val reads: List<Expression>,
+        val helpers: List<Pair<MethodDeclaration, Int>>
+    )
+
+    private data class HeldLocal(
+        val variable: VariableDeclarator,
+        val directUses: List<NameExpr>,
+        val helpers: List<Pair<MethodDeclaration, Int>>
+    )
+
     /**
      * `RecipeManager manager = level.getRecipeManager();` as a local that is never reassigned and is used only as
-     * the receiver of queries: the variable and those uses, or null. 1.21.1 ClientLevel and ServerLevel return the
-     * connection's or the server's one manager object, whose contents a reload replaces in place, so every query
-     * through the local reads that level's recipes at the time of the query.
+     * the receiver of queries or passed into a qualifying private helper: the variable, query uses, and helpers.
      */
-    private fun heldManager(call: MethodCallExpr): Pair<VariableDeclarator, List<NameExpr>>? {
+    private fun heldManager(call: MethodCallExpr, validHelper: (Expression) -> Pair<MethodDeclaration, Int>?): HeldLocal? {
         val variable = call.parentNode.orElse(null) as? VariableDeclarator ?: return null
         if (variable.initializer.orElse(null) !== call || variable.parentNode.orElse(null) !is VariableDeclarationExpr) return null
         if (runCatching { variable.type.resolve().asReferenceType().qualifiedName }.getOrNull() != RECIPE_MANAGER) return null
@@ -259,8 +468,19 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         val uses = body.findAll(NameExpr::class.java).filter { it.nameAsString == variable.nameAsString }
             .filter { name -> runCatching { name.resolve().toAst().orElse(null) }.getOrNull().let { it === variable || it === variable.parentNode.orElse(null) } }
         if (body.findAll(com.github.javaparser.ast.expr.AssignExpr::class.java).any { (it.target as? NameExpr)?.nameAsString == variable.nameAsString }) return null
-        if (uses.isEmpty() || uses.any { use -> (use.parentNode.orElse(null) as? MethodCallExpr)?.scope?.orElse(null) !== use }) return null
-        return variable to uses
+        if (uses.isEmpty()) return null
+        val directUses = mutableListOf<NameExpr>()
+        val helpers = mutableListOf<Pair<MethodDeclaration, Int>>()
+        for (use in uses) {
+            val direct = (use.parentNode.orElse(null) as? MethodCallExpr)?.takeIf { it.scope.orElse(null) === use }
+            if (direct != null) {
+                directUses += use
+            } else {
+                val helper = validHelper(use) ?: return null
+                helpers += helper
+            }
+        }
+        return HeldLocal(variable, directUses, helpers)
     }
 
     private fun planQuery(unit: CompilationUnit, query: MethodCallExpr, declaring: String, names: IdentityHashMap<MethodCallExpr, Pair<String, String>>,

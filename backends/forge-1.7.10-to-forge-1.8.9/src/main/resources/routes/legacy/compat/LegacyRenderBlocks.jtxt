@@ -1,0 +1,581 @@
+package $C;
+
+import java.nio.IntBuffer;
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.BlockRendererDispatcher;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.WorldRenderer;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.world.IBlockAccess;
+import org.lwjgl.opengl.GL11;
+
+/**
+ * The source SDK block renderer (client only). Render bounds, faces and texture orientation behave as they did
+ * in the source renderer, and vertices go to {@link LegacyTessellator}. Blocks this port does not own have no
+ * source SDK icons: they draw through the target block renderer, and their vertices join the same stream.
+ */
+public class LegacyRenderBlocks {
+    private static LegacyRenderBlocks instance;
+
+    public IBlockAccess blockAccess;
+    public IIcon overrideBlockTexture;
+    public boolean flipTexture;
+    public boolean field_152631_f;
+    public boolean renderAllFaces;
+    public boolean useInventoryTint = true;
+    public boolean renderFromInside;
+
+    public void setRenderFromInside(boolean inside) {
+        renderFromInside = inside;
+    }
+    public boolean enableAO;
+    public static boolean fancyGrass = true;
+    public float aoLightValueScratchXYNN;
+    public int aoBrightnessXYNN;
+    public float aoLightValueScratchXYNP;
+    public int aoBrightnessXYNP;
+    public float aoLightValueScratchXYPN;
+    public int aoBrightnessXYPN;
+    public float aoLightValueScratchXYPP;
+    public int aoBrightnessXYPP;
+    public float aoLightValueScratchXZNN;
+    public int aoBrightnessXZNN;
+    public float aoLightValueScratchXZNP;
+    public int aoBrightnessXZNP;
+    public float aoLightValueScratchXZPN;
+    public int aoBrightnessXZPN;
+    public float aoLightValueScratchXZPP;
+    public int aoBrightnessXZPP;
+    public float aoLightValueScratchYZNN;
+    public int aoBrightnessYZNN;
+    public float aoLightValueScratchYZNP;
+    public int aoBrightnessYZNP;
+    public float aoLightValueScratchYZPN;
+    public int aoBrightnessYZPN;
+    public float aoLightValueScratchYZPP;
+    public int aoBrightnessYZPP;
+    public float aoLightValueScratchXYZNNN;
+    public int aoBrightnessXYZNNN;
+    public float aoLightValueScratchXYZNNP;
+    public int aoBrightnessXYZNNP;
+    public float aoLightValueScratchXYZNPN;
+    public int aoBrightnessXYZNPN;
+    public float aoLightValueScratchXYZNPP;
+    public int aoBrightnessXYZNPP;
+    public float aoLightValueScratchXYZPNN;
+    public int aoBrightnessXYZPNN;
+    public float aoLightValueScratchXYZPNP;
+    public int aoBrightnessXYZPNP;
+    public float aoLightValueScratchXYZPPN;
+    public int aoBrightnessXYZPPN;
+    public float aoLightValueScratchXYZPPP;
+    public int aoBrightnessXYZPPP;
+    public float colorRedTopLeft;
+    public float colorGreenTopLeft;
+    public float colorBlueTopLeft;
+    public int brightnessTopLeft;
+    public float colorRedBottomLeft;
+    public float colorGreenBottomLeft;
+    public float colorBlueBottomLeft;
+    public int brightnessBottomLeft;
+    public float colorRedBottomRight;
+    public float colorGreenBottomRight;
+    public float colorBlueBottomRight;
+    public int brightnessBottomRight;
+    public float colorRedTopRight;
+    public float colorGreenTopRight;
+    public float colorBlueTopRight;
+    public int brightnessTopRight;
+
+    /** Light map coordinates are two independent bytes with an unused byte between them. */
+    public int getAoBrightness(int a, int b, int c, int base) {
+        if (a == 0) a = base;
+        if (b == 0) b = base;
+        if (c == 0) c = base;
+        return ((a + b + c + base) >> 2) & 0xff00ff;
+    }
+
+    public int mixAoBrightness(int a, int b, int c, int d, double wa, double wb, double wc, double wd) {
+        int sky = (int) ((a >> 16 & 255) * wa + (b >> 16 & 255) * wb + (c >> 16 & 255) * wc + (d >> 16 & 255) * wd);
+        int block = (int) ((a & 255) * wa + (b & 255) * wb + (c & 255) * wc + (d & 255) * wd);
+        return (sky & 255) << 16 | (block & 255);
+    }
+
+    private void applyCornerLight(LegacyTessellator tessellator, int corner) {
+        switch (corner) {
+            case 0:
+                tessellator.setColorOpaque_F(colorRedTopLeft, colorGreenTopLeft, colorBlueTopLeft);
+                tessellator.setBrightness(brightnessTopLeft);
+                return;
+            case 1:
+                tessellator.setColorOpaque_F(colorRedBottomLeft, colorGreenBottomLeft, colorBlueBottomLeft);
+                tessellator.setBrightness(brightnessBottomLeft);
+                return;
+            case 2:
+                tessellator.setColorOpaque_F(colorRedBottomRight, colorGreenBottomRight, colorBlueBottomRight);
+                tessellator.setBrightness(brightnessBottomRight);
+                return;
+            case 3:
+                tessellator.setColorOpaque_F(colorRedTopRight, colorGreenTopRight, colorBlueTopRight);
+                tessellator.setBrightness(brightnessTopRight);
+                return;
+            default: throw new IllegalArgumentException("Expected a quad corner");
+        }
+    }
+    public boolean lockBlockBounds;
+    public boolean partialRenderBounds;
+    public double renderMinX;
+    public double renderMaxX;
+    public double renderMinY;
+    public double renderMaxY;
+    public double renderMinZ;
+    public double renderMaxZ;
+    public int uvRotateEast;
+    public int uvRotateWest;
+    public int uvRotateSouth;
+    public int uvRotateNorth;
+    public int uvRotateTop;
+    public int uvRotateBottom;
+    public final Minecraft minecraftRB;
+
+    /**
+     * Vertices drawn by {@link #renderStandardBlock} where the source renderer would have used smooth lighting.
+     * A captured model whose vertices all came from there uses the target's smooth lighting instead.
+     */
+    int smoothVertices;
+
+    public LegacyRenderBlocks(IBlockAccess world) {
+        this.blockAccess = world;
+        this.minecraftRB = Minecraft.getMinecraft();
+    }
+
+    public LegacyRenderBlocks() {
+        this.minecraftRB = Minecraft.getMinecraft();
+    }
+
+    public static LegacyRenderBlocks getInstance() {
+        if (instance == null) {
+            instance = new LegacyRenderBlocks();
+        }
+        return instance;
+    }
+
+    public static boolean renderItemIn3d(int renderType) {
+        return LegacyClient.itemIn3d(renderType);
+    }
+
+    // ---- state ---------------------------------------------------------------------------------------------
+
+    public void setOverrideBlockTexture(IIcon icon) {
+        overrideBlockTexture = icon;
+    }
+
+    public void clearOverrideBlockTexture() {
+        overrideBlockTexture = null;
+    }
+
+    public boolean hasOverrideBlockTexture() {
+        return overrideBlockTexture != null;
+    }
+
+    public void setRenderAllFaces(boolean all) {
+        renderAllFaces = all;
+    }
+
+    public void setRenderBounds(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        if (lockBlockBounds) {
+            return;
+        }
+        renderMinX = minX;
+        renderMaxX = maxX;
+        renderMinY = minY;
+        renderMaxY = maxY;
+        renderMinZ = minZ;
+        renderMaxZ = maxZ;
+        partialRenderBounds = partial();
+    }
+
+    public void setRenderBoundsFromBlock(Block block) {
+        if (lockBlockBounds) {
+            return;
+        }
+        renderMinX = block.getBlockBoundsMinX();
+        renderMaxX = block.getBlockBoundsMaxX();
+        renderMinY = block.getBlockBoundsMinY();
+        renderMaxY = block.getBlockBoundsMaxY();
+        renderMinZ = block.getBlockBoundsMinZ();
+        renderMaxZ = block.getBlockBoundsMaxZ();
+        partialRenderBounds = partial();
+    }
+
+    private boolean partial() {
+        return minecraftRB.gameSettings.ambientOcclusion >= 2 && (renderMinX > 0 || renderMaxX < 1 || renderMinY > 0
+            || renderMaxY < 1 || renderMinZ > 0 || renderMaxZ < 1);
+    }
+
+    public void overrideBlockBounds(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        renderMinX = minX;
+        renderMaxX = maxX;
+        renderMinY = minY;
+        renderMaxY = maxY;
+        renderMinZ = minZ;
+        renderMaxZ = maxZ;
+        lockBlockBounds = true;
+        partialRenderBounds = partial();
+    }
+
+    public void unlockBlockBounds() {
+        lockBlockBounds = false;
+    }
+
+    // ---- icons ---------------------------------------------------------------------------------------------
+
+    public IIcon getIconSafe(IIcon icon) {
+        if (icon == null) {
+            return new LegacyIcon(Minecraft.getMinecraft().getTextureMapBlocks().getMissingSprite());
+        }
+        return icon;
+    }
+
+    public IIcon getBlockIcon(Block block, IBlockAccess world, int x, int y, int z, int side) {
+        if (block instanceof LegacyBlock) {
+            return getIconSafe(((LegacyBlock) block).getIcon(world, x, y, z, side));
+        }
+        return targetIcon(block.getActualState(world.getBlockState(new BlockPos(x, y, z)), world, new BlockPos(x, y, z)));
+    }
+
+    public IIcon getBlockIconFromSideAndMetadata(Block block, int side, int meta) {
+        if (block instanceof LegacyBlock) {
+            return getIconSafe(((LegacyBlock) block).getIcon(side, meta));
+        }
+        return targetIcon(block.getStateFromMeta(meta));
+    }
+
+    public IIcon getBlockIconFromSide(Block block, int side) {
+        return getBlockIconFromSideAndMetadata(block, side, 0);
+    }
+
+    public IIcon getBlockIcon(Block block) {
+        return getBlockIconFromSide(block, 1);
+    }
+
+    /** A target block has one texture per model; the source SDK side icon becomes its particle sprite. */
+    private static IIcon targetIcon(IBlockState state) {
+        TextureAtlasSprite sprite = Minecraft.getMinecraft().getBlockRendererDispatcher().getBlockModelShapes().getTexture(state);
+        return new LegacyIcon(sprite);
+    }
+
+    // ---- faces ---------------------------------------------------------------------------------------------
+
+    private static final int OPPOSITE = 4;
+    private static final int INVERTED = 8;
+    /** Face corners in source emission order, as the max-bound bit of x, y and z. */
+    private static final int[][] CORNERS = {
+        {4, 0, 1, 5}, {7, 3, 2, 6}, {2, 3, 1, 0}, {6, 4, 5, 7}, {6, 2, 0, 4}, {5, 1, 3, 7}};
+    /** Texture u and v of each face and uv rotation: axis (0 x, 1 y, 2 z), maybe the opposite bound, maybe 16 - t. */
+    private static final int[][][] TEXELS = new int[6][4][2];
+
+    static {
+        String[] table = {
+            "x z|~z x|z ~x|~x ~z",
+            "x z|z ~x|~z x|~x ~z",
+            "X ~y|~Y x|Y ~x|~X y",
+            "x ~y|Y ~x|~Y x|~x y",
+            "z ~y|Y ~z|~Y z|~z y",
+            "Z ~y|~Y z|Y ~z|~Z y"};
+        for (int face = 0; face < 6; face++) {
+            String[] rotations = table[face].split("\\|");
+            for (int rotation = 0; rotation < 4; rotation++) {
+                String[] uv = rotations[rotation].split(" ");
+                for (int i = 0; i < 2; i++) {
+                    String token = uv[i];
+                    int code = token.startsWith("~") ? INVERTED : 0;
+                    char axis = token.charAt(token.length() - 1);
+                    code |= Character.isUpperCase(axis) ? OPPOSITE : 0;
+                    code |= Character.toLowerCase(axis) - 'x';
+                    TEXELS[face][rotation][i] = code;
+                }
+            }
+        }
+    }
+
+    private int rotation(int face) {
+        int r;
+        switch (face) {
+            case 0: r = uvRotateBottom; break;
+            case 1: r = uvRotateTop; break;
+            case 2: r = uvRotateEast; break;
+            case 3: r = uvRotateWest; break;
+            case 4: r = uvRotateNorth; break;
+            default: r = uvRotateSouth; break;
+        }
+        return r >= 1 && r <= 3 ? r : 0;
+    }
+
+    private double bound(int axis, boolean max) {
+        switch (axis) {
+            case 0: return max ? renderMaxX : renderMinX;
+            case 1: return max ? renderMaxY : renderMinY;
+            default: return max ? renderMaxZ : renderMinZ;
+        }
+    }
+
+    private boolean outside(int axis) {
+        return bound(axis, false) < 0 || bound(axis, true) > 1;
+    }
+
+    private double texel(int code, int corner, boolean unit) {
+        int axis = code & 3;
+        boolean max = (corner >> axis & 1) != 0;
+        if ((code & OPPOSITE) != 0) {
+            max = !max;
+        }
+        double t = unit ? (max ? 1 : 0) : bound(axis, max);
+        return (code & INVERTED) != 0 ? 16 - t * 16 : t * 16;
+    }
+
+    private void face(int face, double x, double y, double z, IIcon icon) {
+        if (overrideBlockTexture != null) {
+            icon = overrideBlockTexture;
+        }
+        icon = getIconSafe(icon);
+        int rotation = rotation(face);
+        int u = TEXELS[face][rotation][0];
+        int v = TEXELS[face][rotation][1];
+        boolean unitU = false;
+        boolean unitV = false;
+        if (rotation == 0) {
+            unitU = outside(u & 3);
+            unitV = outside(v & 3);
+            if (field_152631_f && (face == 2 || face == 5)) {
+                u ^= OPPOSITE | INVERTED;
+            }
+            if (flipTexture && face >= 2) {
+                u ^= OPPOSITE;
+            }
+            if (unitU) {
+                u = TEXELS[face][0][0];
+            }
+        }
+        int swap = face >= 4 ? 4 : 1;
+        LegacyTessellator tessellator = LegacyTessellator.instance;
+        int lightIndex = 0;
+        for (int corner : CORNERS[face]) {
+            if (enableAO) applyCornerLight(tessellator, lightIndex++);
+            int at = renderFromInside ? corner ^ swap : corner;
+            tessellator.addVertexWithUV(
+                x + bound(0, (at & 1) != 0), y + bound(1, (at & 2) != 0), z + bound(2, (at & 4) != 0),
+                icon.getInterpolatedU(texel(u, corner, unitU)), icon.getInterpolatedV(texel(v, corner, unitV)));
+        }
+    }
+
+    public void renderFaceYNeg(Block block, double x, double y, double z, IIcon icon) {
+        face(0, x, y, z, icon);
+    }
+
+    public void renderFaceYPos(Block block, double x, double y, double z, IIcon icon) {
+        face(1, x, y, z, icon);
+    }
+
+    public void renderFaceZNeg(Block block, double x, double y, double z, IIcon icon) {
+        face(2, x, y, z, icon);
+    }
+
+    public void renderFaceZPos(Block block, double x, double y, double z, IIcon icon) {
+        face(3, x, y, z, icon);
+    }
+
+    public void renderFaceXNeg(Block block, double x, double y, double z, IIcon icon) {
+        face(4, x, y, z, icon);
+    }
+
+    public void renderFaceXPos(Block block, double x, double y, double z, IIcon icon) {
+        face(5, x, y, z, icon);
+    }
+
+    // ---- world blocks --------------------------------------------------------------------------------------
+
+    public boolean renderBlockByRenderType(Block block, int x, int y, int z) {
+        if (!(block instanceof LegacyBlock)) {
+            return renderTargetBlock(block, x, y, z);
+        }
+        int type = ((LegacyBlock) block).legacyRenderType();
+        if (type == -1) {
+            return false;
+        }
+        block.setBlockBoundsBasedOnState(blockAccess, new BlockPos(x, y, z));
+        setRenderBoundsFromBlock(block);
+        if (type == 0) {
+            return renderStandardBlock(block, x, y, z);
+        }
+        ISimpleBlockRenderingHandler handler = LegacyRenderingRegistry.blockHandler(type);
+        if (handler == null) {
+            return false;
+        }
+        return handler.renderWorldBlock(blockAccess, x, y, z, block, type, this);
+    }
+
+    public boolean renderStandardBlock(Block block, int x, int y, int z) {
+        if (!(block instanceof LegacyBlock)) {
+            return renderTargetBlock(block, x, y, z);
+        }
+        int color = block.colorMultiplier(blockAccess, new BlockPos(x, y, z));
+        float r = (color >> 16 & 255) / 255.0F;
+        float g = (color >> 8 & 255) / 255.0F;
+        float b = (color & 255) / 255.0F;
+        return standard(block, x, y, z, r, g, b, Minecraft.isAmbientOcclusionEnabled() && block.getLightValue() == 0);
+    }
+
+    public boolean renderStandardBlockWithColorMultiplier(Block block, int x, int y, int z, float r, float g, float b) {
+        if (!(block instanceof LegacyBlock)) {
+            return renderTargetBlock(block, x, y, z);
+        }
+        return standard(block, x, y, z, r, g, b, false);
+    }
+
+    private static final float[] SHADE = {0.5F, 1.0F, 0.8F, 0.8F, 0.6F, 0.6F};
+
+    private boolean standard(Block block, int x, int y, int z, float r, float g, float b, boolean smooth) {
+        enableAO = false;
+        LegacyTessellator tessellator = LegacyTessellator.instance;
+        BlockPos pos = new BlockPos(x, y, z);
+        int own = block.getMixedBrightnessForBlock(blockAccess, pos);
+        boolean drawn = false;
+        for (int side = 0; side < 6; side++) {
+            EnumFacing facing = EnumFacing.getFront(side);
+            BlockPos next = pos.offset(facing);
+            if (!renderAllFaces && !block.shouldSideBeRendered(blockAccess, next, facing)) {
+                continue;
+            }
+            tessellator.setBrightness(inside(side) ? own : block.getMixedBrightnessForBlock(blockAccess, next));
+            float shade = SHADE[side];
+            tessellator.setColorOpaque_F(shade * r, shade * g, shade * b);
+            face(side, x, y, z, getBlockIcon(block, blockAccess, x, y, z, side));
+            if (smooth) {
+                smoothVertices += 4;
+            }
+            drawn = true;
+        }
+        return drawn;
+    }
+
+    /** Whether the face of this side lies inside the block, where the block's own light applies. */
+    private boolean inside(int side) {
+        switch (side) {
+            case 0: return renderMinY > 0;
+            case 1: return renderMaxY < 1;
+            case 2: return renderMinZ > 0;
+            case 3: return renderMaxZ < 1;
+            case 4: return renderMinX > 0;
+            default: return renderMaxX < 1;
+        }
+    }
+
+    public boolean renderBlockDoor(Block block, int x, int y, int z) {
+        int meta = LegacyWorld.getBlockMetadata(blockAccess, x, y, z);
+        int pair = (meta & 8) != 0 ? y - 1 : y + 1;
+        if (blockAccess.getBlockState(new BlockPos(x, pair, z)).getBlock() != block) {
+            return false;
+        }
+        LegacyTessellator tessellator = LegacyTessellator.instance;
+        BlockPos pos = new BlockPos(x, y, z);
+        int own = block.getMixedBrightnessForBlock(blockAccess, pos);
+        for (int side = 0; side < 6; side++) {
+            BlockPos next = pos.offset(EnumFacing.getFront(side));
+            tessellator.setBrightness(inside(side) ? own : block.getMixedBrightnessForBlock(blockAccess, next));
+            float shade = SHADE[side];
+            tessellator.setColorOpaque_F(shade, shade, shade);
+            face(side, x, y, z, getBlockIcon(block, blockAccess, x, y, z, side));
+            if (side >= 2) {
+                flipTexture = false;
+            }
+        }
+        return true;
+    }
+
+    /** Draws a block that has no source SDK renderer through the target renderer, into the source stream. */
+    private boolean renderTargetBlock(Block block, int x, int y, int z) {
+        if (blockAccess == null) {
+            return false;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        IBlockState state = blockAccess.getBlockState(pos);
+        if (state.getBlock() != block) {
+            state = block.getDefaultState();
+        }
+        BlockRendererDispatcher dispatcher = Minecraft.getMinecraft().getBlockRendererDispatcher();
+        WorldRenderer buffer = SCRATCH.get();
+        buffer.begin(GL11.GL_QUADS, DefaultVertexFormats.BLOCK);
+        boolean drawn;
+        try {
+            drawn = dispatcher.renderBlock(state, pos, blockAccess, buffer);
+        } finally {
+            buffer.finishDrawing();
+        }
+        int count = buffer.getVertexCount();
+        IntBuffer data = buffer.getByteBuffer().asIntBuffer();
+        LegacyTessellator tessellator = LegacyTessellator.instance;
+        for (int i = 0; i < count; i++) {
+            int base = i * 7;
+            int color = data.get(base + 3);
+            tessellator.setColorRGBA(color & 255, color >> 8 & 255, color >> 16 & 255, color >>> 24);
+            tessellator.setBrightness(data.get(base + 6));
+            tessellator.addVertexWithUV(Float.intBitsToFloat(data.get(base)), Float.intBitsToFloat(data.get(base + 1)),
+                Float.intBitsToFloat(data.get(base + 2)), Float.intBitsToFloat(data.get(base + 4)),
+                Float.intBitsToFloat(data.get(base + 5)));
+        }
+        buffer.reset();
+        return drawn;
+    }
+
+    private static final ThreadLocal<WorldRenderer> SCRATCH = new ThreadLocal<WorldRenderer>() {
+        @Override
+        protected WorldRenderer initialValue() {
+            return new WorldRenderer(65536);
+        }
+    };
+
+    // ---- items ---------------------------------------------------------------------------------------------
+
+    public void renderBlockAsItem(Block block, int meta, float brightness) {
+        if (useInventoryTint) {
+            int color = block.getRenderColor(block.getStateFromMeta(meta));
+            GlStateManager.color((color >> 16 & 255) / 255.0F * brightness, (color >> 8 & 255) / 255.0F * brightness,
+                (color & 255) / 255.0F * brightness, 1.0F);
+        }
+        if (!(block instanceof LegacyBlock)) {
+            // The target draws the model over 0..1 after a quarter turn; the source drew it centred.
+            GlStateManager.translate(-0.5F, -0.5F, 0.5F);
+            Minecraft.getMinecraft().getBlockRendererDispatcher().renderBlockBrightness(block.getStateFromMeta(meta), brightness);
+            GlStateManager.translate(0.5F, 0.5F, -0.5F);
+            return;
+        }
+        int type = ((LegacyBlock) block).legacyRenderType();
+        setRenderBoundsFromBlock(block);
+        if (type == 0) {
+            block.setBlockBoundsForItemRender();
+            setRenderBoundsFromBlock(block);
+            GlStateManager.rotate(90.0F, 0.0F, 1.0F, 0.0F);
+            GlStateManager.translate(-0.5F, -0.5F, -0.5F);
+            LegacyTessellator tessellator = LegacyTessellator.instance;
+            float[][] normals = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
+            for (int side = 0; side < 6; side++) {
+                tessellator.startDrawingQuads();
+                tessellator.setNormal(normals[side][0], normals[side][1], normals[side][2]);
+                face(side, 0, 0, 0, getBlockIconFromSideAndMetadata(block, side, meta));
+                tessellator.draw();
+            }
+            GlStateManager.translate(0.5F, 0.5F, 0.5F);
+            return;
+        }
+        ISimpleBlockRenderingHandler handler = LegacyRenderingRegistry.blockHandler(type);
+        if (handler != null) {
+            handler.renderInventoryBlock(block, meta, type, this);
+        }
+    }
+}

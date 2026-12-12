@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+package @PACKAGE@;
+
+import com.geckolib.animatable.GeoAnimatable;
+import com.geckolib.animation.state.BoneSnapshot;
+import com.geckolib.constant.DataTickets;
+import com.geckolib.constant.dataticket.DataTicket;
+import com.geckolib.model.GeoModel;
+import com.geckolib.renderer.base.BoneSnapshots;
+import com.geckolib.renderer.base.GeoRenderState;
+import java.util.Optional;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.block.Blocks;
+
+/** Carries the legacy procedural entity pose into GeckoLib 5's post-animation bone pass. */
+public abstract class LegacyGeckoEntityModel<T extends LivingEntity & GeoAnimatable> extends GeoModel<T> {
+    private static final DataTicket<Frame> FRAME = DataTicket.create("@PACKAGE@.entity_pose", Frame.class);
+    private final ThreadLocal<BoneSnapshots> currentlyPosing = new ThreadLocal<>();
+
+    @Override
+    public void addAdditionalStateData(T entity, Object context, GeoRenderState render) {
+        super.addAdditionalStateData(entity, context, render);
+        float tick = render.getGeckolibData(DataTickets.PARTIAL_TICK);
+        Entity vehicle = entity.getVehicle();
+        boolean sitting = entity.isPassenger() && vehicle != null;
+        float headYaw = Mth.rotLerp(tick, entity.yHeadRotO, entity.yHeadRot);
+        float bodyYaw = Mth.rotLerp(tick, entity.yBodyRotO, entity.yBodyRot);
+        if (sitting && vehicle instanceof LivingEntity mount) {
+            bodyYaw = Mth.rotLerp(tick, mount.yBodyRotO, mount.yBodyRot);
+            float clampedYaw = Mth.clamp(Mth.wrapDegrees(headYaw - bodyYaw), -85.0F, 85.0F);
+            bodyYaw = headYaw - clampedYaw;
+            if (clampedYaw * clampedYaw > 2500.0F) {
+                bodyYaw += clampedYaw * 0.2F;
+            }
+        }
+        float headPitch = Mth.lerp(tick, entity.xRotO, entity.getXRot());
+        var modelData = new EntityModelData(sitting, entity.isBaby(), -(headYaw - bodyYaw), -headPitch);
+        render.addGeckolibData(FRAME, new Frame(
+            tick, entity.onGround(), entity.isInWater() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN),
+            entity.getViewXRot(tick), modelData
+        ));
+    }
+
+    public final void modporterAnimate(GeoRenderState render, BoneSnapshots bones) {
+        Frame pose = render.getGeckolibData(FRAME);
+        BoneSnapshots enclosing = currentlyPosing.get();
+        currentlyPosing.set(bones);
+        try {
+            setCustomAnimations(pose, render.getGeckolibData(DataTickets.ANIMATABLE_INSTANCE_ID), pose);
+        } finally {
+            if (enclosing == null) {
+                currentlyPosing.remove();
+            } else {
+                currentlyPosing.set(enclosing);
+            }
+        }
+    }
+
+    // The audited GeckoLib 4 GeoModel hook has an empty default implementation.
+    public void setCustomAnimations(Frame entity, long instanceId, Frame animationState) {}
+
+    public final Optional<Bone> getBone(String name) {
+        BoneSnapshots bones = currentlyPosing.get();
+        if (bones == null) {
+            throw new IllegalStateException("Legacy bone lookup outside the entity animation pass");
+        }
+        return bones.get(name).map(Bone::new);
+    }
+
+    public record EntityModelData(boolean isSitting, boolean isChild, float netHeadYaw, float headPitch) {}
+
+    public record Frame(
+        float partialTick, boolean onGround, boolean isInWaterOrBubble, float viewXRot, EntityModelData entityModelData
+    ) {
+        public float getPartialTick() { return partialTick; }
+        public float getViewXRot(float tick) {
+            if (Float.compare(tick, partialTick) != 0) {
+                throw new IllegalArgumentException("Legacy entity pitch must use the captured render tick");
+            }
+            return viewXRot;
+        }
+    }
+
+    // GeckoLib 4 stored absolute rotations. GeckoLib 5 adds the snapshot displacement to the model's bind rotation.
+    public record Bone(BoneSnapshot snapshot) {
+        public float getRotX() { return snapshot.getBone().baseRotX() + snapshot.getRotX(); }
+        public float getRotY() { return snapshot.getBone().baseRotY() + snapshot.getRotY(); }
+        public float getRotZ() { return snapshot.getBone().baseRotZ() + snapshot.getRotZ(); }
+        public void setRotX(float value) { snapshot.setRotX(value - snapshot.getBone().baseRotX()); }
+        public void setRotY(float value) { snapshot.setRotY(value - snapshot.getBone().baseRotY()); }
+        public void setRotZ(float value) { snapshot.setRotZ(value - snapshot.getBone().baseRotZ()); }
+    }
+}

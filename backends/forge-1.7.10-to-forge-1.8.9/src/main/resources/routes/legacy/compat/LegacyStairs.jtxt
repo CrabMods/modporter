@@ -1,0 +1,30 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockStairs;
+
+/**
+ * The source stairs: built from a model block and its metadata, drawn with the model block's icons. The target stairs
+ * take the model block's state and keep the source metadata layout for facing and half.
+ */
+public class LegacyStairs extends BlockStairs {
+    protected final Block field_150149_b;
+    protected final int field_150151_M;
+
+    protected LegacyStairs(Block block, int meta) {
+        super(block.getStateFromMeta(meta));
+        this.field_150149_b = block;
+        this.field_150151_M = meta;
+    }
+
+    public IIcon getIcon(int side, int meta) {
+        return LegacyTextures.blockIcon(this.field_150149_b, side, this.field_150151_M);
+    }
+
+    public void registerBlockIcons(IIconRegister register) {
+    }
+
+    public int legacyRenderType() {
+        return 10;
+    }
+}

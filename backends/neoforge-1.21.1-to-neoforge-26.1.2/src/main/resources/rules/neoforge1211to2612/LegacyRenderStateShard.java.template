@@ -6,6 +6,7 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import java.util.function.Supplier;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.rendertype.OutputTarget;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.TextureTransform;
@@ -17,10 +18,15 @@ import org.jspecify.annotations.Nullable;
 public class LegacyRenderStateShard {
     private static Matrix4f currentTextureMatrix = new Matrix4f();
 
+    public static final ShaderStateShard RENDERTYPE_ENTITY_CUTOUT_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_CUTOUT_CULL);
+    public static final ShaderStateShard RENDERTYPE_ENTITY_TRANSLUCENT_SHADER = new ShaderStateShard(RenderPipelines.ENTITY_TRANSLUCENT);
+    public static final ShaderStateShard RENDERTYPE_OUTLINE_SHADER = new ShaderStateShard(RenderPipelines.OUTLINE_CULL);
+    public static final OutputTarget OUTLINE_TARGET = OutputTarget.OUTLINE_TARGET;
+    public static final DepthTestStateShard NO_DEPTH_TEST = new DepthTestStateShard("always", 519);
     public static final ShaderStateShard RENDERTYPE_ENERGY_SWIRL_SHADER = new ShaderStateShard(RenderPipelines.ENERGY_SWIRL);
     public static final TransparencyStateShard TRANSLUCENT_TRANSPARENCY = new TransparencyStateShard(true);
     public static final TransparencyStateShard NO_TRANSPARENCY = new TransparencyStateShard(false);
-    public static final CullStateShard NO_CULL = new CullStateShard(false);
+    public static final CullStateShard NO_CULL = CullStateShard.NO_CULL;
     public static final CullStateShard CULL = new CullStateShard(true);
     public static final LightmapStateShard LIGHTMAP = new LightmapStateShard(true);
     public static final LightmapStateShard NO_LIGHTMAP = new LightmapStateShard(false);
@@ -61,7 +67,25 @@ public class LegacyRenderStateShard {
             : (state.transparency != null && state.transparency.translucent
                 ? RenderPipelines.ENTITY_TRANSLUCENT
                 : RenderPipelines.ENTITY_CUTOUT_CULL);
-        RenderSetup.RenderSetupBuilder builder = RenderSetup.builder(pipeline).bufferSize(bufferSize);
+        if (state.cull != null) {
+            boolean cull = state.cull.enabled;
+            if (state.shader == RENDERTYPE_OUTLINE_SHADER) {
+                pipeline = cull ? RenderPipelines.OUTLINE_CULL : RenderPipelines.OUTLINE_NO_CULL;
+            } else if (state.shader == RENDERTYPE_ENTITY_CUTOUT_SHADER) {
+                pipeline = cull ? RenderPipelines.ENTITY_CUTOUT_CULL : RenderPipelines.ENTITY_CUTOUT;
+            } else if (state.shader == RENDERTYPE_ENTITY_TRANSLUCENT_SHADER) {
+                pipeline = cull ? RenderPipelines.ENTITY_TRANSLUCENT_CULL : RenderPipelines.ENTITY_TRANSLUCENT;
+            }
+        }
+        if (state.depth == NO_DEPTH_TEST && pipeline.getDepthStencilState() != null) {
+            pipeline = pipeline.toBuilder().withLocation(pipeline.getLocation().withSuffix("_no_depth"))
+                .withDepthStencilState(java.util.Optional.empty()).withoutStencilTest().build();
+        }
+        RenderSetup.RenderSetupBuilder builder = RenderSetup.builder(pipeline).bufferSize(bufferSize)
+            .setOutline(state.outline);
+        if (state.output != null) {
+            builder.setOutputTarget(state.output);
+        }
         if (state.texture != null) {
             builder.withTexture("Sampler0", state.texture.texture);
         }
@@ -123,6 +147,7 @@ public class LegacyRenderStateShard {
     }
 
     public static class CullStateShard {
+        public static final CullStateShard NO_CULL = new CullStateShard(false);
         final boolean enabled;
 
         public CullStateShard(boolean enabled) {
@@ -168,7 +193,14 @@ public class LegacyRenderStateShard {
         final @Nullable LightmapStateShard lightmap;
         final @Nullable OverlayStateShard overlay;
 
-        private CompositeState(Builder builder) {
+        final RenderSetup.OutlineProperty outline;
+        final @Nullable OutputTarget output;
+        final @Nullable DepthTestStateShard depth;
+
+        private CompositeState(Builder builder, RenderSetup.OutlineProperty outline) {
+            this.outline = outline;
+            this.output = builder.output;
+            this.depth = builder.depth;
             this.shader = builder.shader;
             this.texture = builder.texture;
             this.texturing = builder.texturing;
@@ -183,6 +215,8 @@ public class LegacyRenderStateShard {
         }
 
         public static final class Builder {
+            private @Nullable OutputTarget output;
+            private @Nullable DepthTestStateShard depth;
             private @Nullable ShaderStateShard shader;
             private @Nullable TextureStateShard texture;
             private @Nullable TexturingStateShard texturing;
@@ -198,8 +232,14 @@ public class LegacyRenderStateShard {
             public Builder setCullState(CullStateShard cull) { this.cull = cull; return this; }
             public Builder setLightmapState(LightmapStateShard lightmap) { this.lightmap = lightmap; return this; }
             public Builder setOverlayState(OverlayStateShard overlay) { this.overlay = overlay; return this; }
-            public Builder setDepthTestState(DepthTestStateShard depth) { return this; }
-            public CompositeState createCompositeState(boolean outline) { return new CompositeState(this); }
+            public Builder setOutputState(OutputTarget output) { this.output = output; return this; }
+            public Builder setDepthTestState(DepthTestStateShard depth) { this.depth = depth; return this; }
+            public CompositeState createCompositeState(boolean outline) {
+                return createCompositeState(outline ? RenderSetup.OutlineProperty.AFFECTS_OUTLINE : RenderSetup.OutlineProperty.NONE);
+            }
+            public CompositeState createCompositeState(RenderSetup.OutlineProperty outline) {
+                return new CompositeState(this, outline);
+            }
         }
     }
 }

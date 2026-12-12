@@ -1,0 +1,34 @@
+package $C;
+
+/** The source SDK icon view with mirrored texture coordinates, including its unflipped minimum V. */
+public class IconFlipped implements IIcon {
+    private final IIcon baseIcon;
+    private final boolean flipU;
+    private final boolean flipV;
+
+    public IconFlipped(IIcon baseIcon, boolean flipU, boolean flipV) {
+        this.baseIcon = baseIcon;
+        this.flipU = flipU;
+        this.flipV = flipV;
+    }
+
+    public int getIconWidth() { return baseIcon.getIconWidth(); }
+    public int getIconHeight() { return baseIcon.getIconHeight(); }
+    public float getMinU() { return flipU ? baseIcon.getMaxU() : baseIcon.getMinU(); }
+    public float getMaxU() { return flipU ? baseIcon.getMinU() : baseIcon.getMaxU(); }
+
+    public float getInterpolatedU(double u) {
+        float width = getMaxU() - getMinU();
+        return getMinU() + width * ((float) u / 16.0F);
+    }
+
+    public float getMinV() { return baseIcon.getMinV(); }
+    public float getMaxV() { return flipV ? baseIcon.getMinV() : baseIcon.getMaxV(); }
+
+    public float getInterpolatedV(double v) {
+        float height = getMaxV() - getMinV();
+        return getMinV() + height * ((float) v / 16.0F);
+    }
+
+    public String getIconName() { return baseIcon.getIconName(); }
+}

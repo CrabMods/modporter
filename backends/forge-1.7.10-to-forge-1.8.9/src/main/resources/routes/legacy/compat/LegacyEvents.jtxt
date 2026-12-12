@@ -1,0 +1,59 @@
+package $C;
+
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Blocks;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.ItemSword;
+import net.minecraft.network.Packet;
+import net.minecraft.network.play.server.S23PacketBlockChange;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.BlockPos;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldSettings;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.world.BlockEvent;
+
+/** Forge hooks whose source form returned the posted event, which the target hook keeps to itself. */
+public final class LegacyEvents {
+    private LegacyEvents() {
+    }
+
+    /**
+     * The block break event as the target hook posts it (its creative-sword, adventure and spectator rules, the
+     * client updates), returned as the source hook returned it.
+     */
+    public static BlockEvent.BreakEvent onBlockBreakEvent(World world, WorldSettings.GameType gameType, EntityPlayerMP player,
+                                                          int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        boolean preCancel = false;
+        if (gameType.isCreative() && player.getHeldItem() != null && player.getHeldItem().getItem() instanceof ItemSword) {
+            preCancel = true;
+        }
+        if (gameType.isAdventure()) {
+            if (gameType == WorldSettings.GameType.SPECTATOR) preCancel = true;
+            if (!player.isAllowEdit()) {
+                ItemStack held = player.getCurrentEquippedItem();
+                if (held == null || !held.canDestroy(world.getBlockState(pos).getBlock())) preCancel = true;
+            }
+        }
+        if (world.getTileEntity(pos) == null) {
+            S23PacketBlockChange packet = new S23PacketBlockChange(world, pos);
+            packet.blockState = Blocks.air.getDefaultState();
+            player.playerNetServerHandler.sendPacket(packet);
+        }
+        IBlockState state = world.getBlockState(pos);
+        BlockEvent.BreakEvent event = new BlockEvent.BreakEvent(world, pos, state, player);
+        event.setCanceled(preCancel);
+        MinecraftForge.EVENT_BUS.post(event);
+        if (event.isCanceled()) {
+            player.playerNetServerHandler.sendPacket(new S23PacketBlockChange(world, pos));
+            TileEntity tile = world.getTileEntity(pos);
+            if (tile != null) {
+                Packet<?> description = tile.getDescriptionPacket();
+                if (description != null) player.playerNetServerHandler.sendPacket(description);
+            }
+        }
+        return event;
+    }
+}

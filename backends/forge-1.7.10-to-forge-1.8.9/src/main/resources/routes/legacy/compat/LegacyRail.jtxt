@@ -1,0 +1,50 @@
+package $C;
+
+import net.minecraft.block.BlockRailBase;
+import net.minecraft.block.properties.IProperty;
+import net.minecraft.block.properties.PropertyBool;
+import net.minecraft.block.properties.PropertyEnum;
+import net.minecraft.block.state.BlockState;
+import net.minecraft.block.state.IBlockState;
+
+/**
+ * A source rail: metadata is the rail shape (0-9), or for a rail that cannot curve the straight shape (0-5) with
+ * bit 8 as its own flag. The target keeps the shape in a state property that its rail logic reads and writes; a
+ * ported rail's state is that shape plus bit 8, read and written as exactly the source metadata.
+ */
+public abstract class LegacyRail extends BlockRailBase {
+    public static final PropertyEnum<EnumRailDirection> SHAPE = PropertyEnum.create("shape", EnumRailDirection.class);
+    public static final PropertyBool BIT8 = PropertyBool.create("legacy_bit8");
+
+    protected LegacyRail(boolean straight) {
+        super(straight);
+    }
+
+    @Override
+    public IProperty<EnumRailDirection> getShapeProperty() {
+        return SHAPE;
+    }
+
+    @Override
+    protected BlockState createBlockState() {
+        return new BlockState(this, new IProperty[] { SHAPE, BIT8 });
+    }
+
+    @Override
+    public IBlockState getStateFromMeta(int meta) {
+        return this.isPowered
+            ? this.getDefaultState().withProperty(SHAPE, EnumRailDirection.byMetadata(meta & 7)).withProperty(BIT8, Boolean.valueOf((meta & 8) != 0))
+            : this.getDefaultState().withProperty(SHAPE, EnumRailDirection.byMetadata(meta));
+    }
+
+    @Override
+    public int getMetaFromState(IBlockState state) {
+        int shape = ((EnumRailDirection) state.getValue(SHAPE)).getMetadata();
+        return this.isPowered && ((Boolean) state.getValue(BIT8)).booleanValue() ? shape | 8 : shape;
+    }
+
+    /** The source rail's render type. */
+    public int legacyRenderType() {
+        return 9;
+    }
+}

@@ -56,6 +56,17 @@ class VersionedMigrationTest {
         assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(neo, neo) }
     }
 
+    @Test fun `strict world gates follow every route including new loaders and reverse edges`() {
+        val requirements = listOf("modporter.dimension-visits.v1", "modporter.world-content.v1")
+        for (route in MigrationRoutes.all) {
+            assertEquals(requirements, route.requiredWorldGates)
+            assertEquals(requirements, route.copy(from = route.to, to = route.from).requiredWorldGates)
+        }
+        val external = MigrationRoutes.all.first().copy(id = "custom-loader", from = "fabric@1.20.1",
+            to = "fabric@1.21.1", validationProfile = "custom-native")
+        assertEquals(requirements, external.requiredWorldGates)
+    }
+
     @Test fun `planner prefers available paths and handles cycles without implying composition support`() {
         val base = assertNotNull(MigrationRoutes.get("forge2neo"))
         val second = base.copy(id = "second", from = neo.toString(), to = next.toString(), aliases = emptyList())
@@ -134,6 +145,77 @@ class VersionedMigrationTest {
         assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(root).resolve(forge) }
         assertEquals(forge, ProjectInspector.inspect(first).resolve())
         assertEquals(neo, ProjectInspector.inspect(second).resolve())
+    }
+
+    @Test fun `selected NeoForge module keeps its Gradle root and ignores an unrelated loader in that root`() {
+        val root = temp.resolve("multiloader").createDirectories()
+        val module = mod("multiloader/minecraft/neoforge", "neoforge")
+        module.resolve("build.gradle.kts").writeText("plugins { alias(libs.plugins.moddevgradle) }")
+        val metadata = module.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        metadata.parent.createDirectories()
+        metadata.writeText("modLoader=\"javafml\"\n")
+        val fabric = mod("multiloader/minecraft/fabric")
+        fabric.resolve("build.gradle.kts").writeText("plugins { id(\"fabric-loom\") }")
+        val common = mod("multiloader/minecraft/common", "neoforge")
+        common.resolve("build.gradle.kts").writeText("plugins { id(\"net.neoforged.moddev\") }")
+        root.resolve("build.gradle.kts").writeText("""
+            plugins {
+                id("net.neoforged.moddev") version "2.0.49-beta" apply(false)
+                id 'fabric-loom' version '1.8-SNAPSHOT' apply false
+            }
+        """.trimIndent())
+        root.resolve("settings.gradle.kts").writeText("""
+            include(
+                ":minecraft:neoforge",
+                ":minecraft:fabric",
+                ":minecraft:common",
+            )
+        """.trimIndent())
+        root.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+
+        val inspection = ProjectInspector.inspect(root)
+        assertTrue(inspection.modules.single { it.directory == root }.loaders.isEmpty())
+        assertFailsWith<IllegalArgumentException> { inspection.resolve(neo) }
+        val request = resolveMigrationRequest(module, neo.toString(), next.toString(), null, allowExperimental = true)
+        assertEquals(root, request.sourceRoot)
+        assertEquals(module, GradleModLayout.modModule(request.sourceRoot))
+        assertEquals(neo, request.context.source.coordinate)
+        val before = snapshot(root)
+        assertFailsWith<UsageError> {
+            PortCommand().parse(listOf("--src", module.toString(), "--out", root.toString(),
+                "--from", neo.toString(), "--to", next.toString(), "--experimental"))
+        }
+        assertEquals(before, snapshot(root))
+
+        root.resolve("settings.gradle.kts").writeText("// include(\":minecraft:neoforge\")\ninclude(\":minecraft:fabric\")")
+        val standalone = resolveMigrationRequest(module, neo.toString(), next.toString(), null, allowExperimental = true)
+        assertEquals(module, standalone.sourceRoot)
+    }
+
+    @Test fun `included FML library using loader classes does not count as a second mod`() {
+        val source = mod("with-transformer-library", "neoforge")
+        source.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.140' }")
+        source.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        source.resolve("settings.gradle").writeText("include ':transformers'")
+        val library = source.resolve("transformers").createDirectories()
+        library.resolve("build.gradle").writeText("""
+            import net.neoforged.moddevgradle.internal.IntelliJOutputDirectoryValueSource
+            plugins { id 'java-library' }
+            jar {
+                manifest {
+                    attributes(
+                        'FMLModType': "LIBRARY",
+                        'Specification-Title': "transformers"
+                    )
+                }
+            }
+        """.trimIndent())
+        library.resolve("src/main/java/example").createDirectories().resolve("Transformer.java")
+            .writeText("import net.neoforged.neoforgespi.locating.IModFile; class Transformer {}")
+        assertEquals(neo, ProjectInspector.inspect(source).resolve(neo))
+        library.resolve("src/main/resources/META-INF").createDirectories().resolve("neoforge.mods.toml")
+            .writeText("modLoader=\"javafml\"\n[[mods]]\nmodId=\"second\"\n")
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source).resolve(neo) }
     }
 
     @Test fun `neoforge optional fabric API dependency does not invent a second loader`() {

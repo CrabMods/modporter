@@ -70,6 +70,8 @@
       "src/main/kotlin/com/modporter/core/transforms/structural/LegacyRecipeIds.kt",
       "src/main/kotlin/com/modporter/core/transforms/structural/LegacyPotionBrewingInstances.kt",
       "src/main/kotlin/com/modporter/core/transforms/structural/LegacyJeiRecipeBoundaries.kt",
+      "src/main/kotlin/com/modporter/core/transforms/structural/LegacyCreativeStackTags.kt",
+      "src/main/kotlin/com/modporter/core/transforms/text/TextReplacementPass.kt",
       "src/main/kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt",
       "src/main/kotlin/com/modporter/core/transforms/structural/StructuralRules04.kt",
       "src/main/resources/mappings/forge2neo/text-replacements.json"

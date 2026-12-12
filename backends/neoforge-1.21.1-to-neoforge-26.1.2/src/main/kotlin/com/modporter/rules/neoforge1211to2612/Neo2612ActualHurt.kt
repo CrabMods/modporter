@@ -69,6 +69,7 @@ internal class Neo2612ActualHurt(
 
     init {
         val plans = mutableListOf<Plan>()
+        val delegated = IdentityHashMap<MethodDeclaration, MethodCallExpr>()
         for (unit in units) for (method in unit.findAll(MethodDeclaration::class.java)) {
             if (method.nameAsString != "actuallyHurt" || method.parameters.size != 2 || method.isStatic) continue
             val resolved = try {
@@ -116,6 +117,28 @@ internal class Neo2612ActualHurt(
                 }
                 parameters(target) == listOf(DAMAGE_SOURCE) && target.returnType.describe() == "boolean" &&
                     isA(target.declaringType(), LIVING_ENTITY)
+            }
+            // A pure forwarding override lets the superclass own all damage accounting.
+            // Adding the frame/Pre/Post bridge here would apply it twice. The callback
+            // tail must continue to see the original parameters, in its original order.
+            if (invulnerability.isEmpty()) {
+                val first = (method.body.orElseThrow().statements.firstOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr
+                if (first != null && first.nameAsString == "actuallyHurt" && first.scope.orElse(null)?.isSuperExpr == true &&
+                    first.arguments.map { (it as? NameExpr)?.nameAsString } == method.parameters.map { it.nameAsString } &&
+                    ownedCalls.none { it.nameAsString in setOf("onLivingDamagePre", "onLivingDamagePost", "setNewDamage") } &&
+                    ownedCalls.count { it.nameAsString == "actuallyHurt" } == 1) {
+                    val target = Neo2612Resolution.method(first, types)
+                    require(legacySignature(target) && isA(target.declaringType(), LIVING_ENTITY)) {
+                        "Unbound damage delegation: $first"
+                    }
+                    val level = freshLevelName(method)
+                    delegated[method] = first
+                    add(unit) {
+                        method.parameters.add(0, Parameter(StaticJavaParser.parseType(SERVER_LEVEL), level))
+                        first.arguments.add(0, NameExpr(level))
+                    }
+                    continue
+                }
             }
             require(invulnerability.isNotEmpty()) {
                 "Legacy actuallyHurt has no source-bound LivingEntity#isInvulnerableTo(DamageSource) guard: ${method.declarationAsString}"
@@ -179,6 +202,7 @@ internal class Neo2612ActualHurt(
                 if (!legacySignature(target) || !isA(target.declaringType(), LIVING_ENTITY)) continue
                 val caller = call.findAncestor(MethodDeclaration::class.java).orElse(null)
                     ?: throw IllegalArgumentException("A legacy actuallyHurt call outside a method has no proven ServerLevel: $call")
+                if (delegated[caller] === call) continue
                 val plan = byMethod[caller]
                     ?: throw IllegalArgumentException("A legacy actuallyHurt call outside a migrated override has no proven ServerLevel: $call")
                 require(owned(call, caller)) { "A nested legacy actuallyHurt call has no source owner: $call" }

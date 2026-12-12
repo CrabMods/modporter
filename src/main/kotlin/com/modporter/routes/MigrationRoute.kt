@@ -17,6 +17,8 @@ data class MigrationRoute(
     val aliases: List<String> = emptyList(),
     val note: String = ""
 ) {
+    // Every direction and loader inherits the same admission requirements. No route flag can disable them.
+    val requiredWorldGates: List<String> get() = listOf("modporter.dimension-visits.v1", "modporter.world-content.v1")
     val source get() = PlatformCoordinate.parse(from)
     val target get() = PlatformCoordinate.parse(to)
 }

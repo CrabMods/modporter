@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.modporter"
-version = "0.5.3"
+version = "0.5.5"
 
 repositories {
     mavenCentral()
@@ -127,18 +127,29 @@ fun realModBenchmarkCaseIds(): String =
         ?.joinToString(",")
         ?: ""
 
+// Test.maxHeapSize only limits the benchmark worker. Without an explicit child
+// default, an otherwise unconfigured game JVM can size itself from the whole host.
+// JAVA_TOOL_OPTIONS is also part of the native receipt fingerprint.
+fun Test.configureBenchmarkHeap() {
+    maxHeapSize = System.getenv("MODPORTER_BENCHMARK_MAX_HEAP") ?: "4g"
+    val options = listOf("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
+    val configured = options.any { name ->
+        System.getenv(name).orEmpty().split(Regex("""\s+""")).any {
+            it.startsWith("-Xmx") || it.startsWith("-XX:MaxHeapSize=") || it.startsWith("-XX:MaxRAM")
+        }
+    }
+    if (!configured) {
+        val existing = System.getenv("JAVA_TOOL_OPTIONS").orEmpty()
+        environment("JAVA_TOOL_OPTIONS", "$existing -Xmx4g".trim())
+    }
+}
+
 tasks.register<Test>("realModBenchmark") {
     dependsOn("modporterTestingEnsure")
     description = "Ports real mod benchmark targets from src/test/resources/benchmarks/real-mods.tsv"
     group = "verification"
-    // Whole-project JavaParser snapshots exceed Gradle Test's default 512 MiB heap for Create.
-    maxHeapSize = "8g"
-    extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
-        isEnabled = false
-    }
-
     useJUnitPlatform()
-    maxHeapSize = System.getenv("MODPORTER_BENCHMARK_MAX_HEAP") ?: "4g"
+    configureBenchmarkHeap()
     extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
         isEnabled = false
     }
@@ -161,13 +172,8 @@ tasks.register<Test>("strictRealModBenchmark") {
     dependsOn("modporterTestingEnsure")
     description = "Ports real mod benchmark targets and requires strict runtime success gates"
     group = "verification"
-    maxHeapSize = "8g"
-    extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
-        isEnabled = false
-    }
-
     useJUnitPlatform()
-    maxHeapSize = System.getenv("MODPORTER_BENCHMARK_MAX_HEAP") ?: "4g"
+    configureBenchmarkHeap()
     extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
         isEnabled = false
     }
@@ -196,7 +202,7 @@ fun Test.configureSelectedBenchmark(scope: String) {
     useJUnitPlatform()
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
-    maxHeapSize = System.getenv("MODPORTER_BENCHMARK_MAX_HEAP") ?: "4g"
+    configureBenchmarkHeap()
     extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
         isEnabled = false
     }
@@ -267,20 +273,32 @@ tasks.register<Test>("privateRealModBenchmark") {
     }
 }
 
+val forge1710ToForge189 = layout.projectDirectory.dir("backends/forge-1.7.10-to-forge-1.8.9")
 val forge1201ToNeo1211 = layout.projectDirectory.dir("backends/forge-1.20.1-to-neoforge-1.21.1")
 
 kotlin {
     jvmToolchain(17)
     sourceSets.named("main") {
+        kotlin.srcDir(forge1710ToForge189.dir("src/main/kotlin"))
         kotlin.srcDir(forge1201ToNeo1211.dir("src/main/kotlin"))
+    }
+    sourceSets.named("test") {
+        kotlin.srcDir(forge1710ToForge189.dir("src/test/kotlin"))
     }
 }
 
 sourceSets.named("main") {
+    resources.srcDir(forge1710ToForge189.dir("src/main/resources"))
     resources.srcDir(forge1201ToNeo1211.dir("src/main/resources"))
+}
+sourceSets.named("test") {
+    resources.srcDir(forge1710ToForge189.dir("src/test/resources"))
 }
 
 tasks.processResources {
+    filesMatching("rules/com.modporter.rules.RulePackProvider") {
+        path = "META-INF/services/com.modporter.rules.RulePackProvider"
+    }
     val wrapperResourceName = "gradle-wrapper.payload"
     inputs.property("legacyResolverWrapperResourceName", wrapperResourceName)
     from("gradle/wrapper") {

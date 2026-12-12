@@ -142,6 +142,7 @@ internal data class StrictReviewRuntimePreparation(
     val issues: List<String>
 )
 
+@kotlinx.serialization.Serializable
 data class StrictReviewValidationSummary(
     val rawMediumCount: Int,
     val rawLowCount: Int,

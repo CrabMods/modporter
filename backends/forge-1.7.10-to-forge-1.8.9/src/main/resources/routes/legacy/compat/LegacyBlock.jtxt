@@ -1,0 +1,19 @@
+package $C;
+
+/** Source SDK block rendering members, re-declared on every topmost mod block. */
+public interface LegacyBlock {
+    net.minecraft.block.Block setBlockTextureName(String name);
+    String getTextureName();
+    void legacySetBlockIcon(IIcon icon);
+    void registerBlockIcons(IIconRegister register);
+    IIcon getIcon(int side, int meta);
+    IIcon getIcon(net.minecraft.world.IBlockAccess world, int x, int y, int z, int side);
+    int legacyRenderType();
+    int getRenderBlockPass();
+    boolean canRenderInPass(int pass);
+    void legacyPreDestroy(net.minecraft.world.World world, int x, int y, int z, int meta);
+    void legacyPostPlaced(net.minecraft.world.World world, int x, int y, int z, int meta);
+    void legacyPlacedBy(net.minecraft.world.World world, int x, int y, int z, net.minecraft.entity.EntityLivingBase placer, net.minecraft.item.ItemStack stack);
+    String getItemIconName();
+    void legacyBreakBlock(net.minecraft.world.World world, int x, int y, int z, net.minecraft.block.Block block, int meta);
+}

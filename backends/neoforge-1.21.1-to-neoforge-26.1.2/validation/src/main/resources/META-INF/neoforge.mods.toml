@@ -9,6 +9,9 @@ description = '''
 Isolated developer harness for validating an exact packaged candidate JAR.
 '''
 
+[[mixins]]
+config = "exact_jar_validation.gametest.mixins.json"
+
 [[dependencies.exact_jar_validation]]
 modId = "neoforge"
 type = "required"

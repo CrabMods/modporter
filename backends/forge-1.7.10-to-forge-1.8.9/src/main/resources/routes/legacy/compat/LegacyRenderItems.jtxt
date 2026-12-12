@@ -1,0 +1,141 @@
+package $C;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.client.renderer.ItemModelMesher;
+import net.minecraft.client.renderer.entity.RenderItem;
+import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.item.ItemStack;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+public final class LegacyRenderItems {
+    private static final java.util.Map<RenderItem, Boolean> COLORS = new java.util.WeakHashMap<>();
+
+    public static boolean withColor(RenderItem item) {
+        return COLORS.getOrDefault(java.util.Objects.requireNonNull(item), true);
+    }
+
+    public static boolean withColor(RenderItem item, boolean value) {
+        COLORS.put(java.util.Objects.requireNonNull(item), value);
+        return value;
+    }
+
+    public static void renderEntity(RenderItem renderer, net.minecraft.entity.item.EntityItem item, double x, double y, double z,
+                                    float yaw, float partial) {
+        renderEntity(new net.minecraft.client.renderer.entity.RenderEntityItem(Minecraft.getMinecraft().getRenderManager(), renderer),
+                     item, x, y, z, yaw, partial);
+    }
+
+    public static void renderEntity(net.minecraft.client.renderer.entity.RenderEntityItem renderer,
+                                    net.minecraft.entity.item.EntityItem item, double x, double y, double z, float yaw, float partial) {
+        renderer.doRender(item, x, y, z, yaw, partial);
+    }
+
+    private LegacyRenderItems() {
+    }
+
+    public static RenderItem create() {
+        Minecraft minecraft = Minecraft.getMinecraft();
+        ItemModelMesher mesher = minecraft.getRenderItem().getItemModelMesher();
+        RenderItem isolated = new RenderItem(minecraft.getTextureManager(), mesher.getModelManager());
+        // Keep the caller's own zLevel while sharing Forge's actual item model registrations.
+        ReflectionHelper.setPrivateValue(RenderItem.class, isolated, mesher, "itemModelMesher", "field_175059_m");
+        return isolated;
+    }
+
+    private static RenderItem shared;
+
+    /** The source's own shared item renderer: created once on first use, separate from the GUI renderer. */
+    public static RenderItem instance() {
+        if (shared == null) shared = create();
+        return shared;
+    }
+
+    public static void overlay(RenderItem renderer, FontRenderer font, TextureManager textures,
+                               ItemStack stack, int x, int y, String text) {
+        renderer.renderItemOverlayIntoGUI(font, stack, x, y, text);
+    }
+
+    public static void extrude(LegacyTessellator t, float left, float top, float right, float bottom,
+                               int width, int height, float depth) {
+        float back = 0F - depth;
+        begin(t, 0, 0, 1);
+        t.addVertexWithUV(0, 0, 0, left, bottom);
+        t.addVertexWithUV(1, 0, 0, right, bottom);
+        t.addVertexWithUV(1, 1, 0, right, top);
+        t.addVertexWithUV(0, 1, 0, left, top);
+        t.draw();
+
+        begin(t, 0, 0, -1);
+        t.addVertexWithUV(0, 1, back, left, top);
+        t.addVertexWithUV(1, 1, back, right, top);
+        t.addVertexWithUV(1, 0, back, right, bottom);
+        t.addVertexWithUV(0, 0, back, left, bottom);
+        t.draw();
+
+        float insetU = 0.5F * (left - right) / width;
+        begin(t, -1, 0, 0);
+        for (int column = 0; column < width; column++) {
+            float x = (float) column / width;
+            float u = left + (right - left) * x - insetU;
+            t.addVertexWithUV(x, 0, back, u, bottom);
+            t.addVertexWithUV(x, 0, 0, u, bottom);
+            t.addVertexWithUV(x, 1, 0, u, top);
+            t.addVertexWithUV(x, 1, back, u, top);
+        }
+        t.draw();
+
+        begin(t, 1, 0, 0);
+        for (int column = 0; column < width; column++) {
+            float fraction = (float) column / width;
+            float x = fraction + 1F / width;
+            float u = left + (right - left) * fraction - insetU;
+            t.addVertexWithUV(x, 1, back, u, top);
+            t.addVertexWithUV(x, 1, 0, u, top);
+            t.addVertexWithUV(x, 0, 0, u, bottom);
+            t.addVertexWithUV(x, 0, back, u, bottom);
+        }
+        t.draw();
+
+        float insetV = 0.5F * (bottom - top) / height;
+        begin(t, 0, 1, 0);
+        for (int row = 0; row < height; row++) {
+            float fraction = (float) row / height;
+            float y = fraction + 1F / height;
+            float v = bottom + (top - bottom) * fraction - insetV;
+            t.addVertexWithUV(0, y, 0, left, v);
+            t.addVertexWithUV(1, y, 0, right, v);
+            t.addVertexWithUV(1, y, back, right, v);
+            t.addVertexWithUV(0, y, back, left, v);
+        }
+        t.draw();
+
+        begin(t, 0, -1, 0);
+        for (int row = 0; row < height; row++) {
+            float y = (float) row / height;
+            float v = bottom + (top - bottom) * y - insetV;
+            t.addVertexWithUV(1, y, 0, right, v);
+            t.addVertexWithUV(0, y, 0, left, v);
+            t.addVertexWithUV(0, y, back, left, v);
+            t.addVertexWithUV(1, y, back, right, v);
+        }
+        t.draw();
+    }
+
+    private static void begin(LegacyTessellator t, float x, float y, float z) {
+        t.startDrawingQuads();
+        t.setNormal(x, y, z);
+    }
+
+    /** The source item renderer's flat icon quad at its own depth. */
+    public static void renderIcon(RenderItem renderer, int x, int y, IIcon icon, int width, int height) {
+        LegacyTessellator tessellator = LegacyTessellator.instance;
+        double z = renderer.zLevel;
+        tessellator.startDrawingQuads();
+        tessellator.addVertexWithUV(x, y + height, z, icon.getMinU(), icon.getMaxV());
+        tessellator.addVertexWithUV(x + width, y + height, z, icon.getMaxU(), icon.getMaxV());
+        tessellator.addVertexWithUV(x + width, y, z, icon.getMaxU(), icon.getMinV());
+        tessellator.addVertexWithUV(x, y, z, icon.getMinU(), icon.getMinV());
+        tessellator.draw();
+    }
+}

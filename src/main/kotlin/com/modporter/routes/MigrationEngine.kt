@@ -3,6 +3,7 @@ package com.modporter.routes
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
@@ -52,6 +53,7 @@ import com.modporter.rules.backport.ReviewedForge1192ConstantBonemealBridge
 import com.modporter.rules.backport.ReviewedForge1192NativeAtAccess
 import com.modporter.rules.backport.ReviewedForge1192NamedChest
 import com.modporter.rules.backport.ReviewedForge1192StaticTags
+import java.nio.file.Files
 import java.nio.file.Path
 
 internal interface ReviewedRouteRuleScope : ProjectScopedPass {
@@ -272,9 +274,37 @@ object MigrationEngine {
             (context.allowExperimental && context.route.status == RouteStatus.EXPERIMENTAL))
         require(MigrationRoutes.get(context.route.id) == context.route) { "Only registered route definitions may execute" }
         options.portCandidates.verifyFor(context.target.coordinate)
-        val passes = listOfNotNull(review) + context.route.rulePacks.flatMap { RulePacks.create(it, context, options) }
-        val result = Pipeline(passes, confidence, dryRun, "${context.source.platform} → ${context.target.platform}", context).run(project)
+        val rulePacks = context.route.rulePacks
+        val passes = listOfNotNull(review) + rulePacks.flatMap { RulePacks.create(it, context, options) }
+        val name = "${context.source.platform} → ${context.target.platform}"
+        // A reviewed scope may authorize analysis only, never simulate its Apply.
+        if (dryRun && review == null && rulePacks.any { RulePacks.descriptor(it).previewOnProjectCopy }) {
+            return previewOnCopy(project, Pipeline(passes, Confidence.LOW, false, name, context), confidence)
+        }
+        val result = Pipeline(passes, confidence, dryRun, name, context).run(project)
         if (!dryRun && review != null && result.totalErrors == 0) review.verifyFinalOutput(project)
         return result
+    }
+
+    private fun previewOnCopy(project: Path, pipeline: Pipeline, confidence: Confidence): PipelineResult {
+        val temp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
+        val scratch = Files.createTempDirectory(temp, "modporter-preview-")
+        check(scratch.toRealPath().parent == temp) { "Preview workspace escaped the temporary directory" }
+        try {
+            val workingProject = scratch.resolve("project")
+            ProjectCopy.copy(project, workingProject)
+            val result = pipeline.run(workingProject)
+            return result.copy(
+                dryRun = true,
+                passResults = result.passResults.map { pass ->
+                    pass.copy(changes = pass.changes.filter { it.confidence.ordinal <= confidence.ordinal })
+                }
+            )
+        } finally {
+            // The scratch directory belongs to this invocation. Walking it never follows links.
+            Files.walk(scratch).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            }
+        }
     }
 }

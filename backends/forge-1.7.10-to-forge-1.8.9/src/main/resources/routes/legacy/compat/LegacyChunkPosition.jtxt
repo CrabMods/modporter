@@ -1,0 +1,112 @@
+package $C;
+
+import java.util.AbstractMap;
+import java.util.AbstractSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.BlockPos;
+import net.minecraft.util.MathHelper;
+import net.minecraft.util.Vec3;
+import net.minecraft.world.chunk.Chunk;
+
+/** The immutable 1.7 key. The old chunk tile map used local x and z, while the target uses world positions. */
+public class LegacyChunkPosition {
+    public final int chunkPosX;
+    public final int chunkPosY;
+    public final int chunkPosZ;
+
+    public LegacyChunkPosition(int x, int y, int z) {
+        chunkPosX = x;
+        chunkPosY = y;
+        chunkPosZ = z;
+    }
+
+    public LegacyChunkPosition(Vec3 vector) {
+        this(MathHelper.floor_double(vector.xCoord), MathHelper.floor_double(vector.yCoord), MathHelper.floor_double(vector.zCoord));
+    }
+
+    @Override
+    public boolean equals(Object value) {
+        if (!(value instanceof LegacyChunkPosition)) return false;
+        LegacyChunkPosition other = (LegacyChunkPosition) value;
+        return chunkPosX == other.chunkPosX && chunkPosY == other.chunkPosY && chunkPosZ == other.chunkPosZ;
+    }
+
+    @Override
+    public int hashCode() {
+        return chunkPosX * 8976890 + chunkPosY * 981131 + chunkPosZ;
+    }
+
+    public static BlockPos worldPosition(LegacyChunkPosition position) {
+        return position == null ? null : new BlockPos(position.chunkPosX, position.chunkPosY, position.chunkPosZ);
+    }
+
+    public static LegacyChunkPosition fromWorld(BlockPos position) {
+        return position == null ? null : new LegacyChunkPosition(position.getX(), position.getY(), position.getZ());
+    }
+
+    public static Map<LegacyChunkPosition, TileEntity> tileMap(Chunk chunk) {
+        return new TileMap(chunk);
+    }
+
+    private static final class TileMap extends AbstractMap<LegacyChunkPosition, TileEntity> {
+        private final int originX;
+        private final int originZ;
+        private final Map<BlockPos, TileEntity> tiles;
+
+        TileMap(Chunk chunk) {
+            originX = chunk.xPosition << 4;
+            originZ = chunk.zPosition << 4;
+            tiles = chunk.getTileEntityMap();
+        }
+
+        private BlockPos absolute(Object key) {
+            if (key == null) return null;
+            LegacyChunkPosition pos = (LegacyChunkPosition) key;
+            return new BlockPos(pos.chunkPosX + originX, pos.chunkPosY, pos.chunkPosZ + originZ);
+        }
+
+        private LegacyChunkPosition local(BlockPos key) {
+            return key == null ? null : new LegacyChunkPosition(key.getX() - originX, key.getY(), key.getZ() - originZ);
+        }
+
+        @Override public int size() { return tiles.size(); }
+        @Override public void clear() { tiles.clear(); }
+        @Override public TileEntity put(LegacyChunkPosition key, TileEntity tile) { return tiles.put(absolute(key), tile); }
+        @Override public boolean containsKey(Object key) {
+            return (key == null || key instanceof LegacyChunkPosition) && tiles.containsKey(absolute(key));
+        }
+        @Override public TileEntity get(Object key) {
+            return key == null || key instanceof LegacyChunkPosition ? tiles.get(absolute(key)) : null;
+        }
+        @Override public TileEntity remove(Object key) {
+            return key == null || key instanceof LegacyChunkPosition ? tiles.remove(absolute(key)) : null;
+        }
+
+        @Override
+        public Set<Entry<LegacyChunkPosition, TileEntity>> entrySet() {
+            return new AbstractSet<Entry<LegacyChunkPosition, TileEntity>>() {
+                @Override public int size() { return tiles.size(); }
+                @Override public Iterator<Entry<LegacyChunkPosition, TileEntity>> iterator() {
+                    final Iterator<Entry<BlockPos, TileEntity>> entries = tiles.entrySet().iterator();
+                    return new Iterator<Entry<LegacyChunkPosition, TileEntity>>() {
+                        @Override public boolean hasNext() { return entries.hasNext(); }
+                        @Override public void remove() { entries.remove(); }
+                        @Override public Entry<LegacyChunkPosition, TileEntity> next() {
+                            final Entry<BlockPos, TileEntity> entry = entries.next();
+                            return new Entry<LegacyChunkPosition, TileEntity>() {
+                                @Override public LegacyChunkPosition getKey() { return local(entry.getKey()); }
+                                @Override public TileEntity getValue() { return entry.getValue(); }
+                                @Override public TileEntity setValue(TileEntity value) { return entry.setValue(value); }
+                                @Override public int hashCode() { return new SimpleImmutableEntry<>(this).hashCode(); }
+                                @Override public boolean equals(Object other) { return new SimpleImmutableEntry<>(this).equals(other); }
+                            };
+                        }
+                    };
+                }
+            };
+        }
+    }
+}

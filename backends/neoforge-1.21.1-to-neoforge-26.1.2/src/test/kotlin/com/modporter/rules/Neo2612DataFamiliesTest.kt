@@ -20,6 +20,54 @@ class Neo2612DataFamiliesTest {
     private val mixins = Neo2612GeneratedMixins()
     private fun put(root: Path, name: String, source: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(source) }
 
+    @Test fun `fresh world creation carries an explicit source rule edit into the integrated server`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/Difficulty.java", "package net.minecraft.world; public enum Difficulty { NORMAL }")
+        put(api, "net/minecraft/world/level/GameType.java", "package net.minecraft.world.level; public enum GameType { CREATIVE }")
+        put(api, "net/minecraft/world/level/WorldDataConfiguration.java", """
+            package net.minecraft.world.level;
+            public class WorldDataConfiguration { public static final WorldDataConfiguration DEFAULT = new WorldDataConfiguration(); }
+        """.trimIndent())
+        put(api, "net/minecraft/world/level/LevelSettings.java", """
+            package net.minecraft.world.level;
+            public class LevelSettings {
+                public LevelSettings(String name, GameType mode, boolean hardcore, net.minecraft.world.Difficulty difficulty,
+                                     boolean cheats, GameRules rules, WorldDataConfiguration config) {}
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/client/gui/screens/worldselection/WorldOpenFlows.java", """
+            package net.minecraft.client.gui.screens.worldselection;
+            public class WorldOpenFlows {
+                public void createFreshLevel(String id, net.minecraft.world.level.LevelSettings settings,
+                                             Long seed, java.util.function.Function<Object, Object> dimensions, Object parent) {}
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/FreshWorld.java", """
+            package example;
+            import net.minecraft.client.gui.screens.worldselection.WorldOpenFlows;
+            import net.minecraft.world.Difficulty;
+            import net.minecraft.world.level.*;
+            class FreshWorld {
+                void open(WorldOpenFlows flows) {
+                    GameRules rules = new GameRules();
+                    rules.getRule(GameRules.RULE_DOMOBSPAWNING).set(false, null);
+                    LevelSettings settings = new LevelSettings("Creative", GameType.CREATIVE, false,
+                        Difficulty.NORMAL, true, rules, WorldDataConfiguration.DEFAULT);
+                    flows.createFreshLevel("creative", settings, 5L, registry -> registry, null);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
+        val printed = file.readText()
+        assertContains(printed, "new net.minecraft.world.level.gamerules.GameRules(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS)")
+        assertContains(printed, "rules.set(net.minecraft.world.level.gamerules.GameRules.SPAWN_MOBS, false, null)")
+        assertContains(printed, "LegacyFreshWorldRules.Settings settings")
+        assertContains(printed, "LegacyFreshWorldRules.create(flows, \"creative\", settings")
+        val registered = mixins.registered(source).single { it.name == "LegacyFreshWorldRulesMixin" }
+        assertContains(registered.source, "rulesFor(access.getLevelId(), args.get(3))")
+    }
+
     @Test fun `Curios equip function checks target attachment and resolves its type when run`() {
         val main = temp.resolve("resources")
         val file = put(main, "data/example/function/dev/equip.mcfunction",
@@ -112,7 +160,10 @@ class Neo2612DataFamiliesTest {
             """.trimIndent(),
             "net/minecraft/world/level/Level.java" to """
                 package net.minecraft.world.level;
-                public class Level { public GameRules getGameRules() { return null; } }
+                public class Level {
+                    public GameRules getGameRules() { return null; }
+                    public boolean isClientSide() { return false; }
+                }
             """.trimIndent(),
             "net/minecraft/server/level/ServerLevel.java" to """
                 package net.minecraft.server.level;
@@ -256,6 +307,35 @@ class Neo2612DataFamiliesTest {
         assertTrue(notes.size == 2 && notes.any { "GameRuleRegistryFix.java:64" in it } && notes.any { "setAll" in it }, notes.joinToString(" | "))
     }
 
+    @Test fun `all callers must pass the same level after its client side early return`() {
+        for (guarded in listOf(true, false)) {
+            val (source, api) = fixture()
+            val original = """
+                package example;
+                import net.minecraft.world.level.Level;
+                import net.minecraft.world.level.GameRules;
+                class Case {
+                    void tick(Level level, Level other) {
+                        if (${if (guarded) "level" else "other"}.isClientSide()) { return; }
+                        readTime(level);
+                    }
+                    private boolean readTime(Level level) {
+                        return level.getGameRules().getBoolean(GameRules.RULE_DAYLIGHT);
+                    }
+                }
+            """.trimIndent()
+            val file = put(source, "src/main/java/example/Case.java", original)
+            val result = pass(source, api)
+            if (guarded) {
+                assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+                assertContains(file.readText(), "GameRules.ADVANCE_TIME")
+            } else {
+                assertTrue(result.errors.any { "possibly client-side read" in it }, result.errors.joinToString())
+                assertEquals(original, file.readText())
+            }
+        }
+    }
+
     @Test fun `mod rules, changed rules, client daylight reads and out of range writes fail closed`() {
         val cases = mapOf(
             "register" to ("""
@@ -300,6 +380,8 @@ class Neo2612DataFamiliesTest {
             import net.minecraft.nbt.CompoundTag;
             import net.minecraft.world.level.saveddata.SavedData;
             public class Data extends SavedData {
+                private static final SavedData.Factory<Data> FACTORY = new SavedData.Factory<>(
+                        Data::new, Data::load);
                 int value;
                 static Data load(CompoundTag tag, HolderLookup.Provider registries) { Data data = new Data(); data.value = tag.getInt("value"); return data; }
                 @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) { tag.putInt("value", value); return tag; }
@@ -326,6 +408,7 @@ class Neo2612DataFamiliesTest {
         val output = data.readText()
         val pkg = "com.modporter.generated.example.v2612.saveddata"
         assertTrue(output.contains("public class Data extends $pkg.LegacySavedData {"), output)
+        assertTrue(output.contains("$pkg.LegacySavedData.Factory<Data> FACTORY = new $pkg.LegacySavedData.Factory<>(Data::new, Data::load);"), output)
         assertTrue(output.contains("return $pkg.LegacySavedDataStorage.computeIfAbsent(level.getDataStorage(), new $pkg.LegacySavedData.Factory<>(Data::new, Data::load), \"exampleData\");"), output)
         assertTrue(output.contains("$pkg.LegacySavedDataStorage.set(level.getDataStorage(), \"exampleData\", data);"), output)
         val backupOutput = backup.readText()

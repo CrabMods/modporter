@@ -11,8 +11,33 @@ owner and route API. The previous HotBath and ConstructionWand case-specific
 transforms are not selected by the generic dispatcher. Earlier native checks
 need a new generic end-to-end reproduction before counting as coverage here.
 
-This route is planned and cannot execute through the public dispatcher. Nothing
-in this document or the existing 0.5.x evidence claims native 1.19.2 acceptance.
+## Run the experimental route
+
+Use a clean source tree and a fresh output directory. With the ModPorter
+launcher on your path, inspect the changes before generating a copy:
+
+```sh
+modporter analyze --src path/to/source --from forge@1.20.1 --to forge@1.19.2 \
+  --experimental --rule-report backport-analysis.json
+modporter port --src path/to/source --out path/to/new-copy \
+  --from forge@1.20.1 --to forge@1.19.2 --experimental \
+  --rule-report backport-result.json
+```
+
+Read the exit status and the per-rule errors and refusals. A partially
+generated directory is not a passing build. The route does not consume
+`--sdk-lock`. Use `--route-rule-inputs` only for a reviewed profile that
+defines its own input manifest. An analysis-only profile does not authorize
+generation. A native-admitted profile may additionally require an external
+owner-selected trust anchor.
+
+The route ID is `forge-1.20.1-to-forge-1.19.2`. For dependency setup, use
+the **separate** [backport profile](https://github.com/CrabMods/modporter-dependencies/tree/3fcbb70b66a41482cbea13729066f19a61fad0a4/pipelines/forge-1.20.1-to-1.19.2):
+pass `--pipeline forge-1.20.1-to-1.19.2` to the shared bootstrap's
+`prepare` and `fetch` commands, not to the ModPorter launcher. Pass the
+actual project's `gradle/wrapper/gradle-wrapper.properties` to `prepare`
+and use the same isolated `GRADLE_USER_HOME` for that build. The shared CI
+default does not select this profile or certify this route.
 
 ## Target SDK input identity
 
@@ -28,7 +53,7 @@ in this document or the existing 0.5.x evidence claims native 1.19.2 acceptance.
   a changing range. The plugin coordinate exists in the official Maven.
   Gradle 8.8 binary distribution SHA-256:
   `a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612`.
-  Native execution against these exact inputs is still pending.
+  A scoped native test does not certify all eleven cases.
 
 ## Source and acceptance boundaries
 
@@ -58,7 +83,7 @@ metadata, resource payloads, and builds are not claimed migrated by this rule.
 
 ### Audited native Gradle inputs
 
-The planned build-root rule retargets the literal ForgeGradle plugin and Gradle
+The build-root rule retargets the literal ForgeGradle plugin and Gradle
 wrapper to 6.0.54 and 8.8. It removes a duplicate old ForgeGradle classpath only
 when the complete known dependency-only preamble matches; arbitrary build logic
 is not removed. For the supported optional JEI and Botania coordinate consumers

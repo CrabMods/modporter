@@ -217,6 +217,32 @@ class Neo2612ServerApisTest {
             generated.contains("return entity.level().getServer();") && generated.contains("Mth.createInsecureUUID(RANDOM)"), generated)
     }
 
+    @Test fun `player checks evaluate a configured threshold once and preserve the legacy bounds`() {
+        val (source, api) = fixture()
+        val calls = put(source, "src/main/java/example/Access.java", """
+            package example;
+            import net.minecraft.world.entity.player.Player;
+            class Access {
+                Player player() { return null; }
+                int configuredLevel() { return 2; }
+                boolean configured() { return player().hasPermissions(configuredLevel()); }
+                boolean publicAccess(Player value) { return value.hasPermissions(0); }
+                boolean aboveMaximum(Player value) { return value.hasPermissions(5); }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = calls.readText()
+        assertTrue(output.contains("$helper.hasPermissions(player(), configuredLevel())"), output)
+        assertTrue(output.contains("$helper.hasPermissions(value, 0)"), output)
+        assertTrue(output.contains("$helper.hasPermissions(value, 5)"), output)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/server/LegacyServerApis.java").readText()
+        assertTrue(generated.contains("default -> required <= 0;"), generated)
+        listOf("MODERATOR", "GAMEMASTER", "ADMIN", "OWNER").forEachIndexed { index, role ->
+            assertTrue(generated.contains("case ${index + 1} -> player.permissions().hasPermission(Permissions.COMMANDS_$role);"), generated)
+        }
+    }
+
     @Test fun `permission checks inside brigadier requirement lambdas take their 26_1_2 form`() {
         val (source, api) = fixture()
         put(api, "com/mojang/brigadier/Command.java", "package com.mojang.brigadier; public interface Command<S> { int run(Object context); }")
