@@ -22,19 +22,21 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
         const val abi = "forge1122-native-stack-count/2"
     }
 
+    private val presence = selector == ForgeTypedInventoryPresence.profile
     private val projection = selector == ForgeTypedInventoryProjection.plainProfile ||
         selector == ForgeTypedInventoryProjection.signedProfile
     private val inventorySetter = selector == ForgeTypedInventoryIngress.profile ||
         selector == ForgeTypedInventoryProjection.signedProfile
 
     init {
-        require(projection || inventorySetter || selector == profile) { "Unsupported stack profile" }
-        require((pin == null) == (selector == ForgeTypedInventoryProjection.plainProfile)) {
-            "Only unsigned storage projection can run without the count runtime"
+        require(projection || presence || inventorySetter || selector == profile) { "Unsupported stack profile" }
+        require((pin == null) == (presence || selector == ForgeTypedInventoryProjection.plainProfile)) {
+            "Only unsigned storage and slot presence run without the count runtime"
         }
     }
 
     override val name = when {
+        presence -> "Forge inventory slot presence comparisons"
         projection -> "Forge nullable inventory storage boundary"
         inventorySetter -> "Forge nullable inventory setter"
         else -> "Forge signed stack count reads"
@@ -47,7 +49,10 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
     private fun run(path: Path, write: Boolean): PassResult {
         val decisions = RuleExecution()
         val changes = mutableListOf<Change>()
-        val notes = if (projection) listOf(ReportNote("Nullable inventory storage boundary",
+        val notes = if (presence) listOf(ReportNote("Inventory presence comparisons only",
+            "Require a paired producer where legacy absence becomes the canonical EMPTY reference or null. " +
+                "Other references, even zero-count ones, mean present. This does not port storage or splitting."))
+        else if (projection) listOf(ReportNote("Nullable inventory storage boundary",
             (if (inventorySetter) "Install $coordinate on both sides; the AT widens field visibility globally. " else "") +
                 "The singleton means legacy null, not a zero or invalid object. Local getters and paired removal " +
                 "preserve virtual calls and identity; other callers, isEmpty, splitting and persistence are not adapted."))
@@ -95,7 +100,7 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
                 Forge189SourcePreimage.capture(p).also { require(it.text == body) { "Changed count source" } }
             }
             val plan = ForgeTypedStackCountPlanner.prepare(before, pair.first,
-                pair.second + listOfNotNull(pin?.artifact), inventorySetter, projection)
+                pair.second + listOfNotNull(pin?.artifact), inventorySetter, projection, presence)
             inputs()
             fun verify(expected: Map<Path, String>) {
                 require(inventory() == (expected to controls)) { "Signed count source graph changed" }
@@ -111,7 +116,8 @@ internal class ForgeTypedStackCountPass(private val manifest: Path, private val 
             }
             for (edit in plan) {
                 edit.lines.forEach { decisions.match(selector, edit.file, it).accept() }
-                val message = if (projection) "Preserve inventory storage, null projection and dispatch"
+                val message = if (presence) "Evaluate each inventory getter once at its original null test"
+                    else if (projection) "Preserve inventory storage, null projection and dispatch"
                     else if (inventorySetter) "Preserve nullable inventory input and signed update order"
                     else "Read the raw signed ItemStack count exactly once"
                 changes += Change(edit.file, edit.lines.first(), message,

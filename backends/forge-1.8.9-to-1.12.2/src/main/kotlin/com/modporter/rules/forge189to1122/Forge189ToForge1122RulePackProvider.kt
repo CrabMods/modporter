@@ -18,7 +18,7 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
         ForgeTypedBlockRegistration.profile + ForgeTypedBlockRegistration.gameplay + ForgeTypedItemFactory.profile +
         ForgeTypedClientModelBoundary.profile + ForgeTypedItemTooltipPass.profile + ForgeTypedStackCountPass.profile +
         ForgeTypedInventoryIngress.profile + ForgeTypedInventoryProjection.plainProfile +
-        ForgeTypedInventoryProjection.signedProfile +
+        ForgeTypedInventoryProjection.signedProfile + ForgeTypedInventoryPresence.profile +
         ForgeTypedLegacyNbtRuntime.Capability.entries.filter { it.requiresV18Cohabitation || it.requiresV112Cohabitation }.map { it.selector }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
@@ -41,8 +41,9 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
         require(signedCount == (runtimePin?.entry?.coordinate == ForgeTypedStackCountPass.coordinate)) {
             "Signed stack reads and the exact 2.3.0 native runtime must be selected together"
         }
-        if (signedCount || selected == ForgeTypedInventoryProjection.plainProfile) {
-            require(signedCount || runtimePin == null) { "Direct inventory storage does not install a runtime" }
+        if (signedCount || selected == ForgeTypedInventoryProjection.plainProfile ||
+            selected == ForgeTypedInventoryPresence.profile) {
+            require(signedCount || runtimePin == null) { "Direct inventory profiles do not install a runtime" }
             return listOf(ForgeTypedStackCountPass(requireNotNull(options.routeRuleInputs), runtimePin, requireNotNull(selected)))
         }
         if (options.validatedRouteRuleInputProfile == ForgeTypedItemTooltipPass.profile) {

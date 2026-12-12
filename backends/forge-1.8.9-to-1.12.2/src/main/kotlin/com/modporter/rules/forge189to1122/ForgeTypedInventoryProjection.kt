@@ -83,6 +83,8 @@ internal class ForgeTypedInventoryProjection(
         return true
     }
 
+    fun isReader(t: Tree, e: ExecutableElement) = e.simpleName.contentEquals(get) && contract(t, e)
+
     fun edge(t: Tree, e: Element) {
         if (e is ExecutableElement && e.simpleName.toString() in roles && contract(t, e))
             hold(t, "Another inventory call or reference needs an independent nullable boundary")
@@ -149,7 +151,7 @@ internal class ForgeTypedInventoryProjection(
         return t.thenStatement as? BlockTree ?: hold(t, "Expected a block around the inventory guard")
     }
 
-    private fun sentinel(t: ExpressionTree) {
+    fun sentinel(t: ExpressionTree) {
         val field = symbol(t) as? VariableElement ?: hold(t, "Unresolved empty inventory marker")
         if (t !is MemberSelectTree || code(t) != empty || !binary(symbol(t.expression), stack) ||
             !binary(field.enclosingElement, stack) || field.asType().toString() != stack ||
