@@ -19,7 +19,7 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
         ForgeTypedClientModelBoundary.profile + ForgeTypedItemTooltipPass.profile + ForgeTypedStackCountPass.profile +
         ForgeTypedInventoryIngress.profile + ForgeTypedInventoryProjection.plainProfile +
         ForgeTypedInventoryProjection.signedProfile + ForgeTypedInventoryPresence.profile +
-        ForgeTypedInventoryPresence.snapshots +
+        ForgeTypedInventoryPresence.snapshots + ForgeTypedLayerNamesPass.profile +
         ForgeTypedLegacyNbtRuntime.Capability.entries.filter { it.requiresV18Cohabitation || it.requiresV112Cohabitation }.map { it.selector }
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
@@ -41,6 +41,10 @@ internal class Forge189ToForge1122RulePackProvider : AnalysisOnlyRuleInputProfil
             selected == ForgeTypedInventoryProjection.signedProfile || selected == ForgeTypedStackCountPass.profile
         require(signedCount == (runtimePin?.entry?.coordinate == ForgeTypedStackCountPass.coordinate)) {
             "Signed stack reads and the exact 2.3.0 native runtime must be selected together"
+        }
+        if (selected == ForgeTypedLayerNamesPass.profile) {
+            require(runtimePin == null) { "Renderer source spelling does not install a runtime" }
+            return listOf(ForgeTypedLayerNamesPass(requireNotNull(options.routeRuleInputs)))
         }
         if (signedCount || selected == ForgeTypedInventoryProjection.plainProfile ||
             selected == ForgeTypedInventoryPresence.profile || selected == ForgeTypedInventoryPresence.snapshots) {
