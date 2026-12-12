@@ -129,6 +129,7 @@ internal object NeoBackportDeveloper {
                 "Reserved developer evidence paths already exist"
             }
             for (edit in changes) if (edit.before != edit.after) Files.writeString(edit.file, edit.after)
+            if (dependencies.carriesJSpecify) NeoBackportJSpecify.stage(stage)
             Files.createDirectories(log.parent)
             Files.createFile(log)
             val command = listOf("sh", "./gradlew", "--offline", "--no-daemon", "--console=plain",
@@ -159,6 +160,11 @@ internal object NeoBackportDeveloper {
                 return Outcome("JAR_UNBOUND_NOT_BUILT", details + "Gradle completed without exactly one NeoForge mod JAR at build/libs", stage = stage)
             }
             val jar = jars.single()
+            if (dependencies.carriesJSpecify && !NeoBackportJSpecify.verified(jar)) {
+                retain = true
+                return Outcome("JAR_UNBOUND_NOT_BUILT", details +
+                    "JSpecify runtime carrier, nested version or license does not match", stage = stage)
+            }
             val evidence = listOf("Build command: " + command.joinToString(" "), "Gradle exit: 0",
                 "Candidate: " + stage.relativize(jar).invariantSeparatorsPathString + "; SHA-256 " + sha256(jar),
                 "Gradle log: " + LOG + "; SHA-256 " + sha256(log), "Strict acceptance: NOT RUN")

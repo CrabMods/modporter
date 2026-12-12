@@ -17,11 +17,13 @@ import java.nio.file.Path
  * No artifact resolution, build-script execution or writes take place here.
  */
 internal object NeoBackportDependencies {
-    data class Proposal(val build: PassResult, val reportedLines: Set<Int> = emptySet())
+    data class Proposal(val build: PassResult, val reportedLines: Set<Int> = emptySet(),
+        val carriesJSpecify: Boolean = false)
 
     private data class Edge(val scope: String, val coordinate: String, val exclude: Pair<String, String>?)
     private data class Bundle(val repository: String, val source: List<Edge>, val target: List<String>)
     private data class Statement(val edge: Edge, val line: Int, val range: IntRange)
+    private data class Block(val repository: String, val rows: List<Statement>, val close: Int)
     private val exact = Regex("""[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+:[0-9][A-Za-z0-9_.-]*""")
 
     private fun document(path: String) = requireNotNull(javaClass.getResourceAsStream(path))
@@ -82,7 +84,7 @@ internal object NeoBackportDependencies {
 
     // One direct block of each kind. Ignore publishing.repositories; never search nested
     // dependencies. This is a restricted literal grammar, not a Gradle ownership assertion.
-    private fun statements(script: String): Pair<String, List<Statement>>? {
+    private fun statements(script: String): Block? {
         val syntax = SourceMask.mask(script)
         if ('/' in syntax || '\\' in syntax || '\r' in syntax.replace("\r\n", "") ||
             Regex("""\b(includeBuild|buildscript|configurations|dependencySubstitution|resolutionStrategy|apply|allprojects|subprojects)\b""")
@@ -150,10 +152,13 @@ internal object NeoBackportDependencies {
             line++
         }
         if (Regex("""\b(?:compileOnly|runtimeOnly)\b""").findAll(syntax).count() != rows.size) return null
-        return urls.first() to rows
+        return Block(urls.first(), rows, range.last + 1)
     }
 
-    fun propose(root: Path, bootstrap: PassResult): Proposal {
+    fun propose(root: Path, bootstrap: PassResult): Proposal =
+        NeoBackportJSpecify.compose(root, catalogProposal(root, bootstrap)) { statements(it)?.close }
+
+    private fun catalogProposal(root: Path, bootstrap: PassResult): Proposal {
         val unchanged = Proposal(bootstrap)
         if (bootstrap.errors.isNotEmpty() || bootstrap.skipped.isNotEmpty()) return unchanged
         val script = bootstrap.changes.singleOrNull { it.file == root.resolve("build.gradle") } ?: return unchanged

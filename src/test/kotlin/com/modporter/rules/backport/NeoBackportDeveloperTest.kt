@@ -81,6 +81,24 @@ class NeoBackportDeveloperTest {
         }
     }
 
+    @Test fun runtimeCarrierReachesDeveloperBoundaryWithoutWritingDuringPreview() {
+        createSource()
+        val file = "src/main/java/example/Catalog.java"
+        val java = "package example; interface Catalog { @org.jspecify.annotations.Nullable String entry(); }"
+        put(file, java)
+        val args = arguments() + listOf("--dry-run", "--developer-backport")
+        val (message, failure) = runCli(args)
+        assertEquals(null, failure, message)
+        assertTrue("SOURCE_PREVIEW_NOT_BUILT" in message && "+backport-jspecify-jarjar" in message, message)
+        assertFalse(Files.exists(candidate))
+        assertFalse(Files.exists(source.resolve("src/main/resources/META-INF/modporter")))
+        assertEquals(java, Files.readString(source.resolve(file)))
+        put("settings.gradle", "includeBuild('extras')")
+        val (blocked, error) = runCli(args)
+        assertTrue(error != null && "SOURCE_BLOCKED_NOT_BUILT" in blocked &&
+            "JSpecify: cannot isolate" in blocked, blocked)
+    }
+
     private fun runCli(args: List<String>): Pair<String, UsageError?> {
         val original = System.out
         val captured = ByteArrayOutputStream()
