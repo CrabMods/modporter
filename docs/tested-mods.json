@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "updatedOn": "2026-12-12",
-  "milestone": "0.5.1",
+  "updatedOn": "2026-12-13",
+  "milestone": "0.5.5",
   "mods": [
     {
       "slug": "constructionwand",
@@ -69,28 +69,35 @@
         "label": "construction-wand-modporter-port",
         "href": "https://github.com/CrabMods/construction-wand-modporter-port",
         "note": {
-          "en": "26.1.2 default · 1.21.1 branch",
-          "zh": "26.1.2 默认 · 1.21.1 分支"
+          "en": "1.21.1 and 26.1.2 sources updated with v0.5.5. Preview JARs are older.",
+          "zh": "1.21.1、26.1.2 源码已用 v0.5.5 更新，预览包更早。"
         }
       },
       "playerNote": {
-        "en": "Unpublished test port on GitHub (`>= v0.5.1` chain build).",
-        "zh": "GitHub 已公开工具直出链式测试仓库。"
+        "en": "Public port branches for 1.21.1 and 26.1.2. Branch sources were refreshed with v0.5.5.",
+        "zh": "公开移植分支 1.21.1 和 26.1.2，源码已用 v0.5.5 更新。"
       },
       "playerAccess": [
-        {
-          "label": {
-            "en": "Public port repo",
-            "zh": "公开迁移仓库"
-          },
-          "href": "https://github.com/CrabMods/construction-wand-modporter-port"
-        },
         {
           "label": {
             "en": "Official CurseForge",
             "zh": "官方 CurseForge"
           },
           "href": "https://www.curseforge.com/minecraft/mc-mods/construction-wand/files/all"
+        },
+        {
+          "label": {
+            "en": "Port sources",
+            "zh": "移植源码"
+          },
+          "href": "https://github.com/CrabMods/construction-wand-modporter-port"
+        },
+        {
+          "label": {
+            "en": "Earlier previews",
+            "zh": "历史预览包"
+          },
+          "href": "https://github.com/CrabMods/construction-wand-modporter-port/releases"
         }
       ],
       "outreach": {
@@ -188,28 +195,35 @@
         "label": "sakura-modporter-port",
         "href": "https://github.com/CrabMods/sakura-modporter-port",
         "note": {
-          "en": "MMLib excluded",
-          "zh": "不含 MMLib"
+          "en": "1.21.1 and 26.1.2 sources updated with v0.5.5. Older previews omit MMLib.",
+          "zh": "1.21.1、26.1.2 源码已用 v0.5.5 更新，未附带 MMLib。"
         }
       },
       "playerNote": {
-        "en": "Unpublished test port on GitHub (MMLib excluded).",
-        "zh": "GitHub 已公开参考仓库（不含前置 MMLib）。"
+        "en": "Public port branches for 1.21.1 and 26.1.2. Bring your own MMLib for 26.1.2.",
+        "zh": "公开移植分支 1.21.1 和 26.1.2。26.1.2 需自备 MMLib。"
       },
       "playerAccess": [
-        {
-          "label": {
-            "en": "Public port repo",
-            "zh": "公开迁移仓库"
-          },
-          "href": "https://github.com/CrabMods/sakura-modporter-port"
-        },
         {
           "label": {
             "en": "Official Modrinth",
             "zh": "官方 Modrinth"
           },
           "href": "https://modrinth.com/mod/sakura_mod"
+        },
+        {
+          "label": {
+            "en": "Port sources",
+            "zh": "移植源码"
+          },
+          "href": "https://github.com/CrabMods/sakura-modporter-port"
+        },
+        {
+          "label": {
+            "en": "Earlier previews",
+            "zh": "历史预览包"
+          },
+          "href": "https://github.com/CrabMods/sakura-modporter-port/releases"
         }
       ],
       "outreach": {
@@ -311,8 +325,8 @@
       "assetRestricted": true,
       "publicRepo": null,
       "publicRepoNote": {
-        "en": "None (ASSETS_LICENSE.txt)",
-        "zh": "无（ASSETS_LICENSE.txt 限制）"
+        "en": "No public port (ASSETS_LICENSE.txt)",
+        "zh": "无公开移植仓（ASSETS_LICENSE.txt 限制）"
       },
       "playerNote": {
         "en": "Assets ARR (`ASSETS_LICENSE.txt`); zero public port distributed.",
@@ -425,8 +439,8 @@
       "assetRestricted": true,
       "publicRepo": null,
       "publicRepoNote": {
-        "en": "None (NoDerivs)",
-        "zh": "无（禁止衍生分发）"
+        "en": "No public port (NoDerivs)",
+        "zh": "无公开移植仓（禁止衍生分发）"
       },
       "playerNote": {
         "en": "CC BY-NC-ND 3.0 bars redistribution; upstream maintains a 1.20 branch.",
@@ -520,8 +534,8 @@
       "assetRestricted": true,
       "publicRepo": null,
       "publicRepoNote": {
-        "en": "None (Assets ARR)",
-        "zh": "无（美术 ARR）"
+        "en": "No public port (Assets ARR)",
+        "zh": "无公开移植仓（美术 ARR）"
       },
       "playerNote": {
         "en": "Official 1.21.1 released; higher targets not redistributed (local research & study only).",
@@ -622,12 +636,12 @@
       "assetRestricted": true,
       "publicRepo": null,
       "publicRepoNote": {
-        "en": "None (Assets ARR)",
-        "zh": "无（美术 ARR）"
+        "en": "No public port (Assets ARR)",
+        "zh": "无公开移植仓（美术 ARR）"
       },
       "playerNote": {
-        "en": "Official 1.21.1 released & 26.x in dev; no redistributed build (local research & study only).",
-        "zh": "官方已发 1.21.1 并推进 26.x；不分发成品，仅本地研究学习使用。"
+        "en": "Official builds cover 1.21.1 and 26.1.2. Our test port is local only.",
+        "zh": "官方已发布 1.21.1 和 26.1.2。移植测试仅在本地进行。"
       },
       "playerAccess": [
         {
@@ -722,8 +736,8 @@
       "assetRestricted": true,
       "publicRepo": null,
       "publicRepoNote": {
-        "en": "None (Assets ARR)",
-        "zh": "无（美术 ARR）"
+        "en": "No public port (Assets ARR)",
+        "zh": "无公开移植仓（美术 ARR）"
       },
       "playerNote": {
         "en": "Official 1.21.1 on Modrinth; higher targets not redistributed (local research & study only).",
@@ -834,13 +848,13 @@
         "label": "worldedit-modporter-port",
         "href": "https://github.com/CrabMods/worldedit-modporter-port",
         "note": {
-          "en": "Forge benchmark only",
-          "zh": "仅作 Forge 研究样本"
+          "en": "1.21.1 and 26.1.2 source branches updated with v0.5.5. Only 26.1.2 has a preview JAR.",
+          "zh": "1.21.1 和 26.1.2 源码已用 v0.5.5 更新。仅 26.1.2 有预览包。"
         }
       },
       "playerNote": {
-        "en": "Official builds cover 1.21.1–26.3; public repo is Forge benchmark only.",
-        "zh": "官方已覆盖 1.21.1–26.3；公开仓仅作 Forge 基准参考。"
+        "en": "Official builds exist. The public reference branches cover the Forge input only.",
+        "zh": "官方已有新版。公开移植仓仅覆盖 Forge 基准输入。"
       },
       "playerAccess": [
         {
@@ -852,10 +866,17 @@
         },
         {
           "label": {
-            "en": "Research repo",
-            "zh": "研究基准仓"
+            "en": "Port sources",
+            "zh": "移植源码"
           },
           "href": "https://github.com/CrabMods/worldedit-modporter-port"
+        },
+        {
+          "label": {
+            "en": "Earlier previews",
+            "zh": "历史预览包"
+          },
+          "href": "https://github.com/CrabMods/worldedit-modporter-port/releases"
         }
       ],
       "outreach": {
@@ -962,8 +983,8 @@
         "label": "CrabMods/InstantWorldMirror",
         "href": "https://github.com/CrabMods/InstantWorldMirror",
         "note": {
-          "en": "First-party repo",
-          "zh": "自研源码仓"
+          "en": "First-party sources. No public 26.1.2 branch.",
+          "zh": "自研源码仓，暂无公开的 26.1.2 分支。"
         }
       },
       "playerNote": {
@@ -1080,8 +1101,8 @@
         "label": "CrabMods/hotBath",
         "href": "https://github.com/CrabMods/hotBath",
         "note": {
-          "en": "First-party repo",
-          "zh": "自研源码仓"
+          "en": "First-party sources. No public 26.1.2 branch.",
+          "zh": "自研源码仓，暂无公开的 26.1.2 分支。"
         }
       },
       "playerNote": {
@@ -1204,8 +1225,8 @@
         "label": "CrabMods/ShowerCore",
         "href": "https://github.com/CrabMods/ShowerCore",
         "note": {
-          "en": "First-party repo",
-          "zh": "自研源码仓"
+          "en": "First-party sources. No public 26.1.2 branch.",
+          "zh": "自研源码仓，暂无公开的 26.1.2 分支。"
         }
       },
       "playerNote": {
@@ -1275,150 +1296,797 @@
         "inputOrigin": "prepared-benchmark",
         "evidencePath": "docs/releases/0.5.1.md"
       }
+    },
+    {
+      "slug": "rfwindmills",
+      "name": {
+        "en": "RF Windmills",
+        "zh": "RF Windmills"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Piepenguin",
+      "commit": "b00fd2f4",
+      "upstreamUrl": "https://github.com/EmilyMansfield/rfwindmill/tree/b00fd2f4cd51a336df89aa720aa106e68fd48c41",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official 1.7.10 (0.7c)",
+            "zh": "官方 1.7.10 (0.7c)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/rf-windmills/files/2269878"
+        },
+        {
+          "label": {
+            "en": "Official 1.8.9 unconfirmed",
+            "zh": "官方 1.8.9 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.7.10",
+          "to": "1.8.9",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "58fd0f8096e31f2f6da4ff0ae90137645622a507184aafa8e6390610a48686ea",
+            "receiptPath": "docs/strict-0.5.5.json",
+            "revision": "b00fd2f4cd51a336df89aa720aa106e68fd48c41"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.5",
+      "minVersionNote": {
+        "en": "Strict passed",
+        "zh": "Strict 通过"
+      },
+      "codeLicense": "GPL-3.0",
+      "codeLicenseUrl": "https://github.com/EmilyMansfield/rfwindmill/blob/b00fd2f4cd51a336df89aa720aa106e68fd48c41/LICENSE",
+      "assetLicense": {
+        "en": "Unverified",
+        "zh": "未单独核实"
+      },
+      "assetLicenseUrl": null,
+      "assetRestricted": null,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "No public 1.8.9 port repo.",
+        "zh": "无公开的 1.8.9 移植仓"
+      },
+      "playerNote": {
+        "en": "Upstream sources are public.",
+        "zh": "原作者源码公开。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official 1.7.10",
+            "zh": "官方 1.7.10"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/rf-windmills/files/2269878"
+        },
+        {
+          "label": {
+            "en": "Upstream source",
+            "zh": "作者源码"
+          },
+          "href": "https://github.com/EmilyMansfield/rfwindmill/tree/b00fd2f4cd51a336df89aa720aa106e68fd48c41"
+        }
+      ],
+      "playerAccessNote": {
+        "en": "No public CrabMods port or 1.8.9 test JAR.",
+        "zh": "CrabMods 未公开 1.8.9 移植仓库或测试包。"
+      },
+      "outreach": {
+        "status": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "shortLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "playerLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "tone": "muted",
+        "sourceUrl": null,
+        "contacted": false,
+        "noDisturb": false
+      },
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The tested source matches the upstream v0.7c tag. Windows native client and Windows/Linux dedicated servers passed. 2 blocks, 4 other items, 24 inputs and 0 creature types.",
+        "zh": "实测源码来自上游 v0.7c 标签。 Windows 原生客户端和 Windows、Linux 专服均通过。放置 2 个方块，测试 4 件其他物品、24 次交互和 0 种生物。"
+      },
+      "searchText": "RF 风车 0.7c EmilyMansfield/rfwindmill strict experimental 实验性 upstream"
+    },
+    {
+      "slug": "stevesworkshop",
+      "name": {
+        "en": "Steve's Workshop",
+        "zh": "Steve's Workshop"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Vswe",
+      "commit": null,
+      "upstreamUrl": "https://github.com/Vswe/Production",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official 1.7.10 (0.5.1)",
+            "zh": "官方 1.7.10 (0.5.1)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/steves-workshop/files/2214014"
+        },
+        {
+          "label": {
+            "en": "Official 1.8.9 unconfirmed",
+            "zh": "官方 1.8.9 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.7.10",
+          "to": "1.8.9",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "reconstructed",
+            "inventorySha256": "718a0de2e6dd310aac62e2f966167a3e06865ee55885203b5e8ef0d793003e46",
+            "receiptPath": "docs/strict-0.5.5.json",
+            "binarySha256": "586dfca66e880638b75a92634c51db55dfd65cccd5bd49c4e33c55755320cf66"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.5",
+      "minVersionNote": {
+        "en": "Strict passed",
+        "zh": "Strict 通过"
+      },
+      "codeLicense": "MIT",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/steves-workshop/files/2214014",
+      "assetLicense": {
+        "en": "Unverified",
+        "zh": "未单独核实"
+      },
+      "assetLicenseUrl": null,
+      "assetRestricted": null,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "No public 1.8.9 port repo.",
+        "zh": "无公开的 1.8.9 移植仓"
+      },
+      "playerNote": {
+        "en": "Upstream source 0.5.0. Tested a reconstruction of 0.5.1.",
+        "zh": "上游公开源码为 0.5.0，实测使用 0.5.1 重建输入。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official 1.7.10",
+            "zh": "官方 1.7.10"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/steves-workshop/files/2214014"
+        },
+        {
+          "label": {
+            "en": "Source 0.5.0",
+            "zh": "源码 0.5.0"
+          },
+          "href": "https://github.com/Vswe/Production/tree/53a0852eb96228468cc4872abd35d84e58e31712"
+        }
+      ],
+      "playerAccessNote": {
+        "en": "No public CrabMods port or 1.8.9 test JAR.",
+        "zh": "CrabMods 未公开 1.8.9 移植仓库或测试包。"
+      },
+      "outreach": {
+        "status": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "shortLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "playerLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "tone": "muted",
+        "sourceUrl": null,
+        "contacted": false,
+        "noDisturb": false
+      },
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The public source is 0.5.0. This run used a reconstruction tied to the official 0.5.1 JAR. Windows native client and Windows/Linux dedicated servers passed. 1 blocks, 1 other items, 6 inputs and 0 creature types.",
+        "zh": "公开源码对应 0.5.0。本次使用与官方 0.5.1 JAR 绑定的重建输入。 Windows 原生客户端和 Windows、Linux 专服均通过。放置 1 个方块，测试 1 件其他物品、6 次交互和 0 种生物。"
+      },
+      "searchText": "史蒂夫的工作坊 0.5.1 Vswe/Production strict experimental 实验性 reconstructed"
+    },
+    {
+      "slug": "betterstorage",
+      "name": {
+        "en": "BetterStorage",
+        "zh": "BetterStorage"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "copygirl",
+      "commit": "f48dcb12",
+      "upstreamUrl": "https://github.com/copygirl/BetterStorage/tree/f48dcb1243df6f1fc2fc8c605de2493f49ef4503",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official 1.7.10 (0.13.1.128)",
+            "zh": "官方 1.7.10 (0.13.1.128)"
+          },
+          "tone": "gap",
+          "href": "https://github.com/copygirl/BetterStorage/releases/tag/v0.13.1.128"
+        },
+        {
+          "label": {
+            "en": "Official 1.8.9 unconfirmed",
+            "zh": "官方 1.8.9 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.7.10",
+          "to": "1.8.9",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "9ff5d74f7bf248b56ddaa0af352e9dbe703459dcbc359ba15062c89caeadf94e",
+            "receiptPath": "docs/strict-0.5.5.json",
+            "revision": "f48dcb1243df6f1fc2fc8c605de2493f49ef4503"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.5",
+      "minVersionNote": {
+        "en": "Strict passed",
+        "zh": "Strict 通过"
+      },
+      "codeLicense": "MIT",
+      "codeLicenseUrl": "https://github.com/copygirl/BetterStorage/blob/f48dcb1243df6f1fc2fc8c605de2493f49ef4503/LICENSE.txt",
+      "assetLicense": {
+        "en": "Unverified",
+        "zh": "未单独核实"
+      },
+      "assetLicenseUrl": null,
+      "assetRestricted": null,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "No public 1.8.9 port repo.",
+        "zh": "无公开的 1.8.9 移植仓"
+      },
+      "playerNote": {
+        "en": "Upstream has a development branch for Minecraft 1.8.",
+        "zh": "上游有 Minecraft 1.8 开发分支。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official 1.7.10",
+            "zh": "官方 1.7.10"
+          },
+          "href": "https://github.com/copygirl/BetterStorage/releases/tag/v0.13.1.128"
+        },
+        {
+          "label": {
+            "en": "Upstream source",
+            "zh": "作者源码"
+          },
+          "href": "https://github.com/copygirl/BetterStorage/tree/f48dcb1243df6f1fc2fc8c605de2493f49ef4503"
+        },
+        {
+          "label": {
+            "en": "1.8 development",
+            "zh": "1.8 开发分支"
+          },
+          "href": "https://github.com/copygirl/BetterStorage/tree/1.8"
+        }
+      ],
+      "playerAccessNote": {
+        "en": "No public CrabMods port or 1.8.9 test JAR.",
+        "zh": "CrabMods 未公开 1.8.9 移植仓库或测试包。"
+      },
+      "outreach": {
+        "status": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "shortLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "playerLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "tone": "muted",
+        "sourceUrl": null,
+        "contacted": false,
+        "noDisturb": false
+      },
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Upstream has a 1.8 development branch. The Ender Backpack drop was checked against the original block replacement. Windows native client and Windows/Linux dedicated servers passed. 10 blocks, 19 other items, 114 inputs and 2 creature types.",
+        "zh": "上游有 1.8 开发分支。末影背包取消掉落并放置方块的行为已对照原版验证。 Windows 原生客户端和 Windows、Linux 专服均通过。放置 10 个方块，测试 19 件其他物品、114 次交互和 2 种生物。"
+      },
+      "searchText": "更多存储 0.13.1.128 copygirl/BetterStorage strict experimental 实验性 upstream"
+    },
+    {
+      "slug": "tubes",
+      "name": {
+        "en": "Tubes",
+        "zh": "Tubes"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Schmoller",
+      "commit": "e9f50892",
+      "upstreamUrl": "https://github.com/Schmoller/Tubes/tree/e9f50892e4accadcdd873980fbf9c3b4012c6e2b",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official 1.7.10 (2.0.5)",
+            "zh": "官方 1.7.10 (2.0.5)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/tubes/files/all"
+        },
+        {
+          "label": {
+            "en": "Official 1.8.9 unconfirmed",
+            "zh": "官方 1.8.9 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.7.10",
+          "to": "1.8.9",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "e994d7004ce039a299637c4bee28428fed0bc7ddd1ba0ac27d3dc44516b0b1f8",
+            "receiptPath": "docs/strict-0.5.5.json",
+            "revision": "e9f50892e4accadcdd873980fbf9c3b4012c6e2b"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.5",
+      "minVersionNote": {
+        "en": "Strict passed",
+        "zh": "Strict 通过"
+      },
+      "codeLicense": "LGPL-3.0",
+      "codeLicenseUrl": "https://www.curseforge.com/minecraft/mc-mods/tubes/files/all",
+      "assetLicense": {
+        "en": "Unverified",
+        "zh": "未单独核实"
+      },
+      "assetLicenseUrl": null,
+      "assetRestricted": null,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "No public 1.8.9 port repo.",
+        "zh": "无公开的 1.8.9 移植仓"
+      },
+      "playerNote": {
+        "en": "Upstream sources are public.",
+        "zh": "原作者源码公开。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official 1.7.10",
+            "zh": "官方 1.7.10"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/tubes/files/all"
+        },
+        {
+          "label": {
+            "en": "Upstream source",
+            "zh": "作者源码"
+          },
+          "href": "https://github.com/Schmoller/Tubes/tree/e9f50892e4accadcdd873980fbf9c3b4012c6e2b"
+        }
+      ],
+      "playerAccessNote": {
+        "en": "No public CrabMods port or 1.8.9 test JAR.",
+        "zh": "CrabMods 未公开 1.8.9 移植仓库或测试包。"
+      },
+      "outreach": {
+        "status": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "shortLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "playerLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "tone": "muted",
+        "sourceUrl": null,
+        "contacted": false,
+        "noDisturb": false
+      },
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Tested the upstream MC1.7.10 sources with a rebuilt ForgeMultipart dependency. Windows native client and Windows/Linux dedicated servers passed. 1 blocks, 8 other items, 48 inputs and 0 creature types.",
+        "zh": "实测输入来自上游 MC1.7.10 分支，使用重建的 ForgeMultipart 依赖。 Windows 原生客户端和 Windows、Linux 专服均通过。放置 1 个方块，测试 8 件其他物品、48 次交互和 0 种生物。"
+      },
+      "searchText": "管道 2.0.5 Schmoller/Tubes strict experimental 实验性 upstream"
+    },
+    {
+      "slug": "buildcraftadditions",
+      "name": {
+        "en": "BuildCraft Additions",
+        "zh": "BuildCraft Additions"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "AEnterprise",
+      "commit": "63e9ab1c",
+      "upstreamUrl": "https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official 1.7.10 (2.2.5)",
+            "zh": "官方 1.7.10 (2.2.5)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/buildcraft-additions/files/all"
+        },
+        {
+          "label": {
+            "en": "Official 1.8.9 unconfirmed",
+            "zh": "官方 1.8.9 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.7.10",
+          "to": "1.8.9",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "6557e5ea29e60f69ad0d10ea43975a354c8db1956b338d6996c48415df91d282",
+            "receiptPath": "docs/strict-0.5.5.json",
+            "revision": "63e9ab1ca223a3e14dba203ef661c08309f6410e"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.5",
+      "minVersionNote": {
+        "en": "Strict passed",
+        "zh": "Strict 通过"
+      },
+      "codeLicense": "GPL-3.0",
+      "codeLicenseUrl": "https://github.com/AEnterprise/Buildcraft-Additions/blob/63e9ab1ca223a3e14dba203ef661c08309f6410e/LICENCE",
+      "assetLicense": {
+        "en": "Unverified",
+        "zh": "未单独核实"
+      },
+      "assetLicenseUrl": null,
+      "assetRestricted": null,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "No public 1.8.9 port repo.",
+        "zh": "无公开的 1.8.9 移植仓"
+      },
+      "playerNote": {
+        "en": "Upstream sources are public.",
+        "zh": "原作者源码公开。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official 1.7.10",
+            "zh": "官方 1.7.10"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/buildcraft-additions/files/all"
+        },
+        {
+          "label": {
+            "en": "Upstream source",
+            "zh": "作者源码"
+          },
+          "href": "https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e"
+        }
+      ],
+      "playerAccessNote": {
+        "en": "No public CrabMods port or 1.8.9 test JAR.",
+        "zh": "CrabMods 未公开 1.8.9 移植仓库或测试包。"
+      },
+      "outreach": {
+        "status": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "shortLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "playerLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "tone": "muted",
+        "sourceUrl": null,
+        "contacted": false,
+        "noDisturb": false
+      },
+      "communityLinks": [],
+      "detailNote": {
+        "en": "Three duplicate recipe diagnostics also occurred on the original 1.7.10 server. Windows native client and Windows/Linux dedicated servers passed. 26 blocks, 69 other items, 414 inputs and 0 creature types.",
+        "zh": "三条配方重复信息在原始 1.7.10 服务器上同样出现。 Windows 原生客户端和 Windows、Linux 专服均通过。放置 26 个方块，测试 69 件其他物品、414 次交互和 0 种生物。"
+      },
+      "searchText": "BuildCraft 扩展 2.2.5 AEnterprise/Buildcraft-Additions strict experimental 实验性 upstream"
+    },
+    {
+      "slug": "projectblue",
+      "name": {
+        "en": "Project Blue",
+        "zh": "Project Blue"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Greg Ewing",
+      "commit": null,
+      "upstreamUrl": "https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official 1.7.10 (1.1.6)",
+            "zh": "官方 1.7.10 (1.1.6)"
+          },
+          "tone": "gap",
+          "href": "https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/"
+        },
+        {
+          "label": {
+            "en": "Official 1.8.9 unconfirmed",
+            "zh": "官方 1.8.9 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.7.10",
+          "to": "1.8.9",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream",
+            "inventorySha256": "0d9fdfd4aa473b029654b9e0268534b27b9b799a65d7c8debeddf4f4234dcb19",
+            "receiptPath": "docs/strict-0.5.5.json",
+            "archiveSha256": "7f3b3506cba1b7fc17614cf7ddfa1a9f8be3f6e34fe488f7d9906956e1f64757"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.5",
+      "minVersionNote": {
+        "en": "Strict passed",
+        "zh": "Strict 通过"
+      },
+      "codeLicense": "Custom",
+      "codeLicenseUrl": "https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/",
+      "assetLicense": {
+        "en": "Unverified",
+        "zh": "未单独核实"
+      },
+      "assetLicenseUrl": null,
+      "assetRestricted": null,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "No public 1.8.9 port repo.",
+        "zh": "无公开的 1.8.9 移植仓"
+      },
+      "playerNote": {
+        "en": "Author source ZIP. GTNH maintains a separate 1.7.10 fork.",
+        "zh": "作者提供源码压缩包。GTNH 另行维护 1.7.10 分支。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Original 1.7.10 + source ZIP",
+            "zh": "官方 1.7.10 与源码包"
+          },
+          "href": "https://www.csse.canterbury.ac.nz/greg.ewing/minecraft/mods/ProjectBlue/"
+        },
+        {
+          "label": {
+            "en": "GTNH fork",
+            "zh": "GTNH 社区分支"
+          },
+          "href": "https://github.com/GTNewHorizons/ProjectBlue"
+        }
+      ],
+      "playerAccessNote": {
+        "en": "No public CrabMods port or 1.8.9 test JAR.",
+        "zh": "CrabMods 未公开 1.8.9 移植仓库或测试包。"
+      },
+      "outreach": {
+        "status": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "shortLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "playerLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "tone": "muted",
+        "sourceUrl": null,
+        "contacted": false,
+        "noDisturb": false
+      },
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The author distributes a 1.1.6 source ZIP. The GitHub project maintained by GTNH is a separate fork. Windows native client and Windows/Linux dedicated servers passed. 0 blocks, 7 other items, 42 inputs and 0 creature types.",
+        "zh": "作者提供 1.1.6 源码压缩包。GTNH 维护的是社区仓库，本次未用作输入。 Windows 原生客户端和 Windows、Linux 专服均通过。放置 0 个方块，测试 7 件其他物品、42 次交互和 0 种生物。"
+      },
+      "searchText": "蓝色计划 1.1.6 Greg Ewing GTNH ProjectBlue strict experimental 实验性 upstream"
+    },
+    {
+      "slug": "cuchazships",
+      "name": {
+        "en": "Cuchaz Ships",
+        "zh": "Cuchaz Ships"
+      },
+      "category": "unconfirmed",
+      "firstParty": false,
+      "author": "Cuchaz",
+      "commit": "d319e9eb",
+      "upstreamUrl": "https://github.com/cuchaz/ships-mod/tree/d319e9eb8d14cb5ba75eb9264654e3c2674391c7",
+      "officialVersions": [
+        {
+          "label": {
+            "en": "Official 1.7.10 (1.0.4)",
+            "zh": "官方 1.7.10 (1.0.4)"
+          },
+          "tone": "gap",
+          "href": "https://www.curseforge.com/minecraft/mc-mods/ships-mod/files/2254977"
+        },
+        {
+          "label": {
+            "en": "Official 1.8.9 unconfirmed",
+            "zh": "官方 1.8.9 未确认"
+          },
+          "tone": "muted"
+        }
+      ],
+      "routes": [
+        {
+          "from": "1.7.10",
+          "to": "1.8.9",
+          "loaderFrom": "Forge",
+          "loaderTo": "Forge",
+          "dir": "forward",
+          "inputEvidence": {
+            "origin": "upstream-with-reconstructed-dependency",
+            "inventorySha256": "610a636f0b11d140cb8c88d5b7735c5a2e554d2af76ac8aa7e187c300c62075d",
+            "receiptPath": "docs/strict-0.5.5.json",
+            "revision": "d319e9eb8d14cb5ba75eb9264654e3c2674391c7"
+          }
+        }
+      ],
+      "chain": null,
+      "backportTested": false,
+      "minVersion": ">= v0.5.5",
+      "minVersionNote": {
+        "en": "Strict passed",
+        "zh": "Strict 通过"
+      },
+      "codeLicense": "GPL-3.0",
+      "codeLicenseUrl": "https://github.com/cuchaz/ships-mod/blob/d319e9eb8d14cb5ba75eb9264654e3c2674391c7/LICENSE.txt",
+      "assetLicense": {
+        "en": "Unverified",
+        "zh": "未单独核实"
+      },
+      "assetLicenseUrl": null,
+      "assetRestricted": null,
+      "publicRepo": null,
+      "publicRepoNote": {
+        "en": "No public 1.8.9 port repo.",
+        "zh": "无公开的 1.8.9 移植仓"
+      },
+      "playerNote": {
+        "en": "Upstream source with a reconstructed dependency.",
+        "zh": "作者源码公开，实测含重建依赖。"
+      },
+      "playerAccess": [
+        {
+          "label": {
+            "en": "Official 1.7.10",
+            "zh": "官方 1.7.10"
+          },
+          "href": "https://www.curseforge.com/minecraft/mc-mods/ships-mod/files/2254977"
+        },
+        {
+          "label": {
+            "en": "Upstream source",
+            "zh": "作者源码"
+          },
+          "href": "https://github.com/cuchaz/ships-mod/tree/d319e9eb8d14cb5ba75eb9264654e3c2674391c7"
+        }
+      ],
+      "playerAccessNote": {
+        "en": "No public CrabMods port or 1.8.9 test JAR.",
+        "zh": "CrabMods 未公开 1.8.9 移植仓库或测试包。"
+      },
+      "outreach": {
+        "status": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "shortLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "playerLabel": {
+          "en": "No public outreach record",
+          "zh": "暂无公开联系记录"
+        },
+        "tone": "muted",
+        "sourceUrl": null,
+        "contacted": false,
+        "noDisturb": false
+      },
+      "communityLinks": [],
+      "detailNote": {
+        "en": "The main source is from the author. The CuchazInteractive dependency was reconstructed from the original release. Windows native client and Windows/Linux dedicated servers passed. 6 blocks, 6 other items, 36 inputs and 0 creature types.",
+        "zh": "主体使用作者源码，CuchazInteractive 依赖由原发布包重建。 Windows 原生客户端和 Windows、Linux 专服均通过。放置 6 个方块，测试 6 件其他物品、36 次交互和 0 种生物。"
+      },
+      "searchText": "船舶 1.0.4 cuchaz/ships-mod strict experimental 实验性 upstream-with-reconstructed-dependency"
     }
-  ],
-  "legacyForge": {
-    "schema": "modporter.forge-world-suite.v1",
-    "from": "forge@1.7.10",
-    "to": "forge@1.8.9",
-    "routeStatus": "EXPERIMENTAL",
-    "release": "v0.5.5",
-    "producerSha256": "0f8e79d7885a3065c98127b6f81c98c40eec8fe459e948f8a5263b31537f630a",
-    "evidenceSha256": "44ee2ba0c7e9adca8f5a27f5c229c562867556a9c2062c832bb352ec2197c0d9",
-    "cases": [
-      {
-        "name": "RF Windmills",
-        "version": "0.7c",
-        "origin": "upstream",
-        "source": "b00fd2f4cd51a336df89aa720aa106e68fd48c41",
-        "inventorySha256": "58fd0f8096e31f2f6da4ff0ae90137645622a507184aafa8e6390610a48686ea",
-        "blocks": 2,
-        "items": 4,
-        "creatures": 0,
-        "inputs": 24,
-        "windowsJar": "e173ec2191ca505df5b9349598be52219a5550f00a307a472e2c0d37c02275de",
-        "linuxJar": "f39481083fda019520a04fd51dcb5e8e179697fb66e50906800ebe5a6ee1fff1",
-        "jarContents": "1e6fec746a6813f4aabccece163cfd8aee5254164a11bfd6b50232400ad04f1d",
-        "windowsNative": true,
-        "linuxServer": true,
-        "worldReceiptSha256": "407e880d9ada9ed5bf065d0bdfb97de9e6d5a9a622c8634cd4e8a22f6e4b2042"
-      },
-      {
-        "name": "Steve's Workshop",
-        "version": "0.5.1",
-        "origin": "reconstructed",
-        "source": "586dfca66e880638b75a92634c51db55dfd65cccd5bd49c4e33c55755320cf66",
-        "inventorySha256": "718a0de2e6dd310aac62e2f966167a3e06865ee55885203b5e8ef0d793003e46",
-        "blocks": 1,
-        "items": 1,
-        "creatures": 0,
-        "inputs": 6,
-        "windowsJar": "18cded49b7264ed0453f0e682670ae04af5432c35bfef2647affc76860b44cf4",
-        "linuxJar": "55842cd66c3b4b8074de045b72cb5f25930faa95d3afb3d2549fa00f362df90c",
-        "jarContents": "206c5d12d3aa53c3501d08cfbfd8c7879d4f7be1691c753101fc7d63f5569b3b",
-        "windowsNative": true,
-        "linuxServer": true,
-        "worldReceiptSha256": "77b3eaf01d73bd75cfc64f1480d8837c4ccc7ad4b9ebf50de22e936068624324"
-      },
-      {
-        "name": "BetterStorage",
-        "version": "0.13.1.128",
-        "origin": "upstream",
-        "source": "f48dcb1243df6f1fc2fc8c605de2493f49ef4503",
-        "inventorySha256": "9ff5d74f7bf248b56ddaa0af352e9dbe703459dcbc359ba15062c89caeadf94e",
-        "blocks": 10,
-        "items": 19,
-        "creatures": 2,
-        "inputs": 114,
-        "windowsJar": "d0ea6cfb7cd552ef2af77dcd64d630603b497387ba8e8a0b0e30d21130e25850",
-        "linuxJar": "126c23ff16a0e4bc36056e489f86e4a9f90b18b8704a283f12ab6e4ba2585b0b",
-        "jarContents": "0b6d17b326a31179f9564bde989737991dab5ecd254a37dcdd567bfe418a77ca",
-        "windowsNative": true,
-        "linuxServer": true,
-        "worldReceiptSha256": "e9f71872536b149064d70d4afa1c09426233711b8e978cd7725373ea51230c71"
-      },
-      {
-        "name": "Tubes",
-        "version": "2.0.5",
-        "origin": "upstream",
-        "source": "e9f50892e4accadcdd873980fbf9c3b4012c6e2b",
-        "inventorySha256": "e994d7004ce039a299637c4bee28428fed0bc7ddd1ba0ac27d3dc44516b0b1f8",
-        "blocks": 1,
-        "items": 8,
-        "creatures": 0,
-        "inputs": 48,
-        "windowsJar": "96195c77cbca8e378e82a7a426db94ef8b440a346ecc4095b0671605672cd74b",
-        "linuxJar": "fba204229fa024f5511c99fb0b37338da38bb774600fbd6cf7dad35f3c872cb8",
-        "jarContents": "2f10fdb7d6a7f9d4900a0f770ebef1f4c457867a8dc8c02c2c7e503faf60cc68",
-        "windowsNative": true,
-        "linuxServer": true,
-        "worldReceiptSha256": "413a1d52728dc7945fbe15060275236ef9c99f8dca39afbb5d3da8d6f861a15f"
-      },
-      {
-        "name": "BuildCraft Additions",
-        "version": "2.2.5",
-        "origin": "upstream",
-        "source": "63e9ab1ca223a3e14dba203ef661c08309f6410e",
-        "inventorySha256": "6557e5ea29e60f69ad0d10ea43975a354c8db1956b338d6996c48415df91d282",
-        "blocks": 26,
-        "items": 69,
-        "creatures": 0,
-        "inputs": 414,
-        "windowsJar": "43d3688c836f5bf1855b5562e7704b13fb4f0c93de17b21ce711803d07a470f9",
-        "linuxJar": "637f729f68d1c66f19b37e38bc2b51d36381a57e65cf262e1451f4b2e4ba2dc9",
-        "jarContents": "6d67b8aed3624ba5bb98b52cefd7c4494ce64fe68fc31ae81e36ec907302f2e8",
-        "windowsNative": true,
-        "linuxServer": true,
-        "worldReceiptSha256": "aea021527bf1d2884153a64a3d7bed2a4d7275885a24a6f24790d068c0fb495e"
-      },
-      {
-        "name": "Project Blue",
-        "version": "1.1.6",
-        "origin": "upstream",
-        "source": "7f3b3506cba1b7fc17614cf7ddfa1a9f8be3f6e34fe488f7d9906956e1f64757",
-        "inventorySha256": "0d9fdfd4aa473b029654b9e0268534b27b9b799a65d7c8debeddf4f4234dcb19",
-        "blocks": 0,
-        "items": 7,
-        "creatures": 0,
-        "inputs": 42,
-        "windowsJar": "9885d3cccb7a445b9053043910c440d585cb627d0ad4b0d5a36df915024d850c",
-        "linuxJar": "8229453cac9736157d5b25ac904f3c1415cf62c1ce4fd879585e61730235675d",
-        "jarContents": "6ea935865cb61c359d5e176e502e9fc9c421a046fe0203edfb35a8f31765e40a",
-        "windowsNative": true,
-        "linuxServer": true,
-        "worldReceiptSha256": "82597e46c7b99281665f8032b721e1ffa736c59ef0ac422e0095637992162da1"
-      },
-      {
-        "name": "Cuchaz Ships",
-        "version": "1.0.4",
-        "origin": "upstream-with-reconstructed-dependency",
-        "source": "d319e9eb8d14cb5ba75eb9264654e3c2674391c7",
-        "inventorySha256": "610a636f0b11d140cb8c88d5b7735c5a2e554d2af76ac8aa7e187c300c62075d",
-        "blocks": 6,
-        "items": 6,
-        "creatures": 0,
-        "inputs": 36,
-        "windowsJar": "ba84854548eaf0a2c806af7f68e725b633d166bc995653c162ffb0863a591f08",
-        "linuxJar": "18db35b4ea79109a56a363725f9ff9ad612abfd7d71a785edf523d79a9a30d36",
-        "jarContents": "5ed42328ee0724b336dfca03ce0ca23473b1a610fa6fb1c2b622497f60bcffe7",
-        "windowsNative": true,
-        "linuxServer": true,
-        "worldReceiptSha256": "3e64e35169bc2fbbf0cc4cd2cbcd4951b439453b12b9b476a3566cce39918ae3"
-      }
-    ],
-    "ciRun": "48978371683",
-    "commit": "8a5688cfa4e01fc3aa8fbb818396770aaac9c531",
-    "acceptanceSha256": "f7fc119a4332f97f5f7a9dd879270e87198c3342cdabed515133b3876c434bef",
-    "standaloneVerification": {
-      "ubuntu": "https://github.com/CrabMods/modporter/actions/runs/48984625022/job/150666079784",
-      "windows": "https://github.com/CrabMods/modporter/actions/runs/48984625022/job/150666080098"
-    },
-    "totals": {
-      "blocks": 46,
-      "otherItems": 114,
-      "creatures": 2,
-      "inputs": 684
-    },
-    "status": "strict"
-  }
+  ]
 }
