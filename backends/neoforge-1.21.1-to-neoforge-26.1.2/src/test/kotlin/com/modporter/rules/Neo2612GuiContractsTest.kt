@@ -124,6 +124,62 @@ class Neo2612GuiContractsTest {
         files.forEach { (file, code) -> put(root, "src/main/java/example/$file", code) }
     }
 
+    @Test fun `a custom sign preview replaces the annotated model field and retains the face and material`() {
+        val files = mapOf("Preview.java" to """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.screens.inventory.SignEditScreen;
+            import net.minecraft.client.renderer.blockentity.SignRenderer;
+            import net.minecraft.client.resources.model.Material;
+            import net.minecraft.world.level.block.state.BlockState;
+            class Preview extends SignEditScreen {
+                @Deprecated
+                protected SignRenderer.SignModel board;
+                private boolean front;
+                Material custom() { return null; }
+                @Override protected void init() {
+                    super.init();
+                    this.board = SignRenderer.createSignModel(this.minecraft.getEntityModels(), this.woodType);
+                }
+                @Override protected void renderSignBackground(GuiGraphics g, BlockState state) {
+                    if (this.board != null) {
+                        boolean ground = state.getBlock() instanceof StandingSignBlock;
+                        g.pose().translate(0.0F, 31.0F, 0.0F);
+                        if (!front) { g.pose().mulPose(Axis.YP.rotationDegrees(180)); }
+                        g.pose().scale(MAGIC_SCALE_NUMBER, MAGIC_SCALE_NUMBER, -MAGIC_SCALE_NUMBER);
+                        Material sprite = custom();
+                        VertexConsumer out = sprite.buffer(g.bufferSource(), this.board::renderType);
+                        this.board.stick.visible = ground;
+                        this.board.root.render(g.pose(), out, 15728880, OverlayTexture.NO_OVERLAY);
+                    }
+                }
+            }
+        """)
+        val root = project("preview", files)
+        val stubs = temp.resolve("sign-api")
+        put(stubs, "net/minecraft/client/gui/screens/inventory/SignEditScreen.java", "package net.minecraft.client.gui.screens.inventory; public class SignEditScreen {}")
+        put(stubs, "net/minecraft/client/renderer/blockentity/SignRenderer.java", "package net.minecraft.client.renderer.blockentity; public class SignRenderer { public static class SignModel {} }")
+        put(stubs, "net/minecraft/client/resources/model/Material.java", "package net.minecraft.client.resources.model; public class Material {}")
+        put(stubs, "net/minecraft/world/level/block/state/BlockState.java", "package net.minecraft.world.level.block.state; public class BlockState {}")
+        put(stubs, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics {}")
+        val solver = CombinedTypeSolver(JavaParserTypeSolver(stubs), ReflectionTypeSolver())
+        val config = ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver))
+        val parser = com.github.javaparser.JavaParser(config)
+        val unit = parser.parse(root.resolve("src/main/java/example/Preview.java")).result.orElseThrow()
+        com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.setup(unit)
+        val signs = com.modporter.rules.neoforge1211to2612.Neo2612SignEditors(root)
+        signs.plan(unit) { _, reviewed -> assertEquals(1, reviewed.size); emptyList() }!!.forEach { it() }
+        val output = com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter.print(unit)
+        assertTrue(parser.parse(output).isSuccessful, output)
+        assertContains(output, "@Deprecated")
+        assertContains(output, "protected net.minecraft.client.model.Model.Simple board;")
+        assertContains(output, "extractSignBackground(GuiGraphics g)")
+        assertContains(output, "LegacySignPreview.submit(g, this.board, sprite.atlasLocation(), sprite.texture(), front, ground, MAGIC_SCALE_NUMBER)")
+        assertContains(signs.generated().values.single(), "scene.sprite().buffer")
+        val bad = parser.parse(files.getValue("Preview.java").replace("rotationDegrees(180)", "rotationDegrees(120)")).result.orElseThrow()
+        assertFailsWith<IllegalArgumentException> { signs.plan(bad) { _, _ -> emptyList() } }
+    }
+
     @Test fun `centered sign editor offsets become vertical hooks and custom depth still refuses`() {
         val stubs = mapOf(
             "net/minecraft/client/gui/screens/inventory/AbstractSignEditScreen.java" to """

@@ -72,6 +72,10 @@ internal class Neo2612SignEditors(private val project: Path) {
                 runCatching { it.type.resolve().describe() }.getOrNull() == "net.minecraft.client.renderer.blockentity.SignRenderer.SignModel"
         } ?: throw IllegalArgumentException("The sign preview has no bound source sign model")
         val field = model.nameAsString
+        val declaration = model.parentNode.orElseThrow() as com.github.javaparser.ast.body.FieldDeclaration
+        require(declaration.variables.size == 1 && model.initializer.isEmpty && !declaration.isStatic) {
+            "The sign model must be a separate instance field initialized by init"
+        }
         val init = editor.getMethodsByName("init").singleOrNull()
         require(init != null && init.parameters.isEmpty() && init.body.orElse(null) == StaticJavaParser.parseBlock(
             "{ super.init(); this.$field = SignRenderer.createSignModel(this.minecraft.getEntityModels(), this.woodType); }")) {
@@ -100,7 +104,11 @@ internal class Neo2612SignEditors(private val project: Path) {
         val name = front.nameAsString
         val helper = "$pkg.LegacySignPreview"
         return {
-            model.setType(StaticJavaParser.parseType("net.minecraft.client.model.Model.Simple"))
+            // The lexical printer stores a field's common type on the declaration.
+            // Rebuild that declaration so the old qualified type leaves no tokens behind.
+            val copy = StaticJavaParser.parseBodyDeclaration(declaration.toString()).asFieldDeclaration()
+            copy.variables.single().setType(StaticJavaParser.parseType("net.minecraft.client.model.Model.Simple"))
+            check(declaration.replace(StaticJavaParser.parseBodyDeclaration(copy.toString())))
             init.setBody(StaticJavaParser.parseBlock("""{
                 super.init();
                 this.$field = net.minecraft.client.renderer.blockentity.StandingSignRenderer.createSignModel(
