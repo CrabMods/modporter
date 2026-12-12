@@ -162,7 +162,10 @@ abstract class ModPorterContentGate {
         }
         if (++waiting > 240) {
             throw new IllegalStateException("Timed out verifying " + current + " inputs=" + dispatched
-                + " expected=" + issued + " hit=" + mc.hitResult + " restoring=" + restoring);
+                + " expected=" + (issued == null && dispatched.size() < Input.values().length
+                    ? Input.values()[dispatched.size()] : issued)
+                + " hit=" + (mc.hitResult instanceof EntityHitResult hit ? hit.getEntity() : mc.hitResult)
+                + " held=" + mc.player.getMainHandItem() + " screen=" + mc.screen + " restoring=" + restoring);
         }
         if (restoring) {
             if (!serverRestored.isDone() || !serverRestored.join() || !restored(mc.player)) return false;
@@ -304,7 +307,28 @@ abstract class ModPorterContentGate {
             };
             // Let Minecraft ray trace the actual view; never inject a hit result or invoke the handler directly.
             mc.player.lookAt(EntityAnchorArgument.Anchor.EYES, aim);
-            if (++aimTicks < 2 || !matchesTarget(mc, input)) return false;
+            if (++aimTicks < 2) return false;
+            if (!matchesTarget(mc, input)) {
+                // An earlier interaction may spawn a creature after the initial reset.
+                // Only clear new server-side products in the fixture. Do not change
+                // the client hit result, retry a dispatched action or extend the deadline.
+                if (aimTicks % 12 == 0 && mc.hitResult instanceof EntityHitResult hit
+                        && !hit.getEntity().getUUID().equals(targetId)) {
+                    UUID obstruction = hit.getEntity().getUUID();
+                    UUID expected = targetId;
+                    target = server.submit(() -> {
+                        ServerLevel level = server.overworld();
+                        Entity entity = level.getEntity(obstruction);
+                        if (entity != null && entity != player() && !originalEntities.contains(obstruction)
+                                && entity.blockPosition().closerThan(center, 8)) {
+                            LOG.info("[ModPorterContent] Clearing prior interaction entity {} before {}", entity, input);
+                            entity.discard();
+                        }
+                        return expected;
+                    });
+                }
+                return false;
+            }
             issued = input;
             KeyMapping.click((input.attack() ? mc.options.keyAttack : mc.options.keyUse).getKey());
             return false;

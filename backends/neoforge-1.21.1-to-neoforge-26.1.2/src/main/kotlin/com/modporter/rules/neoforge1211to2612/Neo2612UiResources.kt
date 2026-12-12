@@ -19,10 +19,12 @@ internal class Neo2612UiResources {
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         for (creation in unit.findAll(ObjectCreationExpr::class.java)) {
-            if (creation.type.nameAsString != "DynamicTexture" || creation.arguments.size != 1) continue
+            if (creation.type.nameAsString != "DynamicTexture" || creation.arguments.size !in setOf(1, 3)) continue
             val ctor = runCatching { creation.resolve() }.getOrNull() ?: continue
-            if (ctor.declaringType().qualifiedName == DYNAMIC && ctor.getParam(0).type.describe() == IMAGE) {
-                actions += { creation.arguments.addFirst(StaticJavaParser.parseExpression("() -> \"dynamic\"")) }
+            if (ctor.declaringType().qualifiedName != DYNAMIC) continue
+            when ((0 until ctor.numberOfParams).map { ctor.getParam(it).type.describe() }) {
+                listOf(IMAGE) -> actions += { creation.arguments.addFirst(StaticJavaParser.parseExpression("() -> \"dynamic\"")) }
+                listOf("int", "int", "boolean") -> actions += { creation.arguments.addFirst(StringLiteralExpr("dynamic")) }
             }
         }
         for (call in unit.findAll(MethodCallExpr::class.java)) {

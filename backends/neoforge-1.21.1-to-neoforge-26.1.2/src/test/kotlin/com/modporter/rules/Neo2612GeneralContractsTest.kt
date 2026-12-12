@@ -582,7 +582,8 @@ class Neo2612GeneralContractsTest {
             "com/mojang/blaze3d/pipeline/RenderTarget.java" to "package com.mojang.blaze3d.pipeline; public class RenderTarget {}",
             "com/mojang/blaze3d/platform/NativeImage.java" to "package com.mojang.blaze3d.platform; public class NativeImage { public int getPixelRGBA(int x, int y) { return 0; } }",
             "net/minecraft/client/Screenshot.java" to "package net.minecraft.client; public class Screenshot { public static com.mojang.blaze3d.platform.NativeImage takeScreenshot(com.mojang.blaze3d.pipeline.RenderTarget t) { return null; } }",
-            "net/minecraft/client/renderer/texture/DynamicTexture.java" to "package net.minecraft.client.renderer.texture; public class DynamicTexture { public DynamicTexture(com.mojang.blaze3d.platform.NativeImage image) {} }",
+            "net/minecraft/client/renderer/texture/DynamicTexture.java" to "package net.minecraft.client.renderer.texture; public class DynamicTexture { public DynamicTexture(com.mojang.blaze3d.platform.NativeImage image) {} public DynamicTexture(int width, int height, boolean zero) {} }",
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack { public Object getItemHolder() { return null; } }",
             "net/minecraft/client/renderer/texture/TextureManager.java" to "package net.minecraft.client.renderer.texture; public class TextureManager { public Object register(String name, DynamicTexture image) { return null; } }"
         ).forEach { (path, code) -> put(api, path, code) }
         val file = put(source, "src/main/java/example/Images.java", """
@@ -597,6 +598,8 @@ class Neo2612GeneralContractsTest {
                     NativeImage src = Screenshot.takeScreenshot(target);
                     int pixel = src.getPixelRGBA(1, 2);
                     DynamicTexture texture = new DynamicTexture(src);
+                    DynamicTexture pixels = new DynamicTexture(16 * 4, 64, true);
+                    Object holder = new net.minecraft.world.item.ItemStack().getItemHolder();
                     return textures.register("thumbnail", texture);
                 }
             }
@@ -607,6 +610,8 @@ class Neo2612GeneralContractsTest {
         assertContains(code, "LegacyClientImages.takeScreenshot(target)")
         assertContains(code, "net.minecraft.util.ARGB.toABGR(src.getPixel(1, 2))")
         assertContains(code, "new DynamicTexture(() -> \"dynamic\", src)")
+        assertContains(code, "new DynamicTexture(\"dynamic\", 16 * 4, 64, true)")
+        assertContains(code, ".typeHolder()")
         assertContains(code, "LegacyClientImages.register(textures, \"thumbnail\", texture)")
         val helper = source.resolve("src/main/java/com/modporter/generated/example/v2612/client/LegacyClientImages.java").readText()
         for (part in listOf("encoder.createFence()", "encoder.mapBuffer", "height - y - 1", "manager.register(id, texture)")) {
