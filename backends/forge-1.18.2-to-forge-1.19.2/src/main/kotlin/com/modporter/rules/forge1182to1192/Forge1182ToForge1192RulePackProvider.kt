@@ -95,6 +95,9 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             val original = System.getProperty("modporter.forge1182.originalNamedEvidence")
             val drawables = System.getProperty("modporter.forge1182.stockJeiDrawableEvidence")
             val catalysts = System.getProperty("modporter.forge1182.stockJeiCatalystEvidence")
+            val live = System.getProperty("modporter.forge1182.stockJeiLiveListEvidence")
+            if (live != null && (original == null || catalysts != live || drawables != live || cohort != live))
+                return listOf(ForgeNamedResourceContracts("", conflict = true, liveLists = true))
             if (catalysts != null && (original == null || cohort != catalysts || drawables != catalysts))
                 return listOf(ForgeNamedResourceContracts("", conflict = true, catalysts = true))
             val notices = System.getProperty("modporter.forge1182.stockServerBlockNoticeEvidence")
@@ -395,7 +398,8 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 drawables = System.getProperty("modporter.forge1182.stockJeiDrawableEvidence") != null,
                 scriptData = System.getProperty("modporter.forge1182.stockScriptDataEvidence") != null,
                 registeredEntityNames = System.getProperty("modporter.forge1182.registeredEntityNameEvidence") != null,
-                catalysts = System.getProperty("modporter.forge1182.stockJeiCatalystEvidence") != null))
+                catalysts = System.getProperty("modporter.forge1182.stockJeiCatalystEvidence") != null,
+                liveLists = System.getProperty("modporter.forge1182.stockJeiLiveListEvidence") != null))
             return listOf(ForgeNamedResourceContracts(members, categories = category != null)) + lifecycle
         }
         if (lifecycle.isNotEmpty()) return lifecycle

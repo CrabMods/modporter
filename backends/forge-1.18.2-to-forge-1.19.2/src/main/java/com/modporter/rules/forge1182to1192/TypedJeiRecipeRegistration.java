@@ -15,11 +15,11 @@ final class TypedJeiRecipeRegistration {
     private static final String PLUGIN="mezz.jei.api.IModPlugin";
     private static final String ANNOTATION="mezz.jei.api.JeiPlugin";
     private static final String CATEGORIES="mezz.jei.api.registration.IRecipeCategoryRegistration";
-    private static final String REGISTRATION="mezz.jei.api.registration.IRecipeRegistration";
-    private static final String RECIPE="mezz.jei.api.recipe.RecipeType";
-    private static final String RESOURCE="net.minecraft.resources.ResourceLocation";
-    private static final String LIST="java.util.List";
-    private static final String LOCAL="modporter$recipes";
+    static final String REGISTRATION="mezz.jei.api.registration.IRecipeRegistration";
+    static final String RECIPE="mezz.jei.api.recipe.RecipeType";
+    static final String RESOURCE="net.minecraft.resources.ResourceLocation";
+    static final String LIST="java.util.List";
+    static final String LOCAL="modporter$recipes";
     private static final Set<String> SCALARS=Set.of("java.lang.String","java.lang.Boolean","java.lang.Character",
         "java.lang.Integer","java.lang.Long","java.lang.Byte","java.lang.Short","java.lang.Float","java.lang.Double");
 
@@ -28,7 +28,7 @@ final class TypedJeiRecipeRegistration {
     record Binding(String path,String plugin,Category category,String supplier,String parameter) {}
     record Site(Binding binding,String sha,String original,int line,int start,int end,String replacement) {}
     record Plan(List<Site> sites) {}
-    private record Owner(HistoricJavaAttribution.Unit unit,TypeElement element,ClassTree tree) {
+    record Owner(HistoricJavaAttribution.Unit unit,TypeElement element,ClassTree tree) {
         TreePath path(Tree t){return Objects.requireNonNull(TreePath.getPath(unit.tree(),t));}
         Element symbol(Tree t){return unit.trees().getElement(path(t));}
         TypeMirror type(Tree t){return unit.trees().getTypeMirror(path(t));}
@@ -74,12 +74,12 @@ final class TypedJeiRecipeRegistration {
             return element;
         }
     }
-    private static void need(boolean yes,String reason){
+    static void need(boolean yes,String reason){
         if(!yes)throw new IllegalArgumentException(reason);
     }
-    private static String qn(Element e){return e instanceof TypeElement t?t.getQualifiedName().toString():"";}
-    private static boolean is(TypeMirror type,String name){return type instanceof DeclaredType d&&qn(d.asElement()).equals(name);}
-    private static String payload(TypeMirror type,String base){
+    static String qn(Element e){return e instanceof TypeElement t?t.getQualifiedName().toString():"";}
+    static boolean is(TypeMirror type,String name){return type instanceof DeclaredType d&&qn(d.asElement()).equals(name);}
+    static String payload(TypeMirror type,String base){
         need(is(type,base)&&((DeclaredType)type).getTypeArguments().size()==1,
             "Raw, covariant or non-list JEI recipe source");
         var p=((DeclaredType)type).getTypeArguments().get(0);
@@ -98,7 +98,7 @@ final class TypedJeiRecipeRegistration {
                 Set.of("equals","hashCode","toString").contains(m.getName().toString())),
             "Recipe equality and hashing are not proved stable for this payload");
     }
-    private static Key key(Owner user,ExpressionTree expr,Map<String,Owner> graph){
+    static Key key(Owner user,ExpressionTree expr,Map<String,Owner> graph){
         need(user.symbol(expr) instanceof VariableElement,"Expected the declared recipe key field");
         var field=(VariableElement)user.symbol(expr);
         var keyOwner=graph.get(qn(field.getEnclosingElement()));
@@ -113,7 +113,7 @@ final class TypedJeiRecipeRegistration {
         need(value!=null,"A direct stock resource key with literal or constant inputs is required");
         return new Key(value.binding().field(),value.binding().id());
     }
-    private static void token(Owner o,ExpressionTree t,String expected){
+    static void token(Owner o,ExpressionTree t,String expected){
         need(t instanceof MemberSelectTree m&&m.getIdentifier().contentEquals("class")&&
             qn(o.symbol(m.getExpression())).equals(expected),"Category class literal is not the exact payload");
     }
@@ -128,7 +128,7 @@ final class TypedJeiRecipeRegistration {
         return new Category(qn(o.element()),payload,key(o,o.result("getUid"),graph),
             o.dimension("getWidth"),o.dimension("getHeight"));
     }
-    private static MethodTree callback(Owner o,String name,String role){
+    static MethodTree callback(Owner o,String name,String role){
         MethodTree m=o.method(name);
         var method=(ExecutableElement)o.symbol(m);
         var plugin=o.unit().elements().getTypeElement(PLUGIN);
@@ -138,7 +138,7 @@ final class TypedJeiRecipeRegistration {
                 o.unit().elements().overrides(method,p,o.element())),"Unproved stock JEI callback "+name);
         return m;
     }
-    private static MethodInvocationTree invocation(Owner o,MethodTree m,StatementTree stmt,String role,String method){
+    static MethodInvocationTree invocation(Owner o,MethodTree m,StatementTree stmt,String role,String method){
         need(stmt instanceof ExpressionStatementTree e&&e.getExpression() instanceof MethodInvocationTree,
             "Register directly on the JEI callback parameter, without a branch or alias");
         var call=(MethodInvocationTree)((ExpressionStatementTree)stmt).getExpression();
@@ -171,7 +171,9 @@ final class TypedJeiRecipeRegistration {
         factory(producer,producer.result(supplier.getSimpleName().toString()),type);
         return qn(producer.element())+"#"+supplier.getSimpleName();
     }
-    private static String emit(Owner o,MethodInvocationTree call,StatementTree statement,
+    // Shared only by independently proved suppliers. A mutable source cannot
+    // enter this class's closed factory check through the live-list member route.
+    static String emit(Owner o,MethodInvocationTree call,StatementTree statement,
                                ExpressionTree list,ExpressionTree field,String type){
         // The first argument may run code or throw. A direct swap is not an equivalent rewrite.
         String source=o.unit().source();
