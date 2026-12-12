@@ -33,6 +33,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192ScreenFrame,
         Forge1192MenuRows,
         Forge1192ScreenCommands,
+        Forge1192OverlayText,
         Forge1192ParticleSpriteProviders,
         Forge1192BlockPosContaining,
         Forge1192GameTestAssertions,
