@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 package @PACKAGE@;
 
 import net.minecraft.world.phys.Vec3;
