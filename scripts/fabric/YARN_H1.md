@@ -5,7 +5,9 @@ a wrapper-based build or a substitute for a released mod. It makes real
 source edits inside the temporary producer workspace, reattributes them
 against the target, and returns the draft **to the pipeline only**.
 Missing API migrations or unrelated javac errors stay visible. No
-incomplete project is exported and no artifact can reach hop two.
+incomplete project is exported and no artifact can reach hop two. To
+export verified **source only**, see the separately gated
+[runner export](YARN_INDEPENDENT.md#export-to-a-separate-loom-runner).
 
 ## Reproducible invocation
 

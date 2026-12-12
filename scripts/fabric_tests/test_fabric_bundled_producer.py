@@ -39,7 +39,14 @@ class FabricBundledProducerTests(unittest.TestCase):
             "fabric/yarn/AtlasPass.java", "fabric/yarn/AtlasBounds.java", "fabric/yarn/AtlasCells.java",
             "fabric/yarn/AtlasBridge.java.template",
         })
-        self.assertEqual(paths(shipped), core | yarn | projected | rules)
+        export = paths(provider.split("private val yarnExport = listOf(", 1)[1].split(")", 1)[0])
+        self.assertFalse((core | yarn | projected | rules) & export)
+        self.assertEqual(export, {
+            "fabric_yarn_export.py", "fabric_yarn_independent.py", "fabric_independent_h1.py",
+            "fabric/independent/IndependentH1.java", "fabric/independent/YarnNamedTable.java",
+            "fabric/independent/YarnSelectors.java",
+        })
+        self.assertEqual(paths(shipped), core | yarn | projected | rules | export)
         self.assertEqual(projected, {
             "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",
             "fabric/qualified/StateContract.java", "fabric/qualified/StatePropertyRules.java",
@@ -81,3 +88,11 @@ class FabricBundledProducerTests(unittest.TestCase):
             dispatch = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=15)
             self.assertEqual(dispatch.returncode, 0, dispatch.stderr)
             self.assertIn("--trusted-profile-sha256", dispatch.stdout)
+            for item in export:
+                path = work / item
+                path.parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(scripts / item, path)
+            command[-2] = command[-2].replace("fabric_h1_dispatch.py", "fabric_yarn_export.py")
+            exported = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=15)
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+            self.assertIn("--trusted-receipt-sha256", exported.stdout)

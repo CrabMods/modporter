@@ -86,3 +86,45 @@ A stale or damaged result is refused, never repaired in place.
 replay leaves the effective Gradle graph unverified and requires a real
 Loom primary build, separate runtime evidence and the ordinary route
 gates. Do not pass this archive to hop two or publish it.
+
+## Export to a separate Loom runner
+
+A reviewed clean plan and independently trusted verification can back
+**source output only**. Use the same current checkout for both the CLI
+and the verifier. On the same verified Linux host (same JDK and Python),
+keep the verifier's result directory intact. The plan and toolchain hashes
+come from that separately pinned receipt. Profile and intent still need
+their own independent pins. The intent must be the one actually approved
+for this project, not a new dry-run proposal.
+
+```sh
+modporter port --experimental --from fabric@1.20.1 --to fabric@1.21.1 \
+  --src "$SRC" --out "$NEW_SOURCE" --fabric-sdk-lock "$LOCK" \
+  --fabric-h1-profile "$PROFILE" --trusted-fabric-h1-profile-sha256 "$PROFILE_PIN" \
+  --fabric-h1-intent "$INTENT" --trusted-fabric-h1-intent-sha256 "$INTENT_PIN" \
+  --fabric-yarn-plan "$PLAN" --fabric-yarn-toolchain "$TOOLS" \
+  --fabric-yarn-verification "$NEW_DIR/independent-build.json" \
+  --trusted-fabric-yarn-verification-sha256 "$PREVIOUSLY_TRUSTED_RECEIPT_SHA"
+```
+
+Use an explicit fresh directory outside the source and evidence. Do not
+combine this operation with `--dry-run`, class preflight, source replay
+from a previous hop, or build handoff. The existing H1 preview remains
+read-only. Intent alone still cannot export the Yarn subpass.
+
+The provider checks the evidence and all pinned inputs, replays the
+producer in memory, compares the complete plan, tree and changed files,
+and rechecks the evidence before publishing the directory in one rename.
+A difference refuses output. There is no fallback build on a cache miss
+and no test rerun in place of a previous verification. A replay performs
+the source attribution passes, not the independent archive compilation.
+Only the original reviewed Gradle wrapper JAR can be present as a JAR.
+No application JAR, generated class files or handoff record are copied.
+
+Use the `SOURCE_ONLY` JSON printed to stdout to check the source digest
+before running the projected project on a trusted build runner. The
+exact same source may then be submitted to the real Loom `:remapJar`
+task. Never run an unfamiliar author build unsandboxed. This provider does
+not run Gradle, verify the effective task graph, certify publication or
+authorize a second hop. In particular, `loom_primary` remains `NOT_RUN`
+and `handoff` remains `NOT_ADMITTED`.

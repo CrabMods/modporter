@@ -21,11 +21,20 @@ data class ProjectRouteInput(
 )
 
 /** Independently reviewed input for an optional, source-only projection. */
-data class ProjectSourceProjection(
+data class ProjectSourceProjection @JvmOverloads constructor(
     val profile: Path,
     val trustedProfileSha256: String,
     val intent: Path?,
     val trustedIntentSha256: String?,
+    val evidence: ProjectSourceEvidence? = null,
+)
+
+/** Source-only verification, never first-hop build admission. */
+data class ProjectSourceEvidence(
+    val plan: Path,
+    val toolchain: Path,
+    val receipt: Path,
+    val trustedReceiptSha256: String,
 )
 
 /** Optional independent build evidence; validation is the project provider's responsibility. */

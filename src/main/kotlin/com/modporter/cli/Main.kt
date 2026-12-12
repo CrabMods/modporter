@@ -17,6 +17,7 @@ import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.ProjectBuildHandoff
 import com.modporter.routes.ProjectRouteInput
+import com.modporter.routes.ProjectSourceEvidence
 import com.modporter.routes.ProjectSourceProjection
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
@@ -71,16 +72,28 @@ class PortCommand : CliktCommand(
         "--fabric-yarn-class-preflight", help = "Add reviewed Yarn class-only evidence to refused Fabric dry-runs"
     ).path(mustExist = true, canBeDir = false)
     private val fabricH1Profile by option(
-        "--fabric-h1-profile", help = "Project reviewed Fabric H1 source or run Yarn Java rules (--dry-run); no build or H2 admission"
+        "--fabric-h1-profile", help = "Review a Fabric H1 projection or emit separately verified source; no build or H2 admission"
     ).path(mustExist = true, canBeDir = false)
     private val fabricH1ProfileSha by option(
         "--trusted-fabric-h1-profile-sha256", help = "Independently reviewed H1 input profile SHA-256"
     )
     private val fabricH1Intent by option(
-        "--fabric-h1-intent", help = "Separately reviewed project-specific H1 behavior (constructor pooling or the tooltip tail)"
+        "--fabric-h1-intent", help = "Separately reviewed project-specific Fabric H1 behavior"
     ).path(mustExist = true, canBeDir = false)
     private val fabricH1IntentSha by option(
         "--trusted-fabric-h1-intent-sha256", help = "Independent SHA-256 of that exact project choice"
+    )
+    private val yarnPlan by option(
+        "--fabric-yarn-plan", help = "Pinned clean Yarn H1 declaration plan for source output"
+    ).path(mustExist = true, canBeDir = false)
+    private val yarnTools by option(
+        "--fabric-yarn-toolchain", help = "Private verifier toolchain JSON for Yarn H1 source output"
+    ).path(mustExist = true, canBeDir = false)
+    private val yarnCheck by option(
+        "--fabric-yarn-verification", help = "Independent Yarn verification receipt, not a Loom handoff"
+    ).path(mustExist = true, canBeDir = false)
+    private val yarnCheckSha by option(
+        "--trusted-fabric-yarn-verification-sha256", help = "Separately trusted independent Yarn receipt SHA-256"
     )
     private val original by option("--original", help = "Original 1.20.1 tree for replay on the second Fabric hop")
         .path(mustExist = true, canBeFile = false)
@@ -126,7 +139,14 @@ class PortCommand : CliktCommand(
         .flag(default = false)
 
     override fun run() {
-        val projection = if (fabricH1Profile != null || fabricH1ProfileSha != null ||
+        val evidence = if (yarnPlan != null || yarnTools != null || yarnCheck != null || yarnCheckSha != null) {
+            if (dryRun || out == null) throw UsageError("Verified Yarn source output needs --out without --dry-run")
+            val missing = "Supply --fabric-yarn-plan, --fabric-yarn-toolchain, --fabric-yarn-verification " +
+                "and --trusted-fabric-yarn-verification-sha256 together"
+            ProjectSourceEvidence(yarnPlan ?: throw UsageError(missing), yarnTools ?: throw UsageError(missing),
+                yarnCheck ?: throw UsageError(missing), yarnCheckSha ?: throw UsageError(missing))
+        } else null
+        val projection = if (evidence != null || fabricH1Profile != null || fabricH1ProfileSha != null ||
             fabricH1Intent != null || fabricH1IntentSha != null) {
             val missing = "Provide --fabric-h1-profile and --trusted-fabric-h1-profile-sha256 together"
             if ((fabricH1Intent == null) != (fabricH1IntentSha == null) || !dryRun && fabricH1Intent == null) {
@@ -137,7 +157,7 @@ class PortCommand : CliktCommand(
                 throw UsageError("Fabric H1 projection cannot use Yarn preflight, replay or build handoff")
             }
             ProjectSourceProjection(fabricH1Profile ?: throw UsageError(missing),
-                fabricH1ProfileSha ?: throw UsageError(missing), fabricH1Intent, fabricH1IntentSha)
+                fabricH1ProfileSha ?: throw UsageError(missing), fabricH1Intent, fabricH1IntentSha, evidence)
         } else null
         val request = if (projection == null) resolveMigrationRequest(src, from, to, pipelineId, experimental)
             else resolveFabricH1Projection(from, to, pipelineId, experimental)

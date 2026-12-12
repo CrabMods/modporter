@@ -20,6 +20,8 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         require(input.dryRun || input.output != null) { "Fabric port needs an output directory" }
         val mapping = input.yarnClassPreflight
         val projection = input.qualifiedProjection
+        val evidence = projection?.evidence
+        require(evidence == null || !input.dryRun) { "Independent evidence is only for source output" }
         if (projection != null) {
             require(context.source.coordinate.minecraft == "1.20.1" && context.target.coordinate.minecraft == "1.21.1"
                 && input.original == null && input.firstBuildHandoff == null && mapping == null) {
@@ -38,6 +40,7 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
         }
         try {
             val (entry, extra) = when {
+                evidence != null -> "fabric_yarn_export.py" to projectionPayload + mappingPayload + yarnRules + yarnExport
                 projection != null -> "fabric_h1_dispatch.py" to projectionPayload + mappingPayload + yarnRules
                 mapping != null -> "fabric_yarn_route_preflight.py" to mappingPayload
                 else -> "fabric_port.py" to emptyList()
@@ -70,6 +73,12 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
                     command += listOf("--intent", it.intent.toAbsolutePath().toString(),
                         "--trusted-intent-sha256", requireNotNull(it.trustedIntentSha256))
                 }
+            }
+            evidence?.let {
+                command += listOf("--projection", it.plan.toAbsolutePath().toString(),
+                    "--toolchain", it.toolchain.toAbsolutePath().toString(),
+                    "--receipt", it.receipt.toAbsolutePath().toString(),
+                    "--trusted-receipt-sha256", it.trustedReceiptSha256)
             }
             input.original?.let { command += listOf("--original", it.toAbsolutePath().toString()) }
             input.firstBuildHandoff?.let {
@@ -130,6 +139,11 @@ class FabricSourceRouteProvider : ProjectRouteProvider {
             "fabric/yarn/FoodPass.java", "fabric/yarn/DebugPass.java", "fabric/yarn/PositionedPass.java",
             "fabric/yarn/AtlasPass.java", "fabric/yarn/AtlasBounds.java", "fabric/yarn/AtlasCells.java",
             "fabric/yarn/AtlasBridge.java.template"
+        )
+        private val yarnExport = listOf(
+            "fabric_yarn_export.py", "fabric_yarn_independent.py", "fabric_independent_h1.py",
+            "fabric/independent/IndependentH1.java", "fabric/independent/YarnNamedTable.java",
+            "fabric/independent/YarnSelectors.java"
         )
         private val projectionPayload = listOf(
             "fabric_h1_projection.py", "fabric/qualified_h1.py", "fabric/qualified_layout.py",
