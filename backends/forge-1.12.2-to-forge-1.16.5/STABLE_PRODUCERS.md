@@ -661,3 +661,33 @@ physical-side isolation separately: never load or register the listener on
 a dedicated server. Camera initialization, listener registration, a live
 world block callback, render output and whole-mod acceptance require
 independent runtime evidence.
+
+## Closed signed-axis enums
+
+Use the ordinary experimental Forge 1.12.2 to Forge 1.16.5 Analyze or Port
+entry with `MODPORTER_FORGE1122_STOCK_GEOMETRY=mcp-20210309-signed-axis`.
+This opt-in uses exactly the geometry pass's pinned
+`MODPORTER_FORGE1122_SOURCE_ABI` (2859),
+`MODPORTER_FORGE1165_STOCK_MCP_CLIENT`,
+`MODPORTER_FORGE1165_STOCK_MCP_SERVER` and
+`MODPORTER_FORGE1122_STOCK_GUAVA` (21.0). No direction access inputs,
+additional Java writers or user-supplied binaries are part of this mode.
+It does not enable the other geometry shapes implicitly.
+
+`forge1122-1165.stock-signed-axis` requires a complete set of six local
+enum constants in bijection with the engine directions. Each binds a label,
+a native constant and the three integer components of that constant.
+The rule edits the native type and offset calls, not local names or enum
+order. A decoder must invert every binding by native name. If present,
+a negation table and a cross-product table must agree with all signed
+vectors in the **local declaration order**, including null for collinear
+pairs. The original arrays, aliasing, index expressions, method dispatch,
+switch defaults, and failure paths stay in the source.
+
+The source graph is attributed as a unit and the staged graph is checked
+separately against both target sides. Replay also checks the mapped graph;
+a mixture of unmapped and mapped owners is refused. Unverified consumers,
+dynamic lookups in companions, and unproved table shapes do not authorize
+partial edits. The 2860 stable-39 offset spellings are not a 2859 source
+control. This is not a rule for an arbitrary vector class, the engine's
+shared direction array, or its downstream frames, models or world behavior.

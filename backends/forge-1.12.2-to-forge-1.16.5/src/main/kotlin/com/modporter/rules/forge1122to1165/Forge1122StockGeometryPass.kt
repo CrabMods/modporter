@@ -1,5 +1,7 @@
 package com.modporter.rules.forge1122to1165
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.ReportNote
@@ -18,9 +20,11 @@ internal class Forge1122StockGeometryPass(
     override val name = "Forge 1.12.2 integral vector carriers and enum offsets"
     override val order = 108
     private val shared = mode == SHARED_MODE
-    private val role = if (shared) TABLE_RULE else RULE
+    private val signed = mode == AXIS_MODE
+    private val role = if (signed) AXIS_RULE else if (shared) TABLE_RULE else RULE
     override val scopes = buildList {
-        add(Scope(role, "src/main/java", ::prepare))
+        if (signed) add(Scope.attributed(role, "src/main/java", ::axis))
+        else add(Scope(role, "src/main/java", ::prepare))
         if (shared) add(Scope(StockDirectionDirective.RULE, "src/main/resources/META-INF", ::directionAccess))
     }
 
@@ -36,6 +40,63 @@ internal class Forge1122StockGeometryPass(
         StockResourceFiles.checked(guava,
             "972139718abc8a4893fa78cba8cf7b2c903f35c97aaf44fa3031b0669948b480", "publisher Guava 21.0"),
     )
+
+    private fun axis(module: Path, session: StableProjectAttribution.Session): Plan {
+        require(atClient == null && atServer == null &&
+            System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV) == null &&
+            System.getenv(PinnedSourceBinaryAbi.ENV) == null) { "An axis cohort admits no other Java control" }
+        val root = module.toRealPath().resolve("src/main/java")
+        val pins = verified()
+        val graph = NativeSubscriptionCohort(root) { require(verified() == pins) }
+        val parser = JavaParser(ParserConfiguration().setStoreTokens(true)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
+        val legacy = linkedSetOf<Path>()
+        val mapped = linkedSetOf<Path>()
+        for (file in graph.paths) {
+            val text = graph.read(file).decodeToString(throwOnInvalidSequence = true)
+            require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(text) &&
+                text.codePoints().noneMatch(Character::isIdentifierIgnorable)) { "Noncanonical axis source: $file" }
+            if ("EnumFacing" !in text && "Direction" !in text) continue
+            require(text.length <= 65536) { "Oversized axis source" }
+            val parsed = parser.parse(text)
+            require(parsed.isSuccessful && parsed.result.isPresent) { "Unparsed axis owner: $file" }
+            val tokens = parsed.result.get().tokenRange.orElseThrow().map { it.text }.toSet()
+            if ("EnumFacing" in tokens) legacy.add(file)
+            if ("Direction" in tokens) mapped.add(file)
+        }
+        require(legacy.isEmpty() != mapped.isEmpty()) { "Require one unmixed signed-axis graph" }
+        Forge1122NativeOwnerSourceGuard.check(root, PROTECTED + mapOf(
+            "java.lang" to setOf("String", "Enum", "IllegalArgumentException")))
+        val originals = graph.compilerInputs()
+        val proof = if (legacy.isEmpty()) emptyMap() else SignedAxisAttribution.inspect(
+            session, listOf(pins.old, pins.guava), originals, legacy, true)
+        for ((file, plan) in proof) {
+            val before = originals.getValue(file)
+            val result = StringBuilder(before)
+            var ceiling = before.length
+            for (edit in plan.edits().asReversed()) {
+                require(edit.end() <= ceiling && before.substring(edit.start(), edit.end()) == edit.before())
+                result.replace(edit.start(), edit.end(), edit.after())
+                ceiling = edit.start()
+            }
+            graph.stage(file, before.encodeToByteArray(), result.toString(), plan.edits().map {
+                Change(file, it.line(), "Keep signed native directions, axis coordinates and authored lookup tables",
+                    it.before(), it.after(), Confidence.HIGH, AXIS_RULE)
+            })
+        }
+        graph.onProjection(AXIS_RULE) { sources ->
+            val selected = legacy.ifEmpty { mapped }
+            var baseline = proof
+            for (target in listOf(pins.client, pins.server)) {
+                val result = SignedAxisAttribution.inspect(session, listOf(target, pins.guava), sources, selected, false)
+                require(result.keys == selected && result.all { (file, plan) ->
+                    baseline.isEmpty() || baseline.getValue(file).evidence() == plan.evidence()
+                }) { "Native direction mapping changed the signed frame" }
+                baseline = result
+            }
+        }
+        return Plan.sources(graph, AXIS_NOTE)
+    }
 
     private fun prepare(module: Path): Plan {
         require(shared || mode == MODE && atClient == null && atServer == null) {
@@ -114,6 +175,11 @@ internal class Forge1122StockGeometryPass(
 
     companion object {
         const val ENV = "MODPORTER_FORGE1122_STOCK_GEOMETRY"
+        const val AXIS_MODE = "mcp-20210309-signed-axis"
+        const val AXIS_RULE = "forge1122-1165.stock-signed-axis"
+        private val AXIS_NOTE = ReportNote("Signed-axis enum",
+            "Bind native directions by name. Verify constructor offsets, native switch and any private " +
+                "negation and cross-product tables in declaration order. No consumer or world migration inferred.")
         const val SHARED_MODE = "mcp-20210309-shared-direction-at"
         const val TABLE_RULE = "forge1122-1165.stock-geometry-shared-table"
         const val MODE = "mcp-20210309"
