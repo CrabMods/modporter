@@ -205,6 +205,8 @@ class Neo2612GeneralContractsTest {
                 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
                 import net.neoforged.neoforge.network.handling.IPayloadHandler;
                 public class PayloadRegistrar {
+                    public <T extends CustomPacketPayload> PayloadRegistrar playToServer(CustomPacketPayload.Type<T> type,
+                        net.minecraft.network.codec.StreamCodec<? super net.minecraft.network.RegistryFriendlyByteBuf, T> codec, IPayloadHandler<T> handler) { return this; }
                     public <T extends CustomPacketPayload> PayloadRegistrar playBidirectional(CustomPacketPayload.Type<T> type,
                         net.minecraft.network.codec.StreamCodec<? super net.minecraft.network.RegistryFriendlyByteBuf, T> codec, IPayloadHandler<T> handler) { return this; }
                 }""".trimIndent()
@@ -455,6 +457,59 @@ class Neo2612GeneralContractsTest {
         assertTrue(output.contains("import net.minecraft.world.entity.vehicle.boat.AbstractChestBoat;"), output)
         assertFalse(output.contains("import net.minecraft.world.entity.vehicle.Boat;"), output)
         assertFalse(output.contains("import net.minecraft.world.entity.animal.WaterAnimal;"), output)
+    }
+
+    @Test fun `nested registrations follow bound client sends and preserve server and mixed flows`() {
+        val (source, api) = fixture()
+        put(api, "net/neoforged/neoforge/network/PacketDistributor.java", """
+            package net.neoforged.neoforge.network;
+            import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+            public class PacketDistributor {
+                public static void sendToPlayer(Object player, CustomPacketPayload payload, CustomPacketPayload... more) {}
+                public static void sendToServer(CustomPacketPayload payload, CustomPacketPayload... more) {}
+            }
+        """.trimIndent())
+        val types = listOf("Display", "Request", "Both", "Unknown")
+        val declarations = types.joinToString("\n") { name -> """
+            public static class $name implements CustomPacketPayload {
+                public static final CustomPacketPayload.Type<$name> TYPE = null;
+                public static final net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf, $name> STREAM_CODEC = null;
+            }""" }
+        put(source, "src/main/java/example/serverbound/Messages.java", """
+            package example.serverbound;
+            import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+            public class Messages { $declarations }
+        """.trimIndent())
+        put(source, "src/main/java/example/Sender.java", """
+            package example;
+            import example.serverbound.Messages;
+            import net.neoforged.neoforge.network.PacketDistributor;
+            class Sender {
+                void send(Object player) {
+                    PacketDistributor.sendToPlayer(player, new Messages.Display());
+                    PacketDistributor.sendToPlayer(player, new Messages.Both());
+                    PacketDistributor.sendToServer(new Messages.Both());
+                    PacketDistributor.sendToServer(new Messages.Request());
+                    // PacketDistributor.sendToPlayer(player, new Messages.Unknown());
+                }
+            }
+        """.trimIndent())
+        val registrations = types.joinToString("\n") { name ->
+            "r.playToServer(Messages.$name.TYPE, Messages.$name.STREAM_CODEC, (payload, context) -> {});"
+        }
+        val file = put(source, "src/main/java/example/Registry.java", """
+            package example;
+            import example.serverbound.*;
+            import net.neoforged.neoforge.network.registration.PayloadRegistrar;
+            class Registry {
+                static void register(PayloadRegistrar r) { $registrations }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val printed = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        assertContains(printed, "r.playToClient(Messages.Display.TYPE,")
+        for (name in types.drop(1)) assertContains(printed, "r.playToServer(Messages.$name.TYPE,")
     }
 
     @Test fun `loader utilities and payload registrations keep their routing`() {

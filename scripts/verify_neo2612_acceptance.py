@@ -832,7 +832,11 @@ def verify_botania_block_provider(harness, dependencies):
             and botania.get("provider") == "botania:dirt_rod",
             "Missing Construction Wand block provider evidence")
     expected_counts = {"manaBefore": 150, "availableBefore": 2, "stoneRemaining": 1, "manaAfterStone": 150,
-                       "dirtRemaining": 0, "manaAfterDirt": 75, "availableAfter": 1}
+                       "dirtRemaining": 0, "manaAfterDirt": 75, "availableAfter": 0}
+    boundary = botania.get("boundary")
+    require(isinstance(boundary, dict) and all(type(boundary.get(k)) is int and boundary[k] == v
+            for k, v in {"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 1}.items()),
+            "Missing comparison to native Botania at the one-use mana threshold")
     require(all(type(botania.get(k)) is int and botania[k] == v for k, v in expected_counts.items()),
             "Incorrect Botania block count, unsupported block result, or mana consumption")
     return botania

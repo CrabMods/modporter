@@ -506,7 +506,8 @@ class PinnedDependencyTests(unittest.TestCase):
         mods = [dict(modIds=[mid], observedInModList=True) for mid in ("botania", "patchouli")]
         evidence = dict(passed=True, provider="botania:dirt_rod", manaBefore=150,
                         availableBefore=2, stoneRemaining=1, manaAfterStone=150,
-                        dirtRemaining=0, manaAfterDirt=75, availableAfter=1)
+                        dirtRemaining=0, manaAfterDirt=75, availableAfter=0,
+                        boundary={"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 1})
         harness = dict(botaniaBlockProvider=evidence)
         self.assertEqual(evidence, audit.verify_botania_block_provider(harness, mods))
         with self.assertRaises(ValueError):
@@ -515,7 +516,8 @@ class PinnedDependencyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.verify_botania_block_provider(harness, [mod])
         for bad in (dict(manaAfterDirt=150), dict(manaAfterStone=75), dict(stoneRemaining=True),
-                    dict(dirtRemaining=1), dict(availableBefore=0), dict(availableAfter=2)):
+                    dict(dirtRemaining=1), dict(availableBefore=0), dict(availableAfter=1), dict(boundary={}),
+                    dict(boundary={"nativeAt75": 0, "nativeAt76": 1, "wandAt76": 0})):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 audit.verify_botania_block_provider(dict(botaniaBlockProvider={**evidence, **bad}), mods)
 

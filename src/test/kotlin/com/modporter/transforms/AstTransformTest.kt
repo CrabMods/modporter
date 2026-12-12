@@ -253,6 +253,8 @@ class AstTransformTest {
 
         val transformed = projectDir.resolve("src/main/java/com/example/ImageButtonChild.java").readText()
 
+        assertTrue(transformed.contains("super.renderWidget(guiGraphics, mouseX, mouseY, partialTicks);"), transformed)
+        assertFalse(transformed.contains("super.render("), transformed)
         assertTrue(transformed.contains("void renderWidget("))
         assertFalse(transformed.contains("void render("))
         assertTrue(result.changes.any { it.ruleId == "ast-widget-render-rename" })
@@ -283,6 +285,8 @@ class AstTransformTest {
 
         val transformed = projectDir.resolve("src/main/java/com/example/ImageButtonFactory.java").readText()
 
+        assertTrue(transformed.contains("super.renderWidget(guiGraphics, mouseX, mouseY, partialTicks);"), transformed)
+        assertFalse(transformed.contains("super.render("), transformed)
         assertTrue(transformed.contains("void renderWidget("))
         assertFalse(transformed.contains("void render("))
         assertTrue(result.changes.any { it.ruleId == "ast-widget-render-rename" })

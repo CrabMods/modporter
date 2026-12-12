@@ -723,7 +723,22 @@ Invoke-Step 'expected-content-manifest' {
 
 # --- package the migration output before a data run can overwrite checked-in resources -------------------------
 $directDataPath = Join-Path $evidenceRoot 'direct-data.json'
-$directBuild = if (-not $LibraryGate) {
+$priorBuild = $null
+if (!$Fresh -and !$LibraryGate -and @(Get-ChildItem -LiteralPath (Join-Path $ModuleRoot 'build/libs') -File -Filter '*.jar' -ErrorAction SilentlyContinue).Count) {
+    # A new integration profile may reuse assembly, even if another profile failed a runtime lane.
+    # Verify the pre-datagen source digest, both JARs, the producer, the SDK and build evidence first.
+    $reuseTool = Join-Path $PSScriptRoot '../../../../scripts/reuse_candidate_build.py'
+    $javaBinary = Join-Path $JavaHome $(if ($IsWindows) { 'bin/java.exe' } else { 'bin/java' })
+    $reuseOutput = & $python -B $reuseTool $ledgerPath $javaBinary 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Existing candidate build could not be verified: $reuseOutput" }
+    $reusedLedger = ($reuseOutput | ConvertFrom-Json).ledger
+    $priorBuild = Get-Content -Raw -LiteralPath $reusedLedger | ConvertFrom-Json
+    $ledger.assemblySource = Get-Artifact $reusedLedger
+}
+$directBuild = if ($priorBuild) {
+    $directDataPath = $priorBuild.steps.'direct-build'.result.data.path
+    Invoke-Step 'direct-build' { $priorBuild.steps.'direct-build'.result }
+} elseif (-not $LibraryGate) {
     Invoke-Step 'direct-build' {
         function Get-DirectDataSourceDigest {
             $sourceRoot = Join-Path $ModuleRoot 'src'
@@ -803,7 +818,9 @@ if ($Scope -eq 'Candidate') {
 
 # --- data generation, through the owned-runtime session ------------------------------------------------
 $datagenEvidencePath = Join-Path $evidenceRoot 'datagen-evidence.json'
+if ($priorBuild) { $datagenEvidencePath = $priorBuild.steps.datagen.result.evidence.path }
 Invoke-Step 'datagen' {
+    if ($priorBuild) { return $priorBuild.steps.datagen.result }
     $data = Get-DataRuns $ModuleRoot
     $carriedRecord = if ($provenance.PSObject.Properties.Name -contains 'carriedDataOutputs') { $provenance.carriedDataOutputs } else { $null }
     if (@($data.runs).Count -gt 1) { throw "Several data runs need an explicit order: $($data.runs -join ', ')" }
@@ -978,7 +995,14 @@ $buildLog = Join-Path $evidenceRoot 'build.log'
 $archiveExport = Join-Path $evidenceRoot 'route-archive.json'
 $libraryGateDirectory = Join-Path $evidenceRoot 'library-gate'
 $inheritedBuildTasksPath = Join-Path $evidenceRoot 'inherited-1211-build-tasks.json'
-$jar = if ($LibraryGate) {
+$jar = if ($priorBuild) {
+    $buildLog = $priorBuild.steps.build.result.buildLog.path
+    $archiveExport = $priorBuild.steps.build.result.archiveExport.path
+    if ($priorBuild.steps.build.result.inheritedBuildTasksProof) {
+        $inheritedBuildTasksPath = $priorBuild.steps.build.result.inheritedBuildTasksProof.path
+    }
+    Invoke-Step 'build' { $priorBuild.steps.build.result }
+} elseif ($LibraryGate) {
     Invoke-Step 'build' {
         # The library JAR, its test mod JAR and the exact runtime classpath, from one hidden Gradle invocation.
         $entry = Join-Path $ProjectRoot 'mod-build.ps1'

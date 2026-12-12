@@ -369,6 +369,21 @@ investigating a flaky run. Cache entries live under
 Standalone `Invoke-Validation.ps1` runs also reuse exact receipts for their
 requested lane under `validation/build/strict-lane-cache`, with the same
 `-Fresh` override. Route calls use that same lane cache on a route-cache miss.
+A later profile can reuse an existing direct archive and canonical build in the same
+converted project. The runner checks the source inventory, producer, Java binaries,
+archive set and recorded build steps. If native datagen changed staged resources,
+the direct archive must reproduce the earlier source digest. Every integration
+profile still requires its own matching runtime evidence and final verification.
+
+The Construction Wand Botania profile includes Masterful Botany, which registers
+the Alfsteel spreader referenced by Botania's axe tag. This also requires Curios and
+LibX. The local LibX prerequisite in `strict-batch2.json` changes the dynamic pack
+metadata to the running game's version. Use `scripts/prepare_libx_benchmark.py` with
+`--source` (the pinned DatapackHelper.java), `--jar` (upstream LibX), `--runtime`
+(the original profile's strict-runtime-classpaths.json), `--output` and `--receipt`.
+Pin the resulting JAR by its digest in the runtime catalog. Record the modified
+dependency in the result. The original archive remains unchanged.
+
 Each passing lane can be reused if a later lane fails or a different gate
 requests the same runtime inputs. Runtime recycling happens on a lane-cache
 miss, immediately before launch.

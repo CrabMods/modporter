@@ -1931,6 +1931,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = migrateLegacyOptionalValueCalls(result)
     result = migrateNeoForgeFluidTypeValueContexts(result)
     result = migrateLegacyBiomeSourceCodecReturnSource(result)
+    result = migrateGenerationBiomeReads(result)
     result = migrateAttributeModifierResourceLocationIds(
         result,
         attributeModifierIdReferences,

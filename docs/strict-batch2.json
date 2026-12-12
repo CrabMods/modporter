@@ -12,6 +12,29 @@
   },
   "dependencyPorts": [
     {
+      "id": "libx",
+      "name": "LibX dynamic pack metadata",
+      "kind": "runtime-dependency-repair",
+      "target": "neoforge@26.1.2",
+      "route": [],
+      "baselineArtifact": {
+        "coordinate": "curse.maven:libx-412525:9437198",
+        "release": "https://www.curseforge.com/minecraft/mc-mods/libx/files/9437198",
+        "sha256": "9f94bf7c2da1b0422a090c895bedb393bf2a635a7681d02cef147f91cebcbfd3"
+      },
+      "source": {
+        "repository": "https://github.com/ModdingX/LibX",
+        "commit": "f6c16a307b3879b38894a4b712ea3d851ccb00ea",
+        "file": "src/main/java/org/moddingx/libx/datapack/DatapackHelper.java",
+        "blob": "de152c8d63ed988af47237c9bf6ad3700e101169"
+      },
+      "prepare": "scripts/prepare_libx_benchmark.py",
+      "requiredEvidence": [
+        "Recompile the original source and match the upstream class byte for byte",
+        "Load the Masterful Botany Curios pack with the native major and minor format and a clean log"
+      ]
+    },
+    {
       "id": "betterthirdperson",
       "name": "Better Third Person",
       "route": [
@@ -470,9 +493,13 @@
         },
         {
           "id": "botania",
+          "dependencyPorts": ["libx"],
           "installedMods": [
             "botania",
-            "patchouli"
+            "patchouli",
+            "masterfulbotany",
+            "libx",
+            "curios"
           ],
           "requiredEvidence": [
             "A Botania rod supplies dirt through the wand's registered inventory handler and consumes mana"

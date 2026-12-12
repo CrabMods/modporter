@@ -35,7 +35,7 @@ def file_sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def tree_sha(path, excluded=(), normalize_provenance=False):
+def tree_sha(path, excluded=(), normalize_provenance=False, *, original_bytes=None):
     root = Path(path).resolve(strict=True)
     if not root.is_dir():
         raise ValueError(f"Not a fingerprint directory: {root}")
@@ -52,6 +52,10 @@ def tree_sha(path, excluded=(), normalize_provenance=False):
         for name in files:
             child = Path(directory, name)
             relative = child.relative_to(root).as_posix()
+            if original_bytes and relative in original_bytes:
+                if original_bytes[relative] is not None:
+                    rows.append((relative, hashlib.sha256(original_bytes[relative]).hexdigest()))
+                continue
             content_sha = file_sha(child)
             if normalize_provenance and name == "MODPORTER-PROVENANCE.json":
                 provenance = read(child)
