@@ -871,6 +871,16 @@ class StructuralRefactorPass : Pass {
             errors.add("Item attribute modifier migration error: ${e.message}")
         }
 
+        // Extract screen handlers before deciding which subscriber annotations can be removed.
+        // Move client menu screen registration from private MenuScreens.register
+        // to NeoForge's RegisterMenuScreensEvent surface.
+        try {
+            val menuScreenChanges = migrateMenuScreensRegistration(projectDir, dryRun)
+            changes.addAll(menuScreenChanges)
+        } catch (e: Exception) {
+            errors.add("Menu screen registration migration error: ${e.message}")
+        }
+
         // NeoForge 1.21 deprecates EventBusSubscriber.Bus.MOD. Preserve
         // mod-bus semantics by registering static handlers on the mod event bus.
         try {
@@ -1017,15 +1027,6 @@ class StructuralRefactorPass : Pass {
             changes.addAll(deferredPresenceChanges)
         } catch (e: Exception) {
             errors.add("DeferredHolder presence migration error: ${e.message}")
-        }
-
-        // Move client menu screen registration from private MenuScreens.register
-        // to NeoForge's RegisterMenuScreensEvent surface.
-        try {
-            val menuScreenChanges = migrateMenuScreensRegistration(projectDir, dryRun)
-            changes.addAll(menuScreenChanges)
-        } catch (e: Exception) {
-            errors.add("Menu screen registration migration error: ${e.message}")
         }
 
         // Block.useItemOn now returns ItemInteractionResult. Preserve helper

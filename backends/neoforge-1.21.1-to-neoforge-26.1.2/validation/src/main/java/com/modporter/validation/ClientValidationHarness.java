@@ -608,6 +608,12 @@ public final class ClientValidationHarness {
                 return level.dimension().identifier().toString();
             }
 
+            @Override void surfaceTicket(ServerLevel level, net.minecraft.world.level.ChunkPos chunk, boolean add) {
+                var type = net.minecraft.server.level.TicketType.PORTAL;
+                if (add) level.getChunkSource().addTicketWithRadius(type, chunk, 2);
+                else level.getChunkSource().removeTicketWithRadius(type, chunk, 2);
+            }
+
             @Override int minY(ServerLevel level) {
                 return level.getMinY();
             }

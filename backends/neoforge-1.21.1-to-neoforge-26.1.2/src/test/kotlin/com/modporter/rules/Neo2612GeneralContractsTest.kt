@@ -459,6 +459,55 @@ class Neo2612GeneralContractsTest {
         assertFalse(output.contains("import net.minecraft.world.entity.animal.WaterAnimal;"), output)
     }
 
+    @Test fun `guarded setup restores an orphan screen listener exactly once and respects manual and automatic owners`() {
+        val (source, api) = fixture()
+        mapOf(
+            "net/neoforged/api/distmarker/Dist.java" to "package net.neoforged.api.distmarker; public enum Dist { CLIENT, DEDICATED_SERVER }",
+            "net/neoforged/bus/api/IEventBus.java" to "package net.neoforged.bus.api; public interface IEventBus { <T> void addListener(java.util.function.Consumer<T> hook); }",
+            "net/neoforged/fml/loading/FMLLoader.java" to "package net.neoforged.fml.loading; public class FMLLoader { public static net.neoforged.api.distmarker.Dist getDist(){ return null; } }",
+            "net/neoforged/fml/event/lifecycle/FMLClientSetupEvent.java" to "package net.neoforged.fml.event.lifecycle; public class FMLClientSetupEvent {}",
+            "net/neoforged/neoforge/client/event/RegisterMenuScreensEvent.java" to "package net.neoforged.neoforge.client.event; public class RegisterMenuScreensEvent {}"
+        ).forEach { (path, body) -> put(api, path, body) }
+        val clients = listOf("Orphan", "Manual", "Automatic", "Local")
+        for (client in clients) {
+            val annotation = if (client == "Automatic") "@net.neoforged.fml.common.EventBusSubscriber" else ""
+            val event = if (client == "Local") "String" else "RegisterMenuScreensEvent"
+            put(source, "src/main/java/example/$client.java", """
+                package example;
+                import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+                import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+                import net.neoforged.bus.api.SubscribeEvent;
+                $annotation
+                public class $client {
+                    public static void start(FMLClientSetupEvent e) {}
+                    @SubscribeEvent public static void screens($event e) {}
+                }
+            """.trimIndent())
+        }
+        val anchors = clients.joinToString("\n") { "bus.addListener(example.$it::start);" }
+        val file = put(source, "src/main/java/example/Demo.java", """
+            package example;
+            import net.neoforged.bus.api.IEventBus;
+            public class Demo {
+                public Demo(IEventBus bus) {
+                    if (net.neoforged.fml.loading.FMLLoader.getDist() == net.neoforged.api.distmarker.Dist.CLIENT) {
+                        $anchors
+                        bus.addListener(example.Manual::screens);
+                    }
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = com.github.javaparser.StaticJavaParser.parse(file.readText())
+        val guard = output.findFirst(com.github.javaparser.ast.stmt.IfStmt::class.java).orElseThrow()
+        val calls = guard.thenStmt.toString()
+        for (name in clients) {
+            assertEquals(if (name in setOf("Orphan", "Manual")) 1 else 0,
+                Regex("example\\.$name::screens").findAll(calls).count(), calls)
+        }
+    }
+
     @Test fun `nested registrations follow bound client sends and preserve server and mixed flows`() {
         val (source, api) = fixture()
         put(api, "net/neoforged/neoforge/network/PacketDistributor.java", """

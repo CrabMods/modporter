@@ -44,10 +44,13 @@ import org.slf4j.LoggerFactory;
 abstract class ModPorterContentGate {
     private static final Logger LOG = LoggerFactory.getLogger("ModPorterContent");
     private static final Gson JSON = new Gson();
-    private enum Kind { BLOCK, ITEM, MOB }
+    private enum Kind { MOB, BLOCK, ITEM }
     private record Subject(Kind kind, String id, Item item, EntityType<?> type) {}
     private record Live(Subject subject, int networkId, UUID uuid, BlockPos pos, String placed, int startTick) {}
     private final String namespace;
+    private final com.google.gson.JsonObject summonItems = com.google.gson.JsonParser.parseString(new String(
+        java.util.Base64.getDecoder().decode(System.getProperty("modporter.dimensionPolicy")),
+        java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject().getAsJsonObject("summonItems");
     private final List<Subject> subjects = new ArrayList<>();
     private final Map<String, List<String>> inventory = new LinkedHashMap<>();
     private final Map<String, Object> completed = new LinkedHashMap<>();
@@ -73,6 +76,8 @@ abstract class ModPorterContentGate {
     private boolean observed;
     private CompletableFuture<UUID> target;
     private UUID targetId;
+    private record GroundProof(UUID uuid, Item item, int ticks) {}
+    private GroundProof groundProof;
     private int aimTicks;
     private boolean restoring;
     private CompletableFuture<Boolean> serverRestored;
@@ -148,10 +153,26 @@ abstract class ModPorterContentGate {
             LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
             return true;
         }
+        if (current.subject().kind() == Kind.MOB && current.networkId() == -1) {
+            // Some creatures check their substrate on the first tick on both sides.
+            // Do not spawn until the client sees the same ground and fluid as the server.
+            BlockPos pos = current.pos();
+            if (!mc.level.isLoaded(pos) || !current.placed().equals(habitat(mc.level, pos))) return false;
+            Live prepared = current;
+            pending = server.submit(() -> spawnPrepared(prepared));
+            return false;
+        }
         if (current.subject().kind() == Kind.ITEM && (target != null || issued != null)) {
             if (!exerciseInput(mc)) return false;
         } else {
             if (!visible(mc)) return false;
+            // Sign-like blocks can open an editor as part of placement. Close it while its
+            // block entity still exists so the native update reaches the original target.
+            if (current.subject().kind() == Kind.BLOCK && mc.screen != null) {
+                mc.screen.onClose();
+                confirmed = 0;
+                return false;
+            }
             if (++confirmed < (current.subject().kind() == Kind.MOB ? 8 : 2)) return false;
             if (current.subject().kind() == Kind.ITEM) {
                 nextInput();
@@ -176,14 +197,22 @@ abstract class ModPorterContentGate {
     private UUID prepareTarget(Live live, Input input) {
         ServerPlayer player = player();
         ServerLevel level = server.overworld();
-        Entity ground = level.getEntity(live.networkId());
-        if (!(ground instanceof ItemEntity drop) || !live.uuid().equals(ground.getUUID())
-                || !drop.onGround() || drop.getItem().getItem() != live.subject().item()) {
-            throw new IllegalStateException("Missing ground stack before " + input + " for " + live.subject().id());
+        if (input == Input.ATTACK_AIR) {
+            // visible() has already witnessed both the held item and this grounded entity
+            // on the client. Seal the same live drop on the server, then remove it before
+            // testing actions that can move or destroy nearby item entities.
+            Entity ground = level.getEntity(live.networkId());
+            if (!(ground instanceof ItemEntity drop) || !live.uuid().equals(drop.getUUID()) || !drop.isAlive()
+                    || !drop.onGround() || drop.getItem().getItem() != live.subject().item()
+                    || player.getMainHandItem().getItem() != live.subject().item() || drop.tickCount <= live.startTick()) {
+                throw new IllegalStateException("Missing ground or held stack for " + live.subject().id());
+            }
+            groundProof = new GroundProof(drop.getUUID(), drop.getItem().getItem(), drop.tickCount - live.startTick());
+            drop.discard();
         }
         if (player.containerMenu != player.inventoryMenu) player.closeContainer();
         player.stopUsingItem();
-        clearProducts(level, live.uuid());
+        clearProducts(level);
         resetArea(level, true);
         ItemStack stack = live.subject().item().getDefaultInstance();
         resetCooldown(player, stack);
@@ -328,6 +357,8 @@ abstract class ModPorterContentGate {
         BlockPos pos = center.offset(0, 0, 2);
         LOG.info("[ModPorterContent] CHECK {} {}", subject.kind(), subject.id());
         if (subject.kind() == Kind.MOB) {
+            var ground = spawnGround(subject);
+            level.setBlock(pos.below(), ground.defaultBlockState(), Block.UPDATE_CLIENTS);
             MobCategory category = subject.type().getCategory();
             if (category == MobCategory.WATER_CREATURE || category == MobCategory.UNDERGROUND_WATER_CREATURE ||
                     category == MobCategory.WATER_AMBIENT || category == MobCategory.AXOLOTLS) {
@@ -336,11 +367,7 @@ abstract class ModPorterContentGate {
                     level.setBlock(cell, Blocks.WATER.defaultBlockState(), Block.UPDATE_CLIENTS);
                 }
             }
-            Entity mob = spawn(subject.type(), level, pos);
-            if (!(mob instanceof LivingEntity) || mob.getType() != subject.type() || level.getEntity(mob.getId()) != mob) {
-                throw new IllegalStateException("Registered creature did not spawn: " + subject.id());
-            }
-            return new Live(subject, mob.getId(), mob.getUUID(), pos, "", mob.tickCount);
+            return new Live(subject, -1, null, pos, habitat(level, pos), server.getTickCount());
         }
         ItemStack stack = subject.item().getDefaultInstance();
         if (stack.isEmpty() || stack.getItem() != subject.item()) {
@@ -361,6 +388,53 @@ abstract class ModPorterContentGate {
         drop.setNeverPickUp();
         if (!level.addFreshEntity(drop)) throw new IllegalStateException("Could not drop " + subject.id());
         return new Live(subject, drop.getId(), drop.getUUID(), pos, "", drop.tickCount);
+    }
+
+    private static Block spawnGround(Subject subject) {
+        String tagId = subject.id() + "_spawnable_on";
+        for (Block block : BuiltInRegistries.BLOCK) {
+            if (block.builtInRegistryHolder().tags().anyMatch(tag -> tag.location().toString().equals(tagId))) {
+                return block;
+            }
+        }
+        return Blocks.GRASS_BLOCK;
+    }
+
+    private static String habitat(Level level, BlockPos pos) {
+        return blockId(level.getBlockState(pos.below()).getBlock()) + "/" + blockId(level.getBlockState(pos).getBlock());
+    }
+
+    private Live spawnPrepared(Live live) {
+        ServerLevel level = server.overworld();
+        Subject subject = live.subject();
+        if (!habitat(level, live.pos()).equals(live.placed())) {
+            throw new IllegalStateException("Spawn environment changed before spawning " + subject.id());
+        }
+        Entity mob = summonItems.has(subject.id())
+            ? summon(level, subject, summonItems.get(subject.id()).getAsString())
+            : spawn(subject.type(), level, live.pos());
+        if (!(mob instanceof LivingEntity) || mob.getType() != subject.type() || level.getEntity(mob.getId()) != mob) {
+            throw new IllegalStateException("Registered creature did not spawn: " + subject.id());
+        }
+        return new Live(subject, mob.getId(), mob.getUUID(), live.pos(), live.placed(), mob.tickCount);
+    }
+
+    // A summon-only creature needs its real owner, lifetime and attachment data. Let the
+    // registered item initialize them and require a newly admitted entity of the exact type.
+    private Entity summon(ServerLevel level, Subject subject, String itemId) {
+        Item item = subjects.stream().filter(entry -> entry.item() != null && entry.id().equals(itemId))
+            .map(Subject::item).findFirst().orElseThrow(() -> new IllegalStateException("Missing summon item " + itemId));
+        ServerPlayer player = player();
+        var stack = item.getDefaultInstance();
+        player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+        player.inventoryMenu.broadcastChanges();
+        Set<UUID> before = new HashSet<>();
+        for (Entity entity : level.getAllEntities()) if (entity.getType() == subject.type()) before.add(entity.getUUID());
+        player.gameMode.useItem(player, level, stack, InteractionHand.MAIN_HAND);
+        for (Entity entity : level.getAllEntities()) {
+            if (entity.getType() == subject.type() && !before.contains(entity.getUUID()) && entity.isAlive()) return entity;
+        }
+        throw new IllegalStateException(itemId + " did not summon " + subject.id());
     }
 
     private static String blockId(Block block) {
@@ -384,6 +458,11 @@ abstract class ModPorterContentGate {
             }
             throw new IllegalStateException("Water placement failed for " + BuiltInRegistries.ITEM.getKey(item));
         }
+        // Bound both gravity directions for the first attempt. A floating block can leave
+        // the placement cell before the first client update. Retry with headroom for tall blocks.
+        level.setBlock(pos.above(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+        if (useOn(player, level, below, Direction.UP, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+        level.setBlock(pos.above(), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         for (Block support : List.of(Blocks.STONE, Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.FARMLAND,
                 Blocks.SAND, Blocks.SOUL_SAND, Blocks.END_STONE, Blocks.WATER)) {
             level.setBlock(below, support.defaultBlockState(), Block.UPDATE_CLIENTS);
@@ -413,10 +492,10 @@ abstract class ModPorterContentGate {
         return !level.getBlockState(target).isAir() && (block == item.getBlock() || block.asItem() == item);
     }
 
-    private void clearProducts(ServerLevel level, UUID keep) {
+    private void clearProducts(ServerLevel level) {
         List<Entity> spawned = new ArrayList<>();
         for (Entity entity : level.getAllEntities()) {
-            if (!entity.getUUID().equals(keep) && !originalEntities.contains(entity.getUUID())
+            if (!originalEntities.contains(entity.getUUID())
                     && entity.blockPosition().closerThan(center, 8)) spawned.add(entity);
         }
         spawned.forEach(Entity::discard);
@@ -463,30 +542,33 @@ abstract class ModPorterContentGate {
                 throw new IllegalStateException("Placed block did not persist " + subject.id());
             }
             result.put("placed", live.placed());
+        } else if (subject.kind() == Kind.ITEM) {
+            if (groundProof == null || !groundProof.uuid().equals(live.uuid()) || groundProof.item() != subject.item()
+                    || dispatched.size() != Input.values().length) {
+                throw new IllegalStateException("Incomplete drop or input evidence for " + subject.id());
+            }
+            result.put("uuid", live.uuid().toString());
+            result.put("serverTicks", groundProof.ticks());
+            result.put("onGround", true);
+            result.put("held", true);
+            result.put("inputs", List.copyOf(dispatched));
+            groundProof = null;
         } else {
             Entity entity = level.getEntity(live.networkId());
-            if (entity == null || !live.uuid().equals(entity.getUUID()) || entity.tickCount <= live.startTick()) {
-                throw new IllegalStateException("Missing server entity ticks for " + subject.id());
+            if (entity == null || !live.uuid().equals(entity.getUUID()) || entity.tickCount <= live.startTick()
+                    || entity.getType() != subject.type() || !entity.isAlive()) {
+                throw new IllegalStateException("Creature did not stay alive across server ticks: " + subject.id());
             }
             result.put("uuid", live.uuid().toString());
             result.put("serverTicks", entity.tickCount - live.startTick());
-            if (subject.kind() == Kind.ITEM) {
-                if (!(entity instanceof ItemEntity drop) || !drop.onGround() || drop.getItem().getItem() != subject.item()) {
-                    throw new IllegalStateException("Ground item mismatch for " + subject.id());
-                }
-                result.put("onGround", true);
-                result.put("held", true);
-                if (dispatched.size() != Input.values().length) throw new IllegalStateException("Missing input events");
-                result.put("inputs", List.copyOf(dispatched));
-            } else if (entity.getType() != subject.type() || !entity.isAlive()) {
-                throw new IllegalStateException("Creature did not stay alive " + subject.id());
-            }
+            result.put("spawnHabitat", live.placed());
+            if (summonItems.has(subject.id())) result.put("spawnItem", summonItems.get(subject.id()).getAsString());
             entity.discard();
         }
         if (player.containerMenu != player.inventoryMenu) player.closeContainer();
         player.stopUsingItem();
         player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-        clearProducts(level, null);
+        clearProducts(level);
         boolean last = ++index == subjects.size();
         resetArea(level, !last);
         String key = subject.kind() + "/" + subject.id();

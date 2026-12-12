@@ -20,6 +20,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.levelgen.Heightmap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,7 +49,7 @@ abstract class ModPorterDimensionGate {
     private int entryTick;
     private int searchStep;
     private int column;
-    private CompletableFuture<Boolean> surfaceReady;
+    private ChunkPos surfaceChunk;
     private int visibleTicks;
     private volatile String expectedLevel;
     private CompletableFuture<Boolean> pending;
@@ -56,6 +57,7 @@ abstract class ModPorterDimensionGate {
 
     abstract String id(Level level);
     abstract int minY(ServerLevel level);
+    abstract void surfaceTicket(ServerLevel level, ChunkPos chunk, boolean add);
     abstract boolean spawning(ServerLevel level);
     abstract void spawning(ServerLevel level, boolean enabled);
     abstract boolean move(ServerPlayer player, ServerLevel level, double x, double y, double z, float yaw, float pitch);
@@ -141,25 +143,29 @@ abstract class ModPorterDimensionGate {
 
         int tick = server.getTickCount();
         if (tick - entryTick > policy.get("timeoutServerTicks").getAsInt()) {
+            releaseSurface();
             throw new IllegalStateException("Dimension did not stabilize or required natural mobs did not tick in "
                 + id(destination) + ", observed " + tickedMobs.keySet());
         }
-        if (surfaceReady != null) {
-            if (!surfaceReady.isDone()) return false;
-            if (!surfaceReady.join()) throw new IllegalStateException("Destination chunk unavailable in " + id(destination));
-            surfaceReady = null;
+        if (surfaceChunk != null) {
+            if (destination.getChunkSource().getChunkNow(searchStep * 12, column * 2) == null) return false;
             int x = searchStep * 192 + 8;
             int z = column * 32 + 8;
             int y = destination.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
             if (y <= minY(destination) && column < 5) {
-                requestSurface(++column);
+                releaseSurface();
+                requestSurface(column + 1);
                 return false;
             }
             if (y <= minY(destination)) y = minY(destination) + 64;
             if (!player.getAbilities().mayfly) throw new IllegalStateException("Expected the owned creative player");
             player.getAbilities().flying = true;
-            if (!move(player, destination, x + 0.5, y + 1.0, z + 0.5, homeYaw, homePitch)) {
-                throw new IllegalStateException("Failed to enter " + expectedLevel);
+            try {
+                if (!move(player, destination, x + 0.5, y + 1.0, z + 0.5, homeYaw, homePitch)) {
+                    throw new IllegalStateException("Failed to enter " + expectedLevel);
+                }
+            } finally {
+                releaseSurface();
             }
             player.onUpdateAbilities();
             return false;
@@ -223,17 +229,17 @@ abstract class ModPorterDimensionGate {
     }
 
     private void requestSurface(int index) {
-        // ServerChunkCache#getChunkFuture waits synchronously when invoked by the server thread.
-        // Its off-thread path schedules the work on the native chunk executor. Poll the future
-        // from the same visit without blocking a server tick or excluding generation from the audit.
+        // A plain async FULL request only retains its chunk for one tick. Hold the native
+        // portal ticket while terrain is generated. Poll on the server thread without blocking it.
         column = index;
-        int cx = searchStep * 12;
-        int cz = index * 2;
-        var chunks = destination.getChunkSource();
-        surfaceReady = CompletableFuture.supplyAsync(() -> chunks.getChunkFuture(cx, cz,
-                net.minecraft.world.level.chunk.status.ChunkStatus.FULL, true))
-            .thenCompose(request -> request)
-            .thenApply(result -> result.isSuccess());
+        surfaceChunk = new ChunkPos(searchStep * 12, index * 2);
+        surfaceTicket(destination, surfaceChunk, true);
+    }
+
+    private void releaseSurface() {
+        if (surfaceChunk == null) return;
+        surfaceTicket(destination, surfaceChunk, false);
+        surfaceChunk = null;
     }
 
     private void observeNaturalMobs() {

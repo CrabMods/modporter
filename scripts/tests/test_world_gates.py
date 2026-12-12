@@ -97,6 +97,26 @@ class WorldGatesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "In-world registry error"):
             self.check(self.transcript().replace(marker, "[Render thread/ERROR] item use failed\n" + marker))
 
+    def test_summoned_creatures_require_the_real_item_as_well_as_live_ticks(self):
+        self.inventory["MOB"] = ["aether:cloud_minion"]
+        self.inventory["ITEM"] = ["aether:cloud_staff"]
+        self.manifest["expectedRegisteredItemIds"] = ["aether:soil", "aether:cloud_staff"]
+        self.samples["ITEM/aether:cloud_staff"] = self.samples.pop("ITEM/aether:wand")
+        mob = self.samples.pop("MOB/aether:sheepuff")
+        self.samples["MOB/aether:cloud_minion"] = mob
+        with self.assertRaisesRegex(ValueError, "Missing native summoning"):
+            self.check(self.transcript())
+        mob["spawnItem"] = "aether:cloud_staff"
+        self.assertTrue(self.check(self.transcript())["passed"])
+
+    def test_native_key_events_cannot_cover_a_missing_menu_screen(self):
+        valid = self.transcript()
+        for log in ["[Render thread/WARN] [minecraft/MenuScreens]: Failed to create screen for menu type: aether:book",
+                    "[Render thread/ERROR] [renderer]: frame failed"]:
+            marked = valid.replace("[ModPorterContent] OK ITEM/", log + "\n[ModPorterContent] OK ITEM/")
+            with self.assertRaisesRegex(ValueError, "In-world registry error"):
+                self.check(valid, marked)
+
     def test_requires_real_mob_ticks_and_an_actual_block(self):
         for value in (dict(aiEnabled=False), dict(ticks=0), dict(spawnReason="COMMAND")):
             visits = copy.deepcopy(self.visits)

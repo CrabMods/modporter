@@ -6,7 +6,8 @@ import uuid
 
 INPUTS = ["ATTACK_AIR", "ATTACK_BLOCK", "ATTACK_ENTITY", "USE_AIR", "USE_ENTITY", "USE_BLOCK"]
 MARKER = re.compile(r"\[ModPorterContent\] (BEGIN|CHECK|OK|RESTORED|PASS) (.+)$")
-ERROR = re.compile(r"(?i)(?:[ /\[](ERROR|FATAL|SEVERE)(?:\]|:|\s)|Exception in thread|Ticking entity|^Caused by: )")
+ERROR = re.compile(r"(?i)(?:[ /\[](ERROR|FATAL|SEVERE)(?:\]|:|\s)|Exception in thread|Ticking entity|^Caused by: "
+                   r"|Failed to create screen for menu type:)")
 ID = re.compile(r"[a-z0-9_.-]+:[a-z0-9_./-]+")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 

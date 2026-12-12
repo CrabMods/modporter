@@ -3,6 +3,9 @@
   "minimumServerTicks": 120,
   "minimumMobTicks": 40,
   "timeoutServerTicks": 1400,
+  "summonItems": {
+    "aether:cloud_minion": "aether:cloud_staff"
+  },
   "naturalMobs": {
     "aether:the_aether": ["aether:sheepuff"]
   }

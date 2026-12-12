@@ -145,6 +145,13 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None):
     if harness is not None:
         require(harness.get("dimensionVisits") == result, "Harness and native dimension log disagree")
     coverage = content.verify(logs, harness, manifest, namespace)
+    summons = json.loads(POLICY.read_text(encoding="utf-8"))["summonItems"]
+    for creature in coverage["inventory"]["MOB"]:
+        if creature in summons:
+            item = summons[creature]
+            require(item in coverage["inventory"]["ITEM"] and
+                    coverage["observations"][f"MOB/{creature}"].get("spawnItem") == item,
+                    f"Missing native summoning evidence for {creature} from {item}")
     require(coverage["player"] == result["player"], "Player changed between dimension and content checks")
     return {"passed": True, "contract": live_contract(), "expectedDimensions": sorted(expected),
             "runtime": result, "worldContent": coverage}

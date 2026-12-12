@@ -39,6 +39,12 @@ internal object LegacyDimensionVisits {
         final class LegacyDimensionGate extends ModPorterDimensionGate {
             @Override String id(Level level) { return level.dimension().location().toString(); }
             @Override int minY(ServerLevel level) { return level.getMinBuildHeight(); }
+            @Override void surfaceTicket(ServerLevel level, ChunkPos chunk, boolean add) {
+                var type = net.minecraft.server.level.TicketType.PORTAL;
+                BlockPos key = chunk.getMiddleBlockPosition(64);
+                if (add) level.getChunkSource().addRegionTicket(type, chunk, 2, key);
+                else level.getChunkSource().removeRegionTicket(type, chunk, 2, key);
+            }
             @Override boolean spawning(ServerLevel level) {
                 return level.getGameRules().getBoolean(net.minecraft.world.level.GameRules.RULE_DOMOBSPAWNING);
             }

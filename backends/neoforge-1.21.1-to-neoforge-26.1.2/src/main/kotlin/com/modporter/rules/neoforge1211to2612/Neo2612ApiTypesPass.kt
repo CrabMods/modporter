@@ -504,6 +504,7 @@ class Neo2612ApiTypesPass(
         // Project call sites for constant-argument proofs; a method reference hides its arguments.
         val callsByName by lazy { sourceUnits.values.flatMap { it.second.findAll(MethodCallExpr::class.java) }.groupBy { it.nameAsString } }
         val projectUnits by lazy { sourceUnits.values.map { it.second } }
+        val clientEventWiring = Neo2612ClientEventWiring(projectUnits)
         val clientSends by lazy { Neo2612PayloadContracts.clientOnlySends(callsByName, types()) }
         val fluidStorage = Neo2612FluidStorage(projectUnits)
         val projectDeclaredTypes by lazy { Neo2612LibraryApiSurfaces.projectDeclaredTypes(projectUnits) }
@@ -1323,6 +1324,7 @@ class Neo2612ApiTypesPass(
                     actions += Neo2612PlayerContracts.plan(project, unit, types())
                     actions += gui.plan(unit)
                     actions += Neo2612ButtonContracts.plan(unit, types())
+                    actions += clientEventWiring.plan(unit)
                     actions += legacyStageListeners.plan(unit)
                     actions += flywheelModels.plan(unit)
                     actions += Neo2612XaeroWorldMap.plan(unit, targetXaeroWorldMapPinned)

@@ -5067,6 +5067,9 @@ internal fun StructuralRefactorPass.detectLazyOptionalUsage(
 }
 
 internal val modBusEventTypeOwners = setOf(
+    "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent",
+    "net.neoforged.neoforge.client.event.RegisterEntitySpectatorShadersEvent",
+    "net.minecraftforge.client.event.RegisterEntitySpectatorShadersEvent",
     "net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent",
     "net.minecraftforge.event.entity.EntityAttributeCreationEvent",
     "net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent",
@@ -5108,6 +5111,9 @@ internal val modBusEventTypeOwners = setOf(
 )
 
 internal val clientOnlyModBusEventTypeOwners = setOf(
+    "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent",
+    "net.neoforged.neoforge.client.event.RegisterEntitySpectatorShadersEvent",
+    "net.minecraftforge.client.event.RegisterEntitySpectatorShadersEvent",
     "net.neoforged.neoforge.client.event.EntityRenderersEvent",
     "net.minecraftforge.client.event.EntityRenderersEvent",
     "net.neoforged.neoforge.client.event.RegisterColorHandlersEvent",

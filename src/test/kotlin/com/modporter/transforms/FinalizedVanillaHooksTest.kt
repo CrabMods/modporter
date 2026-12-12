@@ -46,6 +46,64 @@ class FinalizedVanillaHooksTest {
     }
 
     @Test
+    fun `client setup helpers and unknown subscriptions survive conversion to explicit listeners`() {
+        val src = directory.resolve("src/main/java/example")
+        src.createDirectories()
+        val main = src.resolve("Demo.java")
+        val client = src.resolve("Display.java")
+        main.writeText("""
+            package example;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.fml.ModContainer;
+            import net.neoforged.fml.common.Mod;
+            @Mod("demo")
+            public class Demo {
+                public Demo(ModContainer container) {
+                    IEventBus bus = container.getEventBus();
+                    ITEMS.register(bus);
+                }
+            }
+        """.trimIndent())
+        client.writeText("""
+            package example;
+            import net.neoforged.fml.common.EventBusSubscriber;
+            import net.neoforged.api.distmarker.Dist;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+            import net.neoforged.neoforge.client.event.RegisterEntitySpectatorShadersEvent;
+            import net.minecraft.client.gui.screens.MenuScreens;
+            @EventBusSubscriber(value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
+            public class Display {
+                @SubscribeEvent
+                public static void init(FMLClientSetupEvent event) {
+                    event.enqueueWork(() -> {
+                        registerScreens();
+                        doOtherWork();
+                    });
+                }
+                public static void registerScreens() {
+                    MenuScreens.register(Menus.INDEX.get(), IndexScreen::new);
+                }
+                @SubscribeEvent
+                public static void filters(RegisterEntitySpectatorShadersEvent event) {}
+                @SubscribeEvent
+                public static void extra(third.party.ModEvent event) {}
+            }
+        """.trimIndent())
+        val result = StructuralRefactorPass().apply(directory)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val owner = main.readText()
+        for (name in listOf("init", "registerScreens", "filters")) {
+            assertTrue(Regex("""Display::$name\b""").findAll(owner).count() == 1, owner)
+        }
+        val hooks = client.readText()
+        assertTrue(hooks.contains("@EventBusSubscriber("), hooks)
+        assertTrue(hooks.contains("@SubscribeEvent\n    public static void extra("), hooks)
+        assertTrue(hooks.contains("event.register(Menus.INDEX.get(), IndexScreen::new)"), hooks)
+        assertTrue(hooks.contains("doOtherWork();"), hooks)
+    }
+
+    @Test
     fun `entity eating and widget rendering retain their bodies in overridable target hooks`() {
         val file = directory.resolve("src/main/java/example/Hooks.java")
         file.parent.createDirectories()

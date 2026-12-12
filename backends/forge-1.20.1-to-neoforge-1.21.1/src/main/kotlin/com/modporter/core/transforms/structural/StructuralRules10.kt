@@ -1612,7 +1612,14 @@ internal fun StructuralRefactorPass.migrateStaticModBusSubscribers(projectDir: P
                     mainChanged = true
                 }
             }
-            (handlers.map { it.annotationRange } + listOf(annotation.range))
+            // An unrecognized event or an annotation with extra arguments must still be
+            // discovered by FML. Never remove the class subscriber while it owns such a hook.
+            val retained = Regex("""@(?:net\.neoforged\.bus\.api\.)?SubscribeEvent\b""")
+                .findAll(executableCode).any { marker ->
+                    javaTypeBlockContainingOffset(marker.range.first, typeBlocks) == owner &&
+                        handlers.none { marker.range.first in it.annotationRange }
+                }
+            (handlers.map { it.annotationRange } + if (retained) emptyList() else listOf(annotation.range))
                 .distinct()
                 .sortedByDescending { it.first }
                 .forEach { text = text.removeRange(it.first, it.last + 1) }
