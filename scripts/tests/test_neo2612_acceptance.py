@@ -760,6 +760,18 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
             candidate.write_text(text, encoding="utf-8")
             upstream.write_text(text.replace("file:///x", "file:///y"), encoding="utf-8")
             audit.inherited_build.compare(candidate, upstream, [":test"])
+            def missing(project, file="item.json"):
+                return text.replace("missing foo", json.dumps(
+                    f"missing {project / 'src' / 'main' / 'resources' / file} (cwd={project})")[1:-1])
+            roots = dict(candidate_root=Path(directory) / "target", source_root=Path(directory) / "input")
+            candidate.write_text(missing(roots["candidate_root"]), encoding="utf-8")
+            upstream.write_text(missing(roots["source_root"]), encoding="utf-8")
+            audit.inherited_build.compare(candidate, upstream, [":test"], **roots)
+            for changed in (missing(roots["source_root"], "other.json"), missing(Path(directory) / "foreign")):
+                upstream.write_text(changed, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "changed failure"):
+                    audit.inherited_build.compare(candidate, upstream, [":test"], **roots)
+            candidate.write_text(text, encoding="utf-8")
             for other in [text.replace("test1", "test2"), text.replace("missing foo", "missing bar"),
                           text.replace('":test"', '":other"'), text.replace('"failed": 1', '"failed": 2'),
                           text.replace(":test FAILED", ":compileTestJava FAILED"),
@@ -769,6 +781,55 @@ class InheritedExcludedBuildTaskTests(unittest.TestCase):
                     audit.inherited_build.compare(candidate, upstream, [":test"])
             with self.assertRaisesRegex(ValueError, "distinct logs"):
                 audit.inherited_build.compare(candidate, candidate, [":test"])
+
+    def test_input_classpath_must_match_the_candidate_and_the_executed_input_test(self):
+        import json
+        with tempfile.TemporaryDirectory(prefix="modporter-input-classpath-") as directory:
+            root = Path(directory)
+            upstream = root / "input"
+            upstream.mkdir()
+            def write(path, text):
+                path.write_text(text, encoding="utf-8")
+                return audit.artifact(path)
+            hook = SCRIPTS.parent / "backends/neoforge-1.21.1-to-neoforge-26.1.2/validation/scripts/strict-failures.init.gradle"
+            rows = [{"kind": "failure", "task": ":test", "className": "Example", "name": "checksTag",
+                     "causes": [{"type": "AssertionError", "message": "missing tag", "site": "Example:8"}]},
+                    {"kind": "summary", "task": ":test", "failed": 1, "total": 3, "skipped": 0, "result": "FAILURE"}]
+            failure = ("> Task :test FAILED\n" +
+                       "".join(audit.inherited_build.MARKER + json.dumps(row) + "\n" for row in rows) +
+                       "Execution failed for task ':test'.\n> There were failing tests.\nBUILD FAILED\n")
+            proof = {"schema": audit.inherited_build.SCHEMA, "inputRoot": str(upstream), "sourceModule": ":",
+                     "inputBuildScript": write(upstream / "build.gradle", "plugins { id 'net.neoforged.moddev' }"),
+                     "assembleLog": write(root / "assemble.log", "BUILD SUCCESSFUL\n"),
+                     "probeLog": write(root / "candidate.log", failure), "tasks": [":test"],
+                     "inputTestClasspath": {"module": ":", "initScript": audit.artifact(hook),
+                                            "candidateBuildScript": write(root / "build.gradle",
+                                                                          "// modporter-test-modding-classpath\n")}}
+            export = {"projectDir": str(root), "inheritedExcludedTasks": [
+                {"path": ":test", "type": "org.gradle.api.tasks.testing.Test"}]}
+
+            def verify(prefix="MODPORTER_INPUT_TEST_CLASSPATH :\n"):
+                proof["tasksLog"] = write(root / "input.log", prefix + failure)
+                path = root / "proof.json"
+                write(path, json.dumps(proof))
+                return audit.inherited_excluded_build_tasks(export, path, "> Task :test SKIPPED\n",
+                                                            upstream, upstream, "")
+
+            self.assertEqual(verify()[0]["path"], ":test")
+            for wrong in ("", "MODPORTER_INPUT_TEST_CLASSPATH :other\n",
+                          "MODPORTER_INPUT_TEST_CLASSPATH :\n" * 2):
+                with self.assertRaisesRegex(ValueError, "recorded module"):
+                    verify(wrong)
+            export["projectDir"] = str(upstream)
+            with self.assertRaisesRegex(ValueError, "Candidate lacks"):
+                verify()
+            export["projectDir"] = str(root)
+            proof["inputTestClasspath"]["module"] = ":different"
+            with self.assertRaisesRegex(ValueError, "matching failed test"):
+                verify()
+            del proof["inputTestClasspath"]
+            with self.assertRaisesRegex(ValueError, "recorded module"):
+                verify()
 
     def test_proven_inherited_failure_passes_and_unproven_or_core_tasks_fail_closed(self):
         import json

@@ -402,7 +402,10 @@ The 26.1.2 candidate build collects diagnostics in one Gradle invocation with
 `--continue`. A failed non-core check may be attributed to the 1.21.1 input
 only after a successful upstream assembly and reproduction of the same
 failure. For tests, both runs must report the same failed cases, exceptions,
-assertion sites and suite counts. An upstream test compilation failure cannot
+assertion sites and suite counts. When the conversion exposes ModDevGradle's
+main classpath to unit tests, the comparison runs the unchanged input tests
+with the input's own main classpath. The proof records the module, the
+candidate build script and the Gradle hook. An upstream test compilation failure cannot
 explain a failing test in the migrated project. The strict receipt retains the
 original logs and their hashes. Reuse checks the proof again. These exceptions
 do not waive any required runtime scenario or gameplay observation.

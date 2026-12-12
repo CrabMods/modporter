@@ -1590,8 +1590,27 @@ def inherited_excluded_build_tasks(export, proof_path, build_log, input_root, in
                 f"Inherited excluded task was not skipped in candidate build: {path}")
         records.append(dict(path=path, type=task_type, reason=INHERITED_TASK_FAILURE_REASON))
     require(sorted(proof.get("tasks") or []) == sorted(seen), "Inherited build tasks proof task set differs from archive record")
-    inherited_build.compare(Path(proof["probeLog"]["path"]), Path(proof["tasksLog"]["path"]), sorted(seen),
-                            {task["path"] for task in excluded if task["type"] == "org.gradle.api.tasks.testing.Test"})
+    classpath = proof.get("inputTestClasspath")
+    wiring = re.findall(r"(?m)^MODPORTER_INPUT_TEST_CLASSPATH (\S+)$",
+                        Path(proof["tasksLog"]["path"]).read_text(encoding="utf-8-sig"))
+    require(wiring == ([proof["sourceModule"]] if classpath else []),
+            "Upstream test classpath does not match its recorded module")
+    if classpath:
+        require(classpath.get("module") == proof["sourceModule"]
+                and proof["sourceModule"].rstrip(":") + ":test" in seen,
+                "Upstream test classpath requires a matching failed test task")
+        hook = Path(__file__).resolve().parents[1] / "backends/neoforge-1.21.1-to-neoforge-26.1.2/validation/scripts/strict-failures.init.gradle"
+        require(same_path(classpath["initScript"]["path"], hook)
+                and classpath["initScript"]["sha256"] == sha(hook), "Changed upstream test classpath hook")
+        script = Path(classpath["candidateBuildScript"]["path"])
+        require(same_path(script.parent, export["projectDir"]) and script.name in ("build.gradle", "build.gradle.kts")
+                and "// modporter-test-modding-classpath" in script.read_text(encoding="utf-8-sig").splitlines(),
+                "Candidate lacks the corresponding ModDevGradle test classpath wiring")
+    tasks_log = Path(proof["tasksLog"]["path"])
+    inherited_build.compare(Path(proof["probeLog"]["path"]), tasks_log, sorted(seen),
+                            {task["path"] for task in excluded if task["type"] == "org.gradle.api.tasks.testing.Test"},
+                            Path(export["projectDir"]) if export.get("projectDir") else None,
+                            tasks_log.parent / "inherited-1211-probe" / (source_module or ""))
     return records
 
 

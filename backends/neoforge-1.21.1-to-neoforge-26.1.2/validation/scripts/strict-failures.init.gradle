@@ -1,5 +1,22 @@
 // Observe each real test task on both inputs. Never change test selection or outcomes.
 if (gradle.parent != null) return
+// The 1.21.1 ModDevGradle input may expose its SDK only to main. Mirror the
+// converter's test wiring with that input's own SDK, never the candidate's.
+def upstreamModule = gradle.startParameter.projectProperties['modporterInputTestClasspath']
+if (upstreamModule != null) {
+    gradle.projectsEvaluated {
+        def module = gradle.rootProject.project(upstreamModule)
+        if (!module.pluginManager.hasPlugin('net.neoforged.moddev')) {
+            throw new GradleException("Expected a ModDevGradle input for " + upstreamModule)
+        }
+        def sources = module.extensions.getByType(org.gradle.api.tasks.SourceSetContainer)
+        def main = sources.getByName('main')
+        def tests = sources.getByName('test')
+        tests.compileClasspath += main.compileClasspath
+        tests.runtimeClasspath += main.runtimeClasspath
+        module.logger.lifecycle('MODPORTER_INPUT_TEST_CLASSPATH ' + module.path)
+    }
+}
 gradle.beforeProject { project ->
     project.tasks.withType(org.gradle.api.tasks.testing.AbstractTestTask).configureEach { task ->
         def record = { data ->

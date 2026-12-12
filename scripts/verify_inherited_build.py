@@ -1,16 +1,17 @@
 """Require matching failure evidence before excluding an inherited Gradle check."""
+import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
-import sys
 
 
 SCHEMA = "modporter.inherited-1211-build-tasks.v2"
 MARKER = "MODPORTER_TEST_RESULT "
 
 
-def failure_evidence(log, path, test=False):
+def failure_evidence(log, path, test=False, project=None):
     """Compare actual assertions. A failed compile, crash, or generic exit code is not a test result."""
     escaped = re.escape(path)
     reasons = re.findall(rf"(?m)^Execution failed for task '{escaped}'\.\n(> .+)", log)
@@ -31,6 +32,19 @@ def failure_evidence(log, path, test=False):
                     or any(not error["type"] or not (error["message"] or error["site"])
                            for error in failure["causes"])):
                 raise ValueError(f"Incomplete test identity or exception for {path}")
+            # A test may report both its absolute source path and working directory.
+            # Compare only the independently known root prefix. Keep the file,
+            # exception, assertion site, stack and every other character literal.
+            if project is not None:
+                root = str(project.resolve())
+                for cause in failure["causes"]:
+                    message = cause["message"] or ""
+                    suffix = f" (cwd={root})"
+                    prefix = message.removesuffix(suffix)
+                    source = str(project.resolve() / "src" / "main") + os.sep
+                    if prefix != message and prefix.count(root) == 1 and source in prefix:
+                        cause["message"] = prefix.replace(root, "<project>") + " (cwd=<project>)"
+                        cause["relativeToTestProject"] = True
         return Counter(json.dumps(event, sort_keys=True) for event in records)
     # An external command can exit with the same status for many unrelated reasons.
     # Only accept it if its task-local diagnostic output also matches.
@@ -46,7 +60,7 @@ def failure_evidence(log, path, test=False):
     return diagnostic, output
 
 
-def compare(probe, baseline, tasks, test_tasks=()):
+def compare(probe, baseline, tasks, test_tasks=(), candidate_root=None, source_root=None):
     if probe.samefile(baseline):
         raise ValueError("The upstream and migrated builds require distinct logs")
     current, source = (p.read_text(encoding="utf-8-sig") for p in (probe, baseline))
@@ -55,9 +69,16 @@ def compare(probe, baseline, tasks, test_tasks=()):
         if not tasks or Counter(failed) != Counter(tasks) or "BUILD FAILED" not in log:
             raise ValueError(f"Expected tasks did not fail on {label}: {tasks} vs {failed}")
     for path in tasks:
-        if failure_evidence(current, path, path in test_tasks) != failure_evidence(source, path, path in test_tasks):
+        if failure_evidence(current, path, path in test_tasks, candidate_root) != failure_evidence(source, path, path in test_tasks, source_root):
             raise ValueError(f"New or changed failure on {path}, not proven inherited")
 
 
 if __name__ == "__main__":
-    compare(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("probe", type=Path)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("tasks", nargs="+")
+    parser.add_argument("--candidate-root", type=Path)
+    parser.add_argument("--source-root", type=Path)
+    args = parser.parse_args()
+    compare(args.probe, args.baseline, args.tasks, candidate_root=args.candidate_root, source_root=args.source_root)

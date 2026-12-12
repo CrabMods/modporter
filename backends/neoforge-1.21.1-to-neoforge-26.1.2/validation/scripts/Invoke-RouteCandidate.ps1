@@ -1092,8 +1092,23 @@ $jar = if ($priorBuild) {
             throw "1.21.1 input assemble failed ($assembleExit), so candidate failure cannot be proven inherited; see $inheritedAssembleLog"
         }
         $inheritedTasksLog = Join-Path $evidenceRoot 'inherited-1211-tasks.log'
+        $upstreamArguments = @()
+        $testClasspathProof = $null
+        $testPath = $gradleProjectPath.TrimEnd(':') + ':test'
+        if ($failedTasks -ccontains $testPath) {
+            $buildFile = @('build.gradle', 'build.gradle.kts') | ForEach-Object { Join-Path $ModuleRoot $_ } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if ($buildFile -and (Select-String -LiteralPath $buildFile -CaseSensitive -Pattern '^// modporter-test-modding-classpath$' -Quiet)) {
+                $upstreamArguments = @('--project-prop', "modporterInputTestClasspath=$gradleProjectPath")
+                $testClasspathProof = [ordered]@{
+                    module = $gradleProjectPath
+                    candidateBuildScript = Get-Artifact $buildFile
+                    initScript = Get-Artifact $failureInit
+                }
+            }
+        }
         $inputExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($failedTasks + @('--continue',
-            '--init-script', $failureInit, '--no-configuration-cache', '--no-daemon', '--console=plain') + $cacheArguments) `
+            '--init-script', $failureInit, '--no-configuration-cache', '--no-daemon', '--console=plain') + $upstreamArguments + $cacheArguments) `
             $inputProbeDir $inheritedTasksLog $inputEnv
         # Retain the sealed logs even if the failure does not reproduce. Clean up the probe
         # before reporting a mismatch so a failed comparison does not leak a project copy.
@@ -1103,7 +1118,8 @@ $jar = if ($priorBuild) {
         & pwsh -NoProfile -File $RecycleHelper -ScopeRoot $evidenceRoot -LiteralPath $inputProbeDir -ExpectedTreeSha256 $probeSha | Out-Null
         if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $inputProbeDir)) { throw "Failed recycling $inputProbeDir" }
         if ($inputExit -eq 0) { throw "Upstream did not reproduce the candidate failures; see $inheritedTasksLog" }
-        & $python -B $failureVerifier $probeLog $inheritedTasksLog @failedTasks
+        $probeModule = if ($SourceModule) { Join-Path $inputProbeDir $SourceModule } else { $inputProbeDir }
+        & $python -B $failureVerifier $probeLog $inheritedTasksLog @failedTasks --candidate-root $ModuleRoot --source-root $probeModule
         if ($LASTEXITCODE -ne 0) { throw "Candidate failures differ from upstream; see $probeLog and $inheritedTasksLog" }
         if (Test-Path -LiteralPath $libs) {
             foreach ($partial in @(Get-ChildItem -LiteralPath $libs -Filter *.jar -File)) {
@@ -1125,6 +1141,7 @@ $jar = if ($priorBuild) {
             inputRoot = $InputRoot
             sourceModule = $gradleProjectPath
             inputBuildScript = Get-Artifact $inputBuildScript
+            inputTestClasspath = $testClasspathProof
             probeLog = Get-Artifact $probeLog
             assembleLog = Get-Artifact $inheritedAssembleLog
             tasksLog = Get-Artifact $inheritedTasksLog
