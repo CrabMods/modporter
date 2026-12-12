@@ -19,6 +19,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -599,8 +600,11 @@ abstract class ModPorterContentGate {
         level.setBlock(pos.above(), Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         for (Direction face : List.of(Direction.NORTH, Direction.DOWN)) {
             BlockPos support = pos.relative(face.getOpposite());
-            level.setBlock(support, Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
-            if (useOn(player, level, support, face, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+            // Hanging roots and wall plants may require soil instead of a solid rock face.
+            for (Block substrate : List.of(Blocks.STONE, Blocks.DIRT, Blocks.MOSS_BLOCK)) {
+                level.setBlock(support, substrate.defaultBlockState(), Block.UPDATE_CLIENTS);
+                if (useOn(player, level, support, face, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+            }
             level.setBlock(support, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         }
         throw new IllegalStateException("No verified placement of " + BuiltInRegistries.ITEM.getKey(item));
@@ -610,7 +614,14 @@ abstract class ModPorterContentGate {
                                  BlockPos target, BlockItem item) {
         Vec3 point = Vec3.atCenterOf(support).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
         BlockHitResult hit = new BlockHitResult(point, face, support, false);
-        player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+        var used = player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+        // Vanilla right click continues to Item.use after PASS. Some BlockItems place
+        // only by ray tracing from the player's eyes, even on a solid surface.
+        if (used == InteractionResult.PASS && player.getMainHandItem().getItem() == item &&
+                level.getBlockState(target).getBlock() != item.getBlock()) {
+            player.lookAt(EntityAnchorArgument.Anchor.EYES, point);
+            player.gameMode.useItem(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND);
+        }
         Block block = level.getBlockState(target).getBlock();
         return !level.getBlockState(target).isAir() && (block == item.getBlock() || block.asItem() == item);
     }
