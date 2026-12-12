@@ -137,7 +137,7 @@ internal class Forge1122StableProducerPass(
             "Opaque API declarations require an independent source contract"
         }
         val (note, summary) = when (rule) {
-            DESCRIPTORS -> API_NOTE to "Rebind complete abstract callback descriptors and retain parameter annotations"
+            DESCRIPTORS -> API_NOTE to "Rebind complete abstract callback descriptors and retain nullability annotations"
             INTEGRAL -> if (strings) STRING_NOTE to
                 "Preserve live string references, null diagnostics and the original packet limits"
             else if (directions) DIRECTION_NOTE to
@@ -391,6 +391,9 @@ internal class Forge1122StableProducerPass(
             "net.minecraft.entity.player" to setOf("EntityPlayer", "EntityPlayerMP", "PlayerEntity", "ServerPlayerEntity"),
             "net.minecraft.world" to setOf("World"),
             "javax.annotation" to setOf("Nonnull"),
+            "java.lang" to setOf("Object"),
+            "java.util" to setOf("List"),
+            "net.minecraft.util" to (PROTECTED.getValue("net.minecraft.util") + setOf("EnumHand", "Hand")),
         )
         private val ROCK_NOTE = ReportNote("Rock constructor properties",
             "Only the verified constructor, effective blast resistance, tool requirement and pillar axis " +

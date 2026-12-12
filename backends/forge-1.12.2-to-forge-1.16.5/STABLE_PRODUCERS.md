@@ -557,19 +557,22 @@ declarations. No access transformer or runtime shim is needed for these types.
 
 The unit of migration is a closed source API, not a method name. Every selected
 public interface must contain only distinct, non-overloaded abstract callbacks
-and optionally its own stateless label enums. Use explicit imports and direct
-slots. Every method must have a proved migrating type. The old player and server
-player, dye, block state and facing roles become `PlayerEntity`,
-`ServerPlayerEntity`, `DyeColor`, `BlockState` and `Direction` respectively.
-Primitive slots, world, position, stack, label order and argument-free
-`@Nonnull` parameter annotations are retained. The exact selection reserves
+and optionally its own stateless label enums. Use explicit imports. Old player, server player,
+living base, dye, block state, facing and hand become `PlayerEntity`,
+`ServerPlayerEntity`, `LivingEntity`, `DyeColor`, `BlockState`, `Direction`
+and `Hand` respectively. Each interface needs a migrating slot, and each method
+must use one unless it is a separate no-argument primitive boolean query.
+Primitive slots, world, position, stack, the plain `Object` return, local
+label order and an exact `List<ItemStack>` are retained. The caller still
+owns its list: no copy, replacement, filtering or wrapper is generated.
+Keep argument-free `@Nonnull` on reference parameters or stack results. The exact selection reserves
 player declaration aliases for this transaction; actual coordinate reads still
 go through their own checks. Both target projections must re-establish the
 same ordered type roles, labels and annotations before installation.
 
 This changes JVM descriptors. It does not provide binary compatibility. Caller
 or implementer source in the graph, bodies, inheritance, unverified annotations,
-generic or array slots, native shadows and mixed generations are refused.
+other generic or array slots, native shadows and mixed generations are refused.
 External users must be audited and rebuilt separately; this does not migrate a
 registration site, an implementation or a saved representation. In particular,
 block state is no longer an interface and dye label spelling is not stable

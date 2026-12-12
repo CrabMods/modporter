@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
 import javax.lang.model.element.*;
+import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 
@@ -13,6 +14,7 @@ import static com.modporter.rules.forge1122to1165.StableProjectAttribution.*;
 /** Opaque, declaration-only source API, never an event or a use-site rewrite. */
 final class CallbackDescriptorAttribution {
     private static final String NONNULL = "javax.annotation.Nonnull";
+    private static final String LIST = "java.util.List";
 
     private enum Role {
         PLAYER("net.minecraft.entity.player.EntityPlayer", "net.minecraft.entity.player.PlayerEntity"),
@@ -20,6 +22,8 @@ final class CallbackDescriptorAttribution {
         DYE("net.minecraft.item.EnumDyeColor", "net.minecraft.item.DyeColor"),
         STATE("net.minecraft.block.state.IBlockState", "net.minecraft.block.BlockState"),
         FACING("net.minecraft.util.EnumFacing", "net.minecraft.util.Direction"),
+        HAND("net.minecraft.util.EnumHand", "net.minecraft.util.Hand"),
+        LIVING("net.minecraft.entity.EntityLivingBase", "net.minecraft.entity.LivingEntity"),
         STACK("net.minecraft.item.ItemStack"),
         WORLD("net.minecraft.world.World"),
         POSITION("net.minecraft.util.math.BlockPos");
@@ -82,18 +86,24 @@ final class CallbackDescriptorAttribution {
             require(!line.isStatic() && symbol instanceof TypeElement && imported.add(symbol),
                 "Only unique explicit native role imports are supported");
             if (symbol.equals(nonnull)) continue;
+            if (symbol.equals(unit.binary(LIST))) {
+                require(symbol.getKind() == ElementKind.INTERFACE, "Expected the platform list interface");
+                continue;
+            }
             Role role = Arrays.stream(Role.values()).filter(r -> r.name(old).equals(symbol.toString()))
                 .findFirst().orElseThrow(() -> new IllegalArgumentException("Unsupported callback type import"));
             var type = unit.binary(role.name(old));
             var kind = switch (role) {
                 case STATE -> old ? ElementKind.INTERFACE : ElementKind.CLASS;
-                case DYE, FACING -> ElementKind.ENUM;
+                case DYE, FACING, HAND -> ElementKind.ENUM;
                 default -> ElementKind.CLASS;
             };
             require(type.equals(symbol) && symbol.getKind() == kind,
                 "The declaration must refer to the exact native binary kind");
             if (role == Role.SERVER) require(unit.task().getTypes().asElement(type.getSuperclass())
                 .equals(unit.binary(Role.PLAYER.name(old))), "Unverified server player hierarchy");
+            if (role == Role.LIVING) require(unit.task().getTypes().isSubtype(
+                unit.binary(Role.PLAYER.name(old)).asType(), type.asType()), "Unverified living entity hierarchy");
             nativeTypes.put(symbol, role);
             if (old && role.changes()) edits.add(unit.span(tree, role.source, role.target));
         }
@@ -107,46 +117,69 @@ final class CallbackDescriptorAttribution {
             var name = method.getSimpleName().toString();
             require(names.add(name) && method.getModifiers().equals(Set.of(Modifier.PUBLIC, Modifier.ABSTRACT)) &&
                 tree.getBody() == null && tree.getDefaultValue() == null && tree.getReceiverParameter() == null &&
-                tree.getThrows().isEmpty() && !method.isVarArgs() && tree.getTypeParameters().isEmpty() &&
-                tree.getModifiers().getAnnotations().isEmpty(), "No overloaded, inherited or executable callback");
+                tree.getThrows().isEmpty() && !method.isVarArgs() && tree.getTypeParameters().isEmpty(), "No overloaded, inherited or executable callback");
             int before = renamed;
-            String result = slot(tree.getReturnType(), method.getReturnType());
+            String result = slot(tree.getReturnType(), method.getReturnType(), true);
+            var resultAnnotations = tree.getModifiers().getAnnotations();
+            if (!resultAnnotations.isEmpty()) {
+                require(result.equals(Role.STACK.target), "Only opaque stack results may declare Nonnull");
+                result = contract(resultAnnotations) + result;
+            }
             var parameters = new ArrayList<String>();
             for (int i = 0; i < tree.getParameters().size(); i++) {
                 var p = tree.getParameters().get(i);
                 var arg = method.getParameters().get(i);
                 var annotations = p.getModifiers().getAnnotations();
-                String prefix = "";
-                if (!annotations.isEmpty()) {
-                    require(annotations.size() == 1 && annotations.get(0).getArguments().isEmpty() &&
-                        annotations.get(0).getAnnotationType() instanceof IdentifierTree annotation &&
-                        unit.element(annotation).equals(nonnull) && !arg.asType().getKind().isPrimitive(),
-                        "Only an unchanged, argument-free Nonnull parameter annotation is supported");
-                    used.add(nonnull);
-                    prefix = "@" + NONNULL + ":";
-                }
-                parameters.add(prefix + slot(p.getType(), arg.asType()) + " " + arg.getSimpleName());
+                require(annotations.isEmpty() || !arg.asType().getKind().isPrimitive(),
+                    "Primitive parameters cannot declare Nonnull");
+                parameters.add(contract(annotations) + slot(p.getType(), arg.asType(), false) + " " + arg.getSimpleName());
             }
-            require(renamed != before, "Every method needs at least one verified migrating descriptor slot");
+            require(renamed != before || parameters.isEmpty() && result.equals("boolean"),
+                "Only a separate no-argument flag may accompany migrating callbacks");
             proof.add("method:" + name + "(" + String.join(",", parameters) + ")->" + result);
         }
-        require(!names.isEmpty() && used.containsAll(nested), "An empty contract or unused local enum is not eligible");
+        require(renamed > 0 && used.containsAll(nested), "An empty contract or unused local enum is not eligible");
         used.removeAll(nested);
         require(used.equals(imported), "Native role imports must exactly match the public API");
         edits.sort(Comparator.comparingInt(Edit::start));
         return new Plan(List.copyOf(edits), List.copyOf(proof));
     }
 
-    private String slot(Tree tree, TypeMirror type) {
+    private String contract(List<? extends AnnotationTree> annotations) {
+        if (annotations.isEmpty()) return "";
+        require(annotations.size() == 1 && annotations.get(0).getArguments().isEmpty() &&
+            annotations.get(0).getAnnotationType() instanceof IdentifierTree annotation &&
+            unit.element(annotation).equals(nonnull), "Only an argument-free Nonnull contract is supported");
+        used.add(nonnull);
+        return "@" + NONNULL + ":";
+    }
+
+    private String stackList(ParameterizedTypeTree tree, TypeMirror type) {
+        var list = unit.binary(LIST);
+        var stack = unit.binary(Role.STACK.target);
+        var expected = unit.task().getTypes().getDeclaredType(list, stack.asType());
+        require(tree.getType() instanceof IdentifierTree && unit.element(tree.getType()).equals(list) &&
+            tree.getTypeArguments().size() == 1 && tree.getTypeArguments().get(0) instanceof IdentifierTree argument &&
+            unit.element(argument).equals(stack) && nativeTypes.get(stack) == Role.STACK &&
+            type instanceof DeclaredType && unit.task().getTypes().isSameType(type, expected),
+            "Only the intact platform List with one exact native stack argument is supported");
+        used.add(list);
+        used.add(stack);
+        return LIST + "<" + Role.STACK.target + ">";
+    }
+
+    private String slot(Tree tree, TypeMirror type, boolean result) {
+        if (tree instanceof ParameterizedTypeTree list) return stackList(list, type);
         if (tree instanceof PrimitiveTypeTree p) {
             require(type.getKind() == p.getPrimitiveTypeKind() &&
                 (type.getKind() == TypeKind.VOID || type.getKind().isPrimitive()), "Unexpected primitive slot");
             return type.toString();
         }
-        require(tree instanceof IdentifierTree, "Use direct, non-array, non-generic callback slots");
+        require(tree instanceof IdentifierTree, "Use a direct opaque callback slot or a stack list");
         Element id = unit.element(tree);
         require(id instanceof TypeElement && unit.task().getTypes().isSameType(type, id.asType()),
             "The declared type and the resolved slot must agree");
+        if (result && id.equals(unit.binary("java.lang.Object"))) return "java.lang.Object";
         used.add(id);
         if (nested.contains(id)) return id.toString();
         Role role = nativeTypes.get(id);
