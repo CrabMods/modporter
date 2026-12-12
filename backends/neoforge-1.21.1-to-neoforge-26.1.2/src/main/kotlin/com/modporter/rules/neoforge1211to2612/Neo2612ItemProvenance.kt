@@ -76,6 +76,8 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                          val receiver: String? = null) : Root
         /** A compound only mod code writes item data into (NeoForge persistent data, item custom data, project data in this process). */
         data class Owned(val text: String) : Root
+        /** First parameter of a bound SavedData.Factory deserializer consumed by vanilla storage. */
+        data class SavedInput(val holder: ClassOrInterfaceDeclaration) : Root
         /** A compound 26.1.2 vanilla code just wrote. */
         data class Vanilla(val text: String) : Root
         /** Packet or contraption capture transports the tag of the same project-owned holder. */
@@ -479,6 +481,9 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
                 }
                 is LambdaExpr -> {
                     // `list.forEach(entry -> ...)` or `list.stream()...map(entry -> ...)` over a ListTag: the parameter is each element.
+                    savedFactoryOwner(owner, declaration, types)?.let { holder ->
+                        return listOf(Trace(Root.SavedInput(holder), emptyList()))
+                    }
                     val attached = attachedItemInput(owner, types)
                     if (attached != null) {
                         trace(attached, types, next).map { it + Step.AttachedItem }
@@ -749,6 +754,31 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         return null
     }
 
+    private fun savedFactoryOwner(lambda: LambdaExpr, parameter: Parameter, types: TypeSolver): ClassOrInterfaceDeclaration? {
+        if (lambda.parameters.size != 2 || lambda.parameters[0] !== parameter) return null
+        val factory = lambda.parentNode.orElse(null) as? ObjectCreationExpr ?: return null
+        if (factory.arguments.size !in 2..3 || factory.getArgument(1) !== lambda || factory.anonymousClassBody.isPresent) return null
+        val constructor = runCatching { factory.resolve() }.getOrNull() ?: return null
+        if (constructor.declaringType().qualifiedName != "$SAVED_DATA.Factory") return null
+        val read = factory.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (read.nameAsString !in setOf("computeIfAbsent", "get") || read.arguments.size != 2 ||
+            read.getArgument(0) !== factory) return null
+        val method = sourceCall(read, types) ?: return null
+        if (method.declaringType().qualifiedName != "net.minecraft.world.level.storage.DimensionDataStorage") return null
+        val holder = lambda.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: return null
+        val name = holder.fullyQualifiedName.orElse(null) ?: return null
+        if (!runCatching { isA(holder.resolve(), SAVED_DATA) }.getOrDefault(false)) return null
+        val loaded = (lambda.expressionBody.orElse(null) as? MethodCallExpr) ?: return null
+        val deserializer = sourceCall(loaded, types) ?: return null
+        if (!deserializer.isStatic || deserializer.declaringType().qualifiedName != name ||
+            deserializer.returnType.describe() != name) return null
+        // Only allow direct, unmodified forwarding of the compound. Every caller and
+        // the matching item writer must independently satisfy the normal proof.
+        if (loaded.arguments.none { it is NameExpr && declaration(it) === parameter }) return null
+        if (lambda.findAll(AssignExpr::class.java).isNotEmpty()) return null
+        return holder
+    }
+
     /**
      * The pinned Catnip IntAttached#read sends the Item compound to its decoder in both SDKs. Bind the Ejector's
      * matched list before using that contract: its entries are only produced by IntAttached.withZero and read.
@@ -855,6 +885,9 @@ internal class Neo2612ItemProvenance(private val units: List<CompilationUnit>,
         is Root.BlockEntityData -> Proof(Mode.RUNTIME, "block entity data of `${root.stack}` (written by its type's own writer); " +
             blockEntityClasses(trace.path, implied) + "; " + writers(trace.path, implied, shape, types, required = false), root.stack)
         is Root.Owned -> Proof(Mode.LEGACY, "${root.text}; ${writers(trace.path, implied, shape, types)}")
+        is Root.SavedInput -> Proof(Mode.LEGACY,
+            "the ${root.holder.nameAsString} SavedData.Factory deserializer; " +
+                writers(trace.path, implied, shape, types, holder = root.holder))
         is Root.Param -> param(root, trace.path, implied, shape, types, depth)
         // The port's marked save reads as written, and an empty compound (or one below it) as the empty stack, whatever an
         // unmarked compound is taken for.
