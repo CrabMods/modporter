@@ -1,0 +1,322 @@
+package com.modporter.rules.forge1122to1165
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.ReportNote
+import java.nio.file.Path
+
+/** Producer declarations proved against a distinct stable-39 export. No new global ABI aliases. */
+internal class Forge1122StableProducerPass(
+    private val mode: String,
+    private val source: String? = System.getenv(STABLE),
+    private val client: String? = System.getenv(Forge1122StockGeometryPass.CLIENT),
+    private val server: String? = System.getenv(Forge1122StockGeometryPass.SERVER),
+) : Forge1122ProjectResourcesPass() {
+    override val name = "Forge 1.12.2 stable-39 producer contracts"
+    override val order = 108
+    private val oldNetty: String? = System.getenv(OLD_NETTY)
+    private val stockNetty: String? = System.getenv(STOCK_NETTY)
+    private val logApi: String? = System.getenv(LOG_API)
+    private val guava: String? = System.getenv(Forge1122StockGeometryPass.GUAVA)
+    private val chosen = RULES.filterKeys { it in mode.split(',') }
+    private val integral = INTEGRAL_MODE in chosen
+    private val transport = POSITION_MODE in chosen || COLLECTOR_MODE in chosen || reservesNativeTagGraph
+    override val scopes = chosen.values.ifEmpty { listOf(SERIALIZER) }.map { id ->
+        Scope.attributed(id, "src/main/java") { module, session -> prepare(module, id, session) }
+    }
+
+    private data class Inputs(
+        val source: Path,
+        val client: Path,
+        val server: Path,
+        val oldNetty: Path?,
+        val stockNetty: Path?,
+        val logApi: Path?,
+        val guava: Path?,
+    )
+
+    private fun verified() = Inputs(
+        StockResourceFiles.checked(source,
+            "c1f251be000c014ac05e18c0ca6cf1382281171186ffd76907844aa4197eb53c",
+            "Forge 14.23.5.2860 stable-39 named client export"),
+        StockResourceFiles.checked(client,
+            "b4905b126c0ed1ef97b2f1f92ed48af00c2c157b5c740f4531b617d4d558ce48",
+            "stock MCP client projection"),
+        StockResourceFiles.checked(server,
+            "a886f3e7f1403de0d017109188430e70400d03a32e8256c6ffc80945de05f4d5",
+            "stock MCP server projection"),
+        if (transport) StockResourceFiles.checked(oldNetty,
+            "fd5ad66cdd0a496d281b26c699f4511da7c3f95083659ebb7bae22dab876581a",
+            "1.12.2 Netty 4.1.9.Final") else null,
+        if (transport) StockResourceFiles.checked(stockNetty,
+            "972642d0037706485747d34ce50fd67a15f0ed3d8a781882d683824c9977bc86",
+            "1.16.5 Netty 4.1.25.Final") else null,
+        if (COLLECTOR_MODE in chosen) StockResourceFiles.checked(logApi,
+            "ab9cadc80e234580e3f3c8c18644314fccd4b3cd3f7085d4e934866cb561b95d",
+            "Independent Log4j API 2.17.0 compiler control") else null,
+        if (integral) StockResourceFiles.checked(guava,
+            "972139718abc8a4893fa78cba8cf7b2c903f35c97aaf44fa3031b0669948b480", "publisher Guava 21.0") else null,
+    )
+
+    /**
+     * The earlier generic compound pass may defer only three independently proven
+     * vector-coordinate writes. The same registered producer must prove the complete
+     * source and both candidate projections. A skipped or failed preflight owns nothing.
+     * Installation keeps the ordinary shared transaction and repeats attribution.
+     */
+    internal fun ownsVectorCompound(module: Path, file: Path, input: String): Boolean {
+        if (TRANSFORM_MODE !in chosen || java.nio.file.Files.readString(file) != input) return false
+        val result = analyze(module)
+        return result.errors.isEmpty() && result.skipped.isEmpty() && result.refusals.isEmpty() &&
+            result.changes.count {
+                it.file == file && it.ruleId == TRANSFORM && it.before == "setDouble" && it.after == "putDouble"
+            } == 3 && java.nio.file.Files.readString(file) == input
+    }
+
+    // This owner covers the entire callback graph, even when the graph fails.
+    // The generic compound pass must never commit one implementation beforehand.
+    internal val reservesNativeTagGraph get() = integral || CALLBACKS_MODE in chosen
+
+    private fun prepare(module: Path, rule: String, session: StableProjectAttribution.Session): Plan {
+        require(chosen.isNotEmpty() && chosen.keys.joinToString(",") == mode) {
+            "Select unique stable-39 producers in order: " + RULES.keys.joinToString(",")
+        }
+        require(!reservesNativeTagGraph || chosen.keys.all { it == CALLBACKS_MODE || it == INTEGRAL_MODE }) {
+            "A persistence graph must be independently closed"
+        }
+        require(integral || guava == null) { "Guava is only supported for integral frames in this profile" }
+        require(transport || (oldNetty == null && stockNetty == null)) {
+            "Netty controls require a framed, collector or persistence profile"
+        }
+        require(COLLECTOR_MODE in chosen || logApi == null) {
+            "The log API control requires a tag collector profile"
+        }
+        val (note, summary) = when (rule) {
+            INTEGRAL -> INTEGRAL_NOTE to "Rebind an integral tag codec while retaining its native packet representation"
+            CALLBACKS -> CALLBACKS_NOTE to "Rebind opaque native tag parameters and preserve delegate descriptors"
+            EQUIPMENT -> EQUIPMENT_NOTE to "Keep the ordered entity, stack and slot callback descriptor"
+            COLLECTOR -> COLLECTOR_NOTE to "Keep rejected tags non-throwing and preserve collector identities"
+            TRANSFORM -> TRANSFORM_NOTE to "Preserve canonical vector coordinates, numeric calls and paired tags"
+            FINITE -> FINITE_NOTE to "Rebind the native enum selector and preserve every authored label and default"
+            SERIALIZER -> NOTE to "Rebind the inherited serializer contract, preserving both default methods"
+            POSITION -> POSITION_NOTE to "Preserve three full-width signed VarInts without packing coordinates"
+            else -> ROCK_NOTE to "Preserve rock, blast resistance, tool requirement and original axis"
+        }
+        require(System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV) == null &&
+            System.getenv(PinnedSourceBinaryAbi.ENV) == null) { "Unclosed producer dependency" }
+        val root = module.toRealPath().resolve("src/main/java")
+        val pins = verified()
+        fun inspect(path: Path, sources: Map<Path, String>, files: Set<Path>, legacy: Boolean):
+            Map<Path, StableProjectAttribution.Plan> {
+            // Dedicated distributions can bundle their own Netty copy. Resolve the pinned API first.
+            val dependencies = listOfNotNull(if (legacy) pins.oldNetty else pins.stockNetty,
+                if (legacy) null else pins.logApi, pins.guava, path)
+            return when (rule) {
+                INTEGRAL -> IntegralFrameAttribution.inspect(session, dependencies, sources, files, legacy)
+                CALLBACKS -> OpaqueTagAttribution.inspect(session, dependencies, sources, files, legacy)
+                EQUIPMENT -> EquipmentCallbackAttribution.inspect(session, dependencies, sources, files, legacy)
+                COLLECTOR -> TagCollectorAttribution.inspect(session, dependencies, sources, files, legacy)
+                TRANSFORM -> VectorTransformAttribution.inspect(session, dependencies, sources, files, legacy)
+                FINITE -> EnumDirectionAttribution.inspect(session, dependencies, sources, files, legacy)
+                SERIALIZER -> IdentitySerializerAttribution.inspect(session, dependencies, sources, files, legacy)
+                POSITION -> FullWidthPositionAttribution.inspect(session, dependencies, sources, files, legacy)
+                else -> SimpleRockAttribution.inspect(session, dependencies, sources, files, legacy)
+            }
+        }
+        val graph = NativeSubscriptionCohort(root) { require(verified() == pins) }
+        val selected = linkedSetOf<Path>()
+        val mapped = linkedSetOf<Path>()
+        val parser = JavaParser(ParserConfiguration().setStoreTokens(true)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
+        for (file in graph.paths) {
+            val text = graph.read(file).decodeToString(throwOnInvalidSequence = true)
+            require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(text) &&
+                text.codePoints().noneMatch(Character::isIdentifierIgnorable)) {
+                "Producer attribution requires literal canonical Java identifiers: $file"
+            }
+            // Exact lexical tokens only; a retained Javadoc link or string literal is not
+            // an old binary dependency on the second run. javac proves the actual owner below.
+            val candidate = when (rule) {
+                CALLBACKS, INTEGRAL -> "NBTTagCompound" in text || "CompoundNBT" in text || "NBTBase" in text || "INBT" in text
+                EQUIPMENT -> "EntityEquipmentSlot" in text || "EquipmentSlotType" in text
+                COLLECTOR -> "Collector" in text && ("NBTTagList" in text || "ListNBT" in text)
+                TRANSFORM -> "Vec3d" in text || "Vector3d" in text
+                FINITE -> "EnumFacing" in text || "Direction" in text
+                SERIALIZER -> "DataSerializer" in text
+                POSITION -> "ByteBufUtils" in text || "PacketBuffer" in text
+                else -> "Block" in text
+            }
+            if (!candidate) continue
+            require(text.length <= 65536) { "Oversized producer source" }
+            val parsed = parser.parse(text)
+            require(parsed.isSuccessful && parsed.result.isPresent) { "Unparsed producer candidate" }
+            val unit = parsed.result.get()
+            val tokens = unit.tokenRange.orElseThrow().map { it.text }.toSet()
+            if (rule == CALLBACKS || rule == INTEGRAL) {
+                // Partition the inventory, not authorization. An unrelated buffer import
+                // cannot satisfy either role: both still require exact resolved declarations.
+                if (integral && CALLBACKS_MODE in chosen && (rule == INTEGRAL) != ("PacketBuffer" in tokens)) continue
+                if ("NBTTagCompound" in tokens || "NBTBase" in tokens) selected.add(file)
+                if ("CompoundNBT" in tokens || "INBT" in tokens) mapped.add(file)
+            } else if (rule == EQUIPMENT) {
+                if ("EntityEquipmentSlot" in tokens) selected.add(file)
+                if ("EquipmentSlotType" in tokens) mapped.add(file)
+            } else if (rule == COLLECTOR) {
+                if ("Collector" in tokens && "NBTTagList" in tokens) selected.add(file)
+                if ("Collector" in tokens && "ListNBT" in tokens) mapped.add(file)
+            } else if (rule == TRANSFORM) {
+                if ("Vec3d" in tokens) selected.add(file)
+                if ("Vector3d" in tokens) mapped.add(file)
+            } else if (rule == FINITE) {
+                if ("EnumFacing" in tokens) selected.add(file)
+                if ("Direction" in tokens && unit.types.any { it.isEnumDeclaration }) mapped.add(file)
+            } else if (rule == POSITION) {
+                if ("ByteBufUtils" in tokens) selected.add(file)
+                if ("PacketBuffer" in tokens) mapped.add(file)
+            } else if (rule == SERIALIZER) {
+                if ("DataSerializer" in tokens) selected.add(file)
+                if ("IDataSerializer" in tokens) mapped.add(file)
+            } else {
+                val parents = unit.findAll(ClassOrInterfaceDeclaration::class.java)
+                    .flatMap { it.extendedTypes }.map { it.nameAsString }
+                if ("BlockRotatedPillar" in tokens) selected.add(file)
+                if ("RotatedPillarBlock" in tokens) mapped.add(file)
+                if ("Block" in parents) {
+                    if ("Properties" in tokens) mapped.add(file) else selected.add(file)
+                }
+            }
+        }
+        require(selected.isEmpty() || mapped.isEmpty()) { "Mixed $rule preimages need coordinated review" }
+        if (selected.isEmpty() && mapped.isEmpty()) return Plan.sources(graph, note)
+        Forge1122NativeOwnerSourceGuard.check(root, PROTECTED)
+        val originals = graph.compilerInputs()
+        val proof = if (selected.isEmpty()) emptyMap() else inspect(pins.source, originals, selected, true)
+        for ((file, plan) in proof) {
+            val before = originals.getValue(file)
+            val after = StringBuilder(before)
+            var limit = before.length
+            for (edit in plan.edits().asReversed()) {
+                require(edit.end() <= limit && before.substring(edit.start(), edit.end()) == edit.before())
+                after.replace(edit.start(), edit.end(), edit.after())
+                limit = edit.start()
+            }
+            graph.stage(file, before.encodeToByteArray(), after.toString(), plan.edits().map {
+                Change(file, it.line(), summary, it.before(), it.after(), Confidence.HIGH, rule)
+            })
+        }
+        graph.onProjection(rule) { sources ->
+            for (target in listOf(pins.client, pins.server)) {
+                val result = inspect(target, sources, selected.ifEmpty { mapped }, false)
+                require(proof.all { (file, plan) -> result.getValue(file).evidence() == plan.evidence() }) {
+                    "$rule producer semantics changed on the target"
+                }
+            }
+        }
+        return Plan.sources(graph, note)
+    }
+
+    companion object {
+        const val ENV = "MODPORTER_FORGE1122_STABLE_PRODUCERS"
+        const val STABLE = "MODPORTER_FORGE1122_STABLE39_CLIENT"
+        const val MODE = "identity-serializer"
+        const val SERIALIZER = "forge1122-1165.stable-identity-serializer"
+        const val ROCK_MODE = "simple-rock"
+        const val BOTH = "$MODE,$ROCK_MODE"
+        const val ROCK = "forge1122-1165.stable-simple-rock"
+        const val POSITION_MODE = "full-width-position"
+        const val POSITION = "forge1122-1165.stable-full-width-position"
+        const val OLD_NETTY = "MODPORTER_FORGE1122_STABLE_SOURCE_NETTY"
+        const val STOCK_NETTY = "MODPORTER_FORGE1165_STOCK_TARGET_NETTY"
+        const val FINITE_MODE = "direction-map"
+        const val FINITE = "forge1122-1165.stable-direction-map"
+        const val TRANSFORM_MODE = "vector-transform"
+        const val TRANSFORM = "forge1122-1165.stable-vector-transform"
+        private val TRANSFORM_NOTE = ReportNote("Canonical vector transforms",
+            "Preserve legacy signed-zero allocation, native yaw, numeric overloads and paired coordinate tags. " +
+                "External callers, tag identity, mutable state and unverified vector subclasses are not covered.")
+        const val COLLECTOR_MODE = "tag-collector"
+        const val COLLECTOR = "forge1122-1165.stable-tag-collector"
+        const val LOG_API = "MODPORTER_FORGE1165_STOCK_LOG_API"
+        private val COLLECTOR_NOTE = ReportNote("Native tag collectors",
+            "Preserve ListTag's non-throwing refusal, diagnostics, bound-reference checks and merge aliasing. " +
+                "Only native tag values, ordinary buffer collectors and closed source graphs are covered.")
+        const val EQUIPMENT_MODE = "equipment-callback"
+        const val EQUIPMENT = "forge1122-1165.stable-equipment-callback"
+        private val EQUIPMENT_NOTE = ReportNote("Equipment callbacks",
+            "Rebind complete abstract void notifications only. Preserve every ordered parameter and slot. " +
+                "No game event registration, calls, handlers or external consumer ABI are implied.")
+        const val CALLBACKS_MODE = "opaque-tag-callbacks"
+        const val CALLBACKS = "forge1122-1165.stable-opaque-tag-callbacks"
+        private val CALLBACKS_NOTE = ReportNote("Opaque tag callback family",
+            "Rebind native parameter types, generic delegates and inherited contracts without operating on tag data. " +
+                "No tag payload conversion, third-party callback implementation, transport or world state is inferred.")
+        const val INTEGRAL_MODE = "integral-tag-frames"
+        const val INTEGRAL = "forge1122-1165.stable-integral-tag-frames"
+        private val INTEGRAL_NOTE = ReportNote("Integral tag and packet codecs",
+            "Bind both directions for one primitive field. Keep unsigned byte masks, missing-key behavior, " +
+                "dirty notifications and the original packet width or VarInt. No floating, array or string codec, " +
+                "packet registration, external caller or world-save conversion is inferred.")
+        private val RULES = linkedMapOf(
+            MODE to SERIALIZER, ROCK_MODE to ROCK, POSITION_MODE to POSITION, FINITE_MODE to FINITE,
+            TRANSFORM_MODE to TRANSFORM, COLLECTOR_MODE to COLLECTOR, EQUIPMENT_MODE to EQUIPMENT, CALLBACKS_MODE to CALLBACKS,
+            INTEGRAL_MODE to INTEGRAL)
+        private val FINITE_NOTE = ReportNote("Direction enum maps",
+            "Native labels, explicit default, null selection and local enum mappings are preserved. " +
+                "Ordinal tables, stateful constants and unverified consumers are not covered.")
+        private val POSITION_NOTE = ReportNote("Full-width position frames",
+            "Three separate signed VarInts, not a packed long. UUID halves and the caller's ByteBuf remain " +
+                "in their original order. Smaller caps, channel registration and unverified consumers are held.")
+        private val PROTECTED = mapOf(
+            "net.minecraft.entity" to setOf("EntityLivingBase", "LivingEntity", "Entity"),
+            "net.minecraft.inventory" to setOf("EntityEquipmentSlot", "EquipmentSlotType"),
+            "net.minecraft.item" to setOf("ItemStack"),
+            "net.minecraftforge.fml.common.network" to setOf("ByteBufUtils"),
+            "io.netty.buffer" to setOf("ByteBuf", "Unpooled"),
+            "org.apache.logging.log4j" to setOf("Logger", "LogManager"),
+            "net.minecraft.util.math" to setOf("BlockPos", "Vec3i", "Vec3d", "MathHelper"),
+            "net.minecraft.util.math.vector" to setOf("Vector3i", "Vector3d"),
+            "net.minecraft.nbt" to setOf("CompoundNBT", "NBTTagCompound", "NBTTagList", "ListNBT", "NBTBase",
+                "INBT", "NBTTagByteArray", "ByteArrayNBT", "EndNBT", "NBTTagEnd"),
+            "net.minecraft.block" to setOf("Block", "BlockRotatedPillar", "RotatedPillarBlock",
+                "AbstractBlock", "SoundType", "BlockState"),
+            "net.minecraft.block.material" to setOf("Material"),
+            "net.minecraft.util" to setOf("Direction", "EnumFacing"),
+            "net.minecraft.state" to setOf("StateHolder"),
+            "net.minecraft.network.datasync" to setOf("DataSerializer", "IDataSerializer", "DataParameter"),
+            "net.minecraft.network" to setOf("PacketBuffer"),
+        )
+        private val ROCK_NOTE = ReportNote("Rock constructor properties",
+            "Only the verified constructor, effective blast resistance, tool requirement and pillar axis " +
+                "are migrated. Harvest events, registration, metadata conversion and existing saves are not covered.")
+        private val NOTE = ReportNote("Serializer identity defaults",
+            "The key retains its int and exact serializer, and copies preserve identity. Packet layouts, " +
+                "key stringification, linked consumers, Forge registration and deployment are not covered.")
+
+        fun requireOneWriterProfile(keys: Set<String>) {
+            if (ENV !in keys) return
+            val allowed = setOf(
+                ENV, STABLE, OLD_NETTY, STOCK_NETTY, LOG_API,
+                Forge1122StockGeometryPass.CLIENT, Forge1122StockGeometryPass.SERVER,
+                Forge1122StatePropertiesPass.SOURCE_ABI_ENV, Forge1122ProjectLanguagesPass.ENV,
+                Forge1122ProjectPackMetadataPass.ENV, Forge1122ProjectVariantsPass.ENV,
+                Forge1122ProjectVariantsPass.OLD_CLIENT, Forge1122ProjectVariantsPass.NEW_CLIENT,
+                Forge1122ProjectStockTexturesPass.ENV, Forge1122ProjectStockTexturesPass.ART_ENV,
+            )
+            // Only an independent persistence graph can be combined with this source forwarder.
+            // A translated dependency, a second source root or any other Java writer stays held.
+            val profile = System.getenv(ENV)
+            val persistence = profile in setOf(CALLBACKS_MODE, INTEGRAL_MODE, "$CALLBACKS_MODE,$INTEGRAL_MODE")
+            val library = if (persistence && profile != CALLBACKS_MODE) setOf(Forge1122StockGeometryPass.GUAVA)
+                else emptySet()
+            val common = if (persistence && Forge1122CommonTranslationPass.ENV in keys) {
+                setOf(Forge1122CommonTranslationPass.ENV, CommonTranslationAbi.SERVER)
+            } else emptySet()
+            require(keys.none {
+                (it.startsWith("MODPORTER_FORGE1122_") || it.startsWith("MODPORTER_FORGE1165_")) && it !in allowed && it !in common && it !in library
+            }) { "Separate the stable-39 producer profile from independent Forge Java writers" }
+        }
+    }
+}

@@ -30,7 +30,7 @@ internal class Forge1122FeatureProducerSource(module: Path, oldAbi: String, guav
     private val solver = CombinedTypeSolver(listOf(forge, JarTypeSolver(guava.also {
         require(it.isAbsolute && Files.isRegularFile(it,NOFOLLOW_LINKS) && it.toRealPath() == it &&
             sha(Files.readAllBytes(it)) == "972139718abc8a4893fa78cba8cf7b2c903f35c97aaf44fa3031b0669948b480")
-    })) + sourceRoots.map(::JavaParserTypeSolver) + ReflectionTypeSolver())
+    })) + sourceRoots.map(::JavaParserTypeSolver) + JdkClassFileTypeSolver())
     private val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
         .setSymbolResolver(JavaSymbolSolver(solver)))
     private val files = linkedMapOf<Path,ByteArray>()

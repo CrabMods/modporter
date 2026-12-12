@@ -17,7 +17,6 @@ import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinte
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.declarations.JavaParserVariableDeclaration
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -43,6 +42,7 @@ internal class Forge1122NbtCompoundPass(
     private val primitiveArrayOwned: Boolean = false,
     private val compoundMergeOwned: Boolean = false,
     private val keyViewOwned: Boolean = false,
+    private val stableProducers: Forge1122StableProducerPass? = null,
 ) : ProjectScopedPass {
     override val name = "Forge 1.12.2 typed NBT compound access"
     override val order = 86
@@ -71,13 +71,13 @@ internal class Forge1122NbtCompoundPass(
             val dependencies = PinnedSourceRoots.read(dependencyManifest)
             require(dependencies.none { it.root == sources })
             dependencies.forEach { elements += solverCaches.source(it.root) }
-            elements += ReflectionTypeSolver()
+            elements += JdkClassFileTypeSolver()
             val solver = solverCaches.root(elements)
             val position=coordinateTarget?.let { Forge1122CoordinateNbtStage(sdk,it,coordinateGuava,dependencyManifest,sources) }
             val borrowed=borrowedPositionTarget?.let { Forge1122CoordinateNbtStage(sdk,it,borrowedGuava,dependencyManifest,sources) }
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
-            val target = lazy { targetAbi?.let { Forge1165NativeNbtListAbi.verify(it) } == true }
+            val listAbiReady = lazy { targetAbi?.let { Forge1165NativeNbtListAbi.verify(it) } == true }
             val files = Files.walk(sources).use { paths -> paths.filter {
                 Files.isRegularFile(it, NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java")
             }.sorted().toList() }
@@ -146,6 +146,11 @@ internal class Forge1122NbtCompoundPass(
                 // Do not emit a partially migrated compound while the floating storage is unproved.
                 val floating = unit.findFirst(MethodCallExpr::class.java, ::isLegacyFloatingSetter).orElse(null)
                 if (floating != null) {
+                    // Never delegate by spellings alone. Defaults, unpaired tags, raw
+                    // floating values and unrelated writers keep this safety stop.
+                    if (stableProducers != null &&
+                        unit.findAll(MethodCallExpr::class.java).count(::isLegacyFloatingSetter) == 3 &&
+                        stableProducers.ownsVectorCompound(project, file, unit.tokenRange.orElseThrow().toString())) continue
                     skipped += "$file:${floating.begin.map { it.line }.orElse(0)} native floating NBT setter held: " +
                         "legacy signed zero storage needs a verified floating-value contract"
                     continue
@@ -166,9 +171,17 @@ internal class Forge1122NbtCompoundPass(
                     errors += "$file: authored declaration shadows a native NBT owner"
                     continue
                 }
-                val plan = NbtCompoundCalls.inspect(unit) { target.value }
+                val plan = NbtCompoundCalls.inspect(unit) { listAbiReady.value }
                 plan.refused.forEach { (call, reason) -> skipped += "$file:${call.begin.map { it.line }.orElse(0)} $reason: $call" }
                 if (plan.edits.isEmpty()) continue
+                if (stableProducers?.reservesNativeTagGraph == true) {
+                    // A late graph refusal must also leave this file unchanged. Only a
+                    // literal owner token is covered by that graph's candidate inventory.
+                    if (unit.tokenRange.orElseThrow().none { it.text == "NBTTagCompound" || it.text == "NBTBase" }) {
+                        skipped += "$file: implicit compound use outside the selected native callback graph"
+                    }
+                    continue
+                }
 
                 val oldImports = unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString in types }
                 val importedSimple = oldImports.map { it.nameAsString.substringAfterLast('.') }.toSet()
@@ -203,7 +216,7 @@ internal class Forge1122NbtCompoundPass(
                     Forge1122ClosedNbtListReads.inspect(unit, plan, typeEdits.map { it.first })
                 } else null
                 joint?.refused?.forEach { skipped += "$file:$it" }
-                val accepted = joint?.takeIf { it.calls.isNotEmpty() && target.value }
+                val accepted = joint?.takeIf { it.calls.isNotEmpty() && listAbiReady.value }
                 if (joint != null && joint.calls.isNotEmpty() && accepted == null)
                     skipped += "$file: closed NBT list read held: authenticated target ABI not supplied"
 
@@ -211,7 +224,7 @@ internal class Forge1122NbtCompoundPass(
                     Forge1122FreshNbtListWrites.inspect(unit, plan, typeEdits.map { it.first })
                 } else null
                 built?.refused?.forEach { skipped += "$file:$it" }
-                val acceptedBuild = built?.takeIf { it.calls.isNotEmpty() && target.value }
+                val acceptedBuild = built?.takeIf { it.calls.isNotEmpty() && listAbiReady.value }
                 if (built != null && built.calls.isNotEmpty() && acceptedBuild == null)
                     skipped += "$file: fresh NBT list write held: authenticated target ABI not supplied"
 
@@ -229,6 +242,13 @@ internal class Forge1122NbtCompoundPass(
                 val safeBuild = acceptedBuild?.takeUnless { listCollision }
                 if (acceptedBuild != null && safeBuild == null)
                     skipped += "$file: fresh NBT list write held: target ListNBT spelling is already used"
+                // Imports and local declarations are shared by the scalar and typed-list plans.
+                // Do not change those owners while a native use still requires its legacy ABI.
+                // In particular hasKey() alone must not strand an unconverted getTagList().
+                if (plan.refused.any { (call, _) -> NbtCompoundCalls.touchesNativeOwner(call) } ||
+                    !joint?.refused.isNullOrEmpty() || !built?.refused.isNullOrEmpty() ||
+                    (!joint?.calls.isNullOrEmpty() && safeList == null) ||
+                    (!built?.calls.isNullOrEmpty() && safeBuild == null)) continue
                 val confirmedListTypes = if (listCollision) emptyList() else listTypes
                 check(confirmedListTypes.indices.all { i ->
                     confirmedListTypes.take(i).none { it.first === confirmedListTypes[i].first }

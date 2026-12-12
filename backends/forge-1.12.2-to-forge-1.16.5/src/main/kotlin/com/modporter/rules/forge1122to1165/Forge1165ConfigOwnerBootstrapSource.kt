@@ -2,7 +2,6 @@ package com.modporter.rules.forge1122to1165
 
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -24,7 +23,7 @@ internal object Forge1165ConfigOwnerBootstrapSource {
         }
         val hash=sha(abi)
         require(hash==PIN_42) { "Native target owner lifecycle ABI is not proved for this SDK" }
-        val solver=CombinedTypeSolver(JarTypeSolver(abi),ReflectionTypeSolver())
+        val solver=CombinedTypeSolver(JarTypeSolver(abi),JdkClassFileTypeSolver())
         fun method(owner: String, name: String, type: String, static: Boolean) =
             solver.solveType(owner).declaredMethods.any { it.name==name && it.isStatic==static &&
                 it.numberOfParams==0 && it.returnType.describe()==type }

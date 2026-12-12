@@ -37,6 +37,11 @@ internal object NbtCompoundCalls {
     data class Edit(val call: MethodCallExpr, val replacement: String)
     data class Result(val edits: List<Edit>, val refused: List<Pair<MethodCallExpr, String>>)
 
+    /** Retain rejected native receivers, not unbound names on unrelated authored objects. */
+    fun touchesNativeOwner(call: MethodCallExpr): Boolean =
+        runCatching { call.scope.orElse(null)?.calculateResolvedType()?.describe() == OWNER }.getOrDefault(false) ||
+            runCatching { call.resolve().declaringType().qualifiedName == OWNER }.getOrDefault(false)
+
     fun inspect(unit: CompilationUnit): Result = inspect(unit) { false }
 
     fun inspect(unit: CompilationUnit, verifiedCloneTarget: () -> Boolean): Result {

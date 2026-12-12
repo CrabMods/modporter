@@ -56,9 +56,9 @@ internal class Forge1122NativeFacingPass(
             val originalAbi=Forge1122StatePropertiesPass.verifyAbi(oldAbi)
             proveStockClassEntry(originalAbi, OLD)
             proveStockClassEntry(abi, NEW)
-            val old=CombinedTypeSolver(JarTypeSolver(originalAbi),ReflectionTypeSolver())
+            val old=CombinedTypeSolver(JarTypeSolver(originalAbi),JdkClassFileTypeSolver())
 
-            val target=CombinedTypeSolver(JarTypeSolver(abi),ReflectionTypeSolver())
+            val target=CombinedTypeSolver(JarTypeSolver(abi),JdkClassFileTypeSolver())
             val before=old.solveType(OLD).asEnum()
             val after=target.solveType(NEW).asEnum()
             require(before.enumConstants.map { it.name }==CONSTANTS && after.enumConstants.map { it.name }==CONSTANTS)
@@ -71,14 +71,14 @@ internal class Forge1122NativeFacingPass(
             val deps=PinnedSourceRoots.read(dependencies)
             require(deps.none {it.root==root})
             val ast=ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
-            val solver=CombinedTypeSolver(listOf(old,JavaParserTypeSolver(root,ast))+deps.map {JavaParserTypeSolver(it.root,ast)}+ReflectionTypeSolver())
+            val solver=CombinedTypeSolver(listOf(old,JavaParserTypeSolver(root,ast))+deps.map {JavaParserTypeSolver(it.root,ast)}+JdkClassFileTypeSolver())
             val protectedOwners=mapOf("net.minecraft.util" to setOf("EnumFacing","Direction"))
             Forge1122NativeOwnerSourceGuard.check(root,protectedOwners)
             deps.forEach { Forge1122NativeOwnerSourceGuard.check(it.root,protectedOwners) }
             val parser=JavaParser(ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))
             val targetSolver=CombinedTypeSolver(listOf(JarTypeSolver(abi),JavaParserTypeSolver(root,ast))+
-                deps.map {JavaParserTypeSolver(it.root,ast)}+ReflectionTypeSolver())
+                deps.map {JavaParserTypeSolver(it.root,ast)}+JdkClassFileTypeSolver())
             val targetParser=JavaParser(ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
                 .setSymbolResolver(JavaSymbolSolver(targetSolver)))
             data class Output(

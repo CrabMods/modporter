@@ -3,7 +3,6 @@ package com.modporter.rules.forge1122to1165
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
@@ -44,7 +43,7 @@ class Forge1122ConfigOnSaveListenerTest {
         )
         for ((name,text) in cases) Files.writeString(pkg.resolve("$name.java"),text.replace("NAME",name))
         Files.writeString(pkg.resolve("SubscribeEvent.java"),"package spec; public @interface SubscribeEvent {}")
-        val solver=CombinedTypeSolver(JarTypeSolver(jar),JavaParserTypeSolver(source),ReflectionTypeSolver())
+        val solver=CombinedTypeSolver(JarTypeSolver(jar),JavaParserTypeSolver(source),JdkClassFileTypeSolver())
         assertEquals("spec/Good.java",Forge1122ConfigOnSaveListener.observe(source,solver,"spec.Good")?.file)
         for (name in cases.keys-"Good") assertNull(runCatching {
             Forge1122ConfigOnSaveListener.observe(source,solver,"spec.$name")

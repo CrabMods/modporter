@@ -1,7 +1,5 @@
 package com.modporter.rules.forge1122to1165
 
-import java.lang.reflect.Field
-import java.lang.reflect.Modifier
 import java.util.Locale
 
 /**
@@ -10,14 +8,14 @@ import java.util.Locale
  * distinct prerequisites. This code never inspects an arbitrary annotation by name,
  * edits input storage, invents an owner, or registers UI.
  */
-internal class Forge1122ReflectedConfigScope private constructor(
+internal class Forge1122DirectConfigScope private constructor(
     private val owner: Forge1122DynamicConfigSession.Scope,
     private val entries: Map<Forge1122DynamicConfigSession.Key, Value>,
 ) {
-    private enum class Codec(val clazz: Class<*>, val tag: String, val array: Boolean) {
-        INT(Int::class.javaPrimitiveType!!, "INTEGER", false),
-        BOOL(Boolean::class.javaPrimitiveType!!, "BOOLEAN", false),
-        STRING_LIST(Array<String>::class.java, "STRING", true);
+    private enum class Codec(val tag: String, val array: Boolean) {
+        INT("INTEGER", false),
+        BOOL("BOOLEAN", false),
+        STRING_LIST("STRING", true);
 
         fun parse(tokens: Array<String>): Any {
             require(array || tokens.size==1) { "This parameter has only one value" }
@@ -41,11 +39,25 @@ internal class Forge1122ReflectedConfigScope private constructor(
     }
 
     data class Declared(
-        val field: Field,
+        val fieldName: String,
+        val field: ConfigFieldAccess,
         val category: String,
         val property: String,
         val online: Boolean,
-    )
+    ) {
+        fun read(): Any = when (field) {
+            is ConfigFieldAccess.Integer -> field.read()
+            is ConfigFieldAccess.Flag -> field.read()
+            is ConfigFieldAccess.Strings -> field.read()
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun write(value: Any) = when (field) {
+            is ConfigFieldAccess.Integer -> field.write(value as Int)
+            is ConfigFieldAccess.Flag -> field.write(value as Boolean)
+            is ConfigFieldAccess.Strings -> field.write(value as Array<String>)
+        }
+    }
     data class Raw(val nativeTag: String, val array: Boolean, val tokens: List<String>, val wasRead: Boolean)
     data class NativeHooks(
         val pre: (Forge1122DynamicConfigSession.Key, Array<String>) -> Forge1122LegacyConfigCommand.Pre,
@@ -59,7 +71,7 @@ internal class Forge1122ReflectedConfigScope private constructor(
             val command=Forge1122LegacyConfigCommand(spec.online,
                 { hooks.pre(key,it) },
                 declaredCodec::parse,
-                { spec.field.set(null,it) },
+                spec::write,
                 { hooks.post(key) },
                 {
                     hooks.writeProperty(key,it.toList())
@@ -88,17 +100,20 @@ internal class Forge1122ReflectedConfigScope private constructor(
     companion object {
         fun initialize(owner: Forge1122DynamicConfigSession.Scope, configType: Class<*>,
                        approved: List<Declared>, archived: Map<Forge1122DynamicConfigSession.Key, Raw>,
-                       malformed: (Forge1122DynamicConfigSession.Key) -> Unit): Forge1122ReflectedConfigScope {
+                       malformed: (Forge1122DynamicConfigSession.Key) -> Unit): Forge1122DirectConfigScope {
             require(owner.modId.isNotBlank() && approved.isNotEmpty()) { "No authorized config field scope" }
             val logical=mutableMapOf<Pair<String,String>,Value>()
-            val fields=mutableSetOf<Field>()
-            val ready=mutableListOf<Pair<Field,Any>>()
+            val fields=mutableSetOf<String>()
+            val proof=ConfigFieldProof(configType)
+            val ready=mutableListOf<Pair<Declared,Any>>()
             for (spec in approved) {
-                require(spec.field.declaringClass==configType && Modifier.isPublic(configType.modifiers) &&
-                    Modifier.isPublic(spec.field.modifiers) && Modifier.isStatic(spec.field.modifiers) &&
-                    !Modifier.isFinal(spec.field.modifiers) && fields.add(spec.field)) { "Invalid or repeated config field declaration" }
-                val codec=Codec.entries.singleOrNull { it.clazz==spec.field.type }
-                    ?: error("Unsupported native field codec ${spec.field.type.name}")
+                require(fields.add(spec.fieldName)) { "Repeated config field declaration" }
+                proof.verify(spec.fieldName, spec.field)
+                val codec=when (spec.field) {
+                    is ConfigFieldAccess.Integer -> Codec.INT
+                    is ConfigFieldAccess.Flag -> Codec.BOOL
+                    is ConfigFieldAccess.Strings -> Codec.STRING_LIST
+                }
                 val folded=spec.category.lowercase(Locale.ENGLISH) to spec.property.lowercase(Locale.ENGLISH)
                 require(folded !in logical && folded.first.isNotBlank() && folded.second.isNotBlank()) {
                     "Config holder has ambiguous or invalid category/property"
@@ -107,16 +122,16 @@ internal class Forge1122ReflectedConfigScope private constructor(
                 val old=archived[key]
                 require(old==null || (old.nativeTag==codec.tag && old.array==codec.array &&
                     (codec.array || old.tokens.size==1))) { "Original native Property storage does not match the exact field codec" }
-                val fallback=requireNotNull(spec.field.get(null)) { "Legacy config field has no default" }
+                val fallback=requireNotNull(spec.read()) { "Legacy config field has no default" }
                 val values=(old?.tokens ?: codec.defaults(fallback)).toList()
                 if (old?.wasRead==true || codec.array) {
-                    try { ready += spec.field to codec.parse(values.toTypedArray()) }
+                    try { ready += spec to codec.parse(values.toTypedArray()) }
                     catch (_: IllegalArgumentException) { malformed(key) }
                 }
                 logical[folded]=Value(spec,codec,values,values.toTypedArray())
             }
-            for ((field,value) in ready) field.set(null,value)
-            return Forge1122ReflectedConfigScope(owner,logical.values.associateBy { it.key })
+            for ((spec,value) in ready) spec.write(value)
+            return Forge1122DirectConfigScope(owner,logical.values.associateBy { it.key })
         }
     }
 }

@@ -109,12 +109,17 @@ internal class ConfigBootstrapOwnedWrites {
                 attr.fileKey()==entry.identity
         } catch (_: NoSuchFileException) { false }
 
-    fun rollback(failure: Exception) {
+    fun rollback(failure: Exception) = rollback(failure) {}
+
+    fun rollback(failure: Exception, verifyFile: (Path) -> Unit) {
         for (entry in created.asReversed()) {
             try {
                 // Do not traverse a changed directory, or remove a replaced file or nonempty directory.
                 val intact=created.filter { it.directory && it.path!=entry.path && entry.path.startsWith(it.path) }.all(::same)
-                if (intact && entry.path.parent.toRealPath()==entry.path.parent && same(entry)) Files.deleteIfExists(entry.path)
+                if (intact && entry.path.parent.toRealPath()==entry.path.parent && same(entry)) {
+                    if (!entry.directory) verifyFile(entry.path)
+                    if (same(entry)) Files.deleteIfExists(entry.path)
+                }
             } catch (_: DirectoryNotEmptyException) {
                 // Another writer's artifact is not ours to remove.
             } catch (cleanup: Exception) {

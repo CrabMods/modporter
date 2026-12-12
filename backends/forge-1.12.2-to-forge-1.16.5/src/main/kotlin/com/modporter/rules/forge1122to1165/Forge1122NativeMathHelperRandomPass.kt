@@ -21,7 +21,6 @@ import com.github.javaparser.symbolsolver.javassistmodel.JavassistMethodDeclarat
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -79,7 +78,7 @@ internal class Forge1122NativeMathHelperRandomPass(
             fun syntax()=ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
             fun parser(abi: Path)=JavaParser(syntax().setSymbolResolver(JavaSymbolSolver(CombinedTypeSolver(
                 listOf(JarTypeSolver(abi),JavaParserTypeSolver(root,syntax()))+
-                    sourceRoots.map {JavaParserTypeSolver(it.root,syntax())}+ReflectionTypeSolver()
+                    sourceRoots.map {JavaParserTypeSolver(it.root,syntax())}+JdkClassFileTypeSolver()
             ))))
             val sourceParser=parser(old)
             val targetParser=parser(target)

@@ -30,6 +30,11 @@ internal object Forge1122ClosedNbtListReads {
         val calls = mutableListOf<Forge1122NbtListReads.Edit>()
         val refused = mutableListOf<String>()
         val reads = Forge1122NbtListReads.inspect(unit, includeHeld = false)
+        for ((call, reason) in reads.refused) {
+            if (call.nameAsString == "getTagList" && NbtCompoundCalls.touchesNativeOwner(call)) {
+                refused += "${call.begin.map { it.line }.orElse(0)} joint NBT list read held: $reason: $call"
+            }
+        }
         for (origin in reads.edits.filter { it.call.nameAsString == "getTagList" }) {
             val localTypes = mutableListOf<TypeEdit>()
             val localCalls = mutableListOf<Forge1122NbtListReads.Edit>()

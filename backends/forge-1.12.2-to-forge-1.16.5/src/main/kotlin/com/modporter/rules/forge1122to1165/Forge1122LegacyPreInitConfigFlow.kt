@@ -15,7 +15,6 @@ import com.github.javaparser.symbolsolver.javassistmodel.JavassistMethodDeclarat
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -32,7 +31,7 @@ internal class Forge1122LegacyPreInitConfigFlow(private val oldJar: String) {
         val source = module.toRealPath().resolve("src/main/java")
         require(Files.isDirectory(source,NOFOLLOW_LINKS) && source.toRealPath()==source)
         val jar=Forge1122StatePropertiesPass.verifyAbi(oldJar)
-        val solver=CombinedTypeSolver(JarTypeSolver(jar),JavaParserTypeSolver(source),ReflectionTypeSolver())
+        val solver=CombinedTypeSolver(JarTypeSolver(jar),JavaParserTypeSolver(source),JdkClassFileTypeSolver())
         val parser=JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
             .setSymbolResolver(JavaSymbolSolver(solver)))
         val observed=mutableListOf<Flow>()

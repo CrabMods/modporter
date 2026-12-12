@@ -5,7 +5,6 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -15,7 +14,7 @@ class Forge1122NbtArraySetterTest {
     @Test fun keepsPrimitiveArrayReferenceAndRefusesNewAmbiguousOverload() {
         val abi = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV)
         assumeTrue(!abi.isNullOrBlank())
-        val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(abi)), ReflectionTypeSolver())
+        val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(abi)), JdkClassFileTypeSolver())
         val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
         val unit = parser.parse("""
             import net.minecraft.nbt.NBTTagCompound;

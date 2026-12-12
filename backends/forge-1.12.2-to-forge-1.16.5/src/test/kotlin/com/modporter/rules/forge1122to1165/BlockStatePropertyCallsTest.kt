@@ -5,14 +5,13 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class BlockStatePropertyCallsTest {
     @Test fun ownCanvasWithSameNamesDoesNotChange() {
-        val parser = createParser(CombinedTypeSolver(ReflectionTypeSolver()))
+        val parser = createParser(CombinedTypeSolver(JdkClassFileTypeSolver()))
         val unit = parser.parse("""
             class Canvas {
                 int getValue(String key) { return key.length(); }
@@ -30,7 +29,7 @@ class BlockStatePropertyCallsTest {
     }
 
     @Test fun missingNativeJarDoesNotGuess() {
-        val parser = createParser(CombinedTypeSolver(ReflectionTypeSolver()))
+        val parser = createParser(CombinedTypeSolver(JdkClassFileTypeSolver()))
         val unit = parser.parse("class Example { void example(Unknown state) { state.getValue(null); } }")
             .result.orElseThrow()
         val result = BlockStatePropertyCalls.inspect(unit)

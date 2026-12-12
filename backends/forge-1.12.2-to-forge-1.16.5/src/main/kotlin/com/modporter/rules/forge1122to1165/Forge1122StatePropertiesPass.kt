@@ -13,7 +13,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -60,7 +59,7 @@ internal class Forge1122StatePropertiesPass(
             solver.add(JarTypeSolver(abi))
             solver.add(JavaParserTypeSolver(source))
             dependencyRoots.forEach { solver.add(JavaParserTypeSolver(it.root)) }
-            solver.add(ReflectionTypeSolver())
+            solver.add(JdkClassFileTypeSolver())
             val snow = snowTarget?.let { Forge1122ClosedSnowStateStage(sourceAbiPath,it,snowGuava,sourceDependencyManifest,source) }
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8)
                 .setSymbolResolver(JavaSymbolSolver(solver)))

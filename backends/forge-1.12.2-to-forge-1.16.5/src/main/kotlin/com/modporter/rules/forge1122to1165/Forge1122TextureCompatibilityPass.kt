@@ -7,7 +7,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -61,8 +60,8 @@ internal class Forge1122TextureCompatibilityPass(
             require(roots.none { it.root == javaRoot.toRealPath() }) { "Duplicate texture source root" }
             val src = CombinedTypeSolver(JarTypeSolver(source), JavaParserTypeSolver(javaRoot))
             roots.forEach { src.add(JavaParserTypeSolver(it.root)) }
-            src.add(ReflectionTypeSolver())
-            val dst = CombinedTypeSolver(JarTypeSolver(target), ReflectionTypeSolver())
+            src.add(JdkClassFileTypeSolver())
+            val dst = CombinedTypeSolver(JarTypeSolver(target), JdkClassFileTypeSolver())
             val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(src)))
             fun parsed(text: String) = parser.parse(text).let {
                 require(it.isSuccessful && it.result.isPresent) { "Texture source did not parse" }

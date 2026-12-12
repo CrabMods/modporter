@@ -10,7 +10,6 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
@@ -24,7 +23,7 @@ class Forge1122NativeFacingPassTest {
         assumeTrue(legacy!=null,"authentic pinned original Forge SDK is required")
         val old=Forge1122StatePropertiesPass.verifyAbi(legacy)
         val parser=JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
-            .setSymbolResolver(JavaSymbolSolver(CombinedTypeSolver(JarTypeSolver(old),ReflectionTypeSolver()))))
+            .setSymbolResolver(JavaSymbolSolver(CombinedTypeSolver(JarTypeSolver(old),JdkClassFileTypeSolver()))))
         return Forge1122NativeFacingPass(legacy,null,null).plan(parser.parse(source).result.orElseThrow())
     }
 

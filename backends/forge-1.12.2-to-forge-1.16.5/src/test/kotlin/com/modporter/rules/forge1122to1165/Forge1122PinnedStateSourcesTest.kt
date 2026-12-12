@@ -5,7 +5,6 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.assertEquals
@@ -21,7 +20,7 @@ class Forge1122PinnedStateSourcesTest {
     @Test fun authenticNativeListedAndUnlistedOverloadsStayDistinct() {
         val setting = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV)
         assumeTrue(!setting.isNullOrBlank())
-        val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(setting)), ReflectionTypeSolver())
+        val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(setting)), JdkClassFileTypeSolver())
         val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
         val unit = parser.parse("""
             import net.minecraft.block.state.IBlockState;

@@ -22,7 +22,7 @@ internal class Forge1122CommandRegistrationSource(module: Path, abi: String) {
     private val module=module.toRealPath()
     private val source=this.module.resolve("src/main/java")
     private val solver=CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(abi)),
-        JavaParserTypeSolver(source),ReflectionTypeSolver())
+        JavaParserTypeSolver(source),JdkClassFileTypeSolver())
     private val parser=JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
         .setSymbolResolver(JavaSymbolSolver(solver)))
     private val files=linkedMapOf<Path,ByteArray>()

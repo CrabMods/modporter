@@ -1,0 +1,300 @@
+# Stable-39 producer declarations (opt-in)
+
+This profile is a source contract, not a patched target SDK or a runtime bridge.
+A producer must be proved against Forge 14.23.5.2860 / stable 39 on the source
+side, then independently against both 1.16.5 MCP 20210309 stock projections.
+It never changes the global Forge ABI allowlist.
+
+## Reproducing the inputs
+
+Use the unchanged repository test exporter
+`src/test/resources/com/modporter/rules/forge189to1122/export-forge1122-named-sdk.js`
+at commit `87f7ff8bcff206e884a833916802265669950ae6`, SHA-256
+`e8d94c900d6d6f03a3a2d29ae5b3af3d95ecae595b9330126fcbb356fb7cab1b`.
+The exporter is offline tooling, not code executed by the provider. Use the exact
+1.12.2 client, Forge 2860 installer layout, and MCP stable 39 archive. In
+particular, a differently named but numerically similar snapshot is not accepted.
+
+| Source input | SHA-256 |
+| --- | --- |
+| Official 1.12.2 client | `8ada07da5ee77dad3527bd7278fbd05ee1fc8a597813b216a871a2d7d64cc64f` |
+| Official 1.12.2 server (installer layout) | `fe1f9274e6dad9191bf6e6e8e36ee6ebc737f373603df0946aafcded0d53167e` |
+| Forge 14.23.5.2860 installer | `ea7c33ba95e3993a98d0e9e38168c0759ec323a18675a71d938e1f3f70e6e8e7` |
+| Embedded 2860 universal | `cd3fbf85d7ca744507fd6a37a41b90122d43e616a4f8962332b1b658655e8a64` |
+| mcp_stable-39-1.12.zip | `13a31f28c11f8f395ffe7e8563ade459f5a0ee46493abbbde3ce6e9493ac4152` |
+
+From the installed server directory with the original Forge manifest paths,
+use a fresh output and Temurin 8u514-b01. Use the exact publisher dependencies
+for `PATCHER_CP`, in order: asm-debug-all 5.2, launchwrapper 1.12, lzma 0.0.1,
+commons-io 2.5, Log4j API/core 2.15.0, Guava 21.0, commons-lang3 3.5,
+jopt-simple 5.0.3. Use absolute paths to these validated local files.
+
+```sh
+MODPORTER_FORGE1122_NAMED_SIDE=CLIENT \
+MODPORTER_FORGE1122_UNIVERSAL="$FORGE_2860" \
+MODPORTER_MINECRAFT1122_CLIENT="$CLIENT_1122" \
+MODPORTER_MCP1122_SNAPSHOT="$STABLE_39" \
+MODPORTER_FORGE1122_NAMED_EXPORT="$NAMED_2860" \
+    "$JAVA8/bin/java" -Xmx580m -Dlog4j2.formatMsgNoLookups=true \
+    -cp "$FORGE_2860:$PATCHER_CP" jdk.nashorn.tools.Shell "$EXPORTER"
+```
+
+Expected client export: 4,729 classes, SHA-256
+`c1f251be000c014ac05e18c0ca6cf1382281171186ffd76907844aa4197eb53c`.
+This is a compiler control, not a bootable game. Do not redistribute any of
+the game binaries or projections. For target projection preparation only,
+follow [STOCK_GEOMETRY.md](STOCK_GEOMETRY.md); do **not** enable the geometry
+profile for this producer.
+
+## Identity-copy serializers
+
+Use these settings with normal experimental Analyze and Port. Keep the normal
+route's existing 2859 ABI for its existing passes. It cannot replace the
+stable-39 export for this role, even if one class matches.
+
+```sh
+export MODPORTER_FORGE1122_SOURCE_ABI="$NAMED_2859"
+export MODPORTER_FORGE1122_STABLE39_CLIENT="$NAMED_2860"
+export MODPORTER_FORGE1165_STOCK_MCP_CLIENT="$PROJECTION/client-stock.jar"
+export MODPORTER_FORGE1165_STOCK_MCP_SERVER="$PROJECTION/server-stock.jar"
+export MODPORTER_FORGE1122_STABLE_PRODUCERS=identity-serializer
+```
+
+`forge1122-1165.stable-identity-serializer` verifies a one-type-parameter
+interface extending the native `DataSerializer<V>` and changes only the
+import and inherited type to `IDataSerializer<V>`. It retains both authored
+defaults, even though the target also supplies a key factory. The key must
+be a fresh `DataParameter<V>` built with the original integer and exactly
+`this`; copying must return the original argument, including null, without
+conversion or defensive cloning. Comments, declarations, and bodies stay
+byte-for-byte identical apart from the two typed spans.
+
+A key's string representation changes on the target. The probe does not
+equate it with the old inherited Object representation. Unverified local
+consumers, other interfaces, registration and packet readers/writers are
+outside this role. Unsupported overrides, mixed preimages, an unresolved
+target peer or changed inputs hold the coordinated Java/resource transaction.
+The typed proof uses the whole bounded main Java source graph, Java 8 APIs
+and disabled annotation processors. It does not load application classes.
+
+External callers, mutable-object policy, serializer ordering, registry
+identity, packet layouts, save compatibility, and patched Forge deployment
+require additional proofs. The independent 36.2.34 observations are not
+the requested 36.2.42 named release.
+
+## Simple rock and pillar constructors
+
+Use the same pins above and select `simple-rock`, or the exact combination
+`identity-serializer,simple-rock` to project both roles before the two target
+compilers check the complete graph. These are explicit opt-ins, not default
+rewrites. Standard project language and stock blockstate roles may share
+the transaction. One failed peer prevents all of their changes.
+
+`forge1122-1165.stable-simple-rock` accepts an entire concrete declaration
+directly extending `Block` or `BlockRotatedPillar`. Its only member must be a
+public no-argument constructor. In order, the authored calls must select
+rock material, stone sound, hardness and then resistance. Float arguments
+must be direct nonnegative finite literals. Reordering the setters, dropping
+a comment inside the replaced span or inheriting an unrelated setter is not
+permitted. The target retains rock and stone sound and requires a tool.
+
+The old setter multiplies its argument by three and overwrites the floor
+established by the hardness setter. The observable getter divides by five.
+Preserve both float roundings and reject intermediate overflow. For example
+`0.7F` gives `0.42F`, whereas multiplying by `0.6F` changes the low bit.
+The old rotated pillar's **constructor** selects X. This differs both from
+the new constructor's Y and from old metadata zero's Y. The generated
+constructor explicitly restores X; it does not reinterpret metadata zero.
+
+This proof covers constructor state, not distribution, harvesting events,
+registration, item forms, external subclasses, placement callbacks or save
+upgrades. Unverified in-project consumers, constructor references and
+incomplete source graphs are held. No game binaries are embedded or loaded.
+
+## Full-width signed coordinate frames
+
+Add `full-width-position` after any selected earlier profiles. For example
+`identity-serializer,simple-rock,full-width-position` activates all three.
+Only for this role, add these separate inputs from the two original game
+library manifests:
+
+* `MODPORTER_FORGE1122_STABLE_SOURCE_NETTY`: netty-all 4.1.9.Final,
+  SHA-256 `fd5ad66cdd0a496d281b26c699f4511da7c3f95083659ebb7bae22dab876581a`.
+* `MODPORTER_FORGE1165_STOCK_TARGET_NETTY`: netty-all 4.1.25.Final,
+  SHA-256 `972642d0037706485747d34ce50fd67a15f0ed3d8a781882d683824c9977bc86`.
+
+These are independent controls for the stock profile, not replacements
+for the existing Forge named or legacy shared-runtime inputs. The pinned
+Netty API precedes any bundled copies in the dedicated distribution.
+
+`forge1122-1165.stable-full-width-position` requires a complete pair of
+static packet routines. Each writes or reads all three X/Y/Z components
+as separate signed Java ints, in order, using the same borrowed ByteBuf.
+A five-byte cap is the full VarInt width. Use the target PacketBuffer's
+native VarInt operations over that same buffer; do not translate this to
+a packed position long or ZigZag, truncate a component, or retain/release
+the borrowed input. An optional paired UUID codec must retain both long
+halves in their original order. Both source and target compilers prove
+the method descriptors and symbol identities. No registry, channel or
+unreviewed caller is part of this scope. Smaller or dynamic caps, strings
+and shorts still need their separate wire contracts.
+
+## Finite enum direction maps
+
+Select `direction-map` on its own or append it after the other selected
+roles. For all four, use the literal ordered setting
+`identity-serializer,simple-rock,full-width-position,direction-map`.
+The Netty inputs are necessary only if the position profile is enabled.
+
+`forge1122-1165.stable-direction-map` proves both native enum owners and
+their six constants. Only the explicit import and the type of the static
+mapping method's direction parameter change. The selector must be that
+parameter, not an ordinal, callback, or computed value. A local map can
+also switch directly on `this`. Each arm must return one of the original
+local enum constants or null, including an explicit default. The proof
+compares all six outcomes and each local mapping independently; it does
+not assume that the two enums use the same order or even the same names.
+Null is still dispatched by the original switch. Stateful constants,
+fall-through, data tables and callers with unverified descriptors are held.
+
+## Canonical coordinate transforms
+
+Select `vector-transform` on its own or append it after any previously selected
+stable-39 profiles. It does not require Netty on its own. This covers a complete
+stateless numeric producer with typed static transforms. The graph must close
+over a direct double-vector allocation and a yaw calculation. It can also
+use integral vectors, a stateless selector enum, and a paired three-double
+compound codec with the same keys and corresponding axes. A helper receiving
+all three evaluated values preserves left-to-right evaluation and canonicalizes
+zero exactly at old double-vector creation. Native yaw is still virtual: a null
+result remains null. A returned vector without a negative zero retains its
+identity rather than being needlessly copied.
+
+Older `Vec3d` normalizes negative zero on construction. `Vector3d` does not.
+Blindly translating the import or applying a single correction to an eventual
+NBT serialization is insufficient. Keep the original float trigonometry,
+arithmetic grouping, narrowing points, integer floor, and the order of the
+author's operations. No additional normalization of the vector's length or
+the author's choice of rotation matrix is implied. The .2859 snapshot does
+not even expose the stable-39 spelling `length()` and may not replace that input.
+
+`forge1122-1165.stable-vector-transform` concerns native values in the old
+constructor image, numerical content and the paired tag values. It is not a
+proof of external ABI consumers, raw boxed tag identity, independently modified
+subclasses, mutable state, unverified method references or a world save upgrade.
+Only the two precisely checked private helpers may be present on the projected
+side. Rebinding their native symbols or changing their source holds the project.
+
+Raw NaN bits are not a reproducibility contract. A controlled JVM mode
+can compare the entire trace bit for bit; a default optimizing JVM may select
+different NaN signs or payloads for the same expression, including when only
+the compilation mode changes on the original class. Do not canonicalize
+the observations to conceal a raw comparison failure. Non-NaN differences
+(including a signed zero) do not qualify for this distinction. A consumer
+requiring NaN payload identity needs a separate, stronger proof.
+
+## Native tag collectors
+
+Add `tag-collector` last. This role needs the two separate transport inputs
+listed above, plus `MODPORTER_FORGE1165_STOCK_LOG_API` SHA-256
+`ab9cadc80e234580e3f3c8c18644314fccd4b3cd3f7085d4e934866cb561b95d`.
+The last artifact is the Log4j API 2.17.0 compiler control (publisher metadata
+for 1.18.2). It is intentionally identified separately from the 1.16.5
+stock manifest. Both logging descriptors are independently checked against
+the target server. No log implementation or game JAR is embedded.
+
+`forge1122-1165.stable-tag-collector` covers the native list collector and
+an optional paired byte-array collector. Preserve supplier freshness,
+identity finish, the original flags, the returned accumulator and the
+ordered merge. Replacing append with a normal List.add is wrong: it throws
+for End and mismatched elements, where the legacy implementation warned
+and left the contents unchanged. Preserve the two warnings and do not read
+the tag ID an extra time. A bound method reference also checks its receiver
+even for an empty traversal; a naive lambda does not. Merging a nonempty
+list into itself must append exactly its first element and fail fast rather
+than keep iterating the growing destination. The optional byte-array
+finisher separately preserves a copied prefix versus a full-capacity
+backing array and the combiner's consumption of the right buffer.
+
+Authored tag implementations, foreign callbacks in the list lifecycle,
+open consumers, changed ordering and altered compatibility methods are
+outside the proof. The diagnostics and merge contract are for native
+built-in tags and collector-supplied lists, not arbitrary concurrent
+modification or externally injected implementations.
+
+
+## Equipment callback interfaces
+
+Select `equipment-callback` alone or after the preceding profiles.
+`forge1122-1165.stable-equipment-callback` verifies a complete public
+interface declaring only plain abstract void notifications. Parameters,
+in order, must be a native living entity, an item stack and a native
+equipment slot. It preserves method names and order and rebinds the
+two changed binary owners in every descriptor. No numeric slot remaps
+are performed: within-group index, inventory slot index and enum ordinal
+are three different concepts. The roles must resolve to the native type
+hierarchy and the ordered six-label enum on each independently checked side.
+
+Inherited contracts, overloads, external annotations, bodies, consumers
+in the source graph and local implementations require a wider proof.
+This is not a binary patch for an already compiled mod or a claim about
+equipping items in a running world. Consumers outside the closed graph
+must be migrated in concert before integration.
+
+## Bounded attribution lifetime
+
+All selected profiles share javac's parsed and attributed Java units only within
+the same preview or apply transaction. The compiler key includes ordered pinned
+binary paths, role side, ordered source paths and exact immutable source text.
+The normal input readers and binary digest checks remain in force. The source
+compiler and the two candidate-side compilers are separate; a second invocation
+does not reuse an in-memory graph. All file managers close before any installation.
+
+Each rule still validates its own imports, declarations, consumers, evidence and
+ABI. A selected declaration in one role is still an unverified consumer for a
+different role. No javac decision, accepted edit or test result is shared across
+producers. Changes to the source graph, class path, side or proof boundaries
+fail the original checks rather than reading a prior result.
+
+### Opaque persistence callbacks
+
+Select `opaque-tag-callbacks` in `MODPORTER_FORGE1122_STABLE_PRODUCERS` with the source, stock client/server
+and Netty pins above. Only integral frames may share this producer profile. When the same source tree
+contains a verified common translation forwarder it may additionally use that forwarder's stock-client
+and stock-server checks, but not dependency remapping, another source root or arbitrary Java writers.
+
+The callback receives a native compound, or an abstract tag for a predicate. The producer changes
+the parameter declaration and import, **not** a payload. It follows project-declared marker interfaces
+transitively. A supported generic delegate binds an original value, one key and two typed interfaces,
+either separately or from a combined codec. The only permitted read assigns the callback's return;
+the only permitted write forwards the original value, native object and key. There is no replacement
+buffer, tag allocation, route via a string name, catch clause or compatibility shim.
+
+One transaction checks the source and both projected compiler graphs. An earlier compound writer
+must not change a single declaration before that transaction, even when the transaction ultimately
+refuses. An implicit receiver outside the declaration inventory holds the graph. Stored native tags,
+payload mutations, arbitrary implementations, untracked callers and changed dispatch do not qualify.
+This bounded source proof neither rewrites external binaries nor establishes a complete transport,
+persistent world or loader deployment.
+
+### Integral persistence and packet frames
+
+Select `integral-tag-frames`, or `opaque-tag-callbacks,integral-tag-frames` to prove both families
+in the same transaction. The ordering shown is required. Use the source, stock client/server and
+Netty pins described above, and set `MODPORTER_FORGE1122_STOCK_GUAVA` to the publisher's Guava
+21.0 (SHA-256 `972139718abc8a4893fa78cba8cf7b2c903f35c97aaf44fa3031b0669948b480`).
+Do not set that Guava pin for opaque callbacks alone.
+
+A concrete codec owns one integral value. Its source-declared contract supplies four operations:
+read and write a native compound under the caller's key, and read and write a packet. Attribute
+all four independently. A boolean, byte, short or int tag keeps its native width. An int may be
+fixed-width **or** a VarInt on the wire. An unsigned byte in an int field requires a symmetric
+eight-bit mask and cast on the tag side and an unsigned read paired with a byte write on the wire.
+Only the compound type and corresponding native selectors are rebound. Keep the existing presence
+guard (or its absence), field assignment, packet calls, range policy and dirty-state logic intact.
+
+The source graph must close over its contracts and helper types. Unsupported payloads, omitted
+channels, differently keyed guards, narrowing, extra side effects in a transfer, hidden consumers
+and unresolved dependencies hold the transaction before changes to source or resources. A codec
+proof does not authorize external binary consumers, packet registration, scheduling, live network
+transport or a world upgrade.

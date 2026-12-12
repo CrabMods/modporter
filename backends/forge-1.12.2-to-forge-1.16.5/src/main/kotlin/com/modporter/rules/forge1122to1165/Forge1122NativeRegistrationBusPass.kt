@@ -140,7 +140,7 @@ internal class Forge1122NativeRegistrationBusPass(
 
         private fun opaqueTokens(raw:String)=Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(raw) ||
             raw.any { Character.isIdentifierIgnorable(it) }
-        private fun candidate(raw:String) =
+        internal fun candidate(raw:String) =
             "EventBusSubscriber" in raw && "SubscribeEvent" in raw && ("RegistryEvent" in raw || ".Register" in raw)
     }
 }

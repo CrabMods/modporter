@@ -27,7 +27,7 @@ internal class Forge1122NativeConfigStorageSource(abi: String, guava: Path, modu
             sha(Files.readAllBytes(it)) == "972139718abc8a4893fa78cba8cf7b2c903f35c97aaf44fa3031b0669948b480") {
             "Expected exact Guava 21 for legacy ConfigStorage attribution"
         }
-    }),JavaParserTypeSolver(root),ReflectionTypeSolver())
+    }),JavaParserTypeSolver(root),JdkClassFileTypeSolver())
     private val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
         .setSymbolResolver(JavaSymbolSolver(solver)))
 

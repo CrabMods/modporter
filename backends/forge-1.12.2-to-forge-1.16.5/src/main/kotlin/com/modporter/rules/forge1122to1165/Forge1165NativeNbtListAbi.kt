@@ -3,7 +3,6 @@ package com.modporter.rules.forge1122to1165
 import com.github.javaparser.ast.AccessSpecifier
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -47,7 +46,7 @@ internal object Forge1165NativeNbtListAbi {
             }
         }
         require(HexFormat.of().formatHex(hash.digest()) in pins) { "Target named NBT ABI SHA-256 mismatch" }
-        val solver = CombinedTypeSolver(JarTypeSolver(path), ReflectionTypeSolver())
+        val solver = CombinedTypeSolver(JarTypeSolver(path), JdkClassFileTypeSolver())
         contracts.forEach { (owner, name, params, result) ->
             require(solver.solveType(owner).declaredMethods.any {
                 it.name == name && !it.isStatic && it.accessSpecifier() == AccessSpecifier.PUBLIC &&

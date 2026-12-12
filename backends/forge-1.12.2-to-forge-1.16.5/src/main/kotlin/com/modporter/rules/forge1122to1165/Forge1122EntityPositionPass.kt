@@ -10,7 +10,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -72,7 +71,7 @@ internal class Forge1165NativeEntityReceiver private constructor(private val sol
             JarFile(abi.toFile()).use {
                 require(it.getJarEntry("net/minecraft/entity/Entity.class") != null) { "Target native Entity owner is absent" }
             }
-            val solver = CombinedTypeSolver(JarTypeSolver(abi), ReflectionTypeSolver())
+            val solver = CombinedTypeSolver(JarTypeSolver(abi), JdkClassFileTypeSolver())
             val entity = solver.solveType(ENTITY)
             for (getter in listOf("getPosX", "getPosY", "getPosZ")) {
                 require(entity.declaredMethods.any { it.name == getter && !it.isStatic &&
@@ -156,7 +155,7 @@ internal class Forge1122EntityPositionPass(
             val solver = CombinedTypeSolver(nativeSource, sourcesFor(sources))
             dependencies.forEach { solver.add(sourcesFor(it.root)) }
             binaryAbis.forEach { solver.add(JarTypeSolver(it.jar)) }
-            solver.add(ReflectionTypeSolver())
+            solver.add(JdkClassFileTypeSolver())
             val parser = JavaParser(ParserConfiguration().setTabSize(1).setCharacterEncoding(UTF_8)
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8).setSymbolResolver(JavaSymbolSolver(solver)))
             val reparse = JavaParser(ParserConfiguration().setTabSize(1).setCharacterEncoding(UTF_8)

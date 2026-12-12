@@ -1,5 +1,7 @@
 package com.modporter.rules.forge1122to1165
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -34,11 +36,42 @@ internal data class PinnedSourceRoots(val root: Path, val expected: String) {
             return pins.onEach { it.verify() }
         }
 
+        // javac compiles a declared package regardless of the source's directory. Jar-first
+        // symbol resolution is unsound if a pinned project declares an owner in either tree.
+        private val possibleNativePackage = Regex("""package\s*(?:/|net\s*(?:/|\.\s*(?:/|minecraft)))""")
+        private val nativePackages = listOf("net.minecraft", "net.minecraftforge")
+
+        private fun verifyPackage(parser: JavaParser, bytes: ByteArray, relative: String) {
+            val source = bytes.decodeToString(throwOnInvalidSequence = true)
+            // Only a negative prefilter: separators can be comments, and unicode escapes are
+            // processed before comments or tokens. Never decide ownership from matched text.
+            if (!possibleNativePackage.containsMatchIn(source) &&
+                !Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(source) &&
+                source.codePoints().noneMatch(Character::isIdentifierIgnorable)) return
+            val parsed = parser.parse(source)
+            require(parsed.isSuccessful && parsed.result.isPresent) {
+                "Cannot establish the declared package of an external dependency: $relative"
+            }
+            val name = parsed.result.get().packageDeclaration.orElse(null)?.nameAsString ?: return
+            val declared = name.codePoints().filter { !Character.isIdentifierIgnorable(it) }.toArray()
+                .let { String(it, 0, it.size) }
+            require(nativePackages.none { declared == it || declared.startsWith("$it.") }) {
+                "An external dependency must not shadow authenticated native owners: $relative declares $declared"
+            }
+        }
+
         internal fun treeSha(root: Path): String {
             val digest = MessageDigest.getInstance("SHA-256")
             val hex = HexFormat.of()
+            val parser = JavaParser(ParserConfiguration()
+                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
+                .setPreprocessUnicodeEscapes(true)
+                .setStoreTokens(false))
             val files = Files.walk(root).use { paths ->
-                paths.filter { it.fileName.toString().endsWith(".java") }.toList()
+                paths.filter {
+                    require(!Files.isSymbolicLink(it)) { "Linked dependency source path: $it" }
+                    it.fileName.toString().endsWith(".java")
+                }.toList()
             }.map { path ->
                 path to root.relativize(path).joinToString("/") { it.toString() }
             }.sortedBy { it.second }
@@ -49,16 +82,10 @@ internal data class PinnedSourceRoots(val root: Path, val expected: String) {
                 require(!relative.startsWith("net/minecraft/") && !relative.startsWith("net/minecraftforge/")) {
                     "An external dependency must not shadow authenticated native owners: $relative"
                 }
-                val bytes = MessageDigest.getInstance("SHA-256")
-                Files.newInputStream(file, NOFOLLOW_LINKS).use { input ->
-                    val buffer = ByteArray(65536)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        bytes.update(buffer, 0, n)
-                    }
-                }
-                digest.update(("$relative\t${hex.formatHex(bytes.digest())}\n").toByteArray(UTF_8))
+                val bytes = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readBytes() }
+                verifyPackage(parser, bytes, relative)
+                val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+                digest.update(("$relative\t${hex.formatHex(sha)}\n").toByteArray(UTF_8))
             }
             return hex.formatHex(digest.digest())
         }

@@ -12,7 +12,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -104,7 +103,7 @@ internal class Forge1122ResourceLocationPass(
             val sourceDeps = PinnedSourceRoots.read(dependencies)
             require(sourceDeps.none { it.root == sources })
             sourceDeps.forEach { solver.add(JavaParserTypeSolver(it.root)) }
-            solver.add(ReflectionTypeSolver())
+            solver.add(JdkClassFileTypeSolver())
             val parser = JavaParser(ParserConfiguration().setCharacterEncoding(UTF_8).setSymbolResolver(JavaSymbolSolver(solver)))
             val files = Files.walk(sources).use { stream -> stream.filter {
                 Files.isRegularFile(it, NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java")

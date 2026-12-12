@@ -11,7 +11,12 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.route.id == "forge-1.12.2-to-forge-1.16.5" && context.allowExperimental)
+        Forge1122StockGeometryPass.requireOneWriterProfile(System.getenv().keys)
+        Forge1122StableProducerPass.requireOneWriterProfile(System.getenv().keys)
         return buildList {
+            val stableProducers = if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
+                System.getenv(Forge1122StableProducerPass.ENV)?.let { Forge1122StableProducerPass(it) }
+            else null
             val stockSnow = if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
                 System.getenv(Forge1122ClosedSnowStateStage.TARGET_ENV) else null
             val nativeCoordinates=if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42")
@@ -25,7 +30,7 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
             val keyViewTarget=if(context.target.javaRelease==8 && context.target.loaderVersion=="36.2.42")
                 System.getenv(Forge1122NativeNbtKeyViewPass.TARGET_ENV) else null
             addAll(listOf(Forge1122LegacyConfigOwnershipPass(), Forge1122StatePropertiesPass(snowTarget = stockSnow),
-                Forge1122NbtCompoundPass(coordinateTarget = nativeCoordinates, borrowedPositionTarget = borrowedCoordinates,
+                Forge1122NbtCompoundPass(stableProducers = stableProducers, coordinateTarget = nativeCoordinates, borrowedPositionTarget = borrowedCoordinates,
                     primitiveArrayOwned = primitiveArrayTarget != null, compoundMergeOwned = compoundMergeTarget != null, keyViewOwned = keyViewTarget != null), Forge1122ResourceLocationPass(), Forge1122EntityPositionPass(),
                 Forge1122TextureCompatibilityPass()))
             if (context.target.javaRelease == 8 && context.target.loaderVersion == "36.2.42") {
@@ -80,6 +85,8 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeOwnedDotProductPass.TARGET_ENV) != null) add(Forge1122NativeOwnedDotProductPass())
                 if (System.getenv(Forge1122NativeParseDoublePass.TARGET_ENV) != null) add(Forge1122NativeParseDoublePass())
                 if (System.getenv(Forge1122NativeFacingVectorPass.TARGET_ENV) != null) add(Forge1122NativeFacingVectorPass())
+                if (System.getenv(Forge1122NativeBiomePalettePass.TARGET_ENV) != null) add(Forge1122NativeBiomePalettePass())
+                if (System.getenv(Forge1122NativeClientResourceStreamPass.TARGET_ENV) != null) add(Forge1122NativeClientResourceStreamPass())
                 if (System.getenv(Forge1122NativeHorizontalIndexPass.TARGET_ENV) != null) add(Forge1122NativeHorizontalIndexPass())
                 if (System.getenv(Forge1122NativeFreshYawPass.TARGET_ENV) != null) add(Forge1122NativeFreshYawPass())
                 if (System.getenv(Forge1122NativeUuidTagPass.TARGET_ENV) != null) add(Forge1122NativeUuidTagPass())
@@ -140,11 +147,32 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
                 if (System.getenv(Forge1122NativeComparatorPass.TARGET_ENV) != null) add(Forge1122NativeComparatorPass())
                 add(Forge1122NativeCompoundListPass(holdWhenUnselected=true))
                 add(Forge1122NativeFacingPass())
-                add(Forge1122NativeEventAnnotationPass())
+                val subscriptions = Forge1122NativeEventAnnotationPass(
+                    registrationOwned = System.getenv(Forge1122NativeRegistrationBusPass.TARGET_ENV) != null,
+                    jointRegistryOwned = injectedRegistry != null,
+                )
+                val resources = listOfNotNull(
+                    System.getenv(Forge1122StockGeometryPass.ENV)?.let { Forge1122StockGeometryPass(it) },
+                    stableProducers,
+                    if (System.getenv(Forge1122CommonTranslationPass.ENV) != null ||
+                        System.getenv(CommonTranslationDependency.ENV) != null)
+                        Forge1122CommonTranslationPass(System.getenv(Forge1122CommonTranslationPass.ENV).orEmpty())
+                    else null,
+                    System.getenv(Forge1122ProjectPackMetadataPass.ENV)?.let { Forge1122ProjectPackMetadataPass(it) },
+                    System.getenv(Forge1122ProjectVariantsPass.ENV)?.let { Forge1122ProjectVariantsPass(it) },
+                    System.getenv(Forge1122ProjectStockTexturesPass.ENV)?.let { Forge1122ProjectStockTexturesPass(it) },
+                    System.getenv(Forge1122ProjectLanguagesPass.ENV)?.let { Forge1122ProjectLanguagesPass(it) },
+                )
+                if (subscriptions.enabled && resources.isNotEmpty()) {
+                    add(Forge1122ProjectResourcesPass.combine(resources + SubscriptionProjectRole(subscriptions)))
+                } else {
+                    add(subscriptions)
+                    if (resources.isNotEmpty()) add(Forge1122ProjectResourcesPass.combine(resources))
+                }
             }
         }
     }
-    override val optInPortStages = setOf("config-owner-bootstrap", "config-on-save", "config-post", "feature-producer", "config-server-command", "tile-tick-forwarding", "tile-registry-source", "tile-registry-tick-source", "tile-registry-factory-source")
+    override val optInPortStages = setOf("config-owner-bootstrap", "config-on-save", "config-post", "feature-producer", "config-server-command", "tile-tick-forwarding", "tile-registry-source", "tile-registry-tick-source", "tile-registry-factory-source", "legacy-lang-resource", "legacy-lang-group")
 
     override fun acceptsHomogeneousSourceRoot(stageId: String) = stageId == "feature-producer" || stageId == "tile-tick-forwarding" || stageId == "tile-registry-source" || stageId == "tile-registry-tick-source" || stageId == "tile-registry-factory-source"
 
@@ -155,6 +183,8 @@ class Forge1122To1165RulePackProvider : OptInPortStageProvider {
             "Opt-in source staging matches Forge 36.2.42 on Java 8 only"
         }
         return listOf(when (request.id) {
+            "legacy-lang-group" -> Forge1122LegacyLangResourceStage(request.input, request.output, group = true)
+            "legacy-lang-resource" -> Forge1122LegacyLangResourceStage(request.input,request.output)
             "config-on-save" -> Forge1165ConfigOnSaveStage(request.input,request.output)
             "config-post" -> Forge1165ConfigPostStage(request.input,request.output)
             "feature-producer" -> Forge1165FeatureProducerStage(request.input,request.output)

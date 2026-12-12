@@ -5,7 +5,6 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
@@ -15,7 +14,7 @@ class Forge1122FreshResourceLocationAccessorsTest {
     private fun inspect(body: String): ResourceLocationAccessorCalls.Plan {
         val abi = System.getenv(Forge1122StatePropertiesPass.SOURCE_ABI_ENV)
         assumeTrue(!abi.isNullOrBlank())
-        val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(abi)), ReflectionTypeSolver())
+        val solver = CombinedTypeSolver(JarTypeSolver(Forge1122StatePropertiesPass.verifyAbi(abi)), JdkClassFileTypeSolver())
         val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(solver)))
         val text = "import net.minecraft.util.ResourceLocation; class Sample { " + body + " }"
         return ResourceLocationAccessorCalls.inspect(parser.parse(text).result.orElseThrow())
