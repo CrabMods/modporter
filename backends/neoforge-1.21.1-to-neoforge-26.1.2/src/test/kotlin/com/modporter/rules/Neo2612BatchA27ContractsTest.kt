@@ -53,6 +53,46 @@ class Neo2612BatchA27ContractsTest {
     }
 
     @Test
+    fun `block interactions read and clear shoulder data only after returning on the client`() {
+        val (root, api) = setupProject("shoulders")
+        put(api, "net/minecraft/world/level/Level.java", """
+            package net.minecraft.world.level; public class Level { public boolean isClientSide() { return false; } }
+        """)
+        put(api, "net/minecraft/nbt/CompoundTag.java", "package net.minecraft.nbt; public class CompoundTag {}")
+        put(api, "net/minecraft/world/entity/player/Player.java", """
+            package net.minecraft.world.entity.player;
+            import net.minecraft.nbt.CompoundTag;
+            public class Player {
+                public CompoundTag getShoulderEntityLeft() { return null; }
+                public void setShoulderEntityLeft(CompoundTag tag) {}
+            }
+        """)
+        val file = put(root, "src/main/java/example/Cage.java", """
+            package example;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.nbt.CompoundTag;
+            class Base { public boolean useWithoutItem(Level level, Player player) { return false; } }
+            class Cage extends Base {
+                @Override public boolean useWithoutItem(Level level, Player player) {
+                    if (level.isClientSide()) { return false; }
+                    CompoundTag left = player.getShoulderEntityLeft();
+                    if (accept(left)) player.setShoulderEntityLeft(new CompoundTag());
+                    return true;
+                }
+                boolean accept(CompoundTag tag) { return true; }
+            }
+        """)
+        val before = file.readText()
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue("((net.minecraft.server.level.ServerPlayer) player).getShoulderEntityLeft()" in file.readText(), file.readText())
+        assertTrue("if (accept(left)) ((net.minecraft.server.level.ServerPlayer) player).setShoulderEntityLeft" in file.readText(), file.readText())
+        file.writeText(before.replace("if (level.isClientSide()) { return false; }", ""))
+        assertTrue(run(root, api).errors.any { "returning client-side guard" in it })
+    }
+
+    @Test
     fun `common RGB decoding never loads sky render classes or rewrites unrelated vectors`() {
         val (root, api) = setupProject("packedRgb")
         put(api, "net/minecraft/world/phys/Vec3.java", """

@@ -1290,6 +1290,7 @@ class Neo2612ApiTypesPass(
                     }
                     actions += Neo2612PropertyContracts.plan(unit, types())
                     actions += Neo2612ExactCustomModelData.plan(unit, types(), projectUnits)
+                    actions += Neo2612ServerPlayerShoulders.plan(unit, types())
                     actions += Neo2612Registrations.plan(unit, constructorIds, types(), projectUnits)
                     actions += Neo2612LibraryFactoryIdentities.plan(unit)
                     actions += Neo2612LibraryLifecycleStacks.plan(project, unit)
@@ -2165,6 +2166,7 @@ class Neo2612ApiTypesPass(
                     // Neo2612ItemRecipeContracts
                     "net.minecraft.world.item.crafting.RecipeHolder", "net.minecraft.world.item.ItemStack",
                     Neo2612ExactCustomModelData.OWNER,
+                    "getShoulderEntityLeft", "getShoulderEntityRight", "setShoulderEntityLeft", "setShoulderEntityRight",
                     "NativeImage", "DynamicTexture", "takeScreenshot", "getPixelRGBA", "resizeDisplay", "getRecipeBook",
                     "ImmediateWindowHandler", "ObjectSelectionList", "AbstractSelectionList", "CycleButton",
                     "net.minecraft.world.item.crafting.CraftingRecipe",
