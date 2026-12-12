@@ -1,5 +1,7 @@
 package com.modporter.rules.neoforge1211to2612
 
+import kotlinx.serialization.json.*
+
 import java.nio.file.Path
 import java.util.Properties
 import kotlin.io.path.exists
@@ -12,7 +14,8 @@ import kotlin.io.path.readText
  * (`com.modporter.generated.<modid>.v2612`). In order: `mod_id`/`modid` in the module's gradle.properties, then in
  * each enclosing directory up to the Gradle build root (a multi-project build such as WorldEdit keeps them at the
  * root), then the single literal `[[mods]] modId` of the module's neoforge.mods.toml. A property and a literal
- * mods.toml id that disagree fail closed; a templated mods.toml id (`${mod_id}`) is not evidence.
+ * mods.toml id that disagree fail closed. A template alone is never evidence.
+ * Without a property, a matching processed main descriptor can supply the id.
  */
 internal object Neo2612ModMetadata {
     private val literal = Regex("[a-z][a-z0-9_]{1,63}")
@@ -86,13 +89,30 @@ internal object Neo2612ModMetadata {
     private fun tomlModId(module: Path, sourceSet: String = "main"): String? {
         val toml = module.resolve("src/$sourceSet/resources/META-INF/neoforge.mods.toml")
         if (!toml.isRegularFile()) return null
-        val text = toml.readText().replace("\r\n", "\n")
+        val text = toml.readText()
+        val id = descriptorId(text) ?: return null
+        if (id.matches(literal)) return id
+        if (sourceSet != "main" || !id.matches(Regex("""\$\{[A-Za-z_][A-Za-z0-9_]*}"""))) return null
+        val leaf = module.toAbsolutePath().normalize()
+        val root = generateSequence(leaf) { it.parent }.take(3).firstOrNull { dir ->
+            dir.resolve("settings.gradle").isRegularFile() || dir.resolve("settings.gradle.kts").isRegularFile()
+        } ?: leaf
+        val evidence = root.resolve(".modporter/source-sdk/processed-mod.json")
+        if (!evidence.isRegularFile(java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
+        val binding = Json.parseToJsonElement(evidence.readText()).jsonObject
+        if (Path.of(binding.getValue("module").jsonPrimitive.content).toAbsolutePath().normalize() != leaf) return null
+        if (descriptorId(binding.getValue("template").jsonPrimitive.content) != id) return null
+        return descriptorId(binding.getValue("result").jsonPrimitive.content)?.takeIf { it.matches(literal) }
+    }
+
+    private fun descriptorId(source: String): String? {
+        val text = source.replace("\r\n", "\n")
         // A TOML table header may carry a trailing comment (`[[mods]] #mandatory`, the NeoForge MDK template).
         val blocks = Regex("""(?m)^\s*\[\[mods]]\s*(#.*)?$""").findAll(text).map { header ->
             val rest = text.substring(header.range.last + 1)
             rest.substring(0, Regex("""(?m)^\s*\[""").find(rest)?.range?.first ?: rest.length)
         }.toList()
-        val ids = blocks.mapNotNull { Regex("""(?m)^\s*modId\s*=\s*"([^"]*)"""").find(it)?.groupValues?.get(1) }
-        return ids.singleOrNull()?.takeIf { it.matches(literal) }
+        val block = blocks.singleOrNull() ?: return null
+        return Regex("""(?m)^\s*modId\s*=\s*"([^"]*)"""").findAll(block).singleOrNull()?.groupValues?.get(1)
     }
 }

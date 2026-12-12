@@ -5,6 +5,14 @@ allprojects { sourceProject ->
         tasks.register('modporterSourceClasspath') {
             notCompatibleWithConfigurationCache('Source inventory queries the live project and resolved artifact graph')
             dependsOn(sourceSets.main.compileClasspath)
+            // Some buildSrc conventions supply the namespace only during resource
+            // processing. Ask the selected loader's task for the actual descriptor.
+            def descriptorPath = 'META-INF/neoforge.mods.toml'
+            def descriptor = sourceProject.file("src/main/resources/$descriptorPath")
+            def needDescriptor = descriptor.isFile() &&
+                    !sourceProject.hasProperty('mod_id') && !sourceProject.hasProperty('modid') &&
+                    (descriptor.getText('UTF-8') =~ /(?m)^\s*modId\s*=\s*"\$\{[a-zA-Z_][a-zA-Z_0-9]*}"/).find()
+            if (needDescriptor) dependsOn(sourceSets.main.processResourcesTaskName)
             def destination = providers.systemProperty('modporter.sourceClasspathOutput')
             outputs.file(destination)
             doLast {
@@ -104,8 +112,18 @@ allprojects { sourceProject ->
                 }
                 def output = new File(destination.get())
                 output.parentFile.mkdirs()
+                def processedMod = null
+                if (needDescriptor) {
+                    def resources = sourceProject.tasks.named(sourceSets.main.processResourcesTaskName).get()
+                    def resolved = new File(resources.destinationDir, descriptorPath)
+                    if (!resolved.isFile()) throw new GradleException("Missing processed mod descriptor at $resolved")
+                    processedMod = [module: sourceProject.projectDir.absolutePath,
+                                    template: descriptor.getText('UTF-8'),
+                                    result: resolved.getText('UTF-8')]
+                }
                 output.text = JsonOutput.prettyPrint(JsonOutput.toJson([
                     project: sourceProject.path,
+                    processedMod: processedMod,
                     loaderVersion: loaderVersion,
                     classpath: paths,
                     sourceRoots: sourceSets.main.java.srcDirs.collect { it.absolutePath },

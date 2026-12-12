@@ -47,6 +47,33 @@ class Neo2612RulePackTest {
         put(root, "src/main/java/example/Example.java", "package example; public class Example {}")
     }
 
+    @Test fun `templated mod identity needs matching processed metadata from the selected loader`() {
+        val root = temp.resolve("build-owner")
+        put(root, "settings.gradle.kts", "rootProject.name = \"not-the-mod\"\ninclude(\"loader\")")
+        val module = root.resolve("loader")
+        val template = "[[mods]]\nmodId = \"\${MOD_ID}\"\n[[dependencies.\${MOD_ID}]]\nmodId = \"minecraft\""
+        val file = put(module, "src/main/resources/META-INF/neoforge.mods.toml", template)
+        fun proof(path: Path, output: String) {
+            put(root, ".modporter/source-sdk/processed-mod.json", buildJsonObject {
+                put("module", path.toString())
+                put("template", template)
+                put("result", output)
+            }.toString())
+        }
+        val resolved = template.replace("\${MOD_ID}", "realmod")
+        assertNull(Neo2612ModMetadata.modIdOrNull(module))
+        proof(root.resolve("other"), resolved)
+        assertNull(Neo2612ModMetadata.modIdOrNull(module))
+        proof(module, template)
+        assertNull(Neo2612ModMetadata.modIdOrNull(module))
+        proof(module, resolved + "\n[[mods]]\nmodId=\"second\"")
+        assertNull(Neo2612ModMetadata.modIdOrNull(module))
+        proof(module, resolved)
+        assertEquals("realmod", Neo2612ModMetadata.modIdOrNull(module))
+        file.writeText(template.replace("MOD_ID", "ANOTHER"))
+        assertNull(Neo2612ModMetadata.modIdOrNull(module))
+    }
+
     @Test fun `new route needs explicit experimental execution and planned routes cannot use that flag`() {
         assertEquals(RouteStatus.EXPERIMENTAL, plan().steps.single().status)
         assertFailsWith<IllegalArgumentException> { MigrationEngine.context(plan()) }

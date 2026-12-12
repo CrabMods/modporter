@@ -133,6 +133,16 @@ class NeoForgeSourceClasspath(
                 for (file in listOf(init, manifest, log, watchdogRecord)) {
                     Files.copy(file, stage.resolve(file.fileName), REPLACE_EXISTING)
                 }
+                val binding = stage.resolve("processed-mod.json")
+                val metadata = document["processedMod"] as? JsonObject
+                if (metadata != null) {
+                    require(Path.of(metadata.getValue("module").jsonPrimitive.content).toAbsolutePath().normalize() ==
+                        leaf.toAbsolutePath().normalize()) { "Processed mod descriptor belongs to another module" }
+                    metadata.toString().byteInputStream().use { Files.copy(it, binding, REPLACE_EXISTING) }
+                } else if (Files.exists(binding, NOFOLLOW_LINKS)) {
+                    require(Files.isRegularFile(binding, NOFOLLOW_LINKS)) { "Unexpected processed mod evidence path" }
+                    Files.delete(binding)
+                }
             } catch (failure: IOException) {
                 throw IllegalStateException("Source classpath evidence could not be archived; see $log", failure)
             }
