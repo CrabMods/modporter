@@ -175,7 +175,7 @@ internal class Neo2612RecipeLookups(private val project: Path, private val units
         val singleton = creation.getArgument(1) as? MethodCallExpr ?: return@lazy null
         if (singleton.nameAsString != "of" || singleton.arguments.size != 1 ||
             runCatching { singleton.resolve().declaringType().qualifiedName }.getOrNull() !in
-                setOf("com.google.common.collect.ImmutableList", "java.util.List")) return@lazy null
+                setOf(Neo2612Resolution.guavaOwner("collect.ImmutableList"), "java.util.List")) return@lazy null
         val mapping = creation.parentNode.orElse(null)?.parentNode?.orElse(null) as? LambdaExpr ?: return@lazy null
         if (mapping.parameters.singleOrNull()?.nameAsString != singleton.getArgument(0).toString()) return@lazy null
         val map = mapping.parentNode.orElse(null) as? MethodCallExpr ?: return@lazy null

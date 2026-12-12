@@ -16,6 +16,25 @@ import kotlin.test.*
 class Neo2612NbtStringsTest {
     @TempDir lateinit var temp:Path
     private fun put(root:Path,name:String,text:String)=root.resolve(name).also{it.parent.createDirectories();it.writeText(text.trimIndent())}
+    @Test fun `a lost receiver in mixed Gson and NBT code must still bind to a typed overload`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        val parser = com.github.javaparser.JavaParser(config)
+        put(temp, "gradle.properties", "mod_id=example\n")
+        val rule = com.modporter.rules.neoforge1211to2612.Neo2612NbtStrings(temp)
+        val body = "class Example { String read() { return missing.get(\"key\").getAsString(); } }"
+        assertFailsWith<RuntimeException> { rule.plan(parser.parse(body).result.get(), solver) }
+        val unit = parser.parse("import com.google.gson.*; $body").result.get()
+        rule.plan(unit, solver).forEach { it() }
+        assertContains(unit.toString(), "LegacyTagStrings.getAsString(missing.get(\"key\"))")
+        val adapter = rule.generated().values.single()
+        assertContains(adapter, "getAsString(com.google.gson.JsonElement element)")
+        assertContains(adapter, "return element.getAsString();")
+        assertContains(adapter, "getAsString(Tag tag)")
+        assertFalse("getAsString(Object " in adapter)
+    }
+
     @Test fun `tag reads use the source text adapter and leave Gson same named methods unchanged`() {
         val root=temp.resolve("source").createDirectories();put(root,"gradle.properties","mod_id=example\n")
         val api=temp.resolve("api")

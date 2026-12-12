@@ -170,6 +170,12 @@ class Neo2612RecipeLookupsTest {
 
     @Test fun `client search indexes keep typed recipe holders when the recipe book switches to display entries`() {
         val (source, api) = fixture("clientIndex")
+        put(api, "com/google/common/collect/ImmutableList.java", """
+            package com.google.common.collect;
+            public class ImmutableList {
+                public static <E> java.util.List<E> of(E value) { return java.util.List.of(value); }
+            }
+        """)
         put(api, "net/neoforged/neoforge/client/event/RecipesUpdatedEvent.java", """
             package net.neoforged.neoforge.client.event;
             public class RecipesUpdatedEvent {
@@ -192,13 +198,13 @@ class Neo2612RecipeLookupsTest {
             " public net.minecraft.core.RegistryAccess registryAccess() { return null; } }")
         val reader = put(source, "src/main/java/example/Index.java", """
             package example;
-            import java.util.List;
+            import com.google.common.collect.ImmutableList;
             import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
             import net.neoforged.neoforge.client.event.RecipesUpdatedEvent;
             public class Index {
                 static void update(RecipesUpdatedEvent event) {
                     var all = event.getRecipeManager().getAllRecipesFor(Types.COOKING.get());
-                    all.stream().map(holder -> new RecipeCollection(null, List.of(holder))).toList();
+                    all.stream().map(holder -> new RecipeCollection(null, ImmutableList.of(holder))).toList();
                 }
             }
         """)

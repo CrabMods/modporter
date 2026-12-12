@@ -20,6 +20,23 @@ import kotlin.test.assertTrue
 class Neo2612ResolutionTest {
     @TempDir lateinit var temp: Path
 
+    @Test fun `a qualified construction can use a static nested type inherited from a parent`() {
+        val sources = temp.resolve("members").createDirectories()
+        val pkg = sources.resolve("example").createDirectories()
+        pkg.resolve("Base.java").writeText("package example; public class Base { public static class Point {} }")
+        pkg.resolve("Child.java").writeText("package example; public class Child extends Base {}")
+        val types = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(types))
+        types.add(JavaParserTypeSolver(sources, config))
+        types.add(ReflectionTypeSolver())
+        val unit = JavaParser(config).parse("package example; class View { Object p = new Child.Point(); }").result.orElseThrow()
+        val ctor = unit.findFirst(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java).orElseThrow()
+        val context = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory.getContext(ctor, types)
+        assertEquals("example.Base.Point", Neo2612Resolution.solveStaticType(context, ctor.type.nameWithScope)?.qualifiedName)
+        assertNull(Neo2612Resolution.solveStaticType(context, "Child.NoSuchPoint"))
+    }
+
     @Test fun `only incompatible arguments rule out a registry lookup on a lost receiver`() {
         val solver = CombinedTypeSolver(ReflectionTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)

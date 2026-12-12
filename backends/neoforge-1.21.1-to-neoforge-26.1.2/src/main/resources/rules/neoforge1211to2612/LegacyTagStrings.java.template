@@ -12,6 +12,10 @@ import net.minecraft.nbt.*;
 public final class LegacyTagStrings {
     private static final Pattern SIMPLE=Pattern.compile("[A-Za-z0-9._+-]+");
     private LegacyTagStrings() {}
+    /** Preserve Gson's own conversion, including its errors for incompatible JSON values. */
+    public static String getAsString(com.google.gson.JsonElement element) {
+        return element.getAsString();
+    }
     public static String getAsString(Tag tag) {
         Objects.requireNonNull(tag);
         return tag instanceof StringTag text ? text.asString().orElseThrow() : snbt(tag);
