@@ -5,6 +5,7 @@ import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -93,6 +94,7 @@ final class NeoBackportLoadedDist {
 
             Node at = comparison;
             while (!(at instanceof ConstructorDeclaration) && at.getParentNode().isPresent()) {
+                require(!(at instanceof MethodDeclaration), "distribution call outside FML construction");
                 require(!(at instanceof LambdaExpr) && !(at instanceof TypeDeclaration<?>) &&
                     !(at instanceof ObjectCreationExpr), "deferred or nested distribution context");
                 at = at.getParentNode().orElseThrow();
