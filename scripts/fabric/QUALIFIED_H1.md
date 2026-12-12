@@ -134,3 +134,7 @@ real CLI / standalone parity and stale-review controls with local inputs.
   and resource checks and applicable Headless tests are separate gates.
   A development JAR, manual reconstruction, stock release, or successful
   compiler invocation cannot substitute for a primary build.
+
+For a separate offline developer build of this reviewed projection, see
+[Independent H1 compiler](INDEPENDENT_H1.md). Its intermediary JAR does
+not satisfy Loom-primary, H2 or runtime acceptance gates.
