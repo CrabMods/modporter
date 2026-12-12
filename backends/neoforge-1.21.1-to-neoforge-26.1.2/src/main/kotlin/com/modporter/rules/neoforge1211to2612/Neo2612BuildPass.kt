@@ -213,6 +213,7 @@ class Neo2612BuildPass(
             val logic = Neo2612BuildLogic(requireNotNull(profile.buildPlugin), requireNotNull(profile.buildPluginVersion))
             val buildFiles = logic.files(root)
             val releaseParameters = logic.releaseParameters(buildFiles)
+            val javaProperty = dependencies.properties(modules)["java_version"]?.toIntOrNull()
             val versions = buildMap {
                 put(context.source.coordinate.minecraft, profile.coordinate.minecraft)
                 sourceLoaderVersion()?.let { put(it, requireNotNull(profile.loaderVersion)) }
@@ -223,7 +224,22 @@ class Neo2612BuildPass(
                     // Every Gradle script of the build (applied scripts and subproject scripts included) takes the target Java
                     // level; a script kept among sources (showercore's src/references copy of another project) is not built.
                     val script = file.name.endsWith(".gradle") || file.name.endsWith(".gradle.kts")
-                    if (script && root.relativize(file).none { it.toString() == "src" }) migrateJavaLevel(migrated) else migrated
+                    val relative = root.relativize(file).map { it.toString() }
+                    val convention = relative.take(4) == listOf("buildSrc", "src", "main", "groovy") &&
+                        file.name.endsWith(".gradle")
+                    if (convention && javaProperty == context.source.javaRelease) {
+                        // Precompiled Gradle conventions may choose their Java level through
+                        // a common property. Change only this toolchain read, not the property
+                        // shared by other loaders or unrelated code in the convention.
+                        val code = SourceMask.mask(migrated)
+                        if (Regex("""\b(?:def|var|val|int|String)\s+java_version\b|\bjava_version\s*=""").containsMatchIn(code)) migrated
+                        else {
+                            val sink = Regex("""\btoolchain\s*\.\s*languageVersion\s*=\s*JavaLanguageVersion\.of\(\s*(java_version)\s*\)""")
+                            sink.findAll(code).toList().asReversed().fold(migrated) { text, match ->
+                                text.replaceRange(requireNotNull(match.groups[1]).range, profile.javaRelease.toString())
+                            }
+                        }
+                    } else if (script && "src" !in relative) migrateJavaLevel(migrated) else migrated
                 }
             }
             // Build-wide Gradle 9 rules over the migrated build logic: the shaded jar leaves out the game ModDevGradle

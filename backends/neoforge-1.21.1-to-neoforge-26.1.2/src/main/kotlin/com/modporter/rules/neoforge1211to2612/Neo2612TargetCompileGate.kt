@@ -259,7 +259,9 @@ internal object Neo2612TargetCompileInputs {
     /** The Gradle command resolving [module]'s compile inputs, run from the returned build root. */
     fun invocation(module: Path, init: Path, output: Path, nonce: String, javaHome: Path, offline: Boolean): ProcessBuilder {
         val root = Neo2612TargetRuntime.buildRoot(module)
-        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString(), TASK,
+        val arguments = mutableListOf("--init-script", init.toAbsolutePath().toString())
+        arguments += Neo2612TargetRuntime.probeTask(root, module, TASK)
+        arguments += listOf(
             "-Dmodporter.targetCompileProject=${module.toAbsolutePath().normalize()}",
             "-Dmodporter.targetCompileOutput=${output.toAbsolutePath()}", "-Dmodporter.targetCompileNonce=$nonce",
             "-Dorg.gradle.java.home=$javaHome", "--console=plain", "--no-daemon", "--no-build-cache")

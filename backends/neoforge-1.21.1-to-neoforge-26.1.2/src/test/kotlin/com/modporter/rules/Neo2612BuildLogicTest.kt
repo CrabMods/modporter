@@ -17,6 +17,22 @@ class Neo2612BuildLogicTest {
     private fun context() = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent() + "\n") }
 
+    @Test fun `shared loader convention selects the target Java release only for the toolchain`() {
+        val root = temp.resolve("convention").createDirectories()
+        put(root, "build.gradle", "plugins { id 'java' }")
+        val properties = put(root, "gradle.properties", "java_version=21")
+        val read = "toolchain.languageVersion = JavaLanguageVersion.of(java_version)"
+        val script = put(root, "buildSrc/src/main/groovy/multiloader-common.gradle",
+            "java { $read }\n// $read\nprintln(java_version)")
+        val local = put(root, "buildSrc/src/main/groovy/local.gradle", "def java_version = 21\njava { $read }")
+        val pass = Neo2612BuildPass(context(), sourceLoaderVersion = { "21.1.230" })
+        assertEquals(emptyList(), pass.apply(root).errors)
+        assertTrue("JavaLanguageVersion.of(25)" in script.readText(), script.readText())
+        assertTrue("// $read" in script.readText() && "println(java_version)" in script.readText())
+        assertTrue(read in local.readText() && "java_version=21" in properties.readText())
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
     @Test fun `Xaero compiler support coexists with the generated archive contract on repeated migration`() {
         for (name in listOf("build.gradle", "build.gradle.kts")) {
             val root = temp.resolve(name).createDirectories()
