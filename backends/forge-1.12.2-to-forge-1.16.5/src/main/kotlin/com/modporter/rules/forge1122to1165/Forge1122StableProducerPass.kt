@@ -66,7 +66,12 @@ internal class Forge1122StableProducerPass(
         val guava: Path?,
         val stringOverlay: Path?,
         val annotations: Path?,
+        val highlightForge: Path?,
+        val highlightBus: Path?,
     )
+
+    private val highlight = DESCRIPTORS_MODE in chosen &&
+        (System.getenv(HIGHLIGHT_FORGE) != null || System.getenv(HIGHLIGHT_BUS) != null)
 
     private fun verified() = Inputs(
         StockResourceFiles.checked(source,
@@ -97,6 +102,12 @@ internal class Forge1122StableProducerPass(
         if (DESCRIPTORS_MODE in chosen) StockResourceFiles.checked(System.getenv(API_ANNOTATIONS),
             "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
             "JSR-305 3.0.2 callback annotations") else null,
+        if (highlight) StockResourceFiles.checked(System.getenv(HIGHLIGHT_FORGE),
+            "56d2b1501c74638f07162904e61b6bdd5312f27a3ad1f1f72d40b3818ce08ed7",
+            "Forge 36.2.34 universal highlight carrier") else null,
+        if (highlight) StockResourceFiles.checked(System.getenv(HIGHLIGHT_BUS),
+            "8754a57ff4d15dffcab15f50b691f4a9c1108b057fbcfff5c915ce928c41f84e",
+            "Forge event bus 4.0.0") else null,
     )
 
     /**
@@ -164,7 +175,8 @@ internal class Forge1122StableProducerPass(
             Map<Path, StableProjectAttribution.Plan> {
             // Dedicated distributions can bundle their own Netty copy. Resolve the pinned API first.
             val dependencies = listOfNotNull(if (legacy) pins.oldNetty else pins.stockNetty,
-                if (legacy) null else pins.logApi, pins.guava, pins.annotations, if (legacy) null else pins.stringOverlay, path)
+                if (legacy) null else pins.logApi, pins.guava, pins.annotations, if (legacy) null else pins.stringOverlay, path,
+                if (legacy) null else pins.highlightForge, if (legacy) null else pins.highlightBus)
             return when (rule) {
                 INTEGRAL -> IntegralFrameAttribution.inspect(session, dependencies, sources, files, legacy, directions, strings)
                 CALLBACKS -> OpaqueTagAttribution.inspect(session, dependencies, sources, files, legacy)
@@ -186,6 +198,7 @@ internal class Forge1122StableProducerPass(
         val mapped = linkedSetOf<Path>()
         val directional = directions && rule == INTEGRAL
         var seenTableType = false
+        var seenHighlight = false
         val parser = JavaParser(ParserConfiguration().setStoreTokens(true)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
         val legacySlots = if (rule == DESCRIPTORS) CallbackDescriptorAttribution.names(true) else emptySet()
@@ -226,6 +239,7 @@ internal class Forge1122StableProducerPass(
                 if ("NBTTagCompound" in tokens || "NBTBase" in tokens) selected.add(file)
                 if ("CompoundNBT" in tokens || "INBT" in tokens) mapped.add(file)
             } else if (rule == DESCRIPTORS) {
+                if ("DrawBlockHighlightEvent" in tokens || "DrawHighlightEvent" in tokens) seenHighlight = true
                 if (legacySlots.any { it in tokens }) selected.add(file)
                 if (targetSlots.any { it in tokens }) mapped.add(file)
             } else if (rule == EQUIPMENT) {
@@ -263,6 +277,9 @@ internal class Forge1122StableProducerPass(
         if (strings && rule == INTEGRAL) require(selected.isNotEmpty() ||
             mapped.isNotEmpty() && StockDirectionDirective(module, directive).present) {
             "String frames require a native transfer graph and the matching access declaration"
+        }
+        if (rule == DESCRIPTORS) require(seenHighlight == highlight) {
+            "The highlight declaration and both dedicated compiler inputs must be selected together"
         }
         if (rule == DESCRIPTORS) require(selected.isNotEmpty() || mapped.isNotEmpty()) {
             "No callback slot references a supported migrating native role"
@@ -326,6 +343,8 @@ internal class Forge1122StableProducerPass(
         const val DESCRIPTORS_MODE = "callback-descriptors"
         const val DESCRIPTORS = "forge1122-1165.stable-callback-descriptors"
         const val API_ANNOTATIONS = "MODPORTER_FORGE1122_API_ANNOTATIONS"
+        const val HIGHLIGHT_FORGE = "MODPORTER_FORGE1122_API_HIGHLIGHT_FORGE"
+        const val HIGHLIGHT_BUS = "MODPORTER_FORGE1122_API_HIGHLIGHT_BUS"
         private val API_NOTE = ReportNote("Opaque callback descriptors",
             "Rebind abstract source signatures only. Keep local enum labels, parameter order and JSR-305 annotations. " +
                 "No binary consumers, implementing methods, event registration, dye constants or state contents are migrated.")
@@ -391,6 +410,9 @@ internal class Forge1122StableProducerPass(
             "net.minecraft.entity.player" to setOf("EntityPlayer", "EntityPlayerMP", "PlayerEntity", "ServerPlayerEntity"),
             "net.minecraft.world" to setOf("World"),
             "javax.annotation" to setOf("Nonnull"),
+            "net.minecraftforge.client.event" to setOf("DrawBlockHighlightEvent", "DrawHighlightEvent"),
+            "net.minecraftforge.fml.common.eventhandler" to setOf("Event", "Cancelable"),
+            "net.minecraftforge.eventbus.api" to setOf("Event", "Cancelable"),
             "java.lang" to setOf("Object"),
             "java.util" to setOf("List"),
             "net.minecraft.util" to (PROTECTED.getValue("net.minecraft.util") + setOf("EnumHand", "Hand")),
@@ -415,7 +437,8 @@ internal class Forge1122StableProducerPass(
             // Only an independent persistence graph can be combined with this source forwarder.
             // A translated dependency, a second source root or any other Java writer stays held.
             val setting = System.getenv(ENV)
-            val annotationControls = if (setting == DESCRIPTORS_MODE) setOf(API_ANNOTATIONS) else emptySet()
+            val annotationControls = if (setting == DESCRIPTORS_MODE)
+                setOf(API_ANNOTATIONS, HIGHLIGHT_FORGE, HIGHLIGHT_BUS) else emptySet()
             val fields = setting?.removeSuffix(",$STRING_FRAMES")
             val profile = fields?.removeSuffix(",$DIRECTION_BITS")
             val directionControls = if (fields != profile && profile in setOf(

@@ -24,6 +24,7 @@ final class CallbackDescriptorAttribution {
         FACING("net.minecraft.util.EnumFacing", "net.minecraft.util.Direction"),
         HAND("net.minecraft.util.EnumHand", "net.minecraft.util.Hand"),
         LIVING("net.minecraft.entity.EntityLivingBase", "net.minecraft.entity.LivingEntity"),
+        HIGHLIGHT("net.minecraftforge.client.event.DrawBlockHighlightEvent", "net.minecraftforge.client.event.DrawHighlightEvent"),
         STACK("net.minecraft.item.ItemStack"),
         WORLD("net.minecraft.world.World"),
         POSITION("net.minecraft.util.math.BlockPos");
@@ -104,6 +105,15 @@ final class CallbackDescriptorAttribution {
                 .equals(unit.binary(Role.PLAYER.name(old))), "Unverified server player hierarchy");
             if (role == Role.LIVING) require(unit.task().getTypes().isSubtype(
                 unit.binary(Role.PLAYER.name(old)).asType(), type.asType()), "Unverified living entity hierarchy");
+            if (role == Role.HIGHLIGHT) {
+                String bus = old ? "net.minecraftforge.fml.common.eventhandler." : "net.minecraftforge.eventbus.api.";
+                var parent = unit.binary(bus + "Event");
+                var marker = unit.binary(bus + "Cancelable");
+                require(unit.task().getTypes().isSameType(type.getSuperclass(), parent.asType()) &&
+                    marker.getKind() == ElementKind.ANNOTATION_TYPE &&
+                    type.getAnnotationMirrors().stream().anyMatch(a -> a.getAnnotationType().asElement().equals(marker)),
+                    "The native highlight carrier must be a cancelable event of the expected bus");
+            }
             nativeTypes.put(symbol, role);
             if (old && role.changes()) edits.add(unit.span(tree, role.source, role.target));
         }
@@ -133,6 +143,15 @@ final class CallbackDescriptorAttribution {
                 require(annotations.isEmpty() || !arg.asType().getKind().isPrimitive(),
                     "Primitive parameters cannot declare Nonnull");
                 parameters.add(contract(annotations) + slot(p.getType(), arg.asType(), false) + " " + arg.getSimpleName());
+            }
+            if (nativeTypes.containsValue(Role.HIGHLIGHT)) {
+                // The only client contract is an opaque incoming carrier. Never narrow
+                // to a block-only subclass or infer a subscription from a type slot.
+                require(names.size() == 1 && nested.isEmpty() && result.equals("boolean") &&
+                    parameters.size() == 3 && parameters.get(0).startsWith(Role.WORLD.target + " ") &&
+                    parameters.get(1).startsWith(Role.POSITION.target + " ") &&
+                    parameters.get(2).startsWith(Role.HIGHLIGHT.target + " "),
+                    "Expected one world/position/highlight predicate with direct, unannotated parameters");
             }
             require(renamed != before || parameters.isEmpty() && result.equals("boolean"),
                 "Only a separate no-argument flag may accompany migrating callbacks");

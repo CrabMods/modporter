@@ -577,3 +577,31 @@ External users must be audited and rebuilt separately; this does not migrate a
 registration site, an implementation or a saved representation. In particular,
 block state is no longer an interface and dye label spelling is not stable
 (`SILVER` versus `LIGHT_GRAY`). No code that interprets those values is moved.
+
+### Optional client highlight carrier
+
+A callback API may include an opaque selection predicate. In addition to the
+descriptor profile's normal inputs, set both of the following compiler pins.
+These are not replacements for the two stock SDK projections.
+
+* `MODPORTER_FORGE1122_API_HIGHLIGHT_FORGE`:
+  `net.minecraftforge:forge:1.16.5-36.2.34:universal`,
+  SHA-256 `56d2b1501c74638f07162904e61b6bdd5312f27a3ad1f1f72d40b3818ce08ed7`.
+* `MODPORTER_FORGE1122_API_HIGHLIGHT_BUS`:
+  `net.minecraftforge:eventbus:4.0.0`,
+  SHA-256 `8754a57ff4d15dffcab15f50b691f4a9c1108b057fbcfff5c915ce928c41f84e`.
+
+Supply neither pin when the role is absent. The complete declaration must have
+one direct abstract method returning primitive boolean, with unannotated
+`World`, `BlockPos`, `DrawBlockHighlightEvent` parameters in order. Names are
+not fixed. Only the event import and its type slot become `DrawHighlightEvent`.
+This is the shared event base, not the block-only or entity-only subclass.
+Both original and projected declarations have to resolve to native, cancelable
+events on their respective buses.
+
+The carrier is opaque. The rule never migrates listeners, dispatch, hit
+selection, cancellation behavior, rendering or a client implementation.
+Verifying the declaration against a stock server projection with the supplied
+compiler dependencies does not certify runtime side safety. Do not install a
+client-only listener on a dedicated server. Rebuild callers against the new
+descriptor and audit the event subtype and side at each real dispatch site.
