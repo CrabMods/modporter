@@ -22,7 +22,7 @@ internal class Forge1165NamespaceWriteback(
 
     private fun physical(path: Path): BasicFileAttributes {
         require(path.isAbsolute && path.toRealPath()==path && Files.isRegularFile(path,NOFOLLOW_LINKS)) {
-            "Path no longer names a physical Java file: $path"
+            "Path no longer names a physical input file: $path"
         }
         return Files.readAttributes(path,BasicFileAttributes::class.java,NOFOLLOW_LINKS)
     }
@@ -31,7 +31,11 @@ internal class Forge1165NamespaceWriteback(
         catch (_: IOException) { false }
         catch (_: IllegalArgumentException) { false }
 
-    fun publish(plans: List<Plan>, verifyWholeCohort: () -> Unit): Outcome {
+    fun publish(plans: List<Plan>, verifyWholeCohort: () -> Unit): Outcome =
+        publishChecked(plans) { _, installed -> if (!installed) verifyWholeCohort() }
+
+    /** Check the paired postimage while every backup is still owned and rollback is possible. */
+    fun publishChecked(plans: List<Plan>, verify: (owned: Set<Path>, installed: Boolean) -> Unit): Outcome {
         if (plans.isEmpty()) return Outcome(emptySet(),emptyList())
         require(plans.map { it.path }.toSet().size==plans.size)
         val errors=mutableListOf<String>()
@@ -61,7 +65,8 @@ internal class Forge1165NamespaceWriteback(
                 require(matches(post,postKey,plan.after)) { "Cannot seal namespace postimage: ${plan.path}" }
                 prepared.add(Prepared(plan,backup,post,key,postKey))
             }
-            verifyWholeCohort()
+            val staging = owned.toSet()
+            verify(staging, false)
             for (item in prepared) {
                 val p=item.plan
                 require(matches(p.path,item.originalKey,p.before)) { "Source preimage changed at namespace write: ${p.path}" }
@@ -69,6 +74,12 @@ internal class Forge1165NamespaceWriteback(
                 attempted.add(item)
                 move(item.post,p.path)
                 require(matches(p.path,item.postKey,p.after)) { "Namespace replacement not verified: ${p.path}" }
+            }
+            verify(staging, true)
+            for (item in prepared) {
+                require(matches(item.plan.path,item.postKey,item.plan.after)) {
+                    "Namespace postimage changed before commit: ${item.plan.path}"
+                }
             }
         } catch (e: Exception) {
             errors.add(e.message ?: "Namespace write failed: ${e.javaClass.simpleName}")

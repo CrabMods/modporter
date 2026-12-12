@@ -10,7 +10,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -99,8 +98,8 @@ internal class Forge1165EntityPositionAxisPass(private val inputs: Path?) : Pass
             val local = JavaParserTypeSolver(root)
             require((nativeReceivers.keys + nativeReceivers.values)
                 .none { local.tryToSolveType(it).isSolved }) { "Project shadows a native position owner" }
-            val a = CombinedTypeSolver(api(pins,"source"), ReflectionTypeSolver())
-            val b = CombinedTypeSolver(api(pins,"target"), ReflectionTypeSolver())
+            val a = CombinedTypeSolver(api(pins,"source"), Forge1165JdkTypeSolver())
+            val b = CombinedTypeSolver(api(pins,"target"), Forge1165JdkTypeSolver())
             val beforeOwner = a.solveType(old)
             val afterOwner = b.solveType(next)
             val oldFinal = flags(pins,"source",old)

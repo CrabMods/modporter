@@ -181,7 +181,7 @@ internal class Forge1165DyeDataIdPass(private val marker:Path):Pass {
                                 val edit=if(kind=="bare-name" && view!=null)rename(view)else null
                                 if(storage!=null || kind!=null && (kind!="bare-name" || edit!=null)) {
                                     allowed.add(match.first.expression)
-                                    hits.add(Hit(mark(t),if(storage!=null)"lookup-local:${storage.ordinal}"else "lookup-$kind",
+                                    hits.add(Hit(mark(t),if(storage!=null)"lookup-local:${storage.ordinal}" else "lookup-$kind",
                                         if(old)listOfNotNull(match.second,edit?.takeIf { serialized!="getName" })else emptyList()))
                                 } else hits.add(Hit(mark(t),null,emptyList()))
                             } else if(nested!=null) {

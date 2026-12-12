@@ -5,7 +5,6 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -37,7 +36,7 @@ internal class Forge1182ExistingNativeMaterialPass private constructor(private v
         val root = projectDir.toAbsolutePath().normalize().resolve("src/main/java")
         val source = singleSource(root)
         val before = read(source, 1048576)
-        val sdk = CombinedTypeSolver(*locked.solvers(), ReflectionTypeSolver(true))
+        val sdk = CombinedTypeSolver(*locked.solvers(), Forge1165JdkTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setSymbolResolver(JavaSymbolSolver(sdk)))
         fun parse(s: String): CompilationUnit? = parser.parse(s).let { if (it.isSuccessful) it.result.orElse(null) else null }

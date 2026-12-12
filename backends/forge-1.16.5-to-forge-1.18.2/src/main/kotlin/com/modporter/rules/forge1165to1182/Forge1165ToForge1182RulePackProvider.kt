@@ -18,17 +18,25 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
     override val id = "forge1165-forge1182"
     override val routeRuleInputProfiles = setOf(Forge1165NativeTooltipTextPass.profile, Forge1182ExistingNativeMaterialPass.profile,
         Forge1182LegacyRgbPass.profile, Forge1165NativeRawLightAuditPass.profile,
+        Forge1165ConfigListenerPass.profile, Forge1165ConfigListenerPass.contextProfile,
+        Forge1165ConfigListenerPass.declarationsProfile, Forge1165ConfigPackage.profile,
+        Forge1165SlotRecordsPass.profile, Forge1165ConfigSlotIndex.profile, Forge1165ConfigSlotLoadout.profile,
+        Forge1165PlayerStateBindings.profile, Forge1165CapabilityViews.profile, Forge1165EquippedState.profile, Forge1165StatePackage.profile,
         Forge1165PackedLightKeyPass.profile, Forge1165PackedLightKeyPass.directionProfile,
-        Forge1165PackedLightKeyPass.fluidProfile, Forge1165NativeNamespacePass.profile, Forge1165NativeNamespacePass.cornerProfile, Forge1165NativeNamespacePass.angleProfile, Forge1165NativeNamespacePass.clampProfile, Forge1165NativeNamespacePass.scalarProfile, Forge1165NativeNamespacePass.voxelProfile, Forge1165NativeNamespacePass.interactionProfile, Forge1165NativeNamespacePass.jsonProfile, Forge1165NativeNamespacePass.interpolationProfile, Forge1165NativeNamespacePass.hsvProfile, Forge1165NativeNamespacePass.utilProfile, Forge1165NativeNamespacePass.terrainProfile, Forge1165NativeNamespacePass.uuidProfile, Forge1165TranslatableConstructorPass.profile, Forge1165TranslatableConstructorPass.resourceProfile, Forge1165LegacyVec3NormalizationPass.profile, Forge1165BlockRangePass.profile, Forge1165BlockRangePass.streamProfile, Forge1165NonNullListPass.profile, Forge1165NonNullListPass.fixedProfile, Forge1165ChunkKeyPass.profile, Forge1165ChunkBoundsPass.profile, Forge1165BoxExpansionPass.profile, Forge1165BoxOverlapPass.profile, Forge1165ClosedNbtPass.profile, Forge1165ClosedNbtPass.stringProfile, Forge1165ClosedNbtPass.nestedProfile, Forge1165ClosedNbtPass.booleanProfile, Forge1165ClosedNbtPass.longProfile, Forge1165ClosedNbtPass.intArrayProfile, Forge1165ClosedNbtPass.mixedProfile, Forge1165ClosedNbtPass.mixedTreeProfile, Forge1165ClosedNbtPass.floatingProfile, Forge1165ClosedNbtPass.byteProfile, Forge1165ClosedNbtPass.intKindsProfile, Forge1165ClosedNbtPass.byteLongArrayProfile, Forge1165ClosedNbtPass.shortKindProfile, Forge1165OwnedPositionSizePass.profile, Forge1165ClosedNbtPass.keyViewProfile, Forge1165NearestDirectionPass.profile, Forge1165NearestDirectionPass.randomProfile, Forge1165NearestDirectionPass.planeProfile, Forge1165OwnedAabbObservationPass.profile, Forge1165OwnedIntegerPropertyPass.profile, Forge1165MonotonicClockPass.profile, Forge1165StockEntitySerializerPass.profile, Forge1165DirectUuidTagPass.profile, Forge1165LegacyFormatPrefixPass.profile, Forge1165EnumStringContractPass.profile, Forge1165BooleanPropertyValuePass.profile, Forge1165DirectionPlanePass.profile, Forge1165VectorTurnPass.profile, Forge1165VectorTurnPass.productProfile, Forge1165LocalAttributePass.profile, Forge1165GameRuleBooleanPass.profile, Forge1165FoodBuilderPass.profile, Forge1165FoodBuilderPass.supplierProfile, Forge1165WeightedChoicePass.profile, Forge1165EquipmentIndexPass.profile, Forge1165EquipmentIndexPass.maskProfile, Forge1165MutablePositionPass.profile, Forge1165MutablePositionPass.snapshotProfile, Forge1165MutablePositionPass.moveProfile, Forge1165BlockOrientationPass.profile, Forge1165PlainFloatLerpPass.profile, Forge1165PlainFloatLerpPass.intClampProfile, Forge1165PlainFloatLerpPass.floatingClampProfile, Forge1165PlainFloatLerpPass.floatWrapProfile, Forge1165CapabilitySidePass.profile, Forge1165ClientWindowPass.profile, Forge1165NbtDiscriminatorPass.profile, Forge1165NbtDiscriminatorPass.blockFlagsProfile, Forge1165VectorLengthPass.profile, Forge1165VectorLengthPass.dotProfile, Forge1165VoxelUnionPass.profile, Forge1165VoxelUnionPass.compareProfile, Forge1165VoxelUnionPass.optimizedProfile, Forge1165VoxelUnionPass.singletonProfile, Forge1165LiteralComponentPass.profile, Forge1165LegacyDoubleSqrtPass.profile, Forge1165DoubleRoundingPass.profile, Forge1165DirectionDataIdPass.profile, Forge1165VectorZeroPass.profile, Forge1165PositionDistancePass.profile, Forge1165ClosedNbtListPass.profile, Forge1165ClosedNbtListPass.doubleProfile, Forge1165DyeDataIdPass.profile, Forge1165ResourceTryParsePass.profile, Forge1165GridVectorFactoryPass.profile, Forge1165RecipeIngredientPass.profile, Forge1165RecipeIngredientPass.listProfile, Forge1165PoseStackPass.profile, Forge1165OwnedModelPartPass.profile, Forge1165OwnedModelPartPass.rotationProfile, Forge1165DirectionYawPass.profile, Forge1165OwnedPacketPass.profile, Forge1165OwnedPacketPass.positionProfile, Forge1165OwnedPacketPass.resourceProfile, Forge1165OwnedPacketPass.shortProfile, Forge1165OwnedPacketPass.floatProfile, Forge1165OwnedWorldBorderPass.profile, Forge1165SectionKeyPass.profile, Forge1165OwnedHitResultPass.profile, Forge1165NativeRegistryKeyPass.profile, Forge1165StockBlockStatePass.profile, Forge1165StockBlockStatePass.facingWaterloggedProfile, Forge1165StockBlockStatePass.hardnessProfile, Forge1165StockMaterialFlagsPass.profile, Forge1165RecipeResultJsonPass.profile, Forge1165OwnedComponentStylePass.profile, Forge1165NativeEpsilonPass.profile, Forge1165KeyedPositionNbtPass.profile, Forge1165OwnedStackTransferPass.profile, Forge1165OwnedStackTransferPass.childProfile, Forge1165OwnedStackTransferPass.persistProfile, Forge1165OwnedStackTransferPass.handlerProfile, Forge1165OwnedVanillaInventoryPass.profile, Forge1165OwnedEffectInstancePass.profile, Forge1165OwnedEnchantmentLevelPass.profile, Forge1165StandaloneDataSlotPass.profile, Forge1165StaticPrimitiveAccessTransformPass.profile, Forge1165OwnedStackTransferPass.stackabilityProfile, Forge1165AxisChoicePass.profile, Forge1165BlockNeighborPass.profile, Forge1165FluidStackNbtPass.profile, Forge1165FluidFamilyPass.profile, Forge1165ItemTagMatchPass.profile, Forge1165ItemTagMatchPass.fullProfile, Forge1165ItemTagMatchPass.remainderProfile, Forge1165ItemTagMatchPass.damageProfile, Forge1165PackedPositionDecodePass.profile)
+        Forge1165PackedLightKeyPass.fluidProfile, Forge1165NativeNamespacePass.profile, Forge1165NativeNamespacePass.cornerProfile, Forge1165NativeNamespacePass.angleProfile, Forge1165NativeNamespacePass.clampProfile, Forge1165NativeNamespacePass.scalarProfile, Forge1165NativeNamespacePass.voxelProfile, Forge1165NativeNamespacePass.interactionProfile, Forge1165NativeNamespacePass.jsonProfile, Forge1165NativeNamespacePass.interpolationProfile, Forge1165NativeNamespacePass.hsvProfile, Forge1165NativeNamespacePass.utilProfile, Forge1165NativeNamespacePass.terrainProfile, Forge1165NativeNamespacePass.uuidProfile, Forge1165TranslatableConstructorPass.profile, Forge1165TranslatableConstructorPass.resourceProfile, Forge1165LegacyVec3NormalizationPass.profile, Forge1165BlockRangePass.profile, Forge1165BlockRangePass.streamProfile, Forge1165NonNullListPass.profile, Forge1165NonNullListPass.fixedProfile, Forge1165ChunkKeyPass.profile, Forge1165ChunkBoundsPass.profile, Forge1165BoxExpansionPass.profile, Forge1165BoxOverlapPass.profile, Forge1165ClosedNbtPass.profile, Forge1165ClosedNbtPass.stringProfile, Forge1165ClosedNbtPass.nestedProfile, Forge1165ClosedNbtPass.booleanProfile, Forge1165ClosedNbtPass.longProfile, Forge1165ClosedNbtPass.intArrayProfile, Forge1165ClosedNbtPass.mixedProfile, Forge1165ClosedNbtPass.mixedTreeProfile, Forge1165ClosedNbtPass.floatingProfile, Forge1165ClosedNbtPass.byteProfile, Forge1165ClosedNbtPass.intKindsProfile, Forge1165ClosedNbtPass.byteLongArrayProfile, Forge1165ClosedNbtPass.shortKindProfile, Forge1165OwnedPositionSizePass.profile, Forge1165ClosedNbtPass.keyViewProfile, Forge1165NearestDirectionPass.profile, Forge1165NearestDirectionPass.randomProfile, Forge1165NearestDirectionPass.planeProfile, Forge1165OwnedAabbObservationPass.profile, Forge1165OwnedIntegerPropertyPass.profile, Forge1165MonotonicClockPass.profile, Forge1165EffectiveSidePass.profile, Forge1165EffectiveSidePass.logicalThreadProfile, Forge1165EffectiveSidePass.logicalRelayProfile, Forge1165ModBusEventPass.profile, Forge1165FmlLifecyclePass.profile, Forge1165StockEntitySerializerPass.profile, Forge1165DirectUuidTagPass.profile, Forge1165LegacyFormatPrefixPass.profile, Forge1165EnumStringContractPass.profile, Forge1165BooleanPropertyValuePass.profile, Forge1165DirectionPlanePass.profile, Forge1165VectorTurnPass.profile, Forge1165VectorTurnPass.productProfile, Forge1165LocalAttributePass.profile, Forge1165GameRuleBooleanPass.profile, Forge1165FoodBuilderPass.profile, Forge1165FoodBuilderPass.supplierProfile, Forge1165WeightedChoicePass.profile, Forge1165EquipmentIndexPass.profile, Forge1165EquipmentIndexPass.maskProfile, Forge1165MutablePositionPass.profile, Forge1165MutablePositionPass.snapshotProfile, Forge1165MutablePositionPass.moveProfile, Forge1165BlockOrientationPass.profile, Forge1165PlainFloatLerpPass.profile, Forge1165PlainFloatLerpPass.intClampProfile, Forge1165PlainFloatLerpPass.floatingClampProfile, Forge1165PlainFloatLerpPass.floatWrapProfile, Forge1165CapabilitySidePass.profile, Forge1165ClientWindowPass.profile, Forge1165NbtDiscriminatorPass.profile, Forge1165NbtDiscriminatorPass.blockFlagsProfile, Forge1165VectorLengthPass.profile, Forge1165VectorLengthPass.dotProfile, Forge1165VoxelUnionPass.profile, Forge1165VoxelUnionPass.compareProfile, Forge1165VoxelUnionPass.optimizedProfile, Forge1165VoxelUnionPass.singletonProfile, Forge1165LiteralComponentPass.profile, Forge1165LegacyDoubleSqrtPass.profile, Forge1165DoubleRoundingPass.profile, Forge1165DirectionDataIdPass.profile, Forge1165VectorZeroPass.profile, Forge1165PositionDistancePass.profile, Forge1165ClosedNbtListPass.profile, Forge1165ClosedNbtListPass.doubleProfile, Forge1165DyeDataIdPass.profile, Forge1165ResourceTryParsePass.profile, Forge1165GridVectorFactoryPass.profile, Forge1165RecipeIngredientPass.profile, Forge1165RecipeIngredientPass.listProfile, Forge1165PoseStackPass.profile, Forge1165OwnedModelPartPass.profile, Forge1165OwnedModelPartPass.rotationProfile, Forge1165DirectionYawPass.profile, Forge1165OwnedPacketPass.profile, Forge1165OwnedPacketPass.positionProfile, Forge1165OwnedPacketPass.resourceProfile, Forge1165OwnedPacketPass.shortProfile, Forge1165OwnedPacketPass.floatProfile, Forge1165OwnedWorldBorderPass.profile, Forge1165SectionKeyPass.profile, Forge1165OwnedHitResultPass.profile, Forge1165NativeRegistryKeyPass.profile, Forge1165StockBlockStatePass.profile, Forge1165StockBlockStatePass.facingWaterloggedProfile, Forge1165StockBlockStatePass.hardnessProfile, Forge1165StockMaterialFlagsPass.profile, Forge1165RecipeResultJsonPass.profile, Forge1165OwnedComponentStylePass.profile, Forge1165NativeEpsilonPass.profile, Forge1165KeyedPositionNbtPass.profile, Forge1165OwnedStackTransferPass.profile, Forge1165OwnedStackTransferPass.childProfile, Forge1165OwnedStackTransferPass.persistProfile, Forge1165OwnedStackTransferPass.handlerProfile, Forge1165OwnedVanillaInventoryPass.profile, Forge1165OwnedEffectInstancePass.profile, Forge1165OwnedEnchantmentLevelPass.profile, Forge1165StandaloneDataSlotPass.profile, Forge1165StaticPrimitiveAccessTransformPass.profile, Forge1165OwnedStackTransferPass.stackabilityProfile, Forge1165AxisChoicePass.profile, Forge1165BlockNeighborPass.profile, Forge1165FluidStackNbtPass.profile, Forge1165FluidFamilyPass.profile, Forge1165ItemTagMatchPass.profile, Forge1165ItemTagMatchPass.fullProfile, Forge1165ItemTagMatchPass.remainderProfile, Forge1165ItemTagMatchPass.damageProfile, Forge1165PackedPositionDecodePass.profile)
 
     override val analyzeOnlyRouteRuleInputProfiles = setOf(Forge1165NativeRawLightAuditPass.profile)
 
-    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
-        listOf(
-            LanguagePackFormatPass(
-                requireNotNull(context.source.resourcePackFormat),
-                requireNotNull(context.target.resourcePackFormat)
-            ),
+    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
+        val resources = if (options.validatedRouteRuleInputProfile in setOf(
+                Forge1165ConfigPackage.profile, Forge1165StatePackage.profile)) {
+            Forge1165ConfigPackage.stage(context.source.resourcePackFormat, context.target.resourcePackFormat)
+        } else LanguagePackFormatPass(
+            requireNotNull(context.source.resourcePackFormat),
+            requireNotNull(context.target.resourcePackFormat)
+        )
+        // Every pass in this group requires a typed net.minecraft owner.
+        val minecraft = listOf(
             Forge1165TypedStaticCallsPass(options.namedApiInputs,
                 exactClampProfileSelected = options.validatedRouteRuleInputProfile in setOf(Forge1165NativeNamespacePass.clampProfile, Forge1165NativeNamespacePass.scalarProfile),
                 exactFloatClampProfileSelected = options.validatedRouteRuleInputProfile == Forge1165NativeNamespacePass.hsvProfile,
@@ -45,7 +53,8 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
             Forge1165DimensionSkyReadPass(options.namedApiInputs),
             Forge1165WorldLogicalSidePass(options.namedApiInputs),
             Forge1165SkyDarkeningPass(options.namedApiInputs)
-        ) + listOfNotNull(when (options.validatedRouteRuleInputProfile) {
+        )
+        val selected = when (options.validatedRouteRuleInputProfile) {
             Forge1165NativeTooltipTextPass.profile -> Forge1165NativeTooltipTextPass.optIn(options.routeRuleInputs)
             Forge1182ExistingNativeMaterialPass.profile -> Forge1182ExistingNativeMaterialPass.optIn(options.routeRuleInputs)
             Forge1182LegacyRgbPass.profile -> Forge1182LegacyRgbPass.optIn(options.routeRuleInputs)
@@ -126,6 +135,25 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
             Forge1165MutablePositionPass.moveProfile -> options.routeRuleInputs?.let { Forge1165MutablePositionPass(it, snapshots = false, moves = true) }
             Forge1165MutablePositionPass.snapshotProfile -> options.routeRuleInputs?.let { Forge1165MutablePositionPass(it, snapshots = true) }
             Forge1165MutablePositionPass.profile -> options.routeRuleInputs?.let(::Forge1165MutablePositionPass)
+            Forge1165StatePackage.profile -> options.routeRuleInputs?.let {
+                Forge1165SlotRecordsPass(it, configIndex = true, loadout = true, playerModel = true,
+                    providerView = true, equippedState = true, packaged = true)
+            }
+            Forge1165EquippedState.profile -> options.routeRuleInputs?.let {
+                Forge1165SlotRecordsPass(it, configIndex = true, loadout = true, playerModel = true,
+                    providerView = true, equippedState = true)
+            }
+            Forge1165CapabilityViews.profile -> options.routeRuleInputs?.let {
+                Forge1165SlotRecordsPass(it, configIndex = true, loadout = true, playerModel = true, providerView = true)
+            }
+            Forge1165PlayerStateBindings.profile -> options.routeRuleInputs?.let {
+                Forge1165SlotRecordsPass(it, configIndex = true, loadout = true, playerModel = true)
+            }
+            Forge1165ConfigSlotLoadout.profile -> options.routeRuleInputs?.let {
+                Forge1165SlotRecordsPass(it, configIndex = true, loadout = true)
+            }
+            Forge1165ConfigSlotIndex.profile -> options.routeRuleInputs?.let { Forge1165SlotRecordsPass(it, configIndex = true) }
+            Forge1165SlotRecordsPass.profile -> options.routeRuleInputs?.let { Forge1165SlotRecordsPass(it) }
             Forge1165EquipmentIndexPass.profile -> options.routeRuleInputs?.let(::Forge1165EquipmentIndexPass)
             Forge1165EquipmentIndexPass.maskProfile -> options.routeRuleInputs?.let { Forge1165EquipmentIndexPass(it,slotMask=true) }
             Forge1165WeightedChoicePass.profile -> options.routeRuleInputs?.let(::Forge1165WeightedChoicePass)
@@ -141,6 +169,21 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
             Forge1165LegacyFormatPrefixPass.profile -> options.routeRuleInputs?.let(::Forge1165LegacyFormatPrefixPass)
             Forge1165DirectUuidTagPass.profile -> options.routeRuleInputs?.let(::Forge1165DirectUuidTagPass)
             Forge1165MonotonicClockPass.profile -> options.routeRuleInputs?.let(::Forge1165MonotonicClockPass)
+            Forge1165EffectiveSidePass.profile -> options.routeRuleInputs?.let(::Forge1165EffectiveSidePass)
+            Forge1165EffectiveSidePass.logicalThreadProfile -> options.routeRuleInputs?.let { Forge1165EffectiveSidePass.logicalThreads(it) }
+            Forge1165EffectiveSidePass.logicalRelayProfile -> options.routeRuleInputs?.let { Forge1165EffectiveSidePass.logicalRelay(it) }
+            Forge1165ModBusEventPass.profile -> options.routeRuleInputs?.let(::Forge1165ModBusEventPass)
+            Forge1165ConfigListenerPass.profile -> options.routeRuleInputs?.let { Forge1165ConfigListenerPass(it) }
+            Forge1165ConfigPackage.profile -> options.routeRuleInputs?.let {
+                Forge1165ConfigListenerPass(it, directContext = true, declarations = true, packaged = true)
+            }
+            Forge1165ConfigListenerPass.declarationsProfile -> options.routeRuleInputs?.let {
+                Forge1165ConfigListenerPass(it, directContext = true, declarations = true)
+            }
+            Forge1165ConfigListenerPass.contextProfile -> options.routeRuleInputs?.let {
+                Forge1165ConfigListenerPass(it, directContext = true)
+            }
+            Forge1165FmlLifecyclePass.profile -> options.routeRuleInputs?.let(::Forge1165FmlLifecyclePass)
             Forge1165StockEntitySerializerPass.profile -> options.routeRuleInputs?.let(::Forge1165StockEntitySerializerPass)
             Forge1165OwnedIntegerPropertyPass.profile -> options.routeRuleInputs?.let(::Forge1165OwnedIntegerPropertyPass)
             Forge1165OwnedAabbObservationPass.profile -> options.routeRuleInputs?.let(::Forge1165OwnedAabbObservationPass)
@@ -185,7 +228,15 @@ class Forge1165ToForge1182RulePackProvider : AnalyzeOnlyProfiledRulePackProvider
             Forge1165NativeNamespacePass.angleProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectAngles = true)
             Forge1165NativeNamespacePass.cornerProfile -> Forge1165NativeNamespacePass.optIn(options.routeRuleInputs, selectCorners = true)
             else -> null
-        })
+        }
+        if (selected is Forge1165SlotRecordsPass) {
+            return selected.route(minecraft, resources, noOtherSdk = options.namedApiInputs == null)
+        }
+        if (selected is Forge1165FmlOwnerPass) {
+            return selected.withMinecraftPasses(minecraft, resources, allowExclusion = options.namedApiInputs == null)
+        }
+        return listOf(resources) + minecraft + listOfNotNull(selected)
+    }
 }
 
 /**

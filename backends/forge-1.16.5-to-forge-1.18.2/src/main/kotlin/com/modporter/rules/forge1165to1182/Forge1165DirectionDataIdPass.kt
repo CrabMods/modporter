@@ -141,7 +141,7 @@ internal class Forge1165DirectionDataIdPass(private val marker:Path):Pass {
                                 val observeIdent=observedRange?.let { it.last+1-writer.length }
                                 val writableObserver=result!="data" || observeIdent!=null &&
                                     f.text.substring(observeIdent, observedRange.last+1)==writer
-                                if(readOk && exactRead && result!=null && writableObserver) {
+                                if(readOk && selector!=null && exactRead && result!=null && writableObserver) {
                                     allowed.add(s.expression)
                                     hits.add(Hit(mark(t),result,if(!old)emptyList() else buildList {
                                         add(Edit(selector.first,selector.last+1,"$targetType.from3DDataValue"))

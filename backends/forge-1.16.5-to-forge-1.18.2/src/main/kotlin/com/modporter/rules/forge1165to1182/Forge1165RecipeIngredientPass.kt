@@ -108,15 +108,14 @@ internal class Forge1165RecipeIngredientPass(private val marker:Path, private va
                     return p
                 }
                 fun method(t:TreePath):MethodTree? {
-                    var p:TreePath?=t
-                    while(p!=null) {
-                        when(val leaf=p.leaf) {
+                    var cursor = t
+                    while (true) {
+                        when (val leaf = cursor.leaf) {
                             is MethodTree -> return leaf
-                            is LambdaExpressionTree,is ClassTree -> return null
+                            is LambdaExpressionTree, is ClassTree -> return null
                         }
-                        p=p.parentPath
+                        cursor = cursor.parentPath ?: return null
                     }
-                    return null
                 }
                 fun namesOf(t:TypeElement)=setOf(t.qualifiedName.toString(),t.simpleName.toString())
                 fun edit(t:Tree,oldSpelling:Set<String>,replacement:String):Edit?=range(t)?.let {

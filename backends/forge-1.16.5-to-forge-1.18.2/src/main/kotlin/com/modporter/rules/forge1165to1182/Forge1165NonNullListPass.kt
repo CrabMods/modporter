@@ -229,7 +229,7 @@ internal class Forge1165NonNullListPass(private val marker: Path, private val fi
                         }
                         val parent=p.parentPath ?:return no()
                         val loop=parent.leaf as? EnhancedForLoopTree
-                        if(loop?.expression===p.leaf) {
+                        if(loop!=null && loop.expression===p.leaf) {
                             if(fixed)return no()
                             val t=tr.getTypeMirror(TreePath(TreePath(parent,loop.variable),loop.variable.type))
                             if(t?.toString()==origin.elementType) origin.uses.add("for") else no()

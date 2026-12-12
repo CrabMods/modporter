@@ -16,7 +16,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -82,9 +81,9 @@ internal class Forge1165LastAttackTrackingPass(private val inputs: Path?) : Pass
                     .none { local.tryToSolveType(it).isSolved }) {
                 "Project shadows standard Entity owner"
             }
-            val oldSurface = CombinedTypeSolver(api(pinned, "source"), ReflectionTypeSolver())
+            val oldSurface = CombinedTypeSolver(api(pinned, "source"), Forge1165JdkTypeSolver())
             val old = CombinedTypeSolver(local, oldSurface)
-            val target = CombinedTypeSolver(api(pinned, "target"), ReflectionTypeSolver())
+            val target = CombinedTypeSolver(api(pinned, "target"), Forge1165JdkTypeSolver())
             val targetType = target.solveType(afterOwner)
             require(oldSurface.solveType(beforeOwner).declaredMethods.count { matches(it, beforeOwner, "setLastAttackedEntity") } == 1) {
                 "Authentic source last-attack tracking setter is not present"

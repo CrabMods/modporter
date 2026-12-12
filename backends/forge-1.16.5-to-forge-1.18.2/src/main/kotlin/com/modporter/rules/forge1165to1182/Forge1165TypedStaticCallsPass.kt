@@ -15,7 +15,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -96,7 +95,7 @@ internal class Forge1165TypedStaticCallsPass(
             val old = readPin(dir, "source-named.jar")
             val new = readPin(dir, "target-named.jar")
             val local = JavaParserTypeSolver(root)
-            val source = CombinedTypeSolver(local, JarTypeSolver(old), ReflectionTypeSolver())
+            val source = CombinedTypeSolver(local, JarTypeSolver(old), Forge1165JdkTypeSolver())
             val target = JarTypeSolver(new)
             val proven = edges.filter { edge ->
                 target.tryToSolveType(edge.target).let { proof ->

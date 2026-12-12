@@ -114,14 +114,18 @@ internal class Forge1165LocalAttributePass(private val marker:Path):Pass {
                     return t to Edit(r.first,r.last+1,targetPackage+"."+own.getValue(e.simpleName.toString()))
                 }
                 fun numeric(t:Tree):Double? {
-                    var q=t
-                    while(q is ParenthesizedTree)q=q.expression
-                    var sign=1.0
-                    if(q is UnaryTree && q.kind in setOf(Tree.Kind.UNARY_PLUS,Tree.Kind.UNARY_MINUS)) {
-                        if(q.kind==Tree.Kind.UNARY_MINUS)sign=-1.0
-                        q=q.expression
+                    var operand = t
+                    while (true) {
+                        val parens = operand as? ParenthesizedTree ?: break
+                        operand = parens.expression
                     }
-                    val n=(q as? LiteralTree)?.value as? Number ?:return null
+                    var sign=1.0
+                    val unary = operand as? UnaryTree
+                    if (unary != null && unary.kind in setOf(Tree.Kind.UNARY_PLUS,Tree.Kind.UNARY_MINUS)) {
+                        if (unary.kind==Tree.Kind.UNARY_MINUS) sign=-1.0
+                        operand = unary.expression
+                    }
+                    val n=(operand as? LiteralTree)?.value as? Number ?:return null
                     return (sign*n.toDouble()).takeIf { it.isFinite() && kotlin.math.abs(it)<=1.0e100 }
                 }
                 fun string(t:Tree):String?=(t as? LiteralTree)?.value as? String

@@ -369,6 +369,102 @@ internal class Forge1165TranslatableConstructorPass(
             return verify
         }
 
+        // These pairs do not authorize any Minecraft classes. The three additional releases
+        // are proven only for logical threads, not for the marker or standalone reader profiles.
+        private val fmlUniversals = arrayOf(
+            "03c6e60ddf0e8e340af61ba744677533438c3ac2b314d76ac1cec0eb9f2c5a26",
+            "56d2b1501c74638f07162904e61b6bdd5312f27a3ad1f1f72d40b3818ce08ed7",
+        )
+        private val logicalThreadUniversals = fmlUniversals + arrayOf(
+            "a546924565033325830fd0a2f6f79ab5f811624fb9e39e1033f49a69b5ca3b17", // 36.1.0
+            "d131b84beeb928e02e198b5c03d5bf9d2408af971d9aeda9ec93a8ca05682f47", // 36.2.20
+            "2c7039052de2a902360ab1372e3ce971533017ac0bfa8a4d91c16b62109f00ed", // 36.2.33
+        )
+
+        internal fun openNativeFmlComponents(source: Path, target: Path): () -> Unit =
+            openPinnedFmlComponents(source, target, fmlUniversals)
+
+        internal fun openNativeLogicalThreadComponents(source: Path, target: Path): () -> Unit =
+            openPinnedFmlComponents(source, target, logicalThreadUniversals)
+
+        private fun openPinnedFmlComponents(source: Path, target: Path, allowed: Array<String>): () -> Unit {
+            val identities = listOf(source, target).associateWith(::identity)
+            val verify = {
+                require(identities.all { (file, original) -> identity(file) == original }) {
+                    "Forge FML component input drifted"
+                }
+                nativeJar(source, *allowed)
+                nativeJar(target, "153b749d275030f791f6293120f58c7ac24daf58f216cb31a4a52da335600b69")
+            }
+            verify()
+            return verify
+        }
+
+        internal fun openNativeModBusComponents(
+            source: Path, target: Path, sourceBus: Path, targetBus: Path,
+        ): () -> Unit {
+            val fml = openNativeFmlComponents(source, target)
+            val buses = listOf(sourceBus, targetBus).associateWith(::identity)
+            val verify = {
+                fml()
+                require(buses.all { (path, original) -> identity(path) == original }) { "EventBus input drifted" }
+                nativeJar(sourceBus, "8754a57ff4d15dffcab15f50b691f4a9c1108b057fbcfff5c915ce928c41f84e")
+                nativeJar(targetBus, "81f34dea30f014aa45ec172370ae712476a6aa7b887428d9a85f9e2bd8eda2f9")
+            }
+            verify()
+            return verify
+        }
+
+        // Forge 40 split the configuration event from FMLCore into the Forge universal.
+        internal fun openNativeConfigComponents(
+            source: Path, target: Path, sourceBus: Path, targetBus: Path, targetEvents: Path,
+        ): () -> Unit {
+            val buses = openNativeModBusComponents(source, target, sourceBus, targetBus)
+            val initial = identity(targetEvents)
+            val verify = {
+                buses()
+                require(identity(targetEvents) == initial) { "Configuration event input drifted" }
+                nativeJar(targetEvents, "593a438cd5bb93c6165a969d9a508a77d37ef22855ee8fa7c17c8a1a2ee84697")
+            }
+            verify()
+            return verify
+        }
+
+        internal fun openNativeConfigContextComponents(
+            source: Path, target: Path, sourceBus: Path, targetBus: Path, targetEvents: Path, targetLanguage: Path,
+            sourceLibraries: List<Path>, targetLibraries: List<Path>,
+        ): () -> Unit {
+            val components = openNativeConfigComponents(source, target, sourceBus, targetBus, targetEvents)
+            // Optional closed pairs: NightConfig core, Commons Lang and Guava used by stock spec declarations.
+            val old = listOf(
+                "14e9554e9c48abfe7449e4451e597bfc0d85074fc6c80a377488c067c313fd7c",
+                "8ac96fc686512d777fca85e144f196cd7cfe0c0aec23127229497d1a38ff651c",
+                "972139718abc8a4893fa78cba8cf7b2c903f35c97aaf44fa3031b0669948b480",
+            )
+            val next = listOf(
+                "1bc71c67b54ba9c8e5030b3ddaef7dee16ae43fee6850368f76b0cffef819700",
+                "d919d904486c037f8d193412da0c92e22a9fa24230b9d67a57855c5c31c7e94e",
+                "d5be94d65e87bd219fb3193ad1517baa55a3b88fc91d21cf735826ab5af087b9",
+            )
+            require(sourceLibraries.size == targetLibraries.size &&
+                (sourceLibraries.isEmpty() || sourceLibraries.size == old.size))
+            val libraries = (sourceLibraries.zip(old) + targetLibraries.zip(next)).map { (path, sha) ->
+                Triple(path, identity(path), sha)
+            }
+            val initial = identity(targetLanguage)
+            val verify = {
+                components()
+                require(identity(targetLanguage) == initial) { "Configuration language input drifted" }
+                nativeJar(targetLanguage, "f159657015dcd6512f68d2e589ba81aa94288a0a63c2fe5be7baa443ce9ffac3")
+                for ((path, stamp, sha) in libraries) {
+                    require(identity(path) == stamp) { "Configuration declaration library drifted" }
+                    nativeJar(path, sha)
+                }
+            }
+            verify()
+            return verify
+        }
+
         internal fun openNativeComponentInputs(source: Path, target: Path,
             sourceBrigadier: Path, targetBrigadier: Path): () -> Unit {
             val sdk = openNativeValuePair(source, target)

@@ -6,7 +6,6 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -55,10 +54,10 @@ internal class Forge1165NativeTooltipTextPass private constructor(private val ma
             require(Files.isDirectory(src, NOFOLLOW_LINKS) && src.toRealPath() == src) {
                 "Source root must be physical"
             }
-            val old = CombinedTypeSolver(sdk.sourceSolver(), *textApi.sourceSolvers(), ReflectionTypeSolver(true))
-            val target = CombinedTypeSolver(sdk.targetSolver(), *textApi.targetSolvers(), ReflectionTypeSolver(true))
+            val old = CombinedTypeSolver(sdk.sourceSolver(), *textApi.sourceSolvers(), Forge1165JdkTypeSolver())
+            val target = CombinedTypeSolver(sdk.targetSolver(), *textApi.targetSolvers(), Forge1165JdkTypeSolver())
             val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
-            val attributed = CombinedTypeSolver(sdk.sourceSolver(), *textApi.sourceSolvers(), ReflectionTypeSolver(true), JavaParserTypeSolver(src, config))
+            val attributed = CombinedTypeSolver(sdk.sourceSolver(), *textApi.sourceSolvers(), Forge1165JdkTypeSolver(), JavaParserTypeSolver(src, config))
             val parser = JavaParser(config.setSymbolResolver(JavaSymbolSolver(attributed)))
             val rule = Forge1165NativeTooltipTextRule(old, target)
             val cohort = mutableListOf<Source>()

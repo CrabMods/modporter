@@ -21,7 +21,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -99,8 +98,8 @@ internal class Forge1165WorldLogicalSidePass(private val inputs: Path?) : Pass {
             val local = JavaParserTypeSolver(java)
             val ownerNames = setOf(oldEntity, oldWorld, newEntity, newLevel) + receivers.keys + receivers.values
             require(ownerNames.none { local.tryToSolveType(it).isSolved }) { "Project shadows a native entity or world owner" }
-            val old = CombinedTypeSolver(local, read(data, "source"), ReflectionTypeSolver())
-            val target = CombinedTypeSolver(read(data, "target"), ReflectionTypeSolver())
+            val old = CombinedTypeSolver(local, read(data, "source"), Forge1165JdkTypeSolver())
+            val target = CombinedTypeSolver(read(data, "target"), Forge1165JdkTypeSolver())
             require(target.solveType(newEntity).declaredFields.count { field(it, newEntity, "level", newLevel) } == 1) {
                 "Missing authentic target level field shape"
             }

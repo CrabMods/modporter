@@ -22,7 +22,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -113,9 +112,9 @@ internal class Forge1165RegistryDecodeFactoryPass(
             }
             require(!additionalSources) { "Additional conventional Java source sets are not proven closed" }
             val local = JavaParserTypeSolver(java)
-            val source = CombinedTypeSolver(local, oldJar, ReflectionTypeSolver())
+            val source = CombinedTypeSolver(local, oldJar, Forge1165JdkTypeSolver())
             // Attach a parent containing the real Java runtime types. Project types must not shadow external proofs.
-            val target = CombinedTypeSolver(newJar, ReflectionTypeSolver())
+            val target = CombinedTypeSolver(newJar, Forge1165JdkTypeSolver())
             val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
                 .setSymbolResolver(JavaSymbolSolver(source)))
             val units = Files.walk(java).use { paths ->

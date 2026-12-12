@@ -94,15 +94,14 @@ internal class Forge1165PackedPositionDecodePass(private val marker:Path):Pass {
                     return p
                 }
                 fun method(t:TreePath):MethodTree? {
-                    var p:TreePath?=t
-                    while(p!=null) {
-                        when(val leaf=p.leaf) {
+                    var cursor = t
+                    while (true) {
+                        when (val leaf = cursor.leaf) {
                             is MethodTree -> return leaf
-                            is LambdaExpressionTree,is ClassTree -> return null
+                            is LambdaExpressionTree, is ClassTree -> return null
                         }
-                        p=p.parentPath
+                        cursor = cursor.parentPath ?: return null
                     }
-                    return null
                 }
                 fun edit(t:Tree,oldSpelling:Set<String>,replacement:String):Edit?=range(t)?.let {
                     if(f.text.substring(it) in oldSpelling)Edit(it.first,it.last+1,replacement)else null

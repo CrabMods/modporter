@@ -5,7 +5,6 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -36,9 +35,9 @@ internal class Forge1182LegacyRgbPass private constructor(private val marker: Pa
         val source = singleSource(src)
         val before = read(source, 1048576)
         val packaged = Forge1182LegacyRgbPackage.open(root.resolve("src/main/resources"))
-        val old = CombinedTypeSolver(pair.sourceSolver(), legacy.solver(), ReflectionTypeSolver(true))
+        val old = CombinedTypeSolver(pair.sourceSolver(), legacy.solver(), Forge1165JdkTypeSolver())
         val target = CombinedTypeSolver(*native.solvers(),
-            com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver(packaged.archive), ReflectionTypeSolver(true))
+            com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver(packaged.archive), Forge1165JdkTypeSolver())
         fun parser(solver: CombinedTypeSolver) =
             JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
                 .setSymbolResolver(JavaSymbolSolver(solver)))

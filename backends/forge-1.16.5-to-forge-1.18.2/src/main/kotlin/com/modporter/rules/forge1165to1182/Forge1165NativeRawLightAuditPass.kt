@@ -10,7 +10,6 @@ import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import java.io.IOException
@@ -37,7 +36,7 @@ internal class Forge1165NativeRawLightAuditPass private constructor(private val 
         val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
         val old = pair.sourceSolver()
         val target = pair.targetSolver()
-        val attributed = CombinedTypeSolver(old, ReflectionTypeSolver(true), JavaParserTypeSolver(src, config))
+        val attributed = CombinedTypeSolver(old, Forge1165JdkTypeSolver(), JavaParserTypeSolver(src, config))
         val parser = JavaParser(config.setSymbolResolver(JavaSymbolSolver(attributed)))
         require(shapes.all { s ->
             old.solveType(s.oldOwner).declaredMethods.count { native(it, s, false) } == 1 &&

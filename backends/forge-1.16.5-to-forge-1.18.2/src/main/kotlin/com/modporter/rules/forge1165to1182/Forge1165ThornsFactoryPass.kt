@@ -16,7 +16,6 @@ import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -97,8 +96,8 @@ internal class Forge1165ThornsFactoryPass(private val inputs: Path?) : Pass {
             require(listOf(old.owner, old.entity, next.owner, next.entity).none { local.tryToSolveType(it).isSolved }) {
                 "Project shadows a canonical thorns factory type"
             }
-            val from = CombinedTypeSolver(api(receipts, "source"), ReflectionTypeSolver())
-            val into = CombinedTypeSolver(api(receipts, "target"), ReflectionTypeSolver())
+            val from = CombinedTypeSolver(api(receipts, "source"), Forge1165JdkTypeSolver())
+            val into = CombinedTypeSolver(api(receipts, "target"), Forge1165JdkTypeSolver())
             for ((solver, s) in listOf(from to old, into to next)) {
                 val owner = solver.solveType(s.owner)
                 solver.solveType(s.entity)
