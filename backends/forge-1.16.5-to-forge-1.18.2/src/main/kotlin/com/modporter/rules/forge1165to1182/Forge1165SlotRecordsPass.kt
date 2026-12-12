@@ -37,9 +37,15 @@ internal class Forge1165SlotRecordsPass(
     private val packaged: Boolean = false,
     private val breakSpeed: Boolean = false,
     private val soundRegistry: Boolean = false,
+    private val waterAttachment: Boolean = false,
 ) : OutcomeGatePass {
-    init { require((!loadout || configIndex) && (!playerModel || loadout) && (!providerView || playerModel) && (!equippedState || providerView) && (!packaged || equippedState) && (!breakSpeed || packaged) && (!soundRegistry || !configIndex)) }
+    init {
+        require((!loadout || configIndex) && (!playerModel || loadout) && (!providerView || playerModel) &&
+            (!equippedState || providerView) && (!packaged || equippedState) && (!breakSpeed || packaged) &&
+            (!soundRegistry || !configIndex) && (!waterAttachment || !configIndex && !soundRegistry))
+    }
     private val selectedProfile = when {
+        waterAttachment -> Forge1165WaterAttachment.profile
         soundRegistry -> Forge1165DeferredSound.profile
         breakSpeed -> Forge1165BreakSpeed.profile
         packaged -> Forge1165StatePackage.profile
@@ -50,7 +56,8 @@ internal class Forge1165SlotRecordsPass(
         configIndex -> Forge1165ConfigSlotIndex.profile
         else -> profile
     }
-    override val name = if (soundRegistry) "Forge native deferred sound events"
+    override val name = if (waterAttachment) "Forge native waterlogged attachments"
+        else if (soundRegistry) "Forge native deferred sound events"
         else if (breakSpeed) "Forge equipment and block speed subscriber"
         else if (packaged) "Forge bound equipment state and JavaFML resources"
         else if (equippedState) "Forge native equipped state"
@@ -74,7 +81,8 @@ internal class Forge1165SlotRecordsPass(
     /** Only a complete two-sided binding may exclude unrelated named passes. */
     fun route(minecraft: List<Pass>, resources: Pass, noOtherSdk: Boolean): List<Pass> {
         val inventory = object : ProjectScopedPass {
-            override val name = if (soundRegistry) "Bound deferred sound registrar inventory"
+            override val name = if (waterAttachment) "Bound attachment and liquid inventory"
+                else if (soundRegistry) "Bound deferred sound registrar inventory"
                 else if (packaged) "Bound JavaFML and equipment state inventory"
                 else if (equippedState) "Native equipped state inventory"
                 else if (providerView) "Native capability view inventory"
@@ -91,7 +99,8 @@ internal class Forge1165SlotRecordsPass(
                     require(noOtherSdk) { "Do not mix an independent named producer with the stock record proof" }
                     current = prepare(project)
                     PassResult(name, emptyList(), notes = listOf(ReportNote("Owner inventory",
-                        if (soundRegistry) "Bound sound registration methods only; callers, assets and playback are external."
+                        if (waterAttachment) "Only a complete attachment class. Rebuild registry owners and every external caller."
+                        else if (soundRegistry) "Bound sound registration methods only; callers, assets and playback are external."
                         else if (packaged) "One checked JavaFML owner, configuration, index reload, state graph and translations."
                         else if (equippedState) "Stock equipped level, original guarded integer reads and virtual methods; no attachment or persistence changes."
                         else if (providerView) "Direct identity lookup keeps lazy aliasing; no attachment, registration or serialization changes."
@@ -161,7 +170,8 @@ internal class Forge1165SlotRecordsPass(
             val changes = edits.filter { it.path in result.written }.map {
                 selected.getValue(it.path).accept()
                 if (language != null && it.path == language.file) language
-                else Change(it.path, 1, if (soundRegistry) "Preserve lazy sound registration, keys and mod-bus attachment"
+                else Change(it.path, 1, if (waterAttachment) "Keep placement draws, water ticks and removal side effects"
+                    else if (soundRegistry) "Preserve lazy sound registration, keys and mod-bus attachment"
                     else if (packaged) "Preserve the subscribed owner, native index refresh and typed state graph"
                     else if (playerModel) "Preserve direct player payloads, integer state transitions and optional equipment consumers"
                     else if (loadout) "Preserve ordered equipment reads, lookup contracts and Java 8 slot records"
@@ -212,7 +222,7 @@ internal class Forge1165SlotRecordsPass(
         val original = descriptor()
         val lines = original.removeSuffix("\n").split('\n')
         val envelope = when {
-            packaged || soundRegistry -> Forge1165ConfigSlotIndex.archives + Forge1165PlayerStateBindings.archiveSuffix +
+            packaged || soundRegistry || waterAttachment -> Forge1165ConfigSlotIndex.archives + Forge1165PlayerStateBindings.archiveSuffix +
                 Forge1165StatePackage.jars
             playerModel -> Forge1165ConfigSlotIndex.archives + Forge1165PlayerStateBindings.archiveSuffix
             configIndex -> Forge1165ConfigSlotIndex.archives
@@ -239,8 +249,8 @@ internal class Forge1165SlotRecordsPass(
         val java = root.resolve("src/main/java")
         val packageData = if (packaged) Forge1165ConfigPackage.read(root) else null
         val input = sources(root, emptySet(), packageData)
-        val output = if (configIndex || soundRegistry) Forge1165ConfigSlotIndex.plan(
-            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, soundId
+        val output = if (configIndex || soundRegistry || waterAttachment) Forge1165ConfigSlotIndex.plan(
+            java, input, paths, loadout, playerModel, providerView, equippedState, packageData, marker, producer, soundId, waterAttachment
         )
         else {
             fun bind(values: Map<Path, String>, index: Int) =
