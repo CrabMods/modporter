@@ -349,3 +349,7 @@ publisher build for the real first-hop primary.
 - A successful **plan** may contain nonzero target compiler errors. Read
   `target_javac_errors_without_processors`, `held_sites` and `remaining_gates`.
   This is not Mixin AP, working gameplay, a Loom build or Linux validation.
+
+For eligible clean plans, [independent Yarn verification](YARN_INDEPENDENT.md)
+can check compilation with Mixin AP, selector remapping and private packaging
+without author build execution. It does not change these gates.
