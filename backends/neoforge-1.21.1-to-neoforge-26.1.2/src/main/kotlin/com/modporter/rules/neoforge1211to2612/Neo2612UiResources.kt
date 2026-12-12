@@ -49,10 +49,9 @@ internal class Neo2612UiResources {
                 }
                 continue
             }
-            if (name !in setOf("getPixelRGBA", "takeScreenshot", "resizeDisplay", "register", "init", "value", "contains")) continue
+            if (name !in setOf("getPixelRGBA", "takeScreenshot", "resizeDisplay", "register", "init", "contains")) continue
             if (name == "init" && (args.size != 3 || receiver !is ThisExpr || args[0].toString() != "this.minecraft")) continue
             if (name == "register" && (args.size != 2 || !args[0].isStringLiteralExpr)) continue
-            if (name == "value" && (!args.isEmpty() || unit.imports.none { it.nameAsString == Neo2612ExactCustomModelData.OWNER })) continue
             if (name == "contains" && (args.size != 1 || (receiver as? MethodCallExpr)?.nameAsString != "getRecipeBook")) continue
             val method = runCatching { Neo2612Resolution.method(call, types) }.getOrNull()
             val owner = method?.declaringType()?.qualifiedName ?: runCatching {
@@ -60,9 +59,8 @@ internal class Neo2612UiResources {
             }.getOrNull() ?: continue
             when {
                 name == "init" && owner == "net.minecraft.client.gui.screens.Screen" -> actions += { args.removeAt(0) }
-                name == "value" && owner == Neo2612ExactCustomModelData.OWNER -> actions += {
-                    check(call.replace(StaticJavaParser.parseExpression("$receiver.floats().get(0).intValue()")))
-                }
+                // A legacy value() call does not prove a target component has a
+                // first float or that the float represents an exact integer.
                 name == "contains" && owner in setOf("net.minecraft.stats.RecipeBook", "net.minecraft.stats.ServerRecipeBook") &&
                     (method?.getParam(0)?.type?.describe()?.substringBefore('<') == HOLDER ||
                         runCatching { args[0].calculateResolvedType().asReferenceType().qualifiedName }.getOrNull() == HOLDER) -> {
