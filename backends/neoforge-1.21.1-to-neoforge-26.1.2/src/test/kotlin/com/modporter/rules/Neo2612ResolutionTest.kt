@@ -20,6 +20,28 @@ import kotlin.test.assertTrue
 class Neo2612ResolutionTest {
     @TempDir lateinit var temp: Path
 
+    @Test fun `only incompatible arguments rule out a registry lookup on a lost receiver`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val renames = Neo2612MemberRenames()
+        fun check(key: String) = renames.plan(parser.parse("""
+            package example;
+            class Data {
+                static Object lookup(String name, int index, java.util.UUID id, Object unknown) {
+                    return missing.get($key);
+                }
+            }
+        """.trimIndent()).result.orElseThrow(), solver)
+        for (key in listOf("\"key\"", "0", "name", "index", "id", "missingPrefix + \".suffix\"")) {
+            assertTrue(check(key).isEmpty(), key)
+        }
+        for (key in listOf("null", "unknown", "unbound()")) {
+            val error = kotlin.test.assertFailsWith<IllegalArgumentException> { check(key) }
+            assertTrue("Cannot bind" in error.message.orEmpty(), error.message)
+        }
+    }
+
     @Test fun `an invariant class token binds a delegated recipe predicate to its enclosing generic receiver`() {
         val types = CombinedTypeSolver(ReflectionTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
