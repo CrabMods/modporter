@@ -20,12 +20,18 @@ internal class Forge1122StockGeometryPass(
     override val name = "Forge 1.12.2 integral vector carriers and enum offsets"
     override val order = 108
     private val shared = mode == SHARED_MODE
-    private val signed = mode == AXIS_MODE
-    private val role = if (signed) AXIS_RULE else if (shared) TABLE_RULE else RULE
+    private val frames = mode == FRAME_MODE
+    private val signed = frames || mode == AXIS_MODE
+    private val role = when {
+        frames -> FRAME_RULE
+        signed -> AXIS_RULE
+        shared -> TABLE_RULE
+        else -> RULE
+    }
     override val scopes = buildList {
         if (signed) add(Scope.attributed(role, "src/main/java", ::axis))
         else add(Scope(role, "src/main/java", ::prepare))
-        if (shared) add(Scope(StockDirectionDirective.RULE, "src/main/resources/META-INF", ::directionAccess))
+        if (shared || frames) add(Scope(StockDirectionDirective.RULE, "src/main/resources/META-INF", ::directionAccess))
     }
 
     private data class Inputs(val old: Path, val client: Path, val server: Path, val guava: Path)
@@ -42,12 +48,17 @@ internal class Forge1122StockGeometryPass(
     )
 
     private fun axis(module: Path, session: StableProjectAttribution.Session): Plan {
-        require(atClient == null && atServer == null &&
+        require((frames || atClient == null && atServer == null) &&
             System.getenv(Forge1122StatePropertiesPass.SOURCE_DEPENDENCIES_ENV) == null &&
             System.getenv(PinnedSourceBinaryAbi.ENV) == null) { "An axis cohort admits no other Java control" }
         val root = module.toRealPath().resolve("src/main/java")
         val pins = verified()
-        val graph = NativeSubscriptionCohort(root) { require(verified() == pins) }
+        val controls = if (frames) StockDirectionAccess.capture(atClient, atServer) else emptyList()
+        val targets = if (frames) controls.map { it.path } else listOf(pins.client, pins.server)
+        val graph = NativeSubscriptionCohort(root) {
+            require(verified() == pins)
+            controls.forEach { it.verify() }
+        }
         val parser = JavaParser(ParserConfiguration().setStoreTokens(true)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
         val legacy = linkedSetOf<Path>()
@@ -65,11 +76,18 @@ internal class Forge1122StockGeometryPass(
             if ("Direction" in tokens) mapped.add(file)
         }
         require(legacy.isEmpty() != mapped.isEmpty()) { "Require one unmixed signed-axis graph" }
-        Forge1122NativeOwnerSourceGuard.check(root, PROTECTED + mapOf(
-            "java.lang" to setOf("String", "Enum", "IllegalArgumentException")))
+        if (frames && legacy.isEmpty()) require(StockDirectionDirective(module).present) {
+            "A mapped frame must already carry its verified shared direction declaration"
+        }
+        val basisTypes = PROTECTED + mapOf("java.lang" to setOf("String", "Enum", "IllegalArgumentException"))
+        Forge1122NativeOwnerSourceGuard.check(root, if (frames) basisTypes + mapOf(
+            "com.google.common.collect" to setOf("Table", "HashBasedTable")) else basisTypes)
+        val selected = legacy.ifEmpty { mapped }
+        fun inspect(binary: Path, sources: Map<Path, String>, oldBinding: Boolean) = if (frames)
+            SignedFrameAttribution.inspect(session, listOf(binary, pins.guava), sources, selected, oldBinding)
+        else SignedAxisAttribution.inspect(session, listOf(binary, pins.guava), sources, selected, oldBinding)
         val originals = graph.compilerInputs()
-        val proof = if (legacy.isEmpty()) emptyMap() else SignedAxisAttribution.inspect(
-            session, listOf(pins.old, pins.guava), originals, legacy, true)
+        val proof = if (legacy.isEmpty()) emptyMap() else inspect(pins.old, originals, true)
         for ((file, plan) in proof) {
             val before = originals.getValue(file)
             val result = StringBuilder(before)
@@ -81,21 +99,20 @@ internal class Forge1122StockGeometryPass(
             }
             graph.stage(file, before.encodeToByteArray(), result.toString(), plan.edits().map {
                 Change(file, it.line(), "Keep signed native directions, axis coordinates and authored lookup tables",
-                    it.before(), it.after(), Confidence.HIGH, AXIS_RULE)
+                    it.before(), it.after(), Confidence.HIGH, role)
             })
         }
-        graph.onProjection(AXIS_RULE) { sources ->
-            val selected = legacy.ifEmpty { mapped }
+        graph.onProjection(role) { sources ->
             var baseline = proof
-            for (target in listOf(pins.client, pins.server)) {
-                val result = SignedAxisAttribution.inspect(session, listOf(target, pins.guava), sources, selected, false)
+            for (target in targets) {
+                val result = inspect(target, sources, false)
                 require(result.keys == selected && result.all { (file, plan) ->
                     baseline.isEmpty() || baseline.getValue(file).evidence() == plan.evidence()
                 }) { "Native direction mapping changed the signed frame" }
                 baseline = result
             }
         }
-        return Plan.sources(graph, AXIS_NOTE)
+        return Plan.sources(graph, if (frames) FRAME_NOTE else AXIS_NOTE)
     }
 
     private fun prepare(module: Path): Plan {
@@ -175,6 +192,11 @@ internal class Forge1122StockGeometryPass(
 
     companion object {
         const val ENV = "MODPORTER_FORGE1122_STOCK_GEOMETRY"
+        const val FRAME_MODE = "mcp-20210309-signed-frame-at"
+        const val FRAME_RULE = "forge1122-1165.stock-signed-frame"
+        private val FRAME_NOTE = ReportNote("Direction frame table",
+            "Keep shared native iteration and the ordered cross products of verified signed axes. " +
+                "Apply the shared direction transformer to both compiler inputs and the packaged mod.")
         const val AXIS_MODE = "mcp-20210309-signed-axis"
         const val AXIS_RULE = "forge1122-1165.stock-signed-axis"
         private val AXIS_NOTE = ReportNote("Signed-axis enum",

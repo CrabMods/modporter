@@ -41,13 +41,17 @@ final class SignedAxisAttribution {
     static Map<Path,Plan> inspect(Session session, List<Path> binaries, Map<Path,String> sources,
                                   Set<Path> selected, boolean legacy) throws IOException {
         return session.compile(binaries, sources, selected, legacy,
-            (unit, source) -> new SignedAxisAttribution(unit, source).check(),
+            SignedAxisAttribution::prove,
             (unit, source) -> passive(unit, selected));
+    }
+
+    static Plan prove(Unit unit, boolean legacy) {
+        return new SignedAxisAttribution(unit, legacy).check();
     }
 
     // Direct symbolic consumers are rejected by Session. Also exclude dynamic discovery
     // (class loading, reflection, foreign factories) anywhere outside the selected units.
-    private static void passive(Unit unit, Set<Path> selected) {
+    static void passive(Unit unit, Set<Path> selected) {
         if (selected.contains(Path.of(unit.declarations().getSourceFile().toUri()))) return;
         new com.sun.source.util.TreeScanner<Void, Void>() {
             private void target(Tree node) {

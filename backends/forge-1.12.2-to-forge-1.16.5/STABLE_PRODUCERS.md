@@ -691,3 +691,37 @@ dynamic lookups in companions, and unproved table shapes do not authorize
 partial edits. The 2860 stable-39 offset spellings are not a 2859 source
 control. This is not a rule for an arbitrary vector class, the engine's
 shared direction array, or its downstream frames, models or world behavior.
+
+## Direction-pair cache with a signed basis
+
+`MODPORTER_FORGE1122_STOCK_GEOMETRY=mcp-20210309-signed-frame-at` takes the signed-axis
+inputs and also requires both `MODPORTER_FORGE1165_DIRECTION_AT_CLIENT` and
+`MODPORTER_FORGE1165_DIRECTION_AT_SERVER` from the shared-direction contract.
+It is a separate opt-in mode, not an extension to the default graph.
+Do not combine it with another Java writer or a custom access transformer.
+
+A private two-key table caches the frame of each perpendicular ordered pair. Two
+enhanced loops read the **shared** indexed array; a fresh `values()` array is not
+equivalent. The pass checks the native field, the descriptor of the axis getter,
+the exact loop variables and keys, and each direction read from the constructor.
+Two direct lookups must bind the very same signed enum proved in this compilation.
+The six final fields must retain the inputs, their native opposites, and the two
+ordered cross products. An opaque additional consumer, a detached basis, swapped
+keys, an evaluated qualifier or a stale table reference blocks the transaction.
+
+The Java rewrite changes the direction type and its offset getters in the basis
+and changes loop iterables from `EnumFacing.VALUES` to `Direction.BY_INDEX` in
+the cache. The shared access declaration is
+`public net.minecraft.util.Direction field_82609_l`. An already-mapped graph
+must already have that exact declaration. Source and resource checks are coupled;
+neither can commit alone. Authenticated transformed JARs are **compiler inputs**,
+not replacements for a user's SDK, and a JAR without the access rule cannot be
+used to compile the mapped table.
+
+Read back the geometry independently. Check every pair of six directions plus null,
+including repeated lookup identity. Use a second process that changes `BY_INDEX[0]`
+to `BY_INDEX[1]` (the equivalent `VALUES` entries on the source side) before
+cache initialization, then restores it. This distinguishes a live
+iteration (16 cached keys) from an implicit fresh array (24). The probe must restore
+the shared array on every exit from the mutation scope. These are scoped Java
+and SDK checks, not a loaded Forge world, a client test, or whole-project acceptance.
