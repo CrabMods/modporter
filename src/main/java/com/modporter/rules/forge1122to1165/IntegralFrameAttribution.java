@@ -34,6 +34,7 @@ final class IntegralFrameAttribution {
                                   Set<Path> selected, boolean legacy, boolean directions) throws IOException {
         var types = new LinkedHashMap<TypeElement, Path>();
         var declarations = new LinkedHashMap<TypeElement, Unit>();
+        var sourceTypes = new LinkedHashSet<TypeElement>();
         session.compile(binaries, sources, Set.of(), legacy,
             (u, ignored) -> { throw new IllegalArgumentException("Unexpected selected carrier"); }, (u, old) -> {
                 var tag = u.binary(old ? NBT + "NBTTagCompound" : TARGET);
@@ -47,6 +48,7 @@ final class IntegralFrameAttribution {
                         var symbol = u.trees().getElement(getCurrentPath());
                         require(symbol instanceof TypeElement, "Unattributed source class in native codec graph");
                         var type = (TypeElement) symbol;
+                        sourceTypes.add(type);
                         require(!model.isSubtype(type.asType(), tag.asType()) && !model.isSubtype(type.asType(), buf.asType()),
                             "Cannot establish a closed native codec with source-defined tag or packet subclasses");
                         if (type.getNestingKind() == NestingKind.TOP_LEVEL) {
@@ -75,10 +77,19 @@ final class IntegralFrameAttribution {
 
         var decoded = new LinkedHashMap<ExecutableElement, String>();
         var contracts = new LinkedHashSet<ExecutableElement>();
+        var packed = new LinkedHashSet<TypeElement>();
         var inventory = directions ? new DirectionSetFrame.Inventory() : null;
         var verified = session.compile(binaries, sources, closure, legacy, (u, old) -> {
             var participant = relays.plans().get(u.element(u.declarations().getTypeDecls().get(0)));
             if (participant != null) return participant;
+            var owner = (TypeElement) u.element(u.declarations().getTypeDecls().get(0));
+            if (selected.contains(types.get(owner)) && PackedByteImage.applies(u, owner)) {
+                for (var other : sourceTypes) require(other.equals(owner) ||
+                    !u.task().getTypes().isSubtype(other.asType(), owner.asType()),
+                    "Cannot prove a byte image with inherited transfers");
+                packed.add(owner);
+                return new PackedByteImage(u, old, owner, declarations, types, closure).verify();
+            }
             var reader = new IntegralFrameAttribution(u, old, types, closure, decoded, contracts,
                 (ClassTree) u.declarations().getTypeDecls().get(0));
             return inventory != null && DirectionSetFrame.applies(u, old) ?
@@ -86,7 +97,8 @@ final class IntegralFrameAttribution {
         });
         if (inventory != null) inventory.finish();
         relays.verifyBindings(decoded);
-        require(!decoded.isEmpty() && contracts.equals(decoded.keySet()),
+        boolean independent = !packed.isEmpty() && packed.size() == verified.size();
+        require((!decoded.isEmpty() || independent) && contracts.equals(decoded.keySet()),
             "Every native callback must have one consistent, concrete role");
         var evidence = verified.values().stream().flatMap(p -> p.evidence().stream()).toList();
         var answer = new LinkedHashMap<Path, Plan>();

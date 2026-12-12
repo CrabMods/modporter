@@ -420,3 +420,23 @@ the adapter nor its downstream algorithm is regenerated. Copies, wrappers,
 alternate receivers, erased/raw parameters, narrower overloads, intercepted
 exceptions and unknown callers remain outside the profile. This does not
 authorize a concrete network dispatcher, runtime registration or UI migration.
+
+### Independently owned byte images
+
+The integral-frame profile also recognizes a standalone owner with one private
+byte array. It requires three independent read/write pairs, not an inferred
+conversion between formats:
+
+* A compound borrows the array on write. Its reader clones the native value
+  under the same literal key.
+* A packet transfers the whole array using the native byte-array operations.
+* DataInput/DataOutput use an unchanged pair of source-bound length operations.
+  The writer passes the actual array length; the reader assigns the new array
+  **before** reading it fully, including on a short read.
+
+Only the compound import, the two compound parameter types and the setter
+selector change. The projection checks the rest of the owner and the original
+prefix helper against both target compilations. It does not assume a particular
+length encoding, recompute bit order or change malformed-input policy. Aliased
+reads, copied writes, slices, a new bound, external access to the owner, extra
+state, overloads and source subclasses require a separate proof.
