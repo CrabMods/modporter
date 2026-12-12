@@ -797,6 +797,7 @@
                         }
                         if (dimensions == null && minecraft.screen != null) return;
                         if (dimensions == null) dimensions = new LegacyDimensionGate();
+                        if (!LegacyMuseumGate.tick(minecraft, System.getProperty("modporter.benchmark.modId"))) return;
                         if (!dimensions.tick(minecraft)) return;
                         if (content == null) content = new LegacyContentGate(System.getProperty("modporter.benchmark.modId"));
                         if (!content.tick(minecraft)) return;

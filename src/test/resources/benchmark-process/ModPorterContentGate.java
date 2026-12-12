@@ -165,7 +165,11 @@ abstract class ModPorterContentGate {
                 + " expected=" + (issued == null && dispatched.size() < Input.values().length
                     ? Input.values()[dispatched.size()] : issued)
                 + " hit=" + (mc.hitResult instanceof EntityHitResult hit ? hit.getEntity() : mc.hitResult)
-                + " held=" + mc.player.getMainHandItem() + " screen=" + mc.screen + " restoring=" + restoring);
+                + " held=" + mc.player.getMainHandItem() + " screen=" + mc.screen + " restoring=" + restoring
+                + " key=" + issued + " observed=" + observed + " aiming=" + aimTicks
+                + " usingItem=" + mc.player.isUsingItem() + " prepared=" + (target != null && target.isDone())
+                + " serverTick=" + server.getTickCount() + " serverThread=" +
+                    java.util.Arrays.toString(server.getRunningThread().getStackTrace()));
         }
         if (restoring) {
             if (!serverRestored.isDone() || !serverRestored.join() || !restored(mc.player)) return false;
@@ -273,12 +277,18 @@ abstract class ModPorterContentGate {
         player.setItemInHand(InteractionHand.MAIN_HAND, stack);
         player.inventoryMenu.broadcastChanges();
         if (input == Input.ATTACK_ENTITY || input == Input.USE_ENTITY) {
-            Entity entity = spawn(EntityType.COW, level, live.pos());
+            Entity entity = spawn(EntityType.COW, level, interactionEntityPos(live));
             if (!(entity instanceof Mob mob)) throw new IllegalStateException("Cannot spawn interaction target");
             mob.setNoAi(true);
             return mob.getUUID();
         }
         return null;
+    }
+
+    // Keep the cow out of the next block ray even if a removal packet is still in flight.
+    // Both points stay within vanilla interaction reach of the same observation position.
+    private static BlockPos interactionEntityPos(Live live) {
+        return live.pos().offset(2, 0, -1);
     }
 
     private boolean matchesTarget(Minecraft mc, Input input) {
@@ -303,32 +313,11 @@ abstract class ModPorterContentGate {
             Vec3 aim = switch (input) {
                 case ATTACK_AIR, USE_AIR -> mc.player.getEyePosition().add(0, 5, 1);
                 case ATTACK_BLOCK, USE_BLOCK -> Vec3.atBottomCenterOf(current.pos());
-                case ATTACK_ENTITY, USE_ENTITY -> Vec3.atBottomCenterOf(current.pos()).add(0, 0.8, 0);
+                case ATTACK_ENTITY, USE_ENTITY -> Vec3.atBottomCenterOf(interactionEntityPos(current)).add(0, 0.8, 0);
             };
             // Let Minecraft ray trace the actual view; never inject a hit result or invoke the handler directly.
             mc.player.lookAt(EntityAnchorArgument.Anchor.EYES, aim);
-            if (++aimTicks < 2) return false;
-            if (!matchesTarget(mc, input)) {
-                // An earlier interaction may spawn a creature after the initial reset.
-                // Only clear new server-side products in the fixture. Do not change
-                // the client hit result, retry a dispatched action or extend the deadline.
-                if (aimTicks % 12 == 0 && mc.hitResult instanceof EntityHitResult hit
-                        && !hit.getEntity().getUUID().equals(targetId)) {
-                    UUID obstruction = hit.getEntity().getUUID();
-                    UUID expected = targetId;
-                    target = server.submit(() -> {
-                        ServerLevel level = server.overworld();
-                        Entity entity = level.getEntity(obstruction);
-                        if (entity != null && entity != player() && !originalEntities.contains(obstruction)
-                                && entity.blockPosition().closerThan(center, 8)) {
-                            LOG.info("[ModPorterContent] Clearing prior interaction entity {} before {}", entity, input);
-                            entity.discard();
-                        }
-                        return expected;
-                    });
-                }
-                return false;
-            }
+            if (++aimTicks < 2 || !matchesTarget(mc, input)) return false;
             issued = input;
             KeyMapping.click((input.attack() ? mc.options.keyAttack : mc.options.keyUse).getKey());
             return false;

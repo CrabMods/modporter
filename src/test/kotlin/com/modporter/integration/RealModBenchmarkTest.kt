@@ -1748,6 +1748,9 @@ class RealModBenchmarkTest {
         assertTrue(harness.readText().contains("package com.modporter.generated.resmod.benchmark;"))
         assertTrue(harness.readText().contains("Creative tab browse complete"))
         assertTrue(harness.readText().contains("dimensions.tick(minecraft)"))
+        assertTrue(harness.readText().contains("LegacyMuseumGate.tick(minecraft,"))
+        assertTrue(harness.readText().contains("ChecklistExhibitWidget"))
+        assertTrue(harness.readText().contains("super.renderItem(stack, x, y);"))
         assertTrue(harness.readText().contains("content.tick(minecraft)"))
         assertTrue(harness.readText().contains("InteractionKeyMappingTriggered"))
         assertTrue(harness.readText().contains("abstract class ModPorterContentGate"))
@@ -8179,6 +8182,7 @@ class RealModBenchmarkTest {
                         }
                         if (dimensions == null && minecraft.screen != null) return;
                         if (dimensions == null) dimensions = new LegacyDimensionGate();
+                        if (!LegacyMuseumGate.tick(minecraft, System.getProperty("modporter.benchmark.modId"))) return;
                         if (!dimensions.tick(minecraft)) return;
                         if (content == null) content = new LegacyContentGate(System.getProperty("modporter.benchmark.modId"));
                         if (!content.tick(minecraft)) return;
