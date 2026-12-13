@@ -127,6 +127,18 @@ class WorldGatesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing block use"):
             self.check(self.transcript())
 
+    def test_attachment_requires_the_persisted_target_on_the_declared_host(self):
+        item = "create:metal_bracket"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item, attachedTo="create:shaft", attachmentStateKey="Bracket")
+        self.samples = {"BLOCK/" + item: block}
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(placed="create:shaft"), dict(attachedTo=item), dict(attachmentStateKey="Other")):
+            self.samples["BLOCK/" + item] = dict(block, **changes)
+            with self.assertRaisesRegex(ValueError, "Missing native attached state"):
+                self.check(self.transcript())
+
     def test_configured_placement_requires_changed_synchronized_item(self):
         item = "create:factory_gauge"
         self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])

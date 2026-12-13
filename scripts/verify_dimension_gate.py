@@ -194,6 +194,15 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
     for item in coverage["inventory"]["BLOCK"]:
         effect = policy.get("consumedPlacements", {}).get(item)
         observed = coverage["observations"][f"BLOCK/{item}"]
+        attachment = policy.get("attachedPlacements", {}).get(item)
+        if attachment is not None:
+            require(observed["placed"] == item and item != attachment["host"]
+                    and observed.get("attachedTo") == attachment["host"]
+                    and observed.get("attachmentStateKey") == attachment["stateKey"],
+                    f"Missing native attached state for {item}")
+        else:
+            require("attachedTo" not in observed and "attachmentStateKey" not in observed,
+                    f"Unapproved attachment for {item}")
         primer = policy.get("primedPlacements", {}).get(item)
         if primer is not None:
             require(observed.get("primedBy") == primer and observed.get("primedStackSynced") is True

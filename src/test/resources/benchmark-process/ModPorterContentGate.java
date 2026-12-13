@@ -213,6 +213,14 @@ abstract class ModPorterContentGate {
             LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
             return true;
         }
+        if (current.subject().kind() == Kind.BLOCK && current.networkId() == -6) {
+            Live live = current;
+            if (server.getTickCount() - live.startTick() < 4
+                    || !blockId(mc.level.getBlockState(live.pos().west()).getBlock()).equals(live.placed())
+                    || mc.player.getMainHandItem().getItem() != live.subject().item()) return false;
+            pending = server.submit(() -> primePlacement(live));
+            return false;
+        }
         if (current.subject().kind() == Kind.BLOCK && current.networkId() == -5) {
             Live live = current;
             if (!ItemStack.matches(mc.player.getMainHandItem(), primedStack)
@@ -406,6 +414,7 @@ abstract class ModPorterContentGate {
         if (!mc.level.isLoaded(current.pos())) return false;
         Subject subject = current.subject();
         if (subject.kind() == Kind.BLOCK) {
+            if (attachmentFor(subject) != null) return attachmentPresent(mc.level, current);
             return blockId(mc.level.getBlockState(current.pos()).getBlock()).equals(current.placed())
                 && (linkPlacement(subject) == null || anchorsPresent(mc.level, current.pos(), current.placed()))
                 && supportsPresent(mc.level, current.pos(), subject.id());
@@ -555,6 +564,19 @@ abstract class ModPorterContentGate {
     }
 
     private Live placeBlock(ServerPlayer player, ServerLevel level, Subject subject, BlockPos pos) {
+        var attachment = attachmentFor(subject);
+        if (attachment != null) {
+            var state = configuredBlock(attachment.get("host").getAsString(), attachment.getAsJsonObject("properties"));
+            var result = ((BlockItem) subject.item()).getBlock();
+            if (result == state.getBlock() || state.isAir() || !level.getBlockState(pos).isAir()
+                    || !blockId(result).equals(subject.id()) || !level.setBlock(pos, state, Block.UPDATE_ALL))
+                throw new IllegalStateException("Invalid attachment host for " + subject.id());
+            var live = new Live(subject, -1, null, pos, blockId(result), server.getTickCount());
+            if (attachmentPresent(level, live)) throw new IllegalStateException("Attachment already present");
+            useAnchor(level, player, subject, pos);
+            if (!attachmentPresent(level, live)) throw new IllegalStateException("No attachment " + subject.id());
+            return live;
+        }
         String primer = primerFor(subject);
         if (primer != null) {
             BlockPos source = pos.west();
@@ -566,14 +588,7 @@ abstract class ModPorterContentGate {
             level.setBlock(source.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
             level.setBlock(source, state, Block.UPDATE_ALL);
             if (!level.getBlockState(source).is(state.getBlock())) throw new IllegalStateException("Missing " + primer);
-            var before = player.getMainHandItem().copy();
-            useAnchor(level, player, subject, source);
-            primedStack = player.getMainHandItem().copy();
-            if (primedStack.getItem() != subject.item() || primedStack.getCount() != before.getCount()
-                    || ItemStack.matches(primedStack, before) || !level.getBlockState(pos).isAir())
-                throw new IllegalStateException("Native first use did not configure " + subject.id());
-            player.inventoryMenu.broadcastChanges();
-            return new Live(subject, -5, null, pos, primer, server.getTickCount());
+            return new Live(subject, -6, null, pos, primer, server.getTickCount());
         }
         var conversion = inPlacePlacement(subject);
         if (conversion != null) {
@@ -629,9 +644,42 @@ abstract class ModPorterContentGate {
         return new Live(subject, -1, null, pos, placed, server.getTickCount());
     }
 
+    private com.google.gson.JsonObject attachmentFor(Subject subject) {
+        var bindings = policy.getAsJsonObject("attachedPlacements");
+        return bindings == null ? null : bindings.getAsJsonObject(subject.id());
+    }
+
+    // An attachment is a block state persisted by a host block entity. A successful
+    // item use alone is insufficient: inspect both sides' independently stored state.
+    private boolean attachmentPresent(Level level, Live live) {
+        var config = attachmentFor(live.subject());
+        if (!blockId(level.getBlockState(live.pos()).getBlock()).equals(config.get("host").getAsString())) return false;
+        var host = level.getBlockEntity(live.pos());
+        if (host == null || host.isRemoved()) return false;
+        var tag = host.saveWithoutMetadata(level.registryAccess()).get(config.get("stateKey").getAsString());
+        return tag instanceof net.minecraft.nbt.CompoundTag state
+            && net.minecraft.nbt.StringTag.valueOf(live.placed()).equals(state.get("Name"));
+    }
+
     private String primerFor(Subject subject) {
         var mapping = policy.getAsJsonObject("primedPlacements");
         return mapping != null && mapping.has(subject.id()) ? mapping.get(subject.id()).getAsString() : null;
+    }
+
+    private Live primePlacement(Live live) {
+        var level = server.overworld();
+        var player = player();
+        var source = live.pos().west();
+        if (!blockId(level.getBlockState(source).getBlock()).equals(live.placed()))
+            throw new IllegalStateException("Lost placement source for " + live.subject().id());
+        var before = player.getMainHandItem().copy();
+        useAnchor(level, player, live.subject(), source);
+        primedStack = player.getMainHandItem().copy();
+        if (primedStack.getItem() != live.subject().item() || primedStack.getCount() != before.getCount()
+                || ItemStack.matches(primedStack, before) || !level.getBlockState(live.pos()).isAir())
+            throw new IllegalStateException("Native first use did not configure " + live.subject().id());
+        player.inventoryMenu.broadcastChanges();
+        return new Live(live.subject(), -5, null, live.pos(), live.placed(), server.getTickCount());
     }
 
     private Live placePrimed(Live live) {
@@ -1086,6 +1134,11 @@ abstract class ModPorterContentGate {
                 for (var entity : spawnedByPlacement) level.getEntity(entity.networkId()).discard();
                 beforeActivation = Set.of();
                 spawnedByPlacement = List.of();
+            } else if (attachmentFor(subject) != null) {
+                if (!attachmentPresent(level, live) || server.getTickCount() <= live.startTick())
+                    throw new IllegalStateException("Attachment did not persist " + subject.id());
+                result.put("attachedTo", attachmentFor(subject).get("host").getAsString());
+                result.put("attachmentStateKey", attachmentFor(subject).get("stateKey").getAsString());
             } else if (!blockId(level.getBlockState(live.pos()).getBlock()).equals(live.placed())
                     || server.getTickCount() <= live.startTick()) {
                 throw new IllegalStateException("Placed block did not persist " + subject.id());
