@@ -31,6 +31,7 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
     private val gameRuleFunctions: Neo2612GameRuleFunctions = Neo2612GameRuleFunctions(),
     private val spawnEggs: Neo2612SpawnEggs? = null,
     private val tagProviders: Neo2612TagProviderContracts? = null,
+    private val sharedResources: () -> List<Path> = { emptyList() },
     private val moveGeckoLibAssets: () -> Boolean = { false }) : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 resources"
     override val order = 3
@@ -64,7 +65,8 @@ class Neo2612ResourcesPass(private val context: MigrationContext, private val vi
             changes += Change(file, 1, "Update resource contract for ${context.target.platform}", before, after, if (rule.contains("predicate") || (rule == "neo2612-item-definition" && visuals != null && (visuals.hasColors || visuals.properties.isNotEmpty()))) Confidence.MEDIUM else Confidence.HIGH, rule)
         }
         // Carried data generator outputs (Neo2612CarriedOutputs) are main-source-set resources like any other.
-        val roots = listOf(project.resolve("src/main/resources"), project.resolve("src/generated/resources")) + Neo2612CarriedOutputs.roots(project)
+        val roots = (listOf(project.resolve("src/main/resources"), project.resolve("src/generated/resources")) +
+            sharedResources() + Neo2612CarriedOutputs.roots(project)).distinct()
         val vanillaGrassIsOverridden = roots.any {
             it.resolve("data/minecraft/worldgen/configured_feature/single_piece_of_grass.json").isRegularFile()
         }

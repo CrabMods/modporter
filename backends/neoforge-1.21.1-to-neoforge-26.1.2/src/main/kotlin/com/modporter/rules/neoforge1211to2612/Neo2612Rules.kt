@@ -67,7 +67,7 @@ object Neo2612Rules {
             Neo2612ResourcesPass(context, visuals, gameTestStructures, itemModels, mixins, coremods, targetRuntime, equipment,
                 refmapBuild = { module -> Neo2612MixinRefmaps.resolve(module, options.offline || !options.resolveDeps) }, dimensionTypes = dimensionTypes,
                 cutoutAtlas = cutoutAtlas, legacyGeometry = legacyGeometry, gameRuleFunctions = gameRuleFunctions, spawnEggs = spawnEggs,
-                tagProviders = tagProviders,
+                tagProviders = tagProviders, sharedResources = { symbols.sharedResources },
                 moveGeckoLibAssets = { targetGeckoLibPinned && Neo2612LibraryApiSurfaces.hasModule(symbols.modules, Neo2612GeckoLibControllers.MODULE) }),
             // Same order as the resources pass and after it, before provenance records the generated guards: linked library
             // ports' generated mixins, declared by this mod under its own name with their version guard.

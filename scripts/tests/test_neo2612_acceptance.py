@@ -13,6 +13,60 @@ spec.loader.exec_module(audit)
 from dimension_fixtures import attach
 
 
+class CanonicalBuildTests(unittest.TestCase):
+    def test_hygiene_entry_binds_both_scripts_and_requires_the_full_build(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            source, project = [Path(tmp) / folder for folder in ("source", "candidate")]
+            for root in (source, project):
+                (root / "scripts").mkdir(parents=True)
+                for path in audit.HYGIENE_ENTRY:
+                    (root / path).write_text(path, encoding="utf-8")
+            pins = {name: audit.sha(source / name) for name in audit.HYGIENE_ENTRY}
+            log = ("Source hygiene passed: no internal reports or local runtime files.\n"
+                   "> Task :check\n> Task :build\n> Task :modporterRouteArchive\nBUILD SUCCESSFUL in 1m")
+            with self.assertRaises(ValueError):
+                audit.canonical_build_evidence(project, source, log)
+            with patch.object(audit, "HYGIENE_ENTRY", pins):
+                self.assertEqual("source-hygiene-gradle", audit.canonical_build_evidence(project, source, log)["entry"])
+                for invalid in (log.split("\n", 1)[1], log.replace(":build", ":build SKIPPED"),
+                                log.replace(":check", ":check FAILED"), log.replace(":check", ":build"),
+                                log.replace(":modporterRouteArchive", ":jar"), log + "\nBUILD FAILED"):
+                    with self.assertRaises(ValueError):
+                        audit.canonical_build_evidence(project, source, invalid)
+                (source / "scripts/check_public_tree.py").write_text("changed", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    audit.canonical_build_evidence(project, source, log)
+
+
+class SharedResourceTests(unittest.TestCase):
+    def test_shared_copy_inputs_are_complete_and_reach_direct_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            resources = root / "common/src/main/resources"
+            recipe = resources / "data/demo/recipe/tool.json"
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text("{}", encoding="utf-8")
+            row = dict(path=recipe.relative_to(root).as_posix(), sha256=audit.sha(recipe))
+            src = dict(sharedCompileSources=[dict(path="common/src/main/java/Tool.java")],
+                       sharedResourceSources=[row])
+            roots = audit.verified_shared_resources(root, src)
+            self.assertEqual([resources], roots)
+            self.assertIn("data/demo/recipe/tool.json", audit.source_coverage(roots, {}, lambda _: False)[2])
+            with self.assertRaisesRegex(ValueError, "not owned"):
+                audit.verified_shared_resources(root, dict(src, sharedCompileSources=[]))
+            with self.assertRaisesRegex(ValueError, "duplicated"):
+                audit.verified_shared_resources(root, dict(src, sharedResourceSources=[row, row]))
+            with self.assertRaisesRegex(ValueError, "not owned"):
+                audit.verified_shared_resources(root, dict(src, sharedResourceSources=[dict(row, path="../file")]))
+            (resources / "other.txt").write_text("another", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                audit.verified_shared_resources(root, src)
+            recipe.write_text("changed", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                audit.verified_shared_resources(root, src)
+
+
 class InheritedLogConditionTests(unittest.TestCase):
     """modporter.inherited-1211-resource-defect.v1 evidence of an allowed runtime line."""
 

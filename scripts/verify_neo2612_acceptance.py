@@ -2056,8 +2056,62 @@ def verify_carried(project, provenance, datagen, archive):
     return len(carried)
 
 
+# Reviewed source-hygiene wrapper. It runs the checker, propagates its exit code
+# and then invokes gradlew.bat with the supplied tasks. It emits no ModPorter marker.
+HYGIENE_ENTRY = {
+    "mod-build.ps1": "886aea0bc054c22d2a053f094b493557f2bd3c682c1f8cbe7471cd87eec79b40",
+    "scripts/check_public_tree.py": "e0211ea8be99abfaea8dee3400d2b3ac830c553f57e35b4491aa3a85dca1cb8c",
+}
+
+
+def canonical_build_evidence(project, source, log):
+    require("BUILD SUCCESSFUL" in log and not re.search(r"(?m)^> Task .* FAILED\s*$", log)
+            and not re.search(r"(?m)^BUILD FAILED\b", log), "Canonical candidate build did not pass")
+    if not (project / "mod-build.ps1").is_file():
+        return {"entry": "gradle-wrapper"}
+    if "modporter_build=passed profile=public command=build" in log:
+        return {"entry": "public-build"}
+    for name, digest in HYGIENE_ENTRY.items():
+        for root in (project, source):
+            path = root / name
+            require(path.is_file() and not path.is_symlink() and sha(path) == digest,
+                    "Canonical candidate build did not pass: unverified build entry")
+    lines = log.splitlines()
+    marker = "Source hygiene passed: no internal reports or local runtime files."
+    require(lines and lines[0] == marker and lines.count(marker) == 1,
+            "Missing canonical source hygiene evidence")
+    tasks = [line for line in lines if line.startswith("> Task ")]
+    for task in (":check", ":build", ":modporterRouteArchive"):
+        require(tasks.count("> Task " + task) == 1, f"Missing canonical task {task}")
+    require(tasks.index("> Task :check") < tasks.index("> Task :build") < tasks.index("> Task :modporterRouteArchive")
+            and log.rindex("> Task :modporterRouteArchive") < log.rindex("BUILD SUCCESSFUL"),
+            "Canonical build tasks out of order")
+    return {"entry": "source-hygiene-gradle", "inputs": dict(HYGIENE_ENTRY)}
+
+
+def verified_shared_resources(source, inventory):
+    """Only include entire resource trees recorded by the loader's copy task and bound to its Java inputs."""
+    root = source.resolve(strict=True)
+    java = {entry["path"].split("/src/main/java/", 1)[0]
+            for entry in inventory.get("sharedCompileSources", []) if "/src/main/java/" in entry["path"]}
+    files = {}
+    for record in inventory.get("sharedResourceSources", []):
+        rel = Path(record["path"])
+        module, sep, name = rel.as_posix().partition("/src/main/resources/")
+        require(sep and name and not rel.is_absolute() and ".." not in rel.parts and module in java,
+                "Shared resource input is not owned by an admitted project")
+        path = root / rel
+        require(path.is_file() and path.resolve(strict=True) == path and path not in files and
+                sha(path) == record["sha256"], f"Shared resource changed, linked or duplicated: {rel}")
+        files[path] = root / module / "src/main/resources"
+    roots = sorted(set(files.values()))
+    actual = {path for tree in roots for path in tree.rglob("*") if path.is_file()}
+    require(set(files) == actual, "Incomplete shared resource input inventory")
+    return roots
+
+
 def verify_direct_resources(report_path, direct_export_path, direct_build_log, module, input_module, source_module,
-                            archive_task):
+                            archive_task, shared_roots=()):
     """Re-derive the exact direct artifact and require all source-packaged recipe and loot paths."""
     report = read(report_path)
     direct = Path(report["jar"]["path"]).resolve(strict=True)
@@ -2075,7 +2129,7 @@ def verify_direct_resources(report_path, direct_export_path, direct_build_log, m
         for pattern in extract_gradle_exclude_literals(script.read_text(encoding="utf-8"))
     }
     inherited = source_excludes & set(export.get("resourceExcludes") or ())
-    source_roots = [input_module / "src/main/resources", input_module / "src/generated/resources"]
+    source_roots = [input_module / "src/main/resources", input_module / "src/generated/resources", *shared_roots]
     required, excluded, missing = source_coverage(
         source_roots, report["files"],
         lambda name: any(gradle_exclude_matches(pattern, name) for pattern in inherited))
@@ -2147,10 +2201,7 @@ def main():
     require(sha(args.producer) == provenance["generator"]["jarSha256"], "Candidate producer drifted")
     build_log = args.build_log.read_text(encoding="utf-8-sig")
     # The canonical entry is mandatory when the candidate has one; otherwise its Gradle wrapper built it.
-    canonical = (project / "mod-build.ps1").is_file()
-    require("BUILD SUCCESSFUL" in build_log
-            and (not canonical or "modporter_build=passed profile=public command=build" in build_log),
-            "Canonical candidate build did not pass")
+    build_entry = canonical_build_evidence(project, args.input, build_log)
     excluded_lint = excluded_lint_tasks(export, build_log)
     inherited_excluded = inherited_excluded_build_tasks(
         export, args.inherited_build_tasks, build_log, args.input.resolve(strict=True),
@@ -2198,6 +2249,7 @@ def main():
                 and shared_input.is_relative_to(args.input.resolve(strict=True))
                 and shared_input.suffix == ".java" and sha(shared_input) == source["sha256"],
                 "Shared Java input changed or escaped its source build")
+    shared_roots = verified_shared_resources(args.input, inventory)
     datagen = read(args.datagen_evidence)
     require(Path(datagen["candidate"]).resolve() == project, "Datagen identity drift")
     not_applicable = None
@@ -2234,7 +2286,7 @@ def main():
         require(not replicas or datagen.get("applicable", True) is False,
                 f"Replicated 1.21.1 datagen helpers need the comparison with the 1.21.1 data run: {replicas}")
     direct_jar, direct_data = verify_direct_resources(args.direct_data, args.direct_archive_export, args.direct_build_log,
-                                                     module, input_module, args.source_module, export["archiveTask"])
+                                                     module, input_module, args.source_module, export["archiveTask"], shared_roots)
     lanes = {lane: verify_lane(getattr(args, lane), lane, sha(direct_jar), mod_id) for lane in SCENARIOS}
     direct_data["native"] = verify_native_direct_data(args.server, direct_jar, direct_data)
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
@@ -2265,7 +2317,9 @@ def main():
                   postDatagenBuild=artifact(jar), directData=direct_data,
                   baselineArchiveComparison=baseline_comparison,
                   inputLicenses=licenses, rootLicenseFiles=root_licenses, licenseCarryOver=license_carry_over,
-                  producer=artifact(args.producer), upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]) + len(shared_sources),
+                  producer=artifact(args.producer), buildEntry=build_entry,
+                  upstreamJavaFilesUnchanged=len(inventory["sourceFiles"]) + len(shared_sources),
+                  upstreamSharedResourcesUnchanged=len(inventory.get("sharedResourceSources", [])),
                   compiledClassEntries=len(classes), packagedResourceEntries=len(resources),
                   generatedJsonCount=datagen["generatedJsonCount"],
                   excludedGeneratedJsonCount=len(excluded_generated),

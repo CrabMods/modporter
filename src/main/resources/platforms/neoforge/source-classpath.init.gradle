@@ -131,6 +131,10 @@ allprojects { sourceProject ->
                     // Probe the actual task without assuming every sibling belongs to this mod.
                     mainCompileSources: tasks.named(sourceSets.main.compileJavaTaskName, JavaCompile).get().source.files
                             .findAll { it.name.endsWith('.java') }.collect { it.absolutePath }.sort(),
+                    // SourceSet.resources alone misses common resources wired directly
+                    // through processResources.from(configurations.commonResources).
+                    mainResourceSources: tasks.named(sourceSets.main.processResourcesTaskName).get().source.files
+                            .findAll { it.isFile() }.collect { it.absolutePath }.sort(),
                     sourceSets: extraSourceSets,
                     modules: modules
                 ]))

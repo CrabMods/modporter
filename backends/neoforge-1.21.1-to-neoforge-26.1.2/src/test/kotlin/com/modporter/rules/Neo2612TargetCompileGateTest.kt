@@ -235,6 +235,36 @@ class Neo2612TargetCompileGateTest {
         assertEquals(listOf("-source", "21", "-target", "21"), legacy.take(4))
     }
 
+    @Test fun `shared resources use the selected loader copy inputs and retain the original module`() {
+        val root = temp.resolve("packaged").createDirectories()
+        val loader = root.resolve("loader").createDirectories()
+        val java = root.resolve("common/src/main/java").createDirectories()
+        val tree = java.resolveSibling("resources").createDirectories()
+        val json = """{"type":"minecraft:crafting_shaped","pattern":["ps"],"key":{"p":{"item":"minecraft:paper"},"s":{"tag":"minecraft:wooden_slabs"}},"result":{"id":"sample:test"}}"""
+        val recipe = put(tree, "data/sample/recipe/sample.json", json)
+        val ignored = put(root, "fabric/src/main/resources/data/sample/recipe/sample.json", json)
+        val text = put(tree, "notes.txt", "Keep this file.")
+        fun selected(vararg files: Path) = com.modporter.platforms.neoforge.sharedResourceRoots(root, listOf(java), files.toList())
+        assertTrue(selected(ignored).isEmpty())
+        assertFailsWith<IllegalArgumentException> { selected(recipe) }
+        val roots = selected(recipe, text, ignored)
+        assertEquals(listOf(tree), roots)
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"),
+            PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
+        val pass = com.modporter.rules.neoforge1211to2612.Neo2612ResourcesPass(context, sharedResources = { roots })
+        val preview = pass.analyze(loader)
+        assertTrue(preview.errors.isEmpty(), preview.errors.joinToString())
+        assertEquals(json, recipe.readText())
+        val result = pass.apply(loader)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(result.changes.any { it.file == recipe })
+        assertContains(recipe.readText(), "\"#minecraft:wooden_slabs\"")
+        assertFalse("\"item\"" in recipe.readText())
+        assertEquals("Keep this file.", text.readText())
+        assertEquals(json, ignored.readText())
+        assertEquals(0, pass.apply(loader).changeCount)
+    }
+
     @Test fun `only whole in-build Java trees from the selected compile task join migration`() {
         val root = temp.resolve("multi").createDirectories()
         val mod = root.resolve("loader").createDirectories()
