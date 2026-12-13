@@ -5439,7 +5439,9 @@ class RealModBenchmarkTest {
             else null
         val evidenceCache = RuntimeLogEvidenceCache(projectDir, inputSourceDir)
         val verifiedVanillaSounds by lazy { LegacyVanillaSoundOmissions.verifiedEvents(lines) }
-        val appliedCuriosConfigs by lazy { LegacyCuriosRefmapEvidence.appliedConfigs(lines) }
+        val refmapProofs by lazy {
+            LegacyUpstreamRefmapEvidence.verifiedConfigs(lines, listOfNotNull(projectDir, inputSourceDir))
+        }
         var clientShutdownStarted = false
         lines.forEachIndexed { index, line ->
             if (line.contains("[minecraft/Minecraft]: Stopping!")) {
@@ -5457,9 +5459,9 @@ class RealModBenchmarkTest {
                 }
                 val issue = knownVanillaSound?.let {
                     RuntimeLogIssue("pinned 1.21.1 vanilla asset omission (minecraft:$it)")
-                } ?: LegacyCuriosRefmapEvidence.configName(trimmed)
-                    ?.takeIf { warning && !fatal && it in appliedCuriosConfigs }
-                    ?.let { RuntimeLogIssue("pinned upstream Curios refmap omission ($it, mixin application recorded)") }
+                } ?: LegacyUpstreamRefmapEvidence.configName(trimmed)
+                    ?.takeIf { warning && !fatal && projectDir != null && inputSourceDir != null }
+                    ?.let { refmapProofs[it]?.let { detail -> RuntimeLogIssue(detail) } }
                     ?: flywheelJarJarEvidence?.allowedIssueAt(index)
                     ?.let { RuntimeLogIssue(it) }
                     ?: classifyRuntimeLogIssue(lines, index, evidenceCache)

@@ -1171,6 +1171,37 @@ class BuildSystemTest {
     }
 
     @Test
+    fun `retire only generated main mixin refmaps while retaining mixins and supplied maps`() {
+        val project = tempDir.resolve("retired-map").createDirectories()
+        val files = project.resolve("src/main/resources").createDirectories()
+        project.resolve("gradle.properties").writeText("mod_id=example\n")
+        project.resolve("build.gradle").writeText("""
+            plugins {
+                id 'net.minecraftforge.gradle' version '6.0.+'
+                id 'org.spongepowered.mixin' version '0.7.+'
+            }
+            mixin {
+                add sourceSets.main, "${'$'}{project.mod_id}.refmap.json"
+                add sourceSets.main, 'shipped.refmap.json'
+            }
+        """.trimIndent())
+        files.resolve("META-INF").createDirectories().resolve("mods.toml").writeText("[[mods]]\nmodId=\"example\"\n")
+        val configs = listOf("example", "shipped", "external").associateWith { name ->
+            files.resolve("$name.mixins.json").also {
+                it.writeText("""{"package":"example.mixins","required":true,"refmap":"$name.refmap.json","mixins":["KeepMe"]}""")
+            }
+        }
+        files.resolve("shipped.refmap.json").writeText("""{"mappings":{}}""")
+        val result = pass.apply(project)
+        assertTrue(result.changes.count { it.ruleId == "build-retire-generated-mixin-refmap" } == 1, result.errors.toString())
+        for ((name, config) in configs) {
+            val text = config.readText()
+            assertTrue("KeepMe" in text && "required" in text, text)
+            assertTrue(("refmap" in text) == (name != "example"), text)
+        }
+    }
+
+    @Test
     fun `entity visibility reflection migration ignores comments strings and text blocks`() {
         val projectDir = tempDir.resolve("entity-visibility-reflection-docs")
         val srcDir = projectDir.resolve("src/main/java/com/example")
