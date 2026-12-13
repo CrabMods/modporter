@@ -205,15 +205,23 @@ internal class BlockTickRandomSource : Pass {
         return false
     }
 
-    // Changing the override alone strands an explicit legacy call on this same
-    // declaration. Only trust direct statements with the other three arguments
-    // bound to the corresponding, already verified parameter types.
-    private fun directAnimationCaller(
+    // Changing just the declaration strands callers passing a legacy Random.
+    // The caller of this helper already checked imports and the full callback
+    // signature. Require the corresponding direct parent and typed arguments too.
+    private fun directLegacyRandomCaller(
         unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, callback: MethodDeclaration
     ): MethodCallExpr? {
         if (owner.parentNode.orElse(null) !== unit || owner.isInterface || owner.implementedTypes.isNotEmpty()) return null
         val parent = owner.extendedTypes.singleOrNull() ?: return null
-        if (parent.nameWithScope != "Block" || parent.typeArguments.isPresent) return null
+        val directBase = when (callback.nameAsString) {
+            "animateTick" -> "Block"
+            "shouldPlace" -> "PlacementFilter"
+            "test" -> "BlockMatchTest"
+            else -> return null
+        }
+        if (parent.nameWithScope != directBase || parent.typeArguments.isPresent) return null
+        val animation = callback.nameAsString == "animateTick"
+        val randomIndex = if (animation) 3 else 1
         var marked = false
         for (annotation in callback.annotations) {
             if (annotation.nameAsString == "Override" || annotation.nameAsString == "java.lang.Override") marked = true
@@ -221,17 +229,21 @@ internal class BlockTickRandomSource : Pass {
         if (!marked) return null
         for (caller in owner.methods) {
             if (caller.isStatic || caller === callback) continue
+            if (!animation && caller.typeAsString != "boolean") continue
             val body = caller.body.orElse(null) ?: continue
             sites@ for (statement in body.statements) {
-                val call = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+                val expression = if (animation) (statement as? ExpressionStmt)?.expression
+                    else (statement as? ReturnStmt)?.expression?.orElse(null)
+                val call = expression as? MethodCallExpr ?: continue
                 val self = call.scope.orElse(null) as? ThisExpr ?: continue
                 if (self.typeName.isPresent || call.typeArguments.isPresent ||
-                    call.nameAsString != callback.nameAsString || call.arguments.size != 4) continue
-                val generator = call.arguments[3] as? ObjectCreationExpr ?: continue
+                    call.nameAsString != callback.nameAsString || call.arguments.size != callback.parameters.size) continue
+                val generator = call.arguments[randomIndex] as? ObjectCreationExpr ?: continue
                 if (generator.scope.isPresent || generator.typeArguments.isPresent ||
                     generator.anonymousClassBody.isPresent || generator.type.typeArguments.isPresent ||
                     generator.type.nameWithScope != "Random" || generator.arguments.size > 1) continue
-                for (i in 0..2) {
+                for (i in callback.parameters.indices) {
+                    if (i == randomIndex) continue
                     val argument = call.arguments[i] as? NameExpr ?: continue@sites
                     var binding: Parameter? = null
                     for (parameter in caller.parameters) {
@@ -516,13 +528,11 @@ internal class BlockTickRandomSource : Pass {
                         skipped += "${project.relativize(file)}: ambiguous or unsupported native callback random usage"
                         continue
                     }
-                    if (animation) {
-                        val caller = directAnimationCaller(unit, declaration, method)
-                        if (caller != null) {
-                            skipped += "${project.relativize(file)}:${caller.begin.orElseThrow().line}: " +
-                                "explicit this.animateTick passes java.util.Random; keep caller and callback together"
-                            continue
-                        }
+                    val caller = directLegacyRandomCaller(unit, declaration, method)
+                    if (caller != null) {
+                        skipped += "${project.relativize(file)}:${caller.begin.orElseThrow().line}: " +
+                            "explicit this.${method.nameAsString} passes java.util.Random; keep caller and callback together"
+                        continue
                     }
                     val rule = when {
                         ruleTest -> "forge-native-no-draw-rule-test"
