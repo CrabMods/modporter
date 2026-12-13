@@ -198,6 +198,111 @@ class Forge1192WorldRegistryKeysTest {
         assertEquals(expected, keyFile.readText())
     }
 
+    private val palette = """
+        package example;
+        import net.minecraft.core.Holder;
+        import net.minecraft.core.Registry;
+        import net.minecraft.core.registries.Registries;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.server.level.ServerLevel;
+        import net.minecraft.world.level.biome.Biome;
+        import net.minecraft.world.level.biome.Biomes;
+        import net.minecraft.world.level.chunk.PalettedContainer;
+        final class KeyPair {
+            static PalettedContainer<Holder<Biome>> make(ServerLevel world, ResourceLocation name) {
+                Registry<Biome> map = world.registryAccess().registryOrThrow(Registries.BIOME);
+                final Holder.Reference<Biome> seed = map.getHolderOrThrow(Biomes.PLAINS);
+                PalettedContainer<Holder<Biome>> data = new PalettedContainer<>(
+                    map.asHolderIdMap(), seed, PalettedContainer.Strategy.SECTION_BIOMES);
+                // Fallback to the existing value. Keep the two seed reads in their original arms.
+                Holder<Biome> result = name == null ? seed :
+                    map.getHolder(ResourceKey.create(Registries.BIOME, name)).orElse(seed);
+                data.getAndSetUnchecked(0, 0, 0, result);
+                return data;
+            }
+        }
+    """.trimIndent()
+
+    @Test fun proveAllThreeBaseConsumersOnTheSameRegistry() {
+        val byKey = palette.replace("ResourceLocation name", "ResourceLocation name, ResourceKey<Biome> key")
+            .replace("Biomes.PLAINS", "key")
+            .replace("name == null ? seed :", "name != null ?")
+            .replace("orElse(seed);", "orElse(seed) : seed;")
+            .replace("seed", "initial").replace("map.", "catalog.").replace("map =", "catalog =")
+        for (code in listOf(palette, byKey)) {
+            val input = mapOf(keyFile to code)
+            put(input)
+            val dry = Forge1192RegistryOwners.analyze(root)
+            input.unchanged()
+            assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+            assertEquals(listOf(id, id, id), dry.changes.map { it.ruleId })
+            assertEquals(dry, Forge1192RegistryOwners.apply(root))
+            val expected = code.replace("import $registry;\n", "")
+                .replace("Registries.BIOME", "Registry.BIOME_REGISTRY")
+                .replace("Holder.Reference<Biome>", "Holder<Biome>")
+            assertEquals(expected, keyFile.readText())
+            val again = Forge1192RegistryOwners.apply(root)
+            assertTrue(again.changes.isEmpty() && again.errors.isEmpty() && again.refusals.isEmpty())
+            assertEquals(expected, keyFile.readText())
+        }
+    }
+
+    @Test fun refuseIndirectOrAdditionalPaletteConsumers() {
+        for (code in listOf(
+            palette.replace("return data;", "seed.key(); return data;"),
+            palette.replace("return data;", "Object alias = seed; return data;"),
+            palette.replace("return data;", "Object extra = seed::key; return data;"),
+            palette.replace("return data;", "consume(map); return data;"),
+            palette.replace("map.asHolderIdMap()", "other.asHolderIdMap()"),
+            palette.replace("map.getHolder(", "other.getHolder("),
+            palette.replace("seed, PalettedContainer", "null, PalettedContainer"),
+            palette.replace("SECTION_BIOMES", "SECTION_STATES"),
+            palette.replace("new PalettedContainer<>", "new PalettedContainer"),
+            palette.replace("PalettedContainer<Holder<Biome>> data", "var data"),
+            palette.replace("Holder<Biome> result", "Holder.Reference<Biome> result"),
+            palette.replace("Holder<Biome> result", "var result"),
+            palette.replace("orElse(seed)", "orElseGet(() -> seed)"),
+            palette.replace("orElse(seed)", "orElse(null)"),
+            palette.replace("ResourceLocation name", "Object name"),
+            palette.replace("Biomes.PLAINS", "external()"),
+            palette.replace("net.minecraft.world.level.biome.Biomes", "other.Biomes"),
+            palette.replace("net.minecraft.world.level.chunk.PalettedContainer", "other.PalettedContainer"),
+            palette.replace("class KeyPair {", "class KeyPair { Object Biomes;"),
+            palette.replace("class KeyPair {", "class KeyPair extends Owner {"),
+            palette.replace("Holder.Reference", "Holder./* retained */Reference"),
+            palette.replace("Registries.BIOME, name", "Registries.LEVEL_STEM, name"),
+        )) hold(keyFile, code)
+    }
+
+    @Test fun mixedLookupStillHoldsTheCompletePaletteFile() {
+        val code = palette.replace("return data;", "world.holderLookup(Registries.BLOCK); return data;")
+        val input = mapOf(keyFile to code)
+        put(input)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertEquals(1, dry.refusals.size)
+        assertTrue(dry.changes.isEmpty() && dry.errors.isEmpty(), dry.toString())
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        input.unchanged()
+    }
+
+    @Test fun censusAdditionalOwnersOnlyForPaletteConsumers() {
+        for (name in listOf("net.minecraft.world.level.biome.Biomes",
+            "net.minecraft.world.level.chunk.PalettedContainer", "net.minecraft.core.IdMap", "java.util.Optional")) {
+            val fake = "package ${name.substringBeforeLast('.')}; class ${name.substringAfterLast('.')} {}"
+            val input = mapOf(keyFile to palette, peer to fake)
+            put(input)
+            val dry = Forge1192RegistryOwners.analyze(root)
+            input.unchanged()
+            assertTrue(dry.changes.isEmpty() && dry.refusals.isNotEmpty(), dry.toString())
+            assertEquals(dry, Forge1192RegistryOwners.apply(root))
+            input.unchanged()
+            convertHolder(holders)
+            assertEquals(fake, peer.readText())
+        }
+    }
+
     @Test fun nativeLookupReturningABaseHolderKeepsItsEvaluation() = convertHolder(holders)
 
     @Test fun typedLocalSinkAndDistinctRegistryUseTheSameRule() {

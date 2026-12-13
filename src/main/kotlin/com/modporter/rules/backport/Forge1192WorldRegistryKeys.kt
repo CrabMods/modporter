@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MemberValuePair
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -48,6 +49,9 @@ internal object Forge1192WorldRegistryKeys {
     const val LIVE = "forge1192-live-level-stem-owner"
     const val WORLD_DATA = "net.minecraft.world.level.storage.WorldData"
     const val WORLD_GEN = "net.minecraft.world.level.levelgen.WorldGenSettings"
+    private const val BIOMES = "net.minecraft.world.level.biome.Biomes"
+    private const val PALETTE = "net.minecraft.world.level.chunk.PalettedContainer"
+    val paletteOwners = setOf(BIOMES, PALETTE, "net.minecraft.core.IdMap", "java.util.Optional")
     private const val SAVED = "net.minecraft.world.level.saveddata.SavedData"
     private val elements = mapOf(
         "DIMENSION" to "net.minecraft.world.level.Level",
@@ -59,7 +63,7 @@ internal object Forge1192WorldRegistryKeys {
     private val names = owners.map { it.substringAfterLast('.') }.toSet() + setOf("net", "AutoCloseable")
 
     data class Plan(val text: String, val changes: List<Change>, val reason: String? = null, val line: Int = 1,
-                    val mixed: Boolean = false)
+                    val mixed: Boolean = false, val palette: Boolean = false)
 
     private class Scope(val unit: CompilationUnit) {
         fun imported(fqn: String): Boolean {
@@ -174,8 +178,8 @@ internal object Forge1192WorldRegistryKeys {
 
         // Registry#getHolderOrThrow returns Holder.Reference<T> on the source,
         // Holder<T> on the target. Do not cast the result, consult a second
-        // registry or catch a failed lookup. The only type we may widen is a
-        // single-use local that was already converted to Holder<T> at its use.
+        // registry or catch a failed lookup. Only widen a local whose complete
+        // set of consumers has been proved to require no Reference operations.
         private fun local(method: MethodDeclaration, v: VariableDeclarator): Boolean {
             val decl = v.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
             val stmt = decl.parentNode.orElse(null) as? ExpressionStmt ?: return false
@@ -195,6 +199,88 @@ internal object Forge1192WorldRegistryKeys {
             }
         }
 
+        // A palette uses its default at three base-Holder consumers. The
+        // constructor type is fixed by IdMap<Holder<Biome>> AND its target;
+        // the conditional is assigned to Holder<Biome>. Optional.orElse
+        // changes its erased checkcast on the target, but both arms remain
+        // the same native results. Never synthesize or reorder a lookup.
+        val paletteKeys = mutableListOf<FieldAccessExpr>()
+
+        private fun paletteConsumers(
+            method: MethodDeclaration, registry: VariableDeclarator, value: VariableDeclarator,
+            lookup: MethodCallExpr, fields: List<FieldAccessExpr>,
+        ): Boolean {
+            val biome = elements.getValue("BIOME")
+            if (fields.any { it.nameAsString != "BIOME" } || !imported(PALETTE) || !imported(KEY)) return false
+            val host = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+            if (host.parentNode.orElse(null) !== unit || host.isInterface || host.extendedTypes.isNotEmpty() ||
+                host.implementedTypes.isNotEmpty() || host.typeParameters.isNotEmpty()) return false
+            val names = setOf("Biomes", "PalettedContainer")
+            if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in names } ||
+                unit.findAll(VariableDeclarator::class.java).any { it.nameAsString in names } ||
+                unit.findAll(Parameter::class.java).any { it.nameAsString in names } ||
+                unit.findAll(TypeParameter::class.java).any { it.nameAsString in names } ||
+                unit.findAll(TypePatternExpr::class.java).any { it.nameAsString in names }) return false
+
+            // Require every occurrence to be accounted for, even a name
+            // parsed as a type scope in a method reference.
+            val ids = method.findAll(SimpleName::class.java)
+            val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == value.nameAsString }
+            if (uses.size != 3 || uses.any { binding(it) !== value.type } ||
+                ids.count { it.identifier == value.nameAsString } != 4 ||
+                ids.count { it.identifier == registry.nameAsString } != 4) return false
+            fun readsRegistry(call: MethodCallExpr): Boolean {
+                val receiver = call.scope.orElse(null) as? NameExpr ?: return false
+                return binding(receiver) === registry.type
+            }
+            when (val key = lookup.arguments.single()) {
+                is NameExpr -> if (!exact(binding(key), KEY, biome)) return false
+                is FieldAccessExpr -> if (!imported(BIOMES) || key.nameAsString != "PLAINS" ||
+                    (key.scope as? NameExpr)?.nameAsString != "Biomes" || key.typeArguments.isPresent) return false
+                else -> return false
+            }
+
+            val seed = uses.singleOrNull { it.parentNode.orElse(null) is ObjectCreationExpr } ?: return false
+            val create = seed.parentNode.orElseThrow() as ObjectCreationExpr
+            if (create.arguments.size != 3 || create.arguments[1] !== seed || create.scope.isPresent ||
+                create.typeArguments.isPresent || create.anonymousClassBody.isPresent ||
+                create.type.nameWithScope != "PalettedContainer" || create.type.typeArguments.orElse(null)?.isEmpty() != true) return false
+            val map = create.arguments[0] as? MethodCallExpr ?: return false
+            if (!simpleCall(map, "asHolderIdMap", 0) || !readsRegistry(map)) return false
+            val strategy = create.arguments[2] as? FieldAccessExpr ?: return false
+            val owner = strategy.scope as? FieldAccessExpr ?: return false
+            if (strategy.nameAsString != "SECTION_BIOMES" || owner.nameAsString != "Strategy" ||
+                (owner.scope as? NameExpr)?.nameAsString != "PalettedContainer" ||
+                strategy.typeArguments.isPresent || owner.typeArguments.isPresent) return false
+            val palette = create.parentNode.orElse(null) as? VariableDeclarator ?: return false
+            val target = palette.type as? ClassOrInterfaceType ?: return false
+            if (!local(method, palette) || palette.initializer.orElse(null) !== create ||
+                target.nameWithScope != "PalettedContainer" ||
+                !exact(target.typeArguments.orElse(null)?.singleOrNull(), HOLDER, biome)) return false
+
+            val direct = uses.singleOrNull { it.parentNode.orElse(null) is ConditionalExpr } ?: return false
+            val conditional = direct.parentNode.orElseThrow() as ConditionalExpr
+            val sink = conditional.parentNode.orElse(null) as? VariableDeclarator ?: return false
+            if (!local(method, sink) || sink.initializer.orElse(null) !== conditional ||
+                !exact(sink.type, HOLDER, biome)) return false
+            val opposite = when {
+                conditional.thenExpr === direct -> conditional.elseExpr
+                conditional.elseExpr === direct -> conditional.thenExpr
+                else -> return false
+            }
+            val fallback = opposite as? MethodCallExpr ?: return false
+            if (!simpleCall(fallback, "orElse", 1) || uses.none { it === fallback.arguments[0] }) return false
+            val read = fallback.scope.orElse(null) as? MethodCallExpr ?: return false
+            if (!simpleCall(read, "getHolder", 1) || !readsRegistry(read)) return false
+            val key = read.arguments[0] as? MethodCallExpr ?: return false
+            if (!simpleCall(key, "create", 2) || (key.scope.orElse(null) as? NameExpr)?.nameAsString != "ResourceKey" ||
+                !location(key.arguments[1])) return false
+            val field = fields.singleOrNull { it === key.arguments[0] } ?: return false
+            if (!enclosed(field)) return false
+            paletteKeys += field
+            return true
+        }
+
         fun holderLocals(fields: List<FieldAccessExpr>): List<ClassOrInterfaceType>? {
             val reads = fields.mapNotNull { field ->
                 val owner = field.parentNode.orElse(null) as? MethodCallExpr ?: return@mapNotNull null
@@ -212,16 +298,18 @@ internal object Forge1192WorldRegistryKeys {
                 val receiver = lookup.scope.orElse(null) as? NameExpr ?: return null
                 val registry = binding(receiver)?.parentNode?.orElse(null) as? VariableDeclarator ?: return null
                 val role = same.singleOrNull { it.first === registry.initializer.orElse(null) }?.second ?: return null
-                val key = lookup.arguments.single() as? NameExpr ?: return null
+                val key = lookup.arguments.single()
                 val value = lookup.parentNode.orElse(null) as? VariableDeclarator ?: return null
                 val type = value.type as? ClassOrInterfaceType ?: return null
                 if (!local(method, registry) || !exact(registry.type, TARGET, role) ||
-                    method.findAll(NameExpr::class.java).count { it.nameAsString == registry.nameAsString } != 1 ||
-                    !exact(binding(key), KEY, role) || !local(method, value) || value.initializer.orElse(null) !== lookup ||
+                    !local(method, value) || value.initializer.orElse(null) !== lookup ||
                     type.nameAsString != "Reference" || !exact(type.scope.orElse(null), HOLDER) ||
                     !exact(type.typeArguments.orElse(null)?.singleOrNull(), role) ||
-                    type.tokenRange.orElseThrow().toString() != "Holder.Reference<${role.substringAfterLast('.')}>" ||
-                    !baseSink(method, value, role)) return null
+                    type.tokenRange.orElseThrow().toString() != "Holder.Reference<${role.substringAfterLast('.')}>") return null
+                val single = key is NameExpr && exact(binding(key), KEY, role) &&
+                    method.findAll(NameExpr::class.java).count { it.nameAsString == registry.nameAsString } == 1 &&
+                    baseSink(method, value, role)
+                if (!single && !paletteConsumers(method, registry, value, lookup, fields)) return null
                 edits += type
             }
             return edits
@@ -273,10 +361,11 @@ internal object Forge1192WorldRegistryKeys {
             return hold("Unaccounted registry binding in a world-key consumer")
         val other = fields.firstOrNull { it.nameAsString !in elements }
         if (other != null) return hold("Other registry consumers share this world-key unit; keep the file intact", other, true)
-        for (field in fields) if (!scope.prove(field))
-            return hold("World key requires its exact typed create or native registry lookup context", field)
         val holders = scope.holderLocals(fields)
-            ?: return hold("World holder result requires a closed native lookup and a proven base Holder consumer")
+        for (field in fields) if (!scope.prove(field) && scope.paletteKeys.none { it === field })
+            return hold("World key requires its exact typed create or native registry lookup context", field)
+        if (holders == null)
+            return hold("World holder result requires a closed native lookup and a proven base Holder consumer")
         LexicalPreservingPrinter.setup(unit)
         val localChanges = holders.map { type ->
             val line = type.begin.orElseThrow().line
@@ -319,7 +408,7 @@ internal object Forge1192WorldRegistryKeys {
             if (!parsed.isSuccessful || parsed.result.orElse(null) != unit)
                 return hold("Could not preserve the exact world holder declaration")
         }
-        return Plan(output, changes + localChanges)
+        return Plan(output, changes + localChanges, palette = scope.paletteKeys.isNotEmpty())
     }
 
     // Mixins and local overrides can independently change either dispatch

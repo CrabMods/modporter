@@ -220,6 +220,7 @@ internal object Forge1192RegistryOwners : Pass {
                             continue
                         }
                         scopedOwners += Forge1192WorldRegistryKeys.owners
+                        if (world.palette) scopedOwners += Forge1192WorldRegistryKeys.paletteOwners
                         if (world.changes.any { it.ruleId == Forge1192WorldRegistryKeys.LIVE })
                             scopedOwners += setOf(Forge1192WorldRegistryKeys.WORLD_DATA, Forge1192WorldRegistryKeys.WORLD_GEN)
                         originals[file] = initial
