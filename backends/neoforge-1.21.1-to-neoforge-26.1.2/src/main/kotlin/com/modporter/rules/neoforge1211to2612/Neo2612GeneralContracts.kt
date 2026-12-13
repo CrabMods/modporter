@@ -69,7 +69,8 @@ class Neo2612GeneralContracts {
             entities.plan(project, unit, types) + Neo2612VillagerProfessions.plan(unit, types) + Neo2612HolderLookups.plan(unit, types) + Neo2612ContainerUsers.plan(unit) +
             reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types) +
             weights + lootAndWorldgen.plan(project, unit, types)
-        val planned = shared + Neo2612WorldAndUiContracts.plan(project, unit, types, componentReloads) +
+        val planned = shared + componentReloads.itemNames(project, unit) +
+            Neo2612WorldAndUiContracts.plan(project, unit, types, componentReloads) +
             serverAndDatagen.plan(project, unit, types, reprints, replaced) + batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall) +
             Neo2612ExternalCreateInterop.plan(unit, types, projectDeclaredTypes)
         return planned.withIndex().sortedWith(compareByDescending<IndexedValue<Pair<Node, () -> Unit>>> { depth(it.value.first) }
@@ -90,7 +91,7 @@ class Neo2612GeneralContracts {
 
     companion object {
         /** Source APIs these families migrate, for the per-file symbol gate. */
-        val names: List<String> = Neo2612EntityKinds.names + Neo2612ChunkContracts.names + Neo2612LoaderContracts.names +
+        val names: List<String> = listOf("byNameCodec") + Neo2612EntityKinds.names + Neo2612ChunkContracts.names + Neo2612LoaderContracts.names +
             Neo2612PayloadContracts.names + Neo2612NbtValues.names + Neo2612CatnipNbt.names + Neo2612LevelDataContracts.names + Neo2612GsonContracts.names +
             Neo2612StateValues.names + Neo2612EntityData.names + Neo2612VillagerProfessions.names + Neo2612HolderLookups.names +
             Neo2612JsonReloadListeners.names + Neo2612HandSlots.names + Neo2612JeiTooltips.names + Neo2612RandomPatches.names + Neo2612BlockTagRenames.names + Neo2612BlockPropertyCopies.names + Neo2612ContainerUsers.names + Neo2612WeightedRandom.names + Neo2612LootAndWorldgenContracts.names + Neo2612WorldAndUiContracts.names + Neo2612ServerAndDatagenContracts.names + Neo2612BatchA26ClientAndCompatContracts.names + Neo2612ExternalCreateInterop.names

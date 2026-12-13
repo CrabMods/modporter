@@ -67,5 +67,16 @@ class Neo2612ComponentReloadsTest {
         assertFalse(consumes("Items.NAME"))
         assertFalse(consumes("Items.OTHER"))
         assertFalse(consumes("Items.LOOP"))
+        put("gradle.properties", "mod_id=sample\n")
+        val unit = parser.parse(root.resolve("sample/Items.java")).result.orElseThrow()
+        val names = contract.itemNames(root, unit)
+        assertEquals(1, names.size)
+        names.single().second.invoke()
+        assertTrue(contract.itemNames(root, unit).isEmpty())
+        assertContains(unit.toString(), "LegacyItemNames.decode(BuiltInRegistries.ITEM.byNameCodec()).xmap")
+        assertContains(unit.toString(), "BuiltInRegistries.BLOCK.byNameCodec().xmap")
+        val generated = contract.generated(root).values.single()
+        assertContains(generated, "case \"minecraft:chain\", \"chain\" -> \"minecraft:iron_chain\";")
+        assertContains(generated, "return registry.decode(ops, input);")
     }
 }

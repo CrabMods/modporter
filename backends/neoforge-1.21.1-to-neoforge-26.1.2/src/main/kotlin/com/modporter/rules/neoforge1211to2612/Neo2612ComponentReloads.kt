@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.modporter.rules.neoforge1211to2612
 
+import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -12,6 +15,39 @@ import java.nio.file.Path
  * These stacks require the current reload's components, which 26.1 binds after listeners run. */
 internal class Neo2612ComponentReloads {
     private val used = mutableSetOf<Path>()
+    private val itemCodecs = mutableSetOf<Path>()
+
+    // A project data codec can also read packs provided by downstream mods. Bind
+    // only item registry decoders that immediately create a default item stack.
+    fun itemNames(project: Path, unit: CompilationUnit): List<Pair<Node, () -> Unit>> {
+        val actions = mutableListOf<Pair<Node, () -> Unit>>()
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "byNameCodec" || call.arguments.isNotEmpty() || !isItemRegistry(call.scope.orElse(null))) continue
+            val mapping = call.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            if (mapping.scope.orElse(null) !== call || mapping.arguments.size != 2 ||
+                mapping.nameAsString !in setOf("xmap", "comapFlatMap")) continue
+            val decode = mapping.getArgument(0)
+            val readsStack = when (decode) {
+                is MethodReferenceExpr -> decode.identifier == "getDefaultInstance" && decode.scope.toString() == "Item"
+                is LambdaExpr -> decode.parameters.size == 1 && decode.findAll(MethodCallExpr::class.java).any {
+                    it.nameAsString == "getDefaultInstance" && it.arguments.isEmpty() &&
+                        it.scope.orElse(null)?.toString() == decode.getParameter(0).nameAsString
+                }
+                else -> false
+            }
+            if (!readsStack) continue
+            val mod = Neo2612ModMetadata.supportOwner(project) ?: continue
+            val owner = "com.modporter.generated.$mod.v2612.reload.LegacyItemNames"
+            itemCodecs.add(project)
+            actions += call to {
+                val wrapper = MethodCallExpr(StaticJavaParser.parseExpression(owner), "decode")
+                wrapper.addArgument(call.clone())
+                call.replace(wrapper)
+                Unit
+            }
+        }
+        return actions
+    }
 
     fun match(argument: Expression, event: String, types: TypeSolver): Boolean {
         val listener = argument as? ObjectCreationExpr ?: return false
@@ -71,11 +107,21 @@ internal class Neo2612ComponentReloads {
     }
 
     fun generated(project: Path): Map<Path, String> {
-        if (project !in used) return emptyMap()
+        if (project !in used && project !in itemCodecs) return emptyMap()
         val modId = requireNotNull(Neo2612ModMetadata.supportOwner(project))
         val pkg = "com.modporter.generated.$modId.v2612.reload"
-        val text = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/ComponentReload.java.template"))
+        fun template(name: String) = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/$name.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg).replace("@MODID@", modId)
-        return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/ComponentReload.java") to text)
+        val target = project.resolve("src/main/java/${pkg.replace('.', '/')}")
+        return buildMap {
+            if (project in used) put(target.resolve("ComponentReload.java"), template("ComponentReload"))
+            if (project in itemCodecs) {
+                val cases = Neo2612RecipeData.itemRenames.entries.joinToString("\n") { (old, new) ->
+                    require(old.startsWith("minecraft:") && new.startsWith("minecraft:"))
+                    "case \"$old\", \"${old.substringAfter(':')}\" -> \"$new\";"
+                }
+                put(target.resolve("LegacyItemNames.java"), template("LegacyItemNames").replace("@RENAMES@", cases))
+            }
+        }
     }
 }
