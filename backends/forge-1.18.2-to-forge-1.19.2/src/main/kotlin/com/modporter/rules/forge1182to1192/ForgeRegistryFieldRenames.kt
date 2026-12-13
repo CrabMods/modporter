@@ -57,7 +57,10 @@ internal class ForgeRegistryFieldRenames private constructor(
         val edits = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
-        val owners by lazy { sourceDeclaredOwners(project, java) }
+        // A declared type or package may bind even when its source spelling differs.
+        val owners by lazy {
+            sourceDeclaredOwners(project, java)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+        }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -127,6 +130,23 @@ internal class ForgeRegistryFieldRenames private constructor(
     }
 }
 
+/** JLS 3.8 compares identifiers after discarding ignorable code points, not after
+ * case folding or Unicode normalization. Use this for shadow tests only. Never
+ * change an input spelling, authorize an owner or locate a source span with it.
+ */
+private fun String.javaLookupKey(): String {
+    if (all { !Character.isSurrogate(it) && !Character.isIdentifierIgnorable(it) }) return this
+    val source = this
+    return buildString(length) {
+        var offset = 0
+        while (offset < source.length) {
+            val cp = source.codePointAt(offset)
+            if (!Character.isIdentifierIgnorable(cp)) appendCodePoint(cp)
+            offset += Character.charCount(cp)
+        }
+    }
+}
+
 /** A source may declare a nested owner from an enclosing type with a package-like name. */
 internal fun sourceOwnsQualifiedType(owners: Set<String>, name: String): Boolean {
     var prefix = name
@@ -142,15 +162,18 @@ internal fun unambiguousRoot(unit: CompilationUnit, text: String, owners: Set<St
                              root: String, qualified: Boolean): Boolean {
     if (Regex("""\\u+[a-fA-F0-9]{4}""").containsMatchIn(text)) return false
     if (unit.imports.any { (it.isAsterisk && (qualified || it.isStatic)) ||
-            (!it.isAsterisk && it.name.identifier == root && (qualified || it.isStatic)) }) return false
-    val namespace = unit.packageDeclaration.orElse(null)?.nameAsString
-    if (qualified && (if (namespace == null) root else "$namespace.$root") in owners) return false
-    return unit.findAll(TypeDeclaration::class.java).none { it.nameAsString == root } &&
-        unit.findAll(TypeParameter::class.java).none { it.nameAsString == root } &&
-        unit.findAll(VariableDeclarator::class.java).none { it.nameAsString == root } &&
-        unit.findAll(Parameter::class.java).none { it.nameAsString == root } &&
-        unit.findAll(EnumConstantDeclaration::class.java).none { it.nameAsString == root } &&
-        unit.findAll(TypePatternExpr::class.java).none { it.nameAsString == root }
+            (!it.isAsterisk && it.name.identifier.javaLookupKey() == root && (qualified || it.isStatic)) }) return false
+    if (qualified) {
+        val namespace = unit.packageDeclaration.orElse(null)?.nameAsString
+        val local = if (namespace == null) root else "$namespace.$root"
+        if (local in owners || local.javaLookupKey() in owners) return false
+    }
+    return unit.findAll(TypeDeclaration::class.java).none { it.nameAsString.javaLookupKey() == root } &&
+        unit.findAll(TypeParameter::class.java).none { it.nameAsString.javaLookupKey() == root } &&
+        unit.findAll(VariableDeclarator::class.java).none { it.nameAsString.javaLookupKey() == root } &&
+        unit.findAll(Parameter::class.java).none { it.nameAsString.javaLookupKey() == root } &&
+        unit.findAll(EnumConstantDeclaration::class.java).none { it.nameAsString.javaLookupKey() == root } &&
+        unit.findAll(TypePatternExpr::class.java).none { it.nameAsString.javaLookupKey() == root }
 }
 
 /** An inherited value/type may shadow a qualified name used in expression position. */
