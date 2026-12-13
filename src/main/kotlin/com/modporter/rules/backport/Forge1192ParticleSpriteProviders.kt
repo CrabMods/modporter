@@ -36,7 +36,10 @@ internal object Forge1192ParticleSpriteProviders : Pass {
     private fun run(root: Path, write: Boolean): PassResult =
         Forge1192ParticleSubscriber.plan(root, name, write) ?: inspect(root)
 
-    private fun inspect(projectDir: Path): PassResult {
+    internal fun remaining(root: Path, path: Path, proposed: String): List<String> =
+        inspect(root, path to proposed).errors
+
+    private fun inspect(projectDir: Path, projected: Pair<Path, String>? = null): PassResult {
         val src = projectDir.resolve("src/main/java")
         if (!Files.isDirectory(src, NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
@@ -45,7 +48,7 @@ internal object Forge1192ParticleSpriteProviders : Pass {
             for (path in paths.filter {
                 it.toString().endsWith(".java") && Files.isRegularFile(it, NOFOLLOW_LINKS)
             }.sorted().toList()) {
-                val original = path.readText()
+                val original = if (projected != null && path == projected.first) projected.second else path.readText()
                 if (eventName !in original || modern.none { it in original }) continue
                 val outcome = parser.parse(original)
                 if (!outcome.isSuccessful || outcome.result.isEmpty) {

@@ -212,4 +212,169 @@ class Forge1192ParticleSubscriberTest {
             holds()
         }
     }
+
+    private val direct = "Minecraft.getInstance().particleEngine.register(Catalog.WAVE.get(), ObservedProvider::new);"
+    private val qualified = hook.replace("import net.minecraftforge.fml.common.Mod.EventBusSubscriber;",
+        "import net.minecraftforge.fml.common.Mod;\nimport net.minecraft.client.Minecraft;")
+        .replace("@EventBusSubscriber(", "@Mod.EventBusSubscriber(")
+        .replace(" = EventBusSubscriber.Bus.MOD", " = Mod.EventBusSubscriber.Bus.MOD")
+        .replace("registration.registerSpriteSet(Catalog.WAVE", "$direct\n        registration.registerSpriteSet(Catalog.WAVE")
+    private val other = """
+        public static void echo(RegisterParticleProvidersEvent value) {
+            value.registerSpriteSet(Catalog.CLOUD.get(), ObservedProvider::new);
+        }
+    """.trimIndent()
+    private val split = qualified.substringBeforeLast("}") + "\n" + other.prependIndent("    ") + "\n}"
+    private val splitHost = host.substringBeforeLast("}").replace("package smoke;", """
+        package smoke;
+        import smoke.client.ClientHooks;
+        import net.minecraftforge.api.distmarker.Dist;
+        import net.minecraftforge.common.MinecraftForge;
+        import net.minecraftforge.eventbus.api.SubscribeEvent;
+        import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+    """.trimIndent()) + """
+            @Mod.EventBusSubscriber(modid = ID, value = Dist.CLIENT, bus = Mod.EventBusSubscriber.Bus.MOD)
+            public static class ClientInit {
+                @SubscribeEvent
+                public static void ready(FMLClientSetupEvent init) {
+                    MinecraftForge.EVENT_BUS.addListener(ClientHooks::echo);
+                }
+            }
+        }
+    """.trimIndent()
+
+    private fun witness(declaration: String = "package other; public final class Catalog {}"): Path {
+        write("extra/sub/settings.gradle", "")
+        write("extra/sub/build.gradle", "")
+        return write("extra/sub/src/main/java/other/Catalog.java", declaration)
+    }
+
+    @Test fun bindsNestedModAnnotationAndPreservesExactEnginePrefix() {
+        val p = project(qualified)
+        val before = pass.analyze(root)
+        assertTrue(before.errors.isEmpty(), before.toString())
+        assertEquals(2, before.changeCount)
+        assertEquals(qualified, p.readText())
+        assertEquals(before, pass.apply(root))
+        assertTrue(p.readText().contains(direct))
+        assertEquals(2, p.readText().split(cast).size - 1)
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
+    @Test fun automaticAndGlobalListenerHaveDifferentReceiverProofs() {
+        val peer = witness()
+        val p = project(split, splitHost)
+        val dry = pass.analyze(root)
+        assertEquals(split, p.readText())
+        assertEquals(2, dry.changeCount, dry.toString())
+        assertEquals(1, dry.errors.size)
+        assertTrue(dry.errors.single().contains("externally supplied"))
+        assertEquals(dry, pass.apply(root))
+        assertEquals("package other; public final class Catalog {}", peer.readText())
+        assertEquals(splitHost, root.resolve("src/main/java/smoke/Host.java").readText())
+        val code = p.readText()
+        assertTrue(code.contains(direct))
+        assertTrue(code.endsWith(other.prependIndent("    ") + "\n}"))
+        assertEquals(2, code.split(cast).size - 1)
+        val again = pass.apply(root)
+        assertEquals(0, again.changeCount)
+        assertEquals(dry.errors, again.errors)
+        assertEquals(code, p.readText())
+    }
+
+    @Test fun keepsManualOnlyAndUnknownListenerBindingsHeld() {
+        val manual = split.substringBefore("@SubscribeEvent") + other + "\n}"
+        holds(body = manual, setup = splitHost)
+        for (owner in listOf(
+            host,
+            splitHost.replace("MinecraftForge.EVENT_BUS", "someBus"),
+            splitHost.replace("ClientHooks::echo", "ClientHooks::palettes"),
+            splitHost.replace("ClientHooks::echo", "Other::echo"),
+            splitHost.replace("net.minecraftforge.common.MinecraftForge", "unknown.MinecraftForge"),
+            splitHost.replace("FMLClientSetupEvent init", "DifferentEvent init"),
+            splitHost.replace("smoke.client.ClientHooks", "another.ClientHooks"),
+            splitHost.replace("public static class ClientInit {", "public static class ClientInit { static Object ClientHooks;"),
+            splitHost.replace("Mod.EventBusSubscriber.Bus.MOD", "Mod.EventBusSubscriber.Bus.FORGE"),
+            splitHost.replace("@SubscribeEvent", ""),
+            splitHost.replace("ClientHooks::echo);", "ClientHooks::echo); bus.addListener(ClientHooks::echo);"),
+        )) holds(split, owner)
+    }
+
+    @Test fun onlyEventIndependentPrefixAndNonEscapingCallsArePartitioned() {
+        for (body in listOf(
+            split.replace("Mod.EventBusSubscriber.Bus.MOD", "Mod.EventBusSubscriber.Bus.FORGE"),
+            split.replace("net.minecraftforge.fml.common.Mod;", "other.Mod;"),
+            split.replace("import net.minecraft.client.Minecraft;", "import foreign.Minecraft;"),
+            split.replace("Minecraft.getInstance()", "other.getInstance()"),
+            split.replace(direct, "$direct observe(registration);"),
+            split.replace(direct, direct.replace("Catalog.WAVE.get()", "registration.get()")),
+            split.replace(direct, direct.replace("ObservedProvider::new", "registration::make")),
+            split.replace("public static void echo", "@SubscribeEvent public static void echo"),
+            split.replace("value.registerSpriteSet", "palettes(value); value.registerSpriteSet"),
+            split.replace("value.registerSpriteSet", "value = other; value.registerSpriteSet"),
+            split.replace("registration.registerSpriteSet", "echo(registration); registration.registerSpriteSet"),
+            split.replace("public final class ClientHooks {", "public final class ClientHooks { static Object Minecraft;"),
+        )) holds(body, splitHost)
+    }
+
+    @Test fun nestedEventParameterIsNotASecondProducerUnlessItEscapes() {
+        val passive = """
+            package other;
+            import net.minecraftforge.client.event.RegisterParticleProvidersEvent;
+            public final class Catalog {
+                public static void first(RegisterParticleProvidersEvent ignored) {
+                    touch();
+                }
+            }
+        """.trimIndent()
+        val q = witness(passive)
+        val p = project(split, splitHost)
+        assertEquals(2, pass.analyze(root).changeCount)
+        assertEquals(split, p.readText())
+        for (peer in listOf(
+            passive.replace("touch();", "touch(ignored);"),
+            passive.replace("touch();", "Object ref = ignored::register;"),
+            passive.replace("touch();", "new RegisterParticleProvidersEvent(engine);"),
+            passive.replace("touch();", "bus.post(other);"),
+            passive.replace("touch();", "Object use = ClientHooks::echo;"),
+            passive.replace("package other;", "package smoke;"),
+            passive.replace("class Catalog", "class Catalog extends ParticleEngine"),
+        )) {
+            q.writeText(peer)
+            holds(split, splitHost)
+            assertEquals(peer, q.readText())
+        }
+    }
+
+    @Test fun flowScopedBindingMustNotHideTheSdkOrItsListenerOwner() {
+        val peer = witness()
+        val field = """
+            public static volatile Object selected;
+            public static final class Alternative {
+                public final net.minecraftforge.eventbus.api.IEventBus EVENT_BUS;
+                public Alternative(net.minecraftforge.eventbus.api.IEventBus bus) {
+                    this.EVENT_BUS = bus;
+                }
+            }
+        """.trimIndent()
+        val setup = splitHost
+            .replace("@Mod.EventBusSubscriber(", field + "\n    @Mod.EventBusSubscriber(")
+            .replace("MinecraftForge.EVENT_BUS.addListener", """
+                if (!(selected instanceof Alternative localBus)) return;
+                MinecraftForge.EVENT_BUS.addListener
+            """.trimIndent())
+        // This is flow-scoped, not a VariableDeclarator. After the early
+        // return, a binding of the same name wins over the import.
+        for (name in listOf("MinecraftForge", "ClientHooks"))
+            holds(split, setup.replace("Alternative localBus", "Alternative $name"))
+        val entry = project(split, setup)
+        val dry = pass.analyze(root)
+        assertEquals(2, dry.changeCount, dry.toString())
+        assertEquals(1, dry.errors.size)
+        assertEquals(split, entry.readText())
+        assertEquals(dry, pass.apply(root))
+        assertEquals(setup, root.resolve("src/main/java/smoke/Host.java").readText())
+        assertEquals("package other; public final class Catalog {}", peer.readText())
+        assertEquals(2, entry.readText().split(cast).size - 1)
+    }
 }

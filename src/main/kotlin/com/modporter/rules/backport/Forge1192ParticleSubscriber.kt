@@ -18,6 +18,7 @@ import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
@@ -45,9 +46,12 @@ internal object Forge1192ParticleSubscriber {
     private const val SIMPLE = "net.minecraft.core.particles.SimpleParticleType"
     private const val FACTORY = "net.minecraft.client.particle.ParticleEngine.SpriteParticleRegistration"
     private const val MODERN = "registerSpriteSet"
+    private const val CLIENT = "net.minecraft.client.Minecraft"
+    private const val GLOBAL = "net.minecraftforge.common.MinecraftForge"
+    private const val SETUP = "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"
     private const val EVENT_NAME = "RegisterParticleProvidersEvent"
     private val annotations = setOf(SUBSCRIBER, SUBSCRIBE, DIST, EVENT)
-    private val sdk = annotations + setOf(MOD, OBJECT, SIMPLE, FACTORY,
+    private val sdk = annotations + setOf(MOD, OBJECT, SIMPLE, FACTORY, CLIENT, SETUP,
         "net.minecraftforge.eventbus.api.Event", "net.minecraftforge.common.MinecraftForge",
         "net.minecraft.core.particles.ParticleType", "net.minecraft.core.particles.ParticleOptions",
         "net.minecraft.client.particle.SpriteSet", "net.minecraft.client.particle.ParticleProvider",
@@ -68,6 +72,7 @@ internal object Forge1192ParticleSubscriber {
         require(findAll(TypeDeclaration::class.java).none { it.nameAsString in reserved })
         require(findAll(TypeParameter::class.java).none { it.nameAsString in reserved })
         require(findAll(VariableDeclarator::class.java).none { it.nameAsString in reserved })
+        require(findAll(TypePatternExpr::class.java).none { it.nameAsString in reserved })
         require(findAll(Parameter::class.java).none { it.nameAsString in reserved })
         require(imports.none { it.name.identifier == "net" })
     }
@@ -80,19 +85,68 @@ internal object Forge1192ParticleSubscriber {
         return requireNotNull(v.initializer.orElse(null))
     }
 
+    private data class Subscription(
+        val automatic: MethodDeclaration,
+        val manual: MethodDeclaration?,
+        val wire: MethodReferenceExpr?,
+    )
+
+    /** A global-bus listener is not a second automatic MOD subscriber.
+     * Establish that its reference is disjoint. Never retarget the listener,
+     * replace its calls, or infer that it receives Forge's fresh instance. */
+    private fun globalListener(
+        site: Entry, host: Entry, id: FieldAccessExpr, other: MethodDeclaration,
+    ): MethodReferenceExpr {
+        host.unit.bind(setOf(MOD, GLOBAL, SETUP, DIST, SUBSCRIBE))
+        val name = site.type.nameAsString
+        val pkg = site.unit.packageDeclaration.get().nameAsString
+        require(host.unit.exact(name) == "$pkg.$name")
+        require(host.type.extendedTypes.isEmpty() && host.type.implementedTypes.isEmpty())
+        require(host.unit.findAll(VariableDeclarator::class.java).none { it.nameAsString == name })
+        require(host.unit.findAll(TypePatternExpr::class.java).none { it.nameAsString == name })
+        require(host.unit.findAll(Parameter::class.java).none { it.nameAsString == name })
+        require(host.unit.findAll(TypeParameter::class.java).none { it.nameAsString == name })
+        val ref = requireNotNull(host.unit.findAll(MethodReferenceExpr::class.java)
+            .singleOrNull { it.identifier == other.nameAsString })
+        require(ref.scope.toString() == name && ref.typeArguments.isEmpty)
+        val listener = requireNotNull(ref.parentNode.orElse(null) as? MethodCallExpr)
+        require(listener.scope.orElse(null)?.toString() == "MinecraftForge.EVENT_BUS")
+        require(listener.nameAsString == "addListener" && listener.arguments.singleOrNull() === ref &&
+            listener.typeArguments.isEmpty)
+        val setup = requireNotNull(ref.findAncestor(MethodDeclaration::class.java).orElse(null))
+        require(setup.isStatic && setup.isPublic && setup.type.isVoidType && setup.typeParameters.isEmpty())
+        require(setup.annotations.singleOrNull()?.toString() == "@SubscribeEvent")
+        require(setup.parameters.singleOrNull()?.type?.toString() == "FMLClientSetupEvent" &&
+            !setup.getParameter(0).isVarArgs)
+        val statement = requireNotNull(listener.parentNode.orElse(null) as? ExpressionStmt)
+        require(statement.expression === listener && statement.parentNode.orElse(null) === setup.body.orElse(null))
+        val container = requireNotNull(setup.parentNode.orElse(null) as? ClassOrInterfaceDeclaration)
+        require(container.parentNode.orElse(null) === host.type && container.isPublic && container.isStatic &&
+            !container.isInterface && container.typeParameters.isEmpty() && container.extendedTypes.isEmpty() &&
+            container.implementedTypes.isEmpty())
+        val subscription = requireNotNull(container.annotations.singleOrNull() as? NormalAnnotationExpr)
+        require(subscription.nameAsString == "Mod.EventBusSubscriber" && subscription.pairs.size == 3)
+        val args = subscription.pairs.associate { it.nameAsString to it.value.toString() }
+        require(args["value"] == "Dist.CLIENT" && args["bus"] == "Mod.EventBusSubscriber.Bus.MOD")
+        require(args["modid"] == id.toString() || args["modid"] == id.nameAsString)
+        return ref
+    }
+
     /** Require an imported public constant on the matching @Mod class,
      * not just an annotation containing a familiar key or mod ID. */
-    private fun subscriber(site: Entry, support: (String) -> Entry): MethodDeclaration {
+    private fun subscriber(site: Entry, support: (String) -> Entry): Subscription {
         val (file, unit, owner) = site
-        unit.bind(annotations)
+        val qualified = owner.annotations.singleOrNull()?.nameAsString == "Mod.EventBusSubscriber"
+        val qualifier = if (qualified) "Mod.EventBusSubscriber" else "EventBusSubscriber"
+        unit.bind(if (qualified) annotations - SUBSCRIBER + MOD else annotations)
         require(owner.isPublic && !owner.isInterface && !owner.isAbstract && owner.typeParameters.isEmpty())
         require(owner.extendedTypes.isEmpty() && owner.implementedTypes.isEmpty())
         require(unit.findAll(TypeDeclaration::class.java).size == 1)
         require(unit.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent })
         val annotation = requireNotNull(owner.annotations.singleOrNull() as? NormalAnnotationExpr)
-        require(annotation.nameAsString == "EventBusSubscriber" && annotation.pairs.size == 3)
+        require(annotation.nameAsString == qualifier && annotation.pairs.size == 3)
         val pairs = annotation.pairs.associate { it.nameAsString to it.value }
-        require(pairs["bus"]?.toString() == "EventBusSubscriber.Bus.MOD" && pairs["value"]?.toString() == "Dist.CLIENT")
+        require(pairs["bus"]?.toString() == "$qualifier.Bus.MOD" && pairs["value"]?.toString() == "Dist.CLIENT")
         val id = requireNotNull(pairs["modid"] as? FieldAccessExpr)
         val idOwner = requireNotNull(id.scope as? NameExpr).nameAsString
         val host = support(idOwner)
@@ -102,15 +156,24 @@ internal object Forge1192ParticleSubscriber {
         require(mod.memberValue.toString() == id.toString())
         val value = host.field(id.nameAsString, "String")
         require(value.isStringLiteralExpr && Regex("[a-z][a-z0-9_]{1,63}").matches(value.asStringLiteralExpr().value))
-        val param = requireNotNull(unit.findAll(Parameter::class.java).singleOrNull { it.type.toString() == EVENT_NAME })
-        require(!param.isVarArgs && param.annotations.isEmpty())
-        val method = requireNotNull(param.parentNode.orElse(null) as? MethodDeclaration)
-        require(method.parentNode.orElse(null) === owner && method.parameters.size == 1)
-        require(method.isPublic && method.isStatic && method.type.isVoidType && method.typeParameters.isEmpty())
-        require(method.annotations.singleOrNull()?.toString() == "@SubscribeEvent")
-        require(owner.getMethodsByName(method.nameAsString).size == 1)
-        return method
+        val handlers = unit.findAll(Parameter::class.java).filter { it.type.toString() == EVENT_NAME }.map { param ->
+            require(!param.isVarArgs && param.annotations.isEmpty())
+            val method = requireNotNull(param.parentNode.orElse(null) as? MethodDeclaration)
+            require(method.parentNode.orElse(null) === owner && method.parameters.size == 1)
+            require(method.isPublic && method.isStatic && method.type.isVoidType && method.typeParameters.isEmpty())
+            require(owner.getMethodsByName(method.nameAsString).size == 1)
+            method
+        }
+        require(handlers.size in 1..2)
+        val auto = requireNotNull(handlers.singleOrNull { it.annotations.singleOrNull()?.toString() == "@SubscribeEvent" })
+        val other = handlers.singleOrNull { it !== auto }
+        val reference = other?.let {
+            require(it.annotations.isEmpty())
+            globalListener(site, host, id, it)
+        }
+        return Subscription(auto, other, reference)
     }
+
 
     private fun simpleType(argument: Expression, support: (String) -> Entry) {
         val get = requireNotNull(argument as? MethodCallExpr)
@@ -139,21 +202,43 @@ internal object Forge1192ParticleSubscriber {
         }
     }
 
-    private fun edits(site: Entry, text: String, method: MethodDeclaration, support: (String) -> Entry): List<Edit> {
-        require("\\u" !in text && '\u0000' !in text)
+    /** Preserve an independent engine registration literally, including
+     * evaluation order. This is not permission to modernize an engine call. */
+    private fun enginePrefix(site: Entry, call: MethodCallExpr, receiver: String, support: (String) -> Entry) {
+        site.unit.bind(setOf(CLIENT))
+        require(call.nameAsString == "register" && call.typeArguments.isEmpty && call.arguments.size == 2)
+        require(call.scope.orElse(null)?.toString() == "Minecraft.getInstance().particleEngine")
+        require(call.findAll(SimpleName::class.java).none { it.identifier == receiver })
+        simpleType(call.getArgument(0), support)
+        require(call.getArgument(1) is MethodReferenceExpr)
+        spriteFactory(call.getArgument(1))
+    }
+
+    private fun registrations(
+        site: Entry, method: MethodDeclaration, automatic: Boolean, support: (String) -> Entry,
+    ): List<MethodCallExpr> {
         val receiver = method.getParameter(0).nameAsString
         val body = requireNotNull(method.body.orElse(null))
-        val calls = body.statements.map { statement ->
+        val calls = mutableListOf<MethodCallExpr>()
+        for (statement in body.statements) {
             val call = requireNotNull((statement as? ExpressionStmt)?.expression as? MethodCallExpr)
+            if (automatic && calls.isEmpty() && call.nameAsString == "register") {
+                enginePrefix(site, call, receiver, support)
+                continue
+            }
             require(call.nameAsString == MODERN && call.arguments.size == 2 && call.typeArguments.isEmpty)
             require((call.scope.orElse(null) as? NameExpr)?.nameAsString == receiver)
             require(call.findAll(NameExpr::class.java).count { it.nameAsString == receiver } == 1)
             simpleType(call.getArgument(0), support)
             spriteFactory(call.getArgument(1))
-            call
+            calls += call
         }
-        require(calls.isNotEmpty() && calls.size <= 256)
-        require(site.unit.findAll(MethodCallExpr::class.java).count { it.nameAsString == MODERN } == calls.size)
+        require(calls.size in 1..256)
+        return calls
+    }
+
+    private fun edits(site: Entry, text: String, calls: List<MethodCallExpr>): List<Edit> {
+        require("\\u" !in text && '\u0000' !in text)
         val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
         fun offset(pos: com.github.javaparser.Position) = requireNotNull(starts.getOrNull(pos.line - 1)) + pos.column - 1
         val cast = "($FACTORY<$SIMPLE>) "
@@ -182,6 +267,7 @@ internal object Forge1192ParticleSubscriber {
         val roots = setOf("net", name.substringBefore('.'))
         require(unit.imports.none { it.isAsterisk || it.isStatic || it.name.identifier in roots })
         require(unit.findAll(VariableDeclarator::class.java).none { it.nameAsString in roots })
+        require(unit.findAll(TypePatternExpr::class.java).none { it.nameAsString in roots })
         require(unit.findAll(Parameter::class.java).none { it.nameAsString in roots })
         require(unit.findAll(TypeParameter::class.java).none { it.nameAsString in roots })
         require(unit.findAll(TypeDeclaration::class.java).none { it.nameAsString in roots })
@@ -191,22 +277,39 @@ internal object Forge1192ParticleSubscriber {
         require(other.type.implementedTypes.isEmpty() && other.unit.findAll(TypeDeclaration::class.java).size == 1)
     }
 
-    private fun closedDispatch(unit: CompilationUnit, callback: String, local: Boolean, lookup: (String) -> Entry) {
+    private fun closedDispatch(
+        unit: CompilationUnit, binding: Subscription, local: Boolean, inertPeer: Boolean, lookup: (String) -> Entry,
+    ) {
+        val callback = binding.automatic.nameAsString
+        val external = binding.manual?.nameAsString
+        require(unit.findAll(MethodCallExpr::class.java).none { it.nameAsString == external })
         val forbidden = setOf(callback, "postEvent", "post", "registerSpecial", "registerSprite", "onRegisterParticleProviders")
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString == "post" && callback != "post") differentEvent(unit, call, lookup)
             else require(call.nameAsString !in forbidden && (local || call.nameAsString != MODERN))
         }
         require(unit.findAll(MethodReferenceExpr::class.java).none {
-            it.identifier in forbidden || it.identifier == MODERN
+            (it.identifier == external && it !== binding.wire) || it.identifier in forbidden || it.identifier == MODERN
         })
         require(unit.findAll(MethodDeclaration::class.java).none {
             it.nameAsString in setOf(MODERN, "registerSpecial", "registerSprite") ||
                 !it.isStatic && it.nameAsString == "register" && it.parameters.size == 2
         })
-        // Reject alternative construction, stored values, subclasses and
-        // casts. The only permitted event occurrence is the callback type.
-        require(unit.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == EVENT_NAME } == if (local) 1 else 0)
+        // A read-only peer may receive an event it does not reference.
+        // A cast, construction, subclass, alias or a reference in its body
+        // is not evidence of an inert parameter.
+        val uses = unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == EVENT_NAME }
+        if (inertPeer && uses.isNotEmpty()) {
+            require(unit.exact(EVENT_NAME) == EVENT)
+            for (use in uses) {
+                val param = requireNotNull(use.parentNode.orElse(null) as? Parameter)
+                require(param.type === use && !param.isVarArgs && param.type.toString() == EVENT_NAME)
+                val method = requireNotNull(param.parentNode.orElse(null) as? MethodDeclaration)
+                require(method.isPublic && method.isStatic && method.type.isVoidType && method.parameters.size == 1)
+                val body = requireNotNull(method.body.orElse(null))
+                require(body.findAll(SimpleName::class.java).none { it.identifier == param.nameAsString })
+            }
+        } else require(uses.size == if (!local) 0 else if (binding.manual == null) 1 else 2)
         require(unit.findAll(ClassOrInterfaceDeclaration::class.java).none { declaration ->
             declaration.extendedTypes.any { it.nameAsString == "ParticleEngine" }
         })
@@ -218,10 +321,13 @@ internal object Forge1192ParticleSubscriber {
     /** A null plan leaves existing conservative diagnostics in charge. */
     fun plan(root: Path, pass: String, write: Boolean): PassResult? {
         val main = root.resolve("src/main/java")
-        val graph = Forge1192JavaSources.snapshotWithPeers(root) ?: return null
+        val conventional = Forge1192JavaSources.snapshotWithPeers(root)
+        val nested = if (conventional == null) Forge1192JavaSources.coordinateWitness(root) else null
+        val graph = conventional ?: nested?.java ?: return null
         val file = graph.keys.singleOrNull {
             it.startsWith(main) && EVENT in graph.getValue(it) && MODERN in graph.getValue(it) &&
-                SUBSCRIBER in graph.getValue(it)
+                (SUBSCRIBER in graph.getValue(it) ||
+                    MOD in graph.getValue(it) && "EventBusSubscriber" in graph.getValue(it))
         } ?: return null
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setTabSize(1).setPreprocessUnicodeEscapes(true))
@@ -242,6 +348,7 @@ internal object Forge1192ParticleSubscriber {
 
         val planned: List<Edit>
         val out: String
+        val residual: List<String>
         try {
             val site = entry(file)
             val supports = mutableMapOf<String, Entry>()
@@ -251,28 +358,43 @@ internal object Forge1192ParticleSubscriber {
                 require(path in graph && path != file && name !in reserved)
                 entry(path)
             }
-            val method = subscriber(site, ::resolve)
+            val binding = subscriber(site, ::resolve)
             val source = graph.getValue(file)
-            planned = edits(site, source, method, ::resolve)
+            val calls = registrations(site, binding.automatic, true, ::resolve)
+            val held = binding.manual?.let { registrations(site, it, false, ::resolve) }.orEmpty()
+            require(site.unit.findAll(MethodCallExpr::class.java).count { it.nameAsString == MODERN } ==
+                calls.size + held.size)
+            planned = edits(site, source, calls)
             val supportNames = supports.keys + site.type.nameAsString
             val needles = supportNames + setOf(EVENT_NAME, MODERN, "register", "post", "ParticleEngine",
-                "onRegisterParticleProviders", method.nameAsString, "\\u")
+                "onRegisterParticleProviders", binding.automatic.nameAsString, "\\u") + listOfNotNull(binding.manual?.nameAsString)
             require(Forge1192NativeOwnerCensus.conflict(root, sdk) == null)
             for ((path, text) in graph) {
                 require(text.none { Character.isIdentifierIgnorable(it) })
                 if (needles.none { it in text }) continue
                 val unit = parse(path)
                 require(unit.findAll(SimpleName::class.java).none { it.identifier.any(Character::isIdentifierIgnorable) })
-                closedDispatch(unit, method.nameAsString, path == file) { fqn ->
+                val peer = nested?.builds?.any { path.startsWith(it) } == true
+                closedDispatch(unit, binding, path == file, peer) { fqn ->
                     val target = main.resolve(fqn.replace('.', '/') + ".java")
                     require(target in graph)
                     entry(target)
                 }
                 require(unit.findAll(TypeDeclaration::class.java).none { type ->
-                    type.nameAsString in supportNames && type !== site.type && supports.values.none { it.type === type }
+                    if (type.nameAsString !in supportNames || type === site.type || supports.values.any { it.type === type })
+                        false
+                    else {
+                        // An explicitly imported table can have a namesake
+                        // in another package of a witnessed read-only build.
+                        val bound = supports[type.nameAsString]
+                        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString
+                        !peer || bound == null || type.parentNode.orElse(null) !== unit || pkg == null ||
+                            pkg == bound.unit.packageDeclaration.get().nameAsString
+                    }
                 })
             }
             require(site.unit.findAll(VariableDeclarator::class.java).none { it.nameAsString in supportNames })
+            require(site.unit.findAll(TypePatternExpr::class.java).none { it.nameAsString in supportNames })
             require(site.unit.findAll(Parameter::class.java).none { it.nameAsString in supportNames })
             require(site.unit.findAll(TypeParameter::class.java).none { it.nameAsString in supportNames })
             val code = StringBuilder(source)
@@ -280,12 +402,21 @@ internal object Forge1192ParticleSubscriber {
             out = code.toString()
             val result = parser.parse(out)
             require(result.isSuccessful && result.result.isPresent)
+            // Inspect the same proposed bytes in Analyze and Apply. A
+            // successful automatic edit must not swallow a global-bus error.
+            residual = Forge1192ParticleSpriteProviders.remaining(root, file, out)
+            require(residual.size == held.size)
         } catch (_: IllegalArgumentException) {
             return null
         }
-        if (write && !Forge1192JavaSources.publishMainWithPeers(root, graph, mapOf(file to out)))
+        val published = when {
+            !write -> true
+            nested != null -> Forge1192JavaSources.publishCoordinates(root, nested, mapOf(file to out))
+            else -> Forge1192JavaSources.publishMainWithPeers(root, graph, mapOf(file to out))
+        }
+        if (!published)
             return PassResult(pass, emptyList(), errors = listOf("Particle subscriber graph changed before publication"))
-        return PassResult(pass, planned.map { it.change }, notes = listOf(ReportNote("Native sprite subscriber",
+        return PassResult(pass, planned.map { it.change }, errors = residual, notes = listOf(ReportNote("Native sprite subscriber",
             "Scoped to Forge's own client MOD-bus event and SimpleParticleType fields. " +
                 "External synthetic dispatch, atlas reloads and rendered particles are not verified.")))
     }
