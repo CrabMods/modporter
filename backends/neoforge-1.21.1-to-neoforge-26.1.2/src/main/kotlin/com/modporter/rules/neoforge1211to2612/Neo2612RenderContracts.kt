@@ -218,6 +218,11 @@ internal class Neo2612RenderContracts(
         val actions = mutableListOf<() -> Unit>()
         planWorld(unit, actions)
         Neo2612BlockQuadSubmissions.plan(unit)?.let { actions += it; touchedUnits += unit }
+        val primitives = Neo2612GuiPrimitives.plan(unit)
+        if (primitives.isNotEmpty()) {
+            actions += primitives
+            touchedUnits += unit
+        }
         planGuiTextureInputs(unit, actions)
         planWeatherAndMultiStageEvents(unit, actions)
         planStageEvents(unit, actions)

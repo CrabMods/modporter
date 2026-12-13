@@ -27,10 +27,54 @@ internal class Neo2612UiResources {
                 listOf("int", "int", "boolean") -> actions += { creation.arguments.addFirst(StringLiteralExpr("dynamic")) }
             }
         }
+        var cycleAdapter = false
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val receiver = call.scope.orElse(null) ?: continue
             val args = call.arguments
             val name = call.nameAsString
+            if (name == "withInitialValue" && args.size == 1 && receiver is MethodCallExpr &&
+                receiver.nameAsString == "withValues" && receiver.scope.orElse(null) is ObjectCreationExpr) {
+                val builder = receiver.scope.get().asObjectCreationExpr()
+                if (builder.type.nameAsString != "Builder" || builder.arguments.size != 1 ||
+                    builder.anonymousClassBody.isPresent || receiver.arguments.isEmpty() ||
+                    runCatching { builder.type.resolve().asReferenceType().qualifiedName }.getOrNull() != "$CYCLE.Builder") continue
+                val type = builder.type.typeArguments.orElse(null)?.singleOrNull() ?: continue
+                val owner = unit.types.singleOrNull() as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration ?: continue
+                val method = runCatching { Neo2612Resolution.method(receiver, types) }.getOrNull()
+                val first = receiver.getArgument(0)
+                val listFactory = when {
+                    method?.declaringType()?.qualifiedName == "$CYCLE.Builder" && method.hasVariadicParameter() -> "of"
+                    method?.numberOfParams == 1 && method.getParam(0).type.describe().substringBefore('<') == "java.util.Collection" -> "copyOf"
+                    receiver.arguments.size == 1 && runCatching { first.calculateResolvedType().isArray }.getOrDefault(false) -> "of"
+                    else -> continue
+                }
+                require(owner.getMethodsByName("modporterCycleBuilder").isEmpty()) { "Cycle builder adapter name is already in use" }
+                if (!cycleAdapter) {
+                    cycleAdapter = true
+                    actions += {
+                        owner.addMember(StaticJavaParser.parseMethodDeclaration("""
+                            private static <V> $CYCLE.Builder<V> modporterCycleBuilder(
+                                    java.util.function.Function<V, net.minecraft.network.chat.Component> label,
+                                    java.util.List<V> values, V requested) {
+                                V initial = requested == null && !values.isEmpty() ? values.getFirst() : requested;
+                                return new $CYCLE.Builder<V>(label, () -> initial).withValues(values);
+                            }
+                        """.trimIndent()))
+                    }
+                }
+                // Evaluate the label, snapshot values and only then read the initial
+                // value. Passing the old getter as the target supplier would repeat it.
+                actions += {
+                    val values = MethodCallExpr(StaticJavaParser.parseExpression("java.util.List"), listFactory)
+                    values.setTypeArguments(type.clone())
+                    receiver.arguments.forEach { values.addArgument(it.clone()) }
+                    val adapter = MethodCallExpr(NameExpr(owner.nameAsString), "modporterCycleBuilder")
+                    adapter.setTypeArguments(type.clone())
+                    adapter.addArgument(builder.getArgument(0).clone()).addArgument(values).addArgument(args[0].clone())
+                    check(call.replace(adapter))
+                }
+                continue
+            }
             if (name == "withInitialValue" && args.size == 1 && args[0] is NameExpr) {
                 // Move only a stable local, never an effectful expression, across builder calls.
                 val initial = args[0] as NameExpr

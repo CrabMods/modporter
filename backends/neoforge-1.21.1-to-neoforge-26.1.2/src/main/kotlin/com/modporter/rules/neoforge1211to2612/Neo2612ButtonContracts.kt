@@ -104,6 +104,45 @@ internal object Neo2612ButtonContracts {
                 }
                 continue
             }
+            // 1.21.1 AbstractButton.renderString uses the caller-supplied font,
+            // alpha and RGB even for labels that need clipping and scrolling.
+            val labels = method.findAll(MethodCallExpr::class.java).filter { call ->
+                call.nameAsString == "renderString" && call.arguments.size == 3 &&
+                    (call.scope.isEmpty || call.scope.get() is ThisExpr || call.scope.get() is SuperExpr) &&
+                    call.findAncestor(MethodDeclaration::class.java).orElse(null) === method &&
+                    runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull() == ABSTRACT_BUTTON
+            }
+            if (labels.isNotEmpty()) {
+                require(ownerClass.getMethodsByName("modporterButtonLabel").isEmpty()) { "Button label helper name already declared" }
+                actions += {
+                    labels.forEach { call -> call.setScope(ThisExpr()); call.setName("modporterButtonLabel") }
+                    ownerClass.addMember(StaticJavaParser.parseMethodDeclaration("""
+                        private void modporterButtonLabel(net.minecraft.client.gui.GuiGraphicsExtractor graphics,
+                                net.minecraft.client.gui.Font font, int argb) {
+                            int left = getX() + 2, right = getX() + getWidth() - 2;
+                            int top = getY(), bottom = top + getHeight();
+                            int baseline = (top + bottom - 9) / 2 + 1;
+                            var label = getMessage();
+                            int size = font.width(label);
+                            int overflow = size - (right - left);
+                            if (overflow <= 0) {
+                                int center = Math.clamp((left + right) / 2, left + size / 2, right - size / 2);
+                                graphics.centeredText(font, label, center, baseline, argb);
+                                return;
+                            }
+                            double seconds = net.minecraft.util.Util.getMillis() / 1000.0;
+                            double phase = seconds * (Math.PI * 2) / Math.max(3.0, overflow / 2.0);
+                            double position = (Math.sin(Math.cos(phase) * (Math.PI / 2)) + 1.0) / 2.0;
+                            graphics.enableScissor(left, top, right, bottom);
+                            try {
+                                graphics.text(font, label, left - (int) (overflow * position), baseline, argb);
+                            } finally {
+                                graphics.disableScissor();
+                            }
+                        }
+                    """.trimIndent()))
+                }
+            }
             actions += {
                 if (method.nameAsString == "renderWidget") {
                     method.setName("extractContents")

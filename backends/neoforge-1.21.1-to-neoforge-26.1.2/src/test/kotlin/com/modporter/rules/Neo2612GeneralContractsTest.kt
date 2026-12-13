@@ -607,9 +607,81 @@ class Neo2612GeneralContractsTest {
         assertFalse("withInitialValue(first)" in output, output)
     }
 
+    @Test fun `constructor cycle widgets capture initial values after their options and retain explicit button colors`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics {}")
+        put(api, "net/minecraft/client/gui/Font.java", "package net.minecraft.client.gui; public class Font {}")
+        put(api, "net/minecraft/network/chat/Component.java", "package net.minecraft.network.chat; public interface Component {}")
+        put(api, "net/minecraft/client/gui/components/AbstractButton.java", """
+            package net.minecraft.client.gui.components;
+            public class AbstractButton {
+                public void renderString(net.minecraft.client.gui.GuiGraphics g, net.minecraft.client.gui.Font font, int color) {}
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/client/gui/components/CycleButton.java", """
+            package net.minecraft.client.gui.components;
+            public class CycleButton {
+                public static class Builder<T> {
+                    public Builder(java.util.function.Function<T, net.minecraft.network.chat.Component> label) {}
+                    public Builder<T> withValues(T... values) { return this; }
+                    public Builder<T> withInitialValue(T initial) { return this; }
+                }
+            }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/OptionButton.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.Font;
+            import net.minecraft.client.gui.components.CycleButton;
+            import net.minecraft.client.gui.components.AbstractButton;
+            class OptionButton extends AbstractButton {
+                Font font;
+                int color;
+                Object make(java.util.function.Supplier<Boolean> source, Boolean[] options) {
+                    return new CycleButton.Builder<Boolean>(value -> null).withValues(options).withInitialValue(source.get());
+                }
+                public void renderWidget(GuiGraphics g, int x, int y, float tick) {
+                    this.renderString(g, font, color);
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        assertContains(text, "java.util.List.<Boolean>of(options), source.get()")
+        assertEquals(1, text.split("source.get()").size - 1)
+        assertContains(text, "() -> initial")
+        assertFalse("withInitialValue" in text)
+        assertContains(text, "this.modporterButtonLabel(g, font, color)")
+        assertContains(text, "graphics.centeredText(font, label, center, baseline, argb)")
+        assertContains(text, "graphics.disableScissor()")
+    }
+
     @Test fun `selection lists forward the original body and row geometry to the target hooks`() {
         val (source, api) = fixture()
         put(api, "net/minecraft/client/gui/GuiGraphics.java", "package net.minecraft.client.gui; public class GuiGraphics {}")
+        put(api, "net/minecraft/client/gui/components/ContainerObjectSelectionList.java", """
+            package net.minecraft.client.gui.components;
+            public class ContainerObjectSelectionList<E> {
+                public abstract static class Entry<E> {
+                    public abstract void render(net.minecraft.client.gui.GuiGraphics g, int i, int y, int x, int w, int h, int mx, int my, boolean over, float tick);
+                }
+            }
+        """.trimIndent())
+        val nested = put(source, "src/main/java/example/Options.java", """
+            package example;
+            import net.minecraft.client.gui.GuiGraphics;
+            import net.minecraft.client.gui.components.ContainerObjectSelectionList;
+            class Options extends ContainerObjectSelectionList<Options.Row> {
+                abstract static class Row extends Entry<Row> {}
+                abstract class Widget<V> extends Row {
+                    @Override public void render(GuiGraphics g, int i, int y, int x, int w, int h, int mx, int my, boolean over, float tick) {
+                        System.out.println(x + y + w + h);
+                    }
+                }
+                class Toggle extends Widget<Boolean> {}
+            }
+        """.trimIndent())
         put(api, "net/minecraft/client/gui/components/ObjectSelectionList.java", """
             package net.minecraft.client.gui.components;
             import net.minecraft.client.gui.GuiGraphics;
@@ -649,6 +721,10 @@ class Neo2612GeneralContractsTest {
         val result = pass(source, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val output = com.github.javaparser.StaticJavaParser.parse(file.readText()).toString()
+        val nestedText = nested.readText()
+        assertEquals(1, nestedText.split("void extractContent(").size - 1, nestedText)
+        assertContains(nestedText, "this.getContentHeight()")
+        assertContains(nestedText, "System.out.println(x + y + w + h)")
         for (part in listOf("extractListBackground(", "super.extractListBackground(g)", "extractListSeparators(",
             "extractSelection(", "this.renderSelection(g, entry.getContentY()", "this.list.children().indexOf(this)",
             "this.getContentHeight()", "extractContent(", "this.maxScrollAmount()", "this.contentHeight() - 4",
