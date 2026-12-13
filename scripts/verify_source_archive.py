@@ -36,13 +36,12 @@ def plain(path):
     return info
 
 
-def verify(root, archive, source):
-    """Only the audited, pinned archive is authoritative. No network or Git writes."""
-    root, archive = Path(root), Path(archive)
-    require(stat.S_ISDIR(plain(root).st_mode) and stat.S_ISREG(plain(archive).st_mode), "Missing plain inputs")
-    require(not (root / ".git").exists(), "Use checkout verification for a Git source")
+def archive_inventory(archive, source, ancestry=()):
+    """Rebuild each Git tree, including mode 160000 links to exact submodule commits."""
+    require(stat.S_ISREG(plain(archive).st_mode), "Missing plain archive")
     require(re.fullmatch(r"[0-9a-f]{40}", source["commit"]) and re.fullmatch(r"[0-9a-f]{40}", source["tree"]),
             "Expected pinned commit and tree")
+    require(source["commit"] not in ancestry, "Cyclic submodule pin")
     raw = archive.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     require(digest == source.get("archiveSha256"), "Unexpected archive SHA-256")
@@ -56,7 +55,7 @@ def verify(root, archive, source):
             name = entry.filename.rstrip("/")
             parts = name.split("/")
             require(parts[0].endswith("-" + source["commit"]) and
-                    all(p and p not in {".", "..", ".git"} and "\\" not in p and ":" not in p for p in parts),
+                    all(p and p.casefold() not in {".", "..", ".git"} and "\\" not in p and ":" not in p for p in parts),
                     f"Invalid source member {name!r}")
             require(name.casefold() not in seen, f"Duplicate path: {name}")
             seen.add(name.casefold())
@@ -81,14 +80,47 @@ def verify(root, archive, source):
             node[parts[-1]] = (b"100755" if flags & 0o111 else b"100644", obj)
             listing[rel] = dict(blob=obj.hex(), sha256=hashlib.sha256(data).hexdigest(),
                                 exportedSha256=hashlib.sha256(original).hexdigest(), bytes=len(data))
+    modules = {}
+    for module in source.get("submodules", []):
+        rel = module["path"]
+        parts = rel.split("/")
+        require(all(re.fullmatch(r"[a-zA-Z0-9._-]+", p) and p.casefold() not in {".", "..", ".git"}
+                    for p in parts), f"Invalid submodule path: {rel}")
+        name = module["archiveFile"]
+        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*\.zip", name), f"Invalid submodule archive name: {name}")
+        node = tree
+        for component in parts[:-1]:
+            node = node.setdefault(component, {})
+            require(isinstance(node, dict), f"Submodule overlaps a file: {rel}")
+        require(parts[-1].casefold() not in {key.casefold() for key in node},
+                f"Submodule overlaps a source entry: {rel}")
+        child = archive_inventory(archive.with_name(name), module, (*ancestry, source["commit"]))
+        node[parts[-1]] = (b"160000", bytes.fromhex(child["commit"]))
+        for path, record in child.pop("files").items():
+            listing[rel + "/" + path] = record
+        normalized.extend(rel + "/" + path for path in child["normalized"])
+        modules[rel] = child
     observed = tree_id(tree).hex()
     require(observed == source["tree"], f"Archive Git tree differs: {observed}")
+    require(listing, "Empty source archive")
+    return dict(path=str(archive.resolve()), sha256=digest, bytes=len(raw), commit=source["commit"], tree=observed,
+                fileCount=len(listing), normalized=sorted(normalized), files=listing, submodules=modules)
+
+
+def verify(root, archive, source):
+    """Only the audited, pinned archives are authoritative. No network or Git writes."""
+    root, archive = Path(root), Path(archive)
+    require(stat.S_ISDIR(plain(root).st_mode), "Missing plain source root")
+    require(not (root / ".git").exists(), "Use checkout verification for a Git source")
+    inventory = archive_inventory(archive, source)
+    listing = inventory["files"]
     found = set()
     def abort(error):
         raise error
 
     for parent, dirs, files in os.walk(root, onerror=abort):
         for leaf in dirs:
+            require(leaf.casefold() != ".git", "Use checkout verification for a nested Git source")
             require(stat.S_ISDIR(plain(Path(parent, leaf)).st_mode), "Non-directory in source")
         for leaf in files:
             path = Path(parent, leaf)
@@ -98,10 +130,8 @@ def verify(root, archive, source):
                     f"Source differs from the archive: {rel}")
             found.add(rel)
     require(found == set(listing), f"Missing archive members: {sorted(set(listing) - found)[:5]}")
-    return dict(schema="modporter.archive-source.v1", path=str(archive.resolve()), sha256=digest,
-                bytes=len(raw), repository=source["repository"], commit=source["commit"], tree=observed,
-                module=source.get("module", ""), sharedModule=source.get("commonModule", ""),
-                fileCount=len(found), normalized=sorted(normalized), files=listing)
+    return dict(schema="modporter.archive-source.v1", repository=source["repository"],
+                module=source.get("module", ""), sharedModule=source.get("commonModule", ""), **inventory)
 
 
 def pinned(root, archive, mod_id):

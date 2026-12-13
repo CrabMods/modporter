@@ -214,6 +214,25 @@
         "repository": "https://github.com/CraftTweaker/CraftTweaker",
         "commit": "407cb65fc6d62a0b738d95616d582e263bf114da",
         "tree": "9468df00c4b6d3fc3867baff5359fab729baced6",
+        "archiveSha256": "a9182dc8fe2478862bbf95991014ec839cf227f1dd1d9cb06731e34095d8082c",
+        "submodules": [
+          {
+            "path": "ZenCode",
+            "commit": "e643a466d6c165497a9b4eaf6cbe8251cb58dbec",
+            "tree": "e45961e8afde89a98b6fee547603aa1a9b8111a8",
+            "archiveFile": "zencode-e643a466d6c165497a9b4eaf6cbe8251cb58dbec.zip",
+            "archiveSha256": "9f4e30f0d470a909cb6f55f357ce6c3da724bc726d08460a11a57ae9d136b9a3",
+            "submodules": [
+              {
+                "path": "StdLibs",
+                "commit": "08927818c710ae6e68c5a6dae675873622062d84",
+                "tree": "a17dc932f6f34f7488f1a693fceea13261fe279a",
+                "archiveFile": "stdlibs-08927818c710ae6e68c5a6dae675873622062d84.zip",
+                "archiveSha256": "21135dd349db96c2dfeb9ed64ffac13ae6af30ac0927f309290293f87dc7711c"
+              }
+            ]
+          }
+        ],
         "module": "neoforge",
         "version": "1.21.1"
       },
@@ -244,6 +263,7 @@
         "repository": "https://github.com/VazkiiMods/Zeta",
         "commit": "569c38ef788f27b5b26e224eb35f8e59fdc7ee13",
         "tree": "80e8ad30a1e73fe5f56ab04c7a282fd917fe0f16",
+        "archiveSha256": "e94b769813d33181dcce068de8b3a21f1cf612dced070ec103b071a339ab0c57",
         "module": "",
         "version": "1.21.1"
       },
@@ -269,6 +289,16 @@
         "repository": "https://github.com/VazkiiMods/Quark",
         "commit": "d1ac16463f1d4fe642e42c99599409d7f6f16794",
         "tree": "9b5e16f1a529ca47e42aaafde137b6610a6fc7cb",
+        "archiveSha256": "de0a7ffc0838b9e7281eaf5ac55b3912b739ae906ecd2c61c3d8aa239429b06d",
+        "submodules": [
+          {
+            "path": "QuarkWeb",
+            "commit": "355b8a47e8ca71c45781cdc5d11e9e27c025c486",
+            "tree": "da979bced95ef99490acd2011112ec3d65c1c965",
+            "archiveFile": "quarkweb-355b8a47e8ca71c45781cdc5d11e9e27c025c486.zip",
+            "archiveSha256": "d790d22a61cb53084a0a1de0908181916fe66e027f37f2184d664ec8030b621b"
+          }
+        ],
         "module": "",
         "version": "1.21.1"
       },
