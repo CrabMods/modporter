@@ -115,10 +115,10 @@ internal class ForgeNativeCropRandom : Pass {
                 val base = type.extendedTypes.singleOrNull()?.nameWithScope?.let(::imported) ?: continue
                 // A direct caller on this declaration may still construct a legacy Random.
                 // Require the other argument types too: a sibling's call is not evidence.
-                fun directLegacyTick(callback: Callback): MethodCallExpr? {
-                    if (base != crop || callback.member != "randomTick") return null
+                fun directLegacyCaller(callback: Callback): MethodCallExpr? {
+                    if (base != crop) return null
                     for (caller in type.methods) {
-                        if (caller.isStatic) continue
+                        if (caller.isStatic || (callback.member == "isBonemealSuccess" && caller.type.asString() != "boolean")) continue
                         val body = caller.body.orElse(null) ?: continue
                         val types = mutableMapOf<String, String>()
                         for (param in caller.parameters) {
@@ -128,7 +128,12 @@ internal class ForgeNativeCropRandom : Pass {
                             types[param.nameAsString] = imported(declared.nameWithScope) ?: continue
                         }
                         calls@ for (statement in body.statements) {
-                            val call = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+                            val expression = when (callback.member) {
+                                "randomTick" -> (statement as? ExpressionStmt)?.expression
+                                "isBonemealSuccess" -> (statement as? ReturnStmt)?.expression?.orElse(null)
+                                else -> null
+                            }
+                            val call = expression as? MethodCallExpr ?: continue
                             val self = call.scope.orElse(null) as? ThisExpr ?: continue
                             if (self.typeName.isPresent || call.typeArguments.isPresent ||
                                 call.nameAsString != callback.member || call.arguments.size != callback.parameters.size) continue
@@ -172,10 +177,10 @@ internal class ForgeNativeCropRandom : Pass {
                     val hi = offset(range.end.line, range.end.column) + 1
                     val old = before.substring(lo, hi)
                     if (old !in setOf("Random", javaRandom)) continue
-                    val legacyCall = directLegacyTick(callback)
+                    val legacyCall = directLegacyCaller(callback)
                     if (legacyCall != null) {
                         skipped += "${project.relativize(file)}:${legacyCall.begin.orElseThrow().line}: " +
-                            "explicit this.randomTick passes java.util.Random; keep caller and callback together"
+                            "explicit this.${callback.member} passes java.util.Random; keep caller and callback together"
                         continue
                     }
                     edits += (lo until hi) to modernRandom
