@@ -305,8 +305,8 @@ abstract class ModPorterContentGate {
         }
         if (player.containerMenu != player.inventoryMenu) player.closeContainer();
         player.stopUsingItem();
-        clearProducts(level);
         resetArea(level, true);
+        clearProducts(level);
         resetPosition(player);
         ItemStack stack = live.subject().item().getDefaultInstance();
         resetCooldown(player, stack);
@@ -847,9 +847,11 @@ abstract class ModPorterContentGate {
         if (player.containerMenu != player.inventoryMenu) player.closeContainer();
         player.stopUsingItem();
         player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-        clearProducts(level);
         boolean last = ++index == subjects.size();
         resetArea(level, !last);
+        // Removing one part of a multi-block fixture can drop the remaining parts.
+        // Sweep the owned entities after dismantling, including for the last item.
+        clearProducts(level);
         String key = subject.kind() + "/" + subject.id();
         completed.put(key, result);
         LOG.info("[ModPorterContent] OK {} {}", key, JSON.toJson(result));
