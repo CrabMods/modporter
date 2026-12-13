@@ -26,12 +26,18 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Keeps every original scheduled data provider enabled when it reaches the same call site. */
 internal class ForgeDataProviders : Pass {
+    private var output = ProjectCopy.PortOutput()
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput) = also { it.output = files }
+
     override val name = "Forge data provider scheduling"
     override val order = 15
     private val enabledRule = "forge-data-provider-enabled"
@@ -225,7 +231,7 @@ internal class ForgeDataProviders : Pass {
                             "addProvider(provider)", "addProvider(true, provider)", Confidence.MEDIUM, enabledRule)
                     }
                 }
-                if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedDescending().fold(text) { source, at ->
+                if (apply && edits.isNotEmpty()) output.writeString(file, edits.sortedDescending().fold(text) { source, at ->
                     source.replaceRange(at, at, "true, ")
                 })
             }

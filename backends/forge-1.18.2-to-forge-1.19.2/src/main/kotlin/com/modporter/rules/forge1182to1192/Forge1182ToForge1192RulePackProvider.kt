@@ -356,7 +356,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner) ForgeEventAccessors()
             else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner),
-            if (nativeSchedule) null else ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers().forOutput(options.portOutput), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
+            if (nativeSchedule) null else ForgeDataProviders().forOutput(options.portOutput), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers().forOutput(options.portOutput), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
     }
 
     private fun selectedStockDeferredSoundRegister(context: MigrationContext): List<Pass> {
