@@ -147,7 +147,14 @@ internal object Forge1192DeferredGeneratorKey : Pass {
             u.findAll(SimpleName::class.java).any { it.identifier == "DeferredRegister" }
     }
 
-    private fun run(root: Path, write: Boolean): PassResult {
+    /** The identical proven text for downstream dry runs, never a publication. */
+    internal fun preview(root: Path): Pair<PassResult, Map<Path, String>> {
+        val staged = mutableMapOf<Path, String>()
+        return run(root, false, staged) to staged.toMap()
+    }
+
+    private fun run(root: Path, write: Boolean, preview: MutableMap<Path, String>? = null): PassResult {
+        require(!write || preview == null)
         val candidates = Forge1192JavaSources.readSources(root).filterValues(::candidate)
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         val first = candidates.keys.first()
@@ -203,6 +210,7 @@ internal object Forge1192DeferredGeneratorKey : Pass {
         }.getOrElse { return hold("Need an unshadowed deferred generator codec holder bound to a Forge mod bus") }
         if (write && !Forge1192JavaSources.publishMainWithPeers(root, graph, mapOf(first to result.second)))
             return hold("Codec sources changed during staging")
+        preview?.put(first, result.second)
         return PassResult(name, listOf(result.first))
     }
 

@@ -177,7 +177,15 @@ internal object Forge1192RegistryOwners : Pass {
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
 
-    private fun run(projectDir: Path, write: Boolean): PassResult {
+    /** Share exactly the text of a successful analysis, never intermediate edits. */
+    internal fun preview(projectDir: Path): Pair<PassResult, Map<Path, String>> {
+        val staged = linkedMapOf<Path, String>()
+        val result = run(projectDir, false, staged)
+        return result to staged.toMap()
+    }
+
+    private fun run(projectDir: Path, write: Boolean, preview: MutableMap<Path, String>? = null): PassResult {
+        require(!write || preview == null)
         val source = projectDir.resolve("src/main/java")
         if (!Files.isDirectory(source)) return PassResult(name, emptyList())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
@@ -188,6 +196,10 @@ internal object Forge1192RegistryOwners : Pass {
         val graph = linkedMapOf<Path, String>()
         val scopedOwners = linkedSetOf<String>()
         val worldHolds = mutableListOf<RuleRefusal>()
+        fun complete(): PassResult {
+            if (worldHolds.isEmpty()) preview?.putAll(outputs)
+            return PassResult(name, changes, refusals = worldHolds)
+        }
         Files.walk(source).use { paths ->
             for (file in paths.filter { Files.isRegularFile(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) && it.toString().endsWith(".java") }.sorted().toList()) {
                 val initial = file.readText()
@@ -330,18 +342,18 @@ internal object Forge1192RegistryOwners : Pass {
             Forge1192RegistryReadContext.conflict(all, scopedOwners)?.let { return hold(it) }
             if (write && !Forge1192JavaSources.publishMainWithPeers(projectDir, all, outputs))
                 return hold("Registry owner source graph changed during publication")
-            return PassResult(name, changes, refusals = worldHolds)
+            return complete()
         }
         if (lookup != null) {
             if (!Forge1192JavaSources.closedRoot(projectDir) || originals.any { (file, text) -> graph[file] != text } ||
                 write && !Forge1192JavaSources.publish(projectDir, graph, outputs))
                 return refuse(lookup.file, lookup.line, "Entity lookup needs a stable, closed Java source graph", TYPE_KEY)
-            return PassResult(name, changes, refusals = worldHolds)
+            return complete()
         }
         if (write) for ((file, original) in originals) {
             if (file.readText() != original) return refuse(file, 1, "Registry source changed before publication")
         }
         if (write) outputs.forEach { (file, output) -> file.writeText(output) }
-        return PassResult(name, changes, refusals = worldHolds)
+        return complete()
     }
 }
