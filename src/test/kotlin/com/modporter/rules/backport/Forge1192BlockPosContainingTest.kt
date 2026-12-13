@@ -423,4 +423,93 @@ class Forge1192BlockPosContainingTest {
             .replace("BlockPos.containing(v)", "new BlockPos((net.minecraft.core.Position) (v))"), f.readText())
         assertEquals(2, result.changes.count { it.after == "new BlockPos(value)" })
     }
+
+    @Test fun preservesThreeDoubleTargetAndSideEffectsWithOneLocalBridge() {
+        val f = add("Axes", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            public final class Axes {
+                public interface Source { <N extends Number> N read(); }
+                private static int counter;
+                public static BlockPos a(Source s) {
+                    return BlockPos.containing(s.read() /* first */, counter++, ++counter);
+                }
+                BlockPos b(int x, int y, int z) { return BlockPos.containing(x,y,z); }
+                BlockPos c(double x) { return BlockPos.containing(x++,x,x); }
+            }
+        """)
+        val old = f.readText().replace("\n", "\r\n")
+        f.writeText(old)
+        val preview = rule.analyze(project)
+        assertEquals(3, preview.changes.size)
+        assertEquals(old, f.readText())
+        assertTrue(preview.errors.isEmpty() && preview.refusals.isEmpty())
+        assertEquals(preview, rule.apply(project))
+        val emitted = f.readText()
+        assertContains(emitted, "modporterFloorCoordinates(s.read() /* first */, counter++, ++counter)")
+        assertContains(emitted, "modporterFloorCoordinates(x,y,z)")
+        assertContains(emitted, "modporterFloorCoordinates(x++,x,x)")
+        assertEquals(1, emitted.split("private static BlockPos modporterFloorCoordinates(").size - 1)
+        assertContains(emitted, "(double x, double y, double z) {\r\n        return new BlockPos(x, y, z);")
+        assertTrue(!emitted.replace("\r\n", "").contains('\n'))
+        assertTrue(rule.apply(project).changes.isEmpty())
+        assertEquals(emitted, f.readText())
+    }
+
+    @Test fun directWidePurePrimitivesNeedNoBridge() {
+        val f = add("Axes", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            final class Axes {
+                BlockPos c(double x, float y, int z) { return BlockPos.containing((x), -y, z); }
+                BlockPos d() { return BlockPos.containing(1, -2L, 0); }
+                BlockPos e() { return BlockPos.containing(1.0, +2.5f, 0.25); }
+            }
+        """)
+        val old = f.readText()
+        assertEquals(3, rule.apply(project).changes.size)
+        assertEquals(old.replace("BlockPos.containing", "new BlockPos"), f.readText())
+    }
+
+    @Test fun refusesUnprovedBridgeOwnerOrCollisionWithoutRenamingAnything() {
+        val head = "package example; import net.minecraft.core.BlockPos; "
+        val call = "BlockPos.containing(s++, 2, 3)"
+        val body = "static int s; static BlockPos cell() { return $call; }"
+        val f = add("Axes", head + "class Axes {}")
+        for (unit in listOf(
+            "class Axes { int modporterFloorCoordinates; $body }",
+            "class Axes { static class Inner { $body } }",
+            "class Axes { static int s; static BlockPos pos = $call; }",
+            "class Axes { static int s; static Object work() { return (java.util.function.Supplier<BlockPos>) () -> $call; } }",
+            "@Deprecated class Axes { $body }",
+            "import static java.lang.Math.sin; class Axes { $body }",
+            "class Axes<T> { $body }",
+        )) {
+            val old = head + unit
+            f.writeText(old)
+            val result = rule.apply(project)
+            assertTrue(result.changes.isEmpty() && result.errors.isEmpty(), old)
+            assertEquals(1, result.refusals.size, old)
+            assertEquals(old, f.readText())
+        }
+    }
+
+    @Test fun holdOneRiskyCallWithoutLosingIndependentPureCoordinates() {
+        val f = add("Axes", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            class Axes {
+                static int s;
+                static BlockPos p = BlockPos.containing(s++, 2, 3);
+                BlockPos read(double x) { return BlockPos.containing(x, 0, 0); }
+            }
+        """)
+        val before = f.readText()
+        val dry = rule.analyze(project)
+        assertEquals(before, f.readText())
+        assertEquals(dry, rule.apply(project))
+        assertEquals(1, dry.refusals.size)
+        assertEquals(1, dry.changes.size)
+        assertEquals(before.replace("BlockPos.containing(x,", "new BlockPos(x,"), f.readText())
+    }
 }

@@ -11,11 +11,17 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.DoubleLiteralExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.IntegerLiteralExpr
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.LongLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -176,6 +182,7 @@ internal object Forge1192BlockPosContaining : Pass {
         )) }
         val changes = mutableListOf<Change>()
         val outputs = linkedMapOf<Path, String>()
+        val unbound = mutableListOf<RuleRefusal>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         run {
             for ((file, before) in candidates) {
@@ -204,7 +211,7 @@ internal object Forge1192BlockPosContaining : Pass {
                 }
 
                 val type = directEntity(unit, names, before)
-                var bridge = false
+                var bridge: ClassOrInterfaceDeclaration? = null
                 val edits = mutableListOf<Edit>()
                 for (call in unit.findAll(MethodCallExpr::class.java)) {
                     if (call.nameAsString != "containing" || call.typeArguments.isPresent ||
@@ -231,23 +238,36 @@ internal object Forge1192BlockPosContaining : Pass {
                             edits += Edit(argEnd, argEnd, ")")
                         }
                     }
+                    var bridged = onEntity
                     if (onEntity) {
                         entityConflict?.let { return hold(file, it) }
-                        bridge = true
+                        bridge = type ?: return fail()
+                    } else if (call.arguments.size == 3) {
+                        val method = directCoordinateMethod(call)
+                        if (!directTriple(call, method)) {
+                            val host = plainTripleOwner(unit, method, before)
+                            if (host == null) {
+                                unbound += RuleRefusal(id, file, line,
+                                    "Cannot preserve three-double inference and evaluation order in this scope")
+                                continue
+                            }
+                            bridge = host
+                            bridged = true
+                        }
                     }
-                    edits += Edit(start, end, if (onEntity) helper else "new BlockPos")
+                    edits += Edit(start, end, if (bridged) helper else "new BlockPos")
                     changes += Change(file, line, "Preserve native floor and coordinate reads",
                         if (call.arguments.size == 1) "BlockPos.containing(Position)" else "BlockPos.containing(x, y, z)",
                         when {
-                            onEntity -> "$helper(x, y, z)"
+                            bridged -> "$helper(x, y, z)"
                             parameter == position -> "new BlockPos(value)"
                             call.arguments.size == 1 -> "new BlockPos((Position) value)"
                             else -> "new BlockPos(x, y, z)"
                         }, Confidence.HIGH, id)
                 }
                 if (edits.isEmpty()) continue
-                if (bridge) {
-                    val end = offsets(type ?: return fail())?.second ?: return fail()
+                if (bridge != null) {
+                    val end = offsets(bridge)?.second ?: return fail()
                     if (end < 1 || before[end - 1] != '}') return fail()
                     val eol = if ("\r\n" in before) "\r\n" else "\n"
                     edits += Edit(end - 1, end - 1, eol + entityBridge.replace("\n", eol) + eol)
@@ -264,7 +284,7 @@ internal object Forge1192BlockPosContaining : Pass {
                 outputs[file] = post
             }
         }
-        if (outputs.isEmpty()) return if (nested == null) none else
+        if (outputs.isEmpty()) return if (nested == null) PassResult(name, emptyList(), refusals = unbound) else
             hold(first, "No direct native coordinate parameter proved in nested source graph")
         blockConflict?.let { return hold(first, it) }
         if (nested != null) {
@@ -280,6 +300,71 @@ internal object Forge1192BlockPosContaining : Pass {
         }
         if (write && !Forge1192JavaSources.publishMainWithPeers(projectDir, graph, outputs))
             return hold(first, "Coordinate graph changed before publication")
-        return PassResult(name, changes)
+        return PassResult(name, changes, refusals = unbound)
+    }
+
+    // A factory has one (DDD) target. The old constructors have both
+    // (III) and (DDD). Even a legal generic argument can be inferred as
+    // Integer instead of Double. Also, new can initialize BlockPos before
+    // the first argument. Only direct, total primitive reads that force
+    // (DDD) are safe to inline.
+    private fun directCoordinateMethod(call: MethodCallExpr): MethodDeclaration? {
+        var at = call.parentNode.orElse(null)
+        while (at != null) {
+            when (at) {
+                is MethodDeclaration -> return at.takeIf { it.body.isPresent && it.body.get().isAncestorOf(call) }
+                is TypeDeclaration<*>, is EnumConstantDeclaration, is LambdaExpr -> return null
+                is ObjectCreationExpr -> if (at.anonymousClassBody.isPresent) return null
+            }
+            at = at.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun directTriple(call: MethodCallExpr, method: MethodDeclaration?): Boolean {
+        var wide = false
+        for (argument in call.arguments) {
+            var value = argument
+            while (true) {
+                value = when (value) {
+                    is EnclosedExpr -> value.inner
+                    is UnaryExpr -> when (value.operator) {
+                        UnaryExpr.Operator.PLUS, UnaryExpr.Operator.MINUS -> value.expression
+                        else -> return false
+                    }
+                    else -> break
+                }
+            }
+            when (value) {
+                is DoubleLiteralExpr, is LongLiteralExpr -> wide = true
+                is IntegerLiteralExpr -> Unit
+                is NameExpr -> {
+                    val simple = value.nameAsString
+                    val param = method?.parameters?.singleOrNull { it.nameAsString == simple } ?: return false
+                    if (param.isVarArgs || !param.type.isPrimitiveType) return false
+                    when (param.type.asString()) {
+                        "double", "float", "long" -> wide = true
+                        "byte", "short", "char", "int" -> Unit
+                        else -> return false
+                    }
+                }
+                else -> return false
+            }
+        }
+        return wide
+    }
+
+    // A direct method's own class is already active. Do not move a
+    // first active use to an enclosing class, or let the new name bind
+    // to some other member. Keep the existing three-double bridge.
+    private fun plainTripleOwner(
+        unit: CompilationUnit, method: MethodDeclaration?, before: String,
+    ): ClassOrInterfaceDeclaration? {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (method == null || method.parentNode.orElse(null) !== host || host.isInterface ||
+            host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            host.typeParameters.isNotEmpty() || unit.imports.any { it.isAsterisk || it.isStatic } ||
+            unit.findAll(AnnotationExpr::class.java).isNotEmpty() || helper in before) return null
+        return host
     }
 }
