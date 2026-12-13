@@ -1,12 +1,48 @@
-"""Parser unit tests only: in-memory protocol rows; not a game log or native acceptance."""
+"""Builder and parser unit tests only: synthetic inputs, not a game log or native acceptance."""
+import hashlib
 import io
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import forge43_item_build as builder
 import forge43_item_probe as gate
+
+
+class ObserverBuildTest(unittest.TestCase):
+    def test_sdk_profiles_are_exact_and_not_owner_supplied(self):
+        self.assertEqual({
+            "original": "aae677760e3fcce6ea730299b9846f0dbf8301d981c8bbe87f4680d5e159fa4d",
+            "fg6-43.5-1ce7a1cb": "1ce7a1cbd0e6ec314fb38b11d009a794d252ed65949d4295e7adc66af52a4884",
+        }, builder.SDK_PROFILES)
+        self.assertEqual(builder.SDK, builder.SDK_PROFILES["original"])
+        for profile in ("", "auto", builder.SDK, builder.SDK_PROFILES["fg6-43.5-1ce7a1cb"]):
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "Unknown Forge"):
+                builder.classpath(None, profile)
+
+    def test_owner_hashes_do_not_authorize_another_sdk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lock = root / "sdk.tsv"
+            lines = []
+            for i in range(101):
+                entry = root / (str(i) + ".jar")
+                payload = f"unit only {i}".encode()
+                entry.write_bytes(payload)
+                lines.append(f"{hashlib.sha256(payload).hexdigest()}\t{entry.name}\n")
+            lock.write_bytes("".join(lines).encode())
+            with self.assertRaisesRegex(ValueError, "Wrong Forge"):
+                builder.classpath(lock)
+            for profile in builder.SDK_PROFILES:
+                with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "Wrong Forge"):
+                    builder.classpath(lock, profile)
+            entry.write_bytes(b"changed")
+            for profile in builder.SDK_PROFILES:
+                with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "SDK changed"):
+                    builder.classpath(lock, profile)
 
 
 class InputLines:

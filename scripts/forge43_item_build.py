@@ -9,6 +9,10 @@ import zipfile
 
 SOURCES = Path(__file__).resolve().parents[1] / "src/test/resources/benchmark-process/forge43-item"
 SDK = "aae677760e3fcce6ea730299b9846f0dbf8301d981c8bbe87f4680d5e159fa4d"
+SDK_PROFILES = {
+    "original": SDK,
+    "fg6-43.5-1ce7a1cb": "1ce7a1cbd0e6ec314fb38b11d009a794d252ed65949d4295e7adc66af52a4884",
+}
 RENAMER = "86a5c5d35b87e19c3ea99ffdc6d8e12b2bca3067a646a40a9fd91b6dc0d9376c"
 MAPPING = "223e759b10b8959c1b91ef59e2cb669896c2978017d67eb03cad337d18f3f287"
 
@@ -23,8 +27,9 @@ def sha(path):
         return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
-def classpath(lock):
+def classpath(lock, profile="original"):
     """TSV: SHA-256 TAB file name (absolute, or relative to lock), one row per SDK file in compiler order."""
+    check(profile in SDK_PROFILES, "Unknown Forge 43.5 SDK profile")
     names, hashes = [], []
     for line in lock.read_text(encoding="utf-8-sig").splitlines():
         fingerprint, name = line.split("\t", 1)
@@ -34,7 +39,7 @@ def classpath(lock):
         names.append(path)
         hashes.append(fingerprint)
     sequence = ("\n".join(hashes) + "\n").encode("ascii")
-    check(len(names) == 101 and hashlib.sha256(sequence).hexdigest() == SDK, "Wrong Forge 43.5 SDK or entry order")
+    check(len(names) == 101 and hashlib.sha256(sequence).hexdigest() == SDK_PROFILES[profile], "Wrong Forge 43.5 SDK or entry order")
     return names
 
 
@@ -69,7 +74,7 @@ def command(out, tag, exe, flags, args, admit):
     return {"arguments": sha(argfile), "console": sha(out / (tag + ".raw")), "exit": result.returncode}
 
 
-def build(args, admit=lambda: 240):
+def build(args, admit=lambda: 240, *, sdk_profile="original"):
     check(not any(os.getenv(k) for k in ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH",
                                          "MOD_CLASSES", "JDK_JAVAC_OPTIONS")), "Unset injected Java arguments")
     home = args.java_home.resolve(strict=True)
@@ -81,7 +86,7 @@ def build(args, admit=lambda: 240):
     names = args.names.resolve(strict=True)
     lock = args.sdk_tsv.resolve(strict=True)
     check(sha(rename) == RENAMER and sha(names) == MAPPING, "Wrong renamer or official-to-SRG mapping")
-    libs = classpath(lock)
+    libs = classpath(lock, sdk_profile)
     sources = [SOURCES / "java" / (stem + ".java") for stem in ("ItemActionProbe", "ItemInputGate", "SupportTrial")]
     metadata = {name: SOURCES / "resources" / name for name in ("pack.mcmeta", "META-INF/mods.toml")}
     checked = [Path(__file__).resolve(), lock, java, javac, home / "lib/modules", home / "release",
@@ -122,7 +127,8 @@ def build(args, admit=lambda: 240):
         check(b"net/minecraft/client/KeyMapping" in data and b"net/minecraft/world/entity/item/ItemEntity" in data,
               "Missing client input path or physical item observation")
     check(before == snapshot(), "Observer inputs changed during the build")
-    report = {"sdk": SDK, "inputs": sha(out / "inputs.json"), "named": sha(named), "observer": sha(jar_path),
+    report = {"sdkProfile": sdk_profile, "sdk": SDK_PROFILES[sdk_profile], "inputs": sha(out / "inputs.json"),
+              "named": sha(named), "observer": sha(jar_path),
               "compile": compiled, "reobf": renamed}
     json_file(out / "build.json", report)
     return report
@@ -132,7 +138,10 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     for name in ("java-home", "renamer", "names", "sdk-tsv", "out"):
         cli.add_argument("--" + name, type=Path, required=True)
-    print(json.dumps(build(cli.parse_args()), sort_keys=True))
+    cli.add_argument("--sdk-profile", choices=tuple(SDK_PROFILES), default="original",
+                     help="Exact SDK and classpath order; no automatic fallback")
+    args = cli.parse_args()
+    print(json.dumps(build(args, sdk_profile=args.sdk_profile), sort_keys=True))
 
 
 if __name__ == "__main__":
