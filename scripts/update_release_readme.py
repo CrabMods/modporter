@@ -109,28 +109,13 @@ def format_target_stack(profile: dict | None) -> str:
     if profile.get("javaRelease"):
         parts.append(f"Java `{profile['javaRelease']}`")
     if profile.get("mappingMode") == "unobfuscated":
-        parts.append("unobfuscated Minecraft")
+        parts.append("unobfuscated")
     if profile.get("gradleVersion"):
         parts.append(f"Gradle `{profile['gradleVersion']}`")
     if profile.get("buildPlugin") and profile.get("buildPluginVersion"):
         plugin = PLUGIN_LABELS.get(profile["buildPlugin"], profile["buildPlugin"])
         parts.append(f"{plugin} `{profile['buildPluginVersion']}`")
     return ", ".join(parts)
-
-
-def format_downloads(count: object) -> str:
-    if not isinstance(count, (int, float)) or isinstance(count, bool) or not math.isfinite(count) or count < 0:
-        return "—"
-    value = float(count)
-    if value >= 1_000_000_000:
-        return f"{value / 1_000_000_000:.1f}B"
-    if value >= 1_000_000:
-        return f"{value / 1_000_000:.1f}M"
-    if value >= 1_000:
-        if value >= 100_000:
-            return f"{round(value / 1_000)}K"
-        return f"{value / 1_000:.1f}K"
-    return f"{int(round(value)):,}"
 
 
 def ordered_mods(catalog: dict) -> list[dict]:
@@ -329,53 +314,28 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext) -> str:
         breakdown = format_breakdown(stats)
         return f"{count_label} ({breakdown})" if breakdown else count_label
 
-    link = f"[{strict['tag']} Strict]({strict['path']})"
+    link = f"[{strict['tag']}]({strict['path']})"
     if strict["kind"] == "modern-gametest":
-        detail = f"{link}: `{strict['passed']} / {strict['total']}`, `{strict['gameTests']}` GameTests"
-        return f"{count_label} ({detail})"
+        return f"{count_label} ({link}: `{strict['passed']}/{strict['total']}`, `{strict['gameTests']}` GameTests)"
     if strict["kind"] == "exact-jar":
         provenance = format_breakdown(stats)
-        detail = f"{link}: `{strict['lanes']}` exact-JAR lanes"
-        if provenance:
-            return f"{count_label} ({provenance}; {detail})"
-        return f"{count_label} ({detail})"
+        detail = f"{link}: `{strict['lanes']}` lanes"
+        return f"{count_label} ({provenance}; {detail})" if provenance else f"{count_label} ({detail})"
     if strict["kind"] == "legacy-world":
-        detail = (
-            f"{link}: `{strict['passed']} / {strict['total']}`, "
-            f"`{strict['blocks']}` blocks, `{strict['otherItems']}` items, `{strict['creatures']}` creatures"
+        return (
+            f"{count_label} ({link}: `{strict['passed']}/{strict['total']}`, "
+            f"`{strict['blocks']}` blocks, `{strict['otherItems']}` items, `{strict['creatures']}` creatures)"
         )
-        return f"{count_label} ({detail})"
     return count_label
-
-
-def format_strict_highlights(strict: dict | None) -> tuple[str, str]:
-    if strict is None:
-        return "Pending strict receipt", "—"
-    receipt = f"[{strict['path']}]({strict['path']})"
-    if strict["kind"] == "modern-gametest":
-        summary = (
-            f"`{strict['passed']} / {strict['total']}` passed · `{strict['gameTests']}` GameTests · "
-            f"`{strict['errors']}` errors across `{strict['changes']:,}` transforms"
-        )
-        return summary, receipt
-    if strict["kind"] == "exact-jar":
-        summary = (
-            f"`{strict['passed']} / {strict['total']}` passed · `{strict['lanes']}` exact-JAR lanes · "
-            f"`{strict['unknownLogFindings']}` unexplained log findings"
-        )
-        return summary, receipt
-    if strict["kind"] == "legacy-world":
-        summary = (
-            f"`{strict['passed']} / {strict['total']}` Strict cases · `{strict['blocks']}` blocks · "
-            f"`{strict['otherItems']}` items × 6 inputs · `{strict['creatures']}` creatures "
-            "(Windows client + Windows/Linux servers)"
-        )
-        return summary, receipt
-    return "Verified", receipt
 
 
 def format_mod_coverage(mod: dict) -> str:
     """Format per-mod verified routes using the same provenance rules as crabmods.com."""
+    chain = mod.get("chainEvidence") or {}
+    chain_versions = [str(v) for v in (chain.get("versions") or [])]
+    chain_first_hop = (chain_versions[0], chain_versions[1]) if len(chain_versions) >= 3 else None
+    chain_end = chain_versions[-1] if len(chain_versions) >= 2 else ""
+
     badges: list[str] = []
     direct_pairs: set[tuple[str, str]] = set()
     direct_targets: set[str] = set()
@@ -387,6 +347,8 @@ def format_mod_coverage(mod: dict) -> str:
         direct_pairs.add(pair)
         direct_targets.add(pair[1])
         origin = (entry.get("inputEvidence") or {}).get("origin", "upstream")
+        if pair == chain_first_hop and origin == "upstream":
+            continue
         suffix = ""
         if origin == "reconstructed":
             suffix = " *(reconstructed)*"
@@ -407,11 +369,7 @@ def format_mod_coverage(mod: dict) -> str:
             direct_targets.add(dst_ver)
             badges.append(f"`{src_ver} -> {dst_ver}`")
 
-    chain_end = ""
-    chain = mod.get("chainEvidence") or {}
-    chain_versions = chain.get("versions") or []
     if len(chain_versions) >= 2:
-        chain_end = str(chain_versions[-1])
         badges.append(f"`{' -> '.join(chain_versions)}` *(two-hop)*")
     elif mod.get("chain"):
         chain_text = str(mod["chain"]).replace("→", "->")
@@ -439,25 +397,21 @@ def format_mod_coverage(mod: dict) -> str:
     return " · ".join(badges) if badges else "—"
 
 
-def _version_sort_key(raw: str) -> tuple[int, int, int, str]:
-    match = re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(raw))
-    if match:
-        return (int(match[1]), int(match[2]), int(match[3]), str(raw))
-    return (999999, 999999, 999999, str(raw))
-
-
-def format_mod_min_version(mod: dict) -> str:
-    if mod.get("minVersion"):
-        return f"`{mod['minVersion']}`"
-    versions = [
-        str(run["producerVersion"])
-        for run in (mod.get("verifiedRuns") or [])
-        if run.get("status") == "strict" and run.get("producerVersion")
-    ]
-    if versions:
-        lowest = min(versions, key=_version_sort_key)
-        return f"`>= v{lowest.lstrip('v')}`"
-    return "—"
+def format_public_port_cell(mod: dict) -> str:
+    """Explicitly distinguish public candidate repositories from local-only benchmark mods."""
+    repo = mod.get("publicRepo")
+    if isinstance(repo, dict) and repo.get("href"):
+        href = str(repo["href"])
+        match = GITHUB_REPO_RE.fullmatch(href)
+        label = match[1] if match else str(repo.get("label") or href)
+        if mod.get("firstParty"):
+            return f"[{label}]({href}) *(first-party)*"
+        lic = mod.get("codeLicense")
+        suffix = f" (`{lic}`)" if lic else ""
+        return f"[{label}]({href}){suffix}"
+    if mod.get("assetRestricted"):
+        return "Local benchmark only *(restricted assets)*"
+    return "Local benchmark only"
 
 
 def render_header_links(ctx: SyncContext) -> str:
@@ -465,36 +419,27 @@ def render_header_links(ctx: SyncContext) -> str:
     return "\n".join([
         f"**[Download {ctx.tag}]({DEFAULT_REPO_URL}/releases/tag/{ctx.tag})** ·",
         f"**[Interactive Showcase]({DEFAULT_SHOWCASE_URL})** ·",
-        f"**[Tested Mods Catalog ({total_mods})](docs/tested-mods.json)** ·",
+        f"**[Tested Mods ({total_mods})](docs/tested-mods.json)** ·",
         "**[Architecture](docs/ARCHITECTURE.md)** ·",
-        f"**[Report Rule Issue]({DEFAULT_REPO_URL}/issues)**",
+        f"**[Report Issue]({DEFAULT_REPO_URL}/issues)**",
     ])
 
 
 def render_routes_section(ctx: SyncContext) -> str:
     lines = [
-        "| Route | Status | Source | Target Stack | CLI Flags | Verified Coverage |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Route | Status | Target Stack | CLI Flags | Strict Result |",
+        "| --- | --- | --- | --- | --- |",
     ]
     for route in ctx.routes:
         _, src_loader, src_ver = parse_endpoint(route["from"])
-        _, _, dst_ver = parse_endpoint(route["to"])
+        _, dst_loader, dst_ver = parse_endpoint(route["to"])
         status = "Available" if str(route.get("status", "AVAILABLE")).upper() == "AVAILABLE" else "Experimental"
         target_stack = format_target_stack(ctx.profiles.get(route["to"]))
         flags = format_cli_flags(route)
         coverage = format_route_coverage_cell(route, ctx)
         lines.append(
-            f"| **`{src_ver} -> {dst_ver}`** | {status} | {src_loader} `{src_ver}` | "
+            f"| **{src_loader} `{src_ver}` -> {dst_loader} `{dst_ver}`** | {status} | "
             f"{target_stack} | {flags} | {coverage} |"
-        )
-
-    notes: list[str] = []
-    if any(needs_legacy_sdk(route["from"], route["to"]) for route in ctx.routes):
-        notes.append(
-            "The experimental [Forge 1.7.10 to Forge 1.8.9 route](docs/legacy-world-validation.md) "
-            "requires a lock file pointing to verified source and target Forge development SDKs. "
-            "Run ModPorter on JDK 17+ and build the migrated Gradle project on JDK 8. Some benchmark "
-            "cases use reconstructed inputs or rebuilt dependencies."
         )
 
     chained_mods: list[str] = []
@@ -509,160 +454,91 @@ def render_routes_section(ctx: SyncContext) -> str:
                 chain_example = [str(v) for v in versions]
     if chained_mods and chain_example:
         hops = ", then ".join(f"`{a} -> {b}`" for a, b in zip(chain_example, chain_example[1:]))
-        mod_list = ", ".join(chained_mods)
-        notes.append(
-            f"*For multi-hop upgrades such as `{chain_example[0]} -> {chain_example[-1]}`, "
-            f"run the single-edge routes sequentially ({hops}), verified end-to-end on {mod_list}.*"
-        )
+        lines.extend([
+            "",
+            f"*Multi-hop `{chain_example[0]} -> {chain_example[-1]}` runs sequentially "
+            f"({hops}); verified end-to-end on {', '.join(chained_mods)}.*",
+        ])
 
-    if notes:
-        lines.append("")
-        lines.append("\n\n".join(notes))
     return "\n".join(lines)
 
 
-def render_quickstart_route_step(step_num: int, route: dict, ctx: SyncContext) -> str:
-    _, src_loader, src_ver = parse_endpoint(route["from"])
-    _, dst_loader, dst_ver = parse_endpoint(route["to"])
-    target_profile = ctx.profiles.get(route["to"]) or {}
-    java_release = target_profile.get("javaRelease")
-    gradle_version = target_profile.get("gradleVersion")
-    unobfuscated = target_profile.get("mappingMode") == "unobfuscated"
-    is_exp = str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE"
-    jar = ctx.jar_name
-
-    qualifier_parts: list[str] = []
-    if java_release:
-        qualifier_parts.append(f"Java {java_release}")
-    if unobfuscated:
-        qualifier_parts.append("Unobfuscated")
-    if is_exp:
-        qualifier_parts.append("Experimental")
-    qualifier = f" ({', '.join(qualifier_parts)})" if qualifier_parts else ""
-    heading = f"### {step_num}. Migrate `{src_loader} {src_ver} -> {dst_loader} {dst_ver}`{qualifier}"
-
-    if route["from"] == "forge@1.20.1" and route["to"] == "neoforge@1.21.1":
-        aliases = route.get("aliases") or []
-        alias_sentence = (
-            f" `--pipeline {aliases[0]}` remains a deprecated CLI alias for `{route['from']} -> {route['to']}`."
-            if aliases
-            else ""
-        )
-        return "\n".join([
-            heading,
-            "",
-            "On this route the packaged CLI uses a checksum-pinned Gradle bootstrap and an",
-            "embedded dependency resolver. It resolves the Minecraft and loader SDKs from",
-            "the upstream Gradle repositories. A ModPorter checkout and pre-existing Gradle",
-            "cache are optional. Network access is needed for dependencies that are missing",
-            "locally. Set `MODPORTER_JAVA_21_HOME` if the Java 21 installation is not the Java",
-            "used to launch the CLI. Keep any additional Java toolchains required by the",
-            f"input project's build available to Gradle.{alias_sentence}",
-            "",
-            "```sh",
-            f"java -jar {jar} inspect --src ./my-forge-mod",
-            f"java -jar {jar} plan --src ./my-forge-mod --from {route['from']} --to {route['to']}",
-            f"java -jar {jar} port \\",
-            "  --src ./my-forge-mod \\",
-            "  --out ./my-neoforge-1.21.1 \\",
-            f"  --from {route['from']} \\",
-            f"  --to {route['to']} \\",
-            "  --add-tool-credit",
-            "```",
-        ])
-
-    if route["from"] == "neoforge@1.21.1" and route["to"] == "neoforge@26.1.2":
-        gradle_text = f"Gradle {gradle_version}" if gradle_version else "the target Gradle version"
-        return "\n".join([
-            heading,
-            "",
-            "```sh",
-            "export MODPORTER_JAVA_21_HOME=/path/to/jdk-21",
-            f"java -jar {jar} port \\",
-            "  --src ./my-neoforge-1.21.1 \\",
-            "  --out ./my-neoforge-26.1.2 \\",
-            f"  --from {route['from']} \\",
-            f"  --to {route['to']} \\",
-            "  --experimental \\",
-            "  --add-tool-credit",
-            "```",
-            "",
-            "ModPorter resolves and hashes the original `1.21.1` Gradle classpath with",
-            f"JDK 21 before rewriting the build to Java {java_release or 25} and {gradle_text}.",
-            "`--add-tool-credit` appends a concise ModPorter credit while preserving original",
-            "authors and existing licenses.",
-        ])
-
-    if needs_legacy_sdk(route["from"], route["to"]):
-        return "\n".join([
-            heading,
-            "",
-            "Prepare the source and target Forge development SDKs and generate `sdk.json`",
-            "first (see the [Forge 1.7.10 -> 1.8.9 SDK guide](docs/legacy-world-validation.md)).",
-            "Run ModPorter on Java 17+ and build the converted project on Java 8.",
-            "",
-            "```sh",
-            f"java -jar {jar} port \\",
-            "  --src ./my-forge-1.7.10 \\",
-            "  --out ./my-forge-1.8.9 \\",
-            f"  --from {route['from']} \\",
-            f"  --to {route['to']} \\",
-            "  --experimental \\",
-            "  --offline \\",
-            "  --sdk-lock ./sdk.json \\",
-            "  --rule-report ./rules.json",
-            "```",
-        ])
-
-    extra_lines = ["  --experimental \\"] if is_exp else []
-    cmd_lines = [
-        f"java -jar {jar} inspect --src ./my-mod",
-        f"java -jar {jar} plan --src ./my-mod --from {route['from']} --to {route['to']}",
-        f"java -jar {jar} port \\",
-        "  --src ./my-mod \\",
-        f"  --out ./my-{dst_loader.lower()}-{dst_ver} \\",
-        f"  --from {route['from']} \\",
-        f"  --to {route['to']} \\",
-        *extra_lines,
-        "  --add-tool-credit",
-    ]
-    return "\n".join([heading, "", "```sh", *cmd_lines, "```"])
-
-
 def render_quickstart_section(ctx: SyncContext) -> str:
-    blocks = [
-        "\n".join([
-            f"### 1. Download & Verify `{ctx.tag}`",
-            "",
-            "*(Running the ModPorter CLI requires Java 17+.)*",
-            "",
-            "```sh",
-            f"curl -fsSLO {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{ctx.jar_name}",
-            f"curl -fsSLO {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/SHA256SUMS",
-            "sha256sum -c SHA256SUMS",
-            "```",
-        ])
-    ]
-    step = 2
-    for route in ctx.routes:
-        blocks.append(render_quickstart_route_step(step, route, ctx))
-        step += 1
-
-    blocks.append("\n".join([
-        f"### {step}. AI Agent Skill & GitHub Actions",
+    jar = ctx.jar_name
+    first_route = ctx.routes[0] if ctx.routes else {"from": "forge@1.20.1", "to": "neoforge@1.21.1"}
+    cmd_lines = [
+        f"# 1. Download & verify {ctx.tag}",
+        f"curl -fsSLO {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{jar}",
+        f"curl -fsSLO {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/SHA256SUMS",
+        "sha256sum -c SHA256SUMS",
         "",
-        "- **AI Agent Skill** ([skills/modporter/SKILL.md](skills/modporter/SKILL.md)) for",
-        "  Antigravity, Codex, Claude Code, and Cursor:",
+        "# 2. Inspect & plan (read-only)",
+        f"java -jar {jar} inspect --src ./my-mod",
+        f"java -jar {jar} plan --src ./my-mod --from {first_route['from']} --to {first_route['to']}",
+    ]
+
+    aliases_notes: list[str] = []
+    has_legacy_sdk = False
+    for idx, route in enumerate(ctx.routes):
+        letter = chr(ord("a") + idx)
+        _, src_loader, src_ver = parse_endpoint(route["from"])
+        _, dst_loader, dst_ver = parse_endpoint(route["to"])
+        target = ctx.profiles.get(route["to"]) or {}
+        java_rel = target.get("javaRelease")
+        gradle_ver = target.get("gradleVersion")
+        is_exp = str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE"
+        out_dir = f"./out-{dst_ver}"
+
+        for alias in route.get("aliases") or []:
+            aliases_notes.append(f"`--pipeline {alias}` -> `{route['from']} -> {route['to']}`")
+
+        cmd_lines.append("")
+        if route["from"] == "forge@1.20.1" and route["to"] == "neoforge@1.21.1":
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Java {java_rel or 21}; auto-resolves SDKs)")
+            cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --add-tool-credit")
+        elif route["from"] == "neoforge@1.21.1" and route["to"] == "neoforge@26.1.2":
+            gradle_note = f" / Gradle {gradle_ver}" if gradle_ver else ""
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental; JDK 21 classpath -> Java {java_rel or 25}{gradle_note})")
+            cmd_lines.append("export MODPORTER_JAVA_21_HOME=/path/to/jdk-21")
+            cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --add-tool-credit")
+        elif needs_legacy_sdk(route["from"], route["to"]):
+            has_legacy_sdk = True
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental; Java {java_rel or 8} target; requires sdk.json)")
+            cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --offline --sdk-lock ./sdk.json --rule-report ./rules.json")
+        else:
+            tag_parts = ["Experimental"] if is_exp else []
+            if java_rel:
+                tag_parts.append(f"Java {java_rel}")
+            suffix = f" ({'; '.join(tag_parts)})" if tag_parts else ""
+            extra = " --experimental" if is_exp else ""
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver}{suffix}")
+            cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']}{extra} --add-tool-credit")
+
+    notes = [
+        "- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` if Java 21 is not your default `java`."
+        + (f" Deprecated alias: {', '.join(aliases_notes)}." if aliases_notes else "")
+        + (
+            " For `1.7.10 -> 1.8.9`, build `sdk.json` with verified Forge SDKs first ([SDK guide](docs/legacy-world-validation.md))."
+            if has_legacy_sdk
+            else ""
+        ),
+        "- **Skill & CI**: Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) "
+        "or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.",
+    ]
+
+    return "\n".join([
+        "Requires **Java 17+** to run the CLI.",
         "",
         "```sh",
-        "npx skills add CrabMods/modporter",
+        *cmd_lines,
         "```",
         "",
-        "- **GitHub Actions** ([examples/github-workflows/modporter-port.yml](examples/github-workflows/modporter-port.yml)):",
-        "  Copy into `.github/workflows/` to run zero-local-install cloud migrations and",
-        "  download the converted project artifact.",
-    ]))
-    return "\n\n".join(blocks)
+        *notes,
+    ])
 
 
 def render_benchmarks_section(ctx: SyncContext) -> str:
@@ -673,105 +549,51 @@ def render_benchmarks_section(ctx: SyncContext) -> str:
     page_size = ctx.catalog.get("pageSize")
     limit = page_size if isinstance(page_size, int) and page_size > 0 else DEFAULT_TOP_MODS_LIMIT
     shown_mods = mods[:limit]
-    sort_cfg = ctx.catalog.get("sort") or {}
-    sort_source = sort_cfg.get("source") or "CurseForge"
-    sort_checked = sort_cfg.get("checkedOn") or updated_on
+    shown_slugs = {mod["slug"] for mod in shown_mods}
 
-    meta_parts = [f"**{total_mods}** verified mods across **{len(ctx.routes)}** registered routes"]
+    meta_parts = [f"**{total_mods}** mods verified across **{len(ctx.routes)}** routes"]
     if milestone:
-        meta_parts.append(f"catalog milestone `v{str(milestone).lstrip('v')}`")
+        meta_parts.append(f"milestone `v{str(milestone).lstrip('v')}`")
     if updated_on:
         meta_parts.append(f"updated `{updated_on}`")
 
     lines = [
         f"Synced from [docs/tested-mods.json](docs/tested-mods.json) ({'; '.join(meta_parts)}). "
-        f"Browse the interactive matrix, per-mod details, licenses, and hashes on "
-        f"[crabmods.com/tools/modporter]({DEFAULT_SHOWCASE_URL}#matrix).",
+        "Public port repositories are published only when a mod's code and assets permit redistribution; "
+        "no third-party binaries are redistributed here.",
         "",
-        "### Route Summary",
-        "",
-        "| Route | Verified Mods | Strict Gate Highlights | Receipt |",
-        "| --- | --- | --- | --- |",
+        "| Mod | Verified Routes | Public Port |",
+        "| --- | --- | --- |",
     ]
-    for route in ctx.routes:
-        _, _, src_ver = parse_endpoint(route["from"])
-        _, _, dst_ver = parse_endpoint(route["to"])
-        stats = route_catalog_stats(route, ctx.catalog, ctx.profiles)
-        breakdown = format_breakdown(stats)
-        mod_cell = f"**{stats['total']}** ({breakdown})" if breakdown else f"**{stats['total']}**"
-        highlights, receipt = format_strict_highlights(ctx.strict_by_route.get((route["from"], route["to"])))
-        lines.append(f"| **`{src_ver} -> {dst_ver}`** | {mod_cell} | {highlights} | {receipt} |")
-
-    lines.extend([
-        "",
-        f"### Top {len(shown_mods)} Tested Mods (by {sort_source} Downloads)",
-        "",
-        "| Mod | Downloads | Verified Coverage | Min ModPorter |",
-        "| --- | --- | --- | --- |",
-    ])
     for mod in shown_mods:
         name = mod["name"]["en"] if isinstance(mod.get("name"), dict) else str(mod.get("name") or mod["slug"])
-        upstream_url = mod.get("upstreamUrl")
-        mod_cell = f"**[{name}]({upstream_url})**" if upstream_url else f"**{name}**"
-        dl_text = format_downloads(mod.get("downloads"))
-        dl_url = mod.get("downloadsUrl")
-        dl_cell = f"[{dl_text}]({dl_url})" if dl_url and dl_text != "—" else dl_text
         coverage = format_mod_coverage(mod)
-        min_ver = format_mod_min_version(mod)
-        lines.append(f"| {mod_cell} | {dl_cell} | {coverage} | {min_ver} |")
+        port_cell = format_public_port_cell(mod)
+        lines.append(f"| **{name}** | {coverage} | {port_cell} |")
+
+    extra_public_ports: list[str] = []
+    for mod in mods:
+        if mod["slug"] in shown_slugs or mod.get("firstParty"):
+            continue
+        repo = mod.get("publicRepo")
+        if isinstance(repo, dict) and repo.get("href"):
+            name = mod["name"]["en"] if isinstance(mod.get("name"), dict) else str(mod.get("name") or mod["slug"])
+            extra_public_ports.append(f"[{name}]({repo['href']})")
+
+    if extra_public_ports:
+        lines.extend(["", f"Additional public port repositories: {', '.join(extra_public_ports)}."])
 
     count_note = (
         f"Showing all {total_mods} tested mods"
         if total_mods <= len(shown_mods)
-        else f"Showing top {len(shown_mods)} of {total_mods} tested mods"
+        else f"Showing {len(shown_mods)} representative entries of {total_mods} tested mods"
     )
-    checked_note = f" (checked `{sort_checked}`)" if sort_checked else ""
     lines.extend([
         "",
-        f"*{count_note} ranked by {sort_source} downloads{checked_note}. "
-        f"See all {total_mods} entries in [docs/tested-mods.json](docs/tested-mods.json) "
-        f"or on [crabmods.com/tools/modporter/mods]({DEFAULT_SHOWCASE_URL}/mods), "
-        f"and full gate criteria in [docs/BENCHMARKING.md](docs/BENCHMARKING.md) and "
-        f"[docs/legacy-world-validation.md](docs/legacy-world-validation.md).*",
+        f"*{count_note} (ordered by upstream popularity). Browse all {total_mods} mods, upstream links, "
+        f"licenses, and receipts on [crabmods.com/tools/modporter]({DEFAULT_SHOWCASE_URL}#matrix) "
+        f"or in [docs/tested-mods.json](docs/tested-mods.json).*",
     ])
-    return "\n".join(lines)
-
-
-def render_public_ports_section(ctx: SyncContext) -> str:
-    rows: list[str] = []
-    for mod in ordered_mods(ctx.catalog):
-        if mod.get("firstParty"):
-            continue
-        repo = mod.get("publicRepo")
-        if not isinstance(repo, dict) or not repo.get("href"):
-            continue
-        name = mod["name"]["en"] if isinstance(mod.get("name"), dict) else str(mod.get("name") or mod["slug"])
-        lic = mod.get("codeLicense") or "—"
-        href = str(repo["href"])
-        match = GITHUB_REPO_RE.fullmatch(href)
-        repo_label = match[1] if match else str(repo.get("label") or href)
-        note_obj = repo.get("note")
-        scope = note_obj["en"] if isinstance(note_obj, dict) else str(note_obj or "—")
-        releases_href = next(
-            (
-                str(link["href"])
-                for link in (mod.get("communityLinks") or [])
-                if isinstance(link, dict) and str(link.get("href", "")).endswith("/releases")
-            ),
-            f"{href.rstrip('/')}/releases",
-        )
-        rows.append(
-            f"| **{name}** | {lic} | [{repo_label}]({href}) | {scope} | [Releases]({releases_href}) |"
-        )
-
-    if not rows:
-        return "*(No third-party public port repositories are currently listed in `docs/tested-mods.json`.)*"
-
-    lines = [
-        "| Mod | License | Repository | Scope / Branches | Releases |",
-        "| --- | --- | --- | --- | --- |",
-        *rows,
-    ]
     return "\n".join(lines)
 
 
@@ -793,7 +615,6 @@ def render_readme(readme: str, ctx: SyncContext) -> str:
     updated = replace_marker_block(updated, "routes", render_routes_section(ctx))
     updated = replace_marker_block(updated, "quickstart", render_quickstart_section(ctx))
     updated = replace_marker_block(updated, "benchmarks", render_benchmarks_section(ctx))
-    updated = replace_marker_block(updated, "public-ports", render_public_ports_section(ctx))
     return updated
 
 
@@ -1090,7 +911,6 @@ def readme_for_release(readme: str, tag: str | None, root: Path | None = None) -
     if root is not None:
         ctx = load_context(root, effective_tag)
         return render_readme(readme, ctx)
-    # Fallback minimal tag bump when called without repository metadata context.
     current_tag = current_readme_tag(readme)
     if effective_tag == current_tag:
         return readme

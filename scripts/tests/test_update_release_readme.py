@@ -203,14 +203,16 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
 
             # Keeps published tag v0.6.0 untouched while refreshing JSON-driven content.
             self.assertIn("[Download v0.6.0]", synced_readme)
-            self.assertIn("[Tested Mods Catalog (19)](docs/tested-mods.json)", synced_readme)
-            self.assertIn("| **`1.8.9 -> 1.12.2`** | Experimental | Forge `1.8.9` |", synced_readme)
+            self.assertIn("[Tested Mods (19)](docs/tested-mods.json)", synced_readme)
+            self.assertIn("| **Forge `1.8.9` -> Forge `1.12.2`** | Experimental |", synced_readme)
             self.assertIn("1 upstream, 2 two-hop, 9 prepared", synced_readme)
-            self.assertIn("### Top 5 Tested Mods (by CurseForge Downloads)", synced_readme)
-            self.assertIn("**[MegaMod](https://github.com/example/megamod)** | [500.0M]", synced_readme)
-            self.assertIn("Showing top 5 of 19 tested mods", synced_readme)
-            self.assertIn("[CrabMods/megamod-modporter-port]", synced_readme)
-            self.assertNotIn("CrabMods/InstantWorldMirror", synced_readme.split("## Public Example Port Repositories")[1])
+            self.assertIn("| **MegaMod** | `1.21.1 -> 26.1.2` | [CrabMods/megamod-modporter-port]", synced_readme)
+            self.assertIn("Showing 5 representative entries of 19 tested mods", synced_readme)
+            # Sakura falls outside Top 5 and is surfaced in the overflow public-ports line.
+            self.assertIn("Additional public port repositories:", synced_readme)
+            self.assertIn("[Sakura Mod](https://github.com/CrabMods/sakura-modporter-port)", synced_readme)
+            # No misleading Downloads column in the tested-mods table.
+            self.assertNotIn("| Downloads |", synced_readme)
             self.assertIn("`forge@1.8.9` | `forge@1.12.2`", synced_skill)
             self.assertIn("- forge@1.12.2", synced_workflow)
 
@@ -222,9 +224,11 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         rendered_skill = render_skill(skill_text, ctx)
         rendered_workflow = render_example_workflow(ctx)
 
-        self.assertIn("`1.7.10 -> 1.8.9`", rendered_readme)
+        self.assertIn("Forge `1.7.10` -> Forge `1.8.9`", rendered_readme)
         self.assertIn("--sdk-lock ./sdk.json", rendered_readme)
         self.assertIn("docs/strict-0.5.5.json", rendered_readme)
+        self.assertIn("Local benchmark only", rendered_readme)
+        self.assertNotIn("| Downloads |", rendered_readme)
         self.assertIn("`forge@1.7.10` | `forge@1.8.9`", rendered_skill)
         self.assertNotIn("plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9 --sdk-lock", rendered_skill)
         self.assertIn("modporter-0.5.5-all.jar", rendered_workflow)
