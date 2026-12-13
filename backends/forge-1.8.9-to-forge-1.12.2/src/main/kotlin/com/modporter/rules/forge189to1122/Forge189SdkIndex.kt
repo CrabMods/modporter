@@ -51,6 +51,7 @@ internal class Forge189SdkIndex private constructor(
         val isProtected get() = flags and AccessFlag.PROTECTED != 0
         val isVisible get() = flags and (AccessFlag.PUBLIC or AccessFlag.PROTECTED) != 0
         val isEnumConstant get() = flags and AccessFlag.ENUM != 0
+        val isVarargs get() = flags and AccessFlag.VARARGS != 0
     }
 
     fun has(name: String) = name in classes

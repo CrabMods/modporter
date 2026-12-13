@@ -8,6 +8,7 @@ import com.modporter.platforms.SourceMask
 import com.modporter.registry.SdkPair
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 
@@ -102,7 +103,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         )
         // jcenter() may fail offline or be unnecessary when mavenCentral is present; keep mavenCentral alongside
         if ("mavenCentral()" !in text) {
-            text = text.replace("repositories {", "repositories {\n        mavenCentral()")
+            text = text.replace(Regex("""(?m)^([ \t]{0,4}repositories\s*\{)"""), "${'$'}1${nl}        mavenCentral()")
         }
 
         // 2. Replace FG2 plugin with FG3 plugin
@@ -143,13 +144,17 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
 
         text = rewriteMinecraftBlock(text, nl)
 
-        // 4. Add minecraft dependency in dependencies { ... }
+        // 4. Rewrite legacy FG2 dependency configurations / superseded mod coordinates and add minecraft dependency
+        val hasTargetLibs = sdkPair?.targetClasspath.orEmpty().any { Files.isRegularFile(it) }
+        text = rewriteTopLevelDependencies(text, nl, hasTargetLibs)
         text = addMinecraftDependency(text, nl)
 
-        // 5. Fix FG2 project.minecraft.version references in processResources / archivesBaseName / etc.
+        // 5. Fix FG2 project.minecraft.version and task references in processResources / archivesBaseName / etc.
         text = text.replace(Regex("""\bproject\.minecraft\.version\b"""), "'1.12.2'")
         text = text.replace(Regex("""\bminecraft\.version\b"""), "'1.12.2'")
         text = text.replace(Regex("""from\s*\(\s*(['"])build/classes/main\1\s*\)"""), "from(sourceSets.main.output)")
+        text = text.replace(Regex("""(dependsOn\s*:\s*)(['"])reobf\2"""), "${'$'}1${'$'}2reobfJar${'$'}2")
+        text = text.replace(Regex("""(mustRunAfter\s+)(['"])reobf\2"""), "${'$'}1${'$'}2reobfJar${'$'}2")
         text = text.replace("1.8.9", "1.12.2")
         text = text.replace(Regex("""11\.15\.1\.\d+"""), TARGET_FORGE_VERSION)
 
@@ -173,7 +178,8 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
             text += buildReplaceTaskBlock(replaceRules, replaceInFiles, nl)
         }
 
-        // 7.5 Compile bundled API stubs (`src/api/java` or `api` sourceSet) against Forge/compile libs for `main` without shipping them in jar
+        // 7.5 Compile bundled API stubs (`src/api/java` or `api` sourceSet) against Forge/compile libs for `main`;
+        // unannotated stubs stay compile-only while Forge @API packages absent from targetClasspath are included in jar.
         val maskedForApi = SourceMask.mask(text)
         val hasApiBlock = Regex("""(?m)^\s*api\s*\{""").containsMatchIn(maskedForApi)
         val hasDefaultApiDir = project != null && Files.isDirectory(project.resolve("src/api/java"))
@@ -192,12 +198,160 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
                 |compileJava.dependsOn(compileApiJava)
             """.trimMargin().replace("\n", nl) + nl
         }
+        if (project != null && !Regex("""from\s*\(?\s*sourceSets\.api\.output""").containsMatchIn(SourceMask.mask(text))) {
+            val apiIncludes = discoverBundledForgeApiPackages(project, text)
+            if (apiIncludes.isNotEmpty()) {
+                val includeLines = apiIncludes.joinToString(nl) { "        include '$it'" }
+                text += "${nl}jar {${nl}    from(sourceSets.api.output) {${nl}$includeLines${nl}    }${nl}}${nl}"
+            }
+        }
 
         // 8. Reobfuscate jar in FG3
-        if ("reobfJar" !in text) {
+        if (!Regex("""finalizedBy\s*\(\s*['"]reobfJar['"]\s*\)""").containsMatchIn(text)) {
             text += "${nl}jar.finalizedBy('reobfJar')${nl}"
         }
         return text
+    }
+
+    private fun discoverBundledForgeApiPackages(project: Path, buildText: String): List<String> {
+        val realProject = project.toRealPath()
+        val candidateRelPaths = linkedSetOf<String>()
+        val masked = SourceMask.mask(buildText)
+        val apiBlockRe = Regex("""(?m)^\s*api\s*\{""")
+        val srcLineRe = Regex("""\bsrcDirs?\b""")
+        val quotedDirRe = Regex("""(['"])([^'"]+)\1""")
+        for (header in apiBlockRe.findAll(masked)) {
+            var depth = 1
+            var idx = header.range.last + 1
+            while (idx < masked.length && depth > 0) {
+                when (masked[idx]) {
+                    '{' -> depth++
+                    '}' -> depth--
+                }
+                idx++
+            }
+            if (depth == 0) {
+                val slice = buildText.substring(header.range.last + 1, idx - 1)
+                for (line in slice.lines()) {
+                    if (srcLineRe.containsMatchIn(SourceMask.mask(line))) {
+                        for (q in quotedDirRe.findAll(line)) {
+                            candidateRelPaths += q.groupValues[2]
+                        }
+                    }
+                }
+            }
+        }
+        candidateRelPaths += "src/api/java"
+        candidateRelPaths += "api"
+
+        val apiDirs = candidateRelPaths.mapNotNull { rel ->
+            val p = Path.of(rel)
+            if (p.isAbsolute || p.any { it.toString() == ".." }) return@mapNotNull null
+            val resolved = project.resolve(p)
+            if (!Files.isDirectory(resolved, LinkOption.NOFOLLOW_LINKS)) return@mapNotNull null
+            val real = resolved.toRealPath()
+            if (real.startsWith(realProject)) real else null
+        }.distinct()
+        if (apiDirs.isEmpty()) return emptyList()
+
+        val targetLibs = sdkPair?.targetClasspath.orEmpty().filter { Files.isRegularFile(it) }
+        val providedByTarget = if (targetLibs.isEmpty()) emptySet() else Forge189SdkIndex.packages(targetLibs)
+
+        val apiAnnotationRe = Regex("""@(?:net\.minecraftforge\.fml\.common\.|cpw\.mods\.fml\.common\.)?API\b""")
+        val pkgDeclRe = Regex("""(?m)^\s*package\s+([\w.]+)\s*;""")
+        val rawPackages = linkedSetOf<String>()
+        for (dir in apiDirs) {
+            Files.walk(dir).use { tree ->
+                tree.filter { it.fileName.toString() == "package-info.java" }
+                    .sorted()
+                    .forEach { file ->
+                        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !file.toRealPath().startsWith(realProject)) {
+                            return@forEach
+                        }
+                        val content = Files.readString(file, StandardCharsets.UTF_8)
+                        val hasForgeApiImport = "net.minecraftforge.fml.common.API" in content ||
+                            "cpw.mods.fml.common.API" in content ||
+                            "net.minecraftforge.fml.common.*" in content
+                        if (!hasForgeApiImport || !apiAnnotationRe.containsMatchIn(content)) return@forEach
+                        val pkg = pkgDeclRe.find(content)?.groupValues?.get(1) ?: return@forEach
+                        if (pkg !in providedByTarget) {
+                            rawPackages += pkg
+                        }
+                    }
+            }
+        }
+        if (rawPackages.isEmpty()) return emptyList()
+
+        val recursivePackages = rawPackages.filterTo(HashSet()) { pkg ->
+            providedByTarget.none { it.startsWith("$pkg.") }
+        }
+        val sorted = rawPackages.sorted()
+        return sorted.filterNot { pkg ->
+            recursivePackages.any { anc -> anc != pkg && pkg.startsWith("$anc.") }
+        }.map { pkg ->
+            val slash = pkg.replace('.', '/')
+            if (pkg in recursivePackages) "$slash/**" else "$slash/*.class"
+        }
+    }
+
+    private fun rewriteTopLevelDependencies(text: String, nl: String, hasTargetLibs: Boolean): String {
+        val depHeader = Regex("""(?m)^dependencies\s*\{""").find(SourceMask.mask(text)) ?: return text
+        var depth = 1
+        var i = depHeader.range.last + 1
+        while (i < text.length && depth > 0) {
+            when (text[i]) { '{' -> depth++; '}' -> depth-- }
+            i++
+        }
+        if (depth != 0) return text
+        val inner = text.substring(depHeader.range.last + 1, i - 1)
+        val depLineRe = Regex("""^([ \t]*)(deobfCompile|deobfProvided|provided|compile|compileOnly|implementation|runtime|runtimeOnly)(\s+)(['"])([^'"]+:[^'"]+)\4(.*)$""")
+        var supersededAny = false
+        var hasRemainingExternalMaven = false
+        val rewrittenInner = inner.lines().joinToString(nl) { line ->
+            val m = depLineRe.matchEntire(line)
+            if (m == null) {
+                line
+            } else {
+                val indent = m.groupValues[1]
+                val cfg = m.groupValues[2]
+                val ws = m.groupValues[3]
+                val quote = m.groupValues[4]
+                val coord = m.groupValues[5]
+                val rest = m.groupValues[6]
+                val isFg2ModCfg = cfg == "deobfCompile" || cfg == "deobfProvided" || cfg == "provided"
+                val isLegacyModCoord = coord.contains("1.8.") ||
+                    coord.endsWith(":dev") || coord.endsWith(":deobf") ||
+                    coord.endsWith(":userdev") || coord.endsWith(":universal") || coord.endsWith(":api")
+                if (hasTargetLibs && (isFg2ModCfg || isLegacyModCoord)) {
+                    supersededAny = true
+                    "$indent// modporter-1122: superseded by targetClasspath libs/ -> ${line.trim()}"
+                } else {
+                    hasRemainingExternalMaven = true
+                    val mappedCfg = when (cfg) {
+                        "deobfCompile" -> "compile"
+                        "deobfProvided", "provided" -> "compileOnly"
+                        else -> cfg
+                    }
+                    "$indent$mappedCfg$ws$quote$coord$quote$rest"
+                }
+            }
+        }
+        var updated = text.replaceRange(depHeader.range.last + 1, i - 1, rewrittenInner)
+        if (hasTargetLibs && supersededAny && !hasRemainingExternalMaven) {
+            val repoHeader = Regex("""(?m)^repositories\s*\{""").find(SourceMask.mask(updated))
+            if (repoHeader != null) {
+                var rDepth = 1
+                var j = repoHeader.range.last + 1
+                while (j < updated.length && rDepth > 0) {
+                    when (updated[j]) { '{' -> rDepth++; '}' -> rDepth-- }
+                    j++
+                }
+                if (rDepth == 0) {
+                    updated = updated.replaceRange(repoHeader.range.first, j, "repositories {${nl}    mavenCentral()${nl}}")
+                }
+            }
+        }
+        return updated
     }
 
     private fun rewriteMinecraftBlock(text: String, nl: String): String {

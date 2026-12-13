@@ -205,10 +205,16 @@ class Forge189To1122GradleBuildPassTest {
             val sdkPair = SdkPair.resolve(lockFile, context)
 
             Files.writeString(dir.resolve("build.gradle"), """
+                repositories {
+                    maven { url "http://legacy.example/maven" }
+                }
                 apply plugin: 'net.minecraftforge.gradle.forge'
                 dependencies {
                     compile files("eclipse/libs/dep-1.8.9.jar")
+                    compile "example:lib:1.0:dev"
+                    deobfCompile "example:mod:1.8.9-1.0"
                 }
+                task("uploadJars", dependsOn: "reobf") {}
             """.trimIndent())
 
             val result = Forge189To1122GradleBuildPass(sdkPair).apply(dir)
@@ -216,7 +222,85 @@ class Forge189To1122GradleBuildPassTest {
 
             val buildAfter = Files.readString(dir.resolve("build.gradle"))
             assertTrue("compile fileTree(dir: 'libs', include: ['*.jar'])" in buildAfter, buildAfter)
+            assertFalse("http://legacy.example/maven" in buildAfter, buildAfter)
+            assertTrue("// modporter-1122: superseded by targetClasspath libs/" in buildAfter, buildAfter)
+            assertTrue("dependsOn: \"reobfJar\"" in buildAfter, buildAfter)
+            assertTrue("jar.finalizedBy('reobfJar')" in buildAfter, buildAfter)
             assertTrue(Files.isRegularFile(dir.resolve("libs/dep-1.12.2.jar")))
+        } finally {
+            dir.toFile().deleteRecursively()
+            lockDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundles Forge API sourceSets_api packages absent from targetClasspath without bundling target libs`() {
+        val dir = createTempDirectory("fg189-api-bundle")
+        val lockDir = createTempDirectory("fg189-api-sdk")
+        try {
+            fun writeDummyJar(name: String, className: String, isInterface: Boolean = false): Pair<Path, String> {
+                val path = lockDir.resolve(name)
+                val cf = javassist.bytecode.ClassFile(isInterface, className, null)
+                JarOutputStream(Files.newOutputStream(path)).use { out ->
+                    out.putNextEntry(ZipEntry(className.replace('.', '/') + ".class"))
+                    cf.write(java.io.DataOutputStream(out))
+                    out.closeEntry()
+                }
+                val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
+                return path to HexFormat.of().formatHex(digest)
+            }
+            val (_, srcHash) = writeDummyJar("src-sdk.jar", "Src")
+            val (_, tgtHash) = writeDummyJar("tgt-sdk.jar", "Tgt")
+            val (_, depHash) = writeDummyJar("dep-1.12.2.jar", "ext.api.IExtApi", isInterface = true)
+            val lockFile = lockDir.resolve("sdk.json")
+            Files.writeString(lockFile, """
+                {
+                  "schema": "modporter.sdk-pair.v1",
+                  "route": "forge-1.8.9-to-forge-1.12.2",
+                  "source": { "path": "src-sdk.jar", "sha256": "$srcHash" },
+                  "target": { "path": "tgt-sdk.jar", "sha256": "$tgtHash" },
+                  "sourceClasspath": [],
+                  "targetClasspath": [
+                    { "path": "dep-1.12.2.jar", "sha256": "$depHash" }
+                  ]
+                }
+            """.trimIndent())
+            val route = requireNotNull(MigrationRoutes.get("forge-1.8.9-to-forge-1.12.2"))
+            val context = MigrationContext(
+                route,
+                PlatformProfiles.get(route.source),
+                PlatformProfiles.get(route.target),
+                allowExperimental = true
+            )
+            val sdkPair = SdkPair.resolve(lockFile, context)
+
+            Files.createDirectories(dir.resolve("src/api/java/example/api"))
+            Files.createDirectories(dir.resolve("src/api/java/ext/api"))
+            Files.createDirectories(dir.resolve("src/api/java/stub"))
+            Files.writeString(dir.resolve("src/api/java/example/api/package-info.java"), """
+                @net.minecraftforge.fml.common.API(owner = "example", apiVersion = "1.0", provides = "ExampleAPI")
+                package example.api;
+            """.trimIndent())
+            Files.writeString(dir.resolve("src/api/java/example/api/ISampleApi.java"),
+                "package example.api; public interface ISampleApi {}")
+            Files.writeString(dir.resolve("src/api/java/ext/api/package-info.java"), """
+                @net.minecraftforge.fml.common.API(owner = "ext", apiVersion = "1.0", provides = "ExtAPI")
+                package ext.api;
+            """.trimIndent())
+            Files.writeString(dir.resolve("src/api/java/ext/api/IExtApi.java"),
+                "package ext.api; public interface IExtApi {}")
+            Files.writeString(dir.resolve("src/api/java/stub/UnannotatedStub.java"),
+                "package stub; public class UnannotatedStub {}")
+            Files.writeString(dir.resolve("build.gradle"), "apply plugin: 'net.minecraftforge.gradle.forge'\n")
+
+            val result = Forge189To1122GradleBuildPass(sdkPair).apply(dir)
+            assertTrue(result.errors.isEmpty(), result.errors.toString())
+
+            val buildAfter = Files.readString(dir.resolve("build.gradle"))
+            assertTrue("sourceSets.api.output" in buildAfter, buildAfter)
+            assertTrue("include 'example/api/**'" in buildAfter, buildAfter)
+            assertFalse("ext/api/**" in buildAfter, buildAfter)
+            assertFalse("stub/**" in buildAfter, buildAfter)
         } finally {
             dir.toFile().deleteRecursively()
             lockDir.toFile().deleteRecursively()

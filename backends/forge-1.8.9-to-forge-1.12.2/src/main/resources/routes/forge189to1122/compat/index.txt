@@ -9,11 +9,13 @@ LegacyEnchantments
 LegacyEntities
 LegacyEntityProperties
 LegacyExtendedEntityProperties
+LegacyFluids
 LegacyGameRegistry
 LegacyHorses
 LegacyInventory
 LegacyItemColors
 LegacyItemStacks
+LegacyJei
 LegacyLanguageRegistry
 LegacyMissingMappingsEvent
 LegacyModels

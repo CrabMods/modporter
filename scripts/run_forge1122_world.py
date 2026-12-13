@@ -85,6 +85,15 @@ def runtime_inputs(args, role, adapter, jars, before):
     sneak_placed = sorted(set((getattr(args, "sneak_placed_blocks", None) or ())))
     if sneak_placed:
         record["sneakPlacedBlocks"] = sneak_placed
+    support_blocks = getattr(args, "support_blocks", None) or {}
+    if support_blocks:
+        record["supportBlocks"] = dict(sorted(support_blocks.items()))
+    block_item_nbt = getattr(args, "block_item_nbt", None) or {}
+    if block_item_nbt:
+        record["blockItemNbt"] = dict(sorted(block_item_nbt.items()))
+    unplaceable_blocks = sorted(set((getattr(args, "unplaceable_blocks", None) or ())))
+    if unplaceable_blocks:
+        record["unplaceableBlocks"] = unplaceable_blocks
     if role == "integrated":
         import verify_dimension_gate as dimensions
         record["worldContract"] = dimensions.live_contract()
@@ -97,6 +106,9 @@ def runtime_inputs(args, role, adapter, jars, before):
         self_despawning = sorted(set((getattr(args, "self_despawning_mobs", None) or ())))
         if self_despawning:
             record["selfDespawningMobs"] = self_despawning
+        inherited_digest = getattr(args, "inherited_assets_digest", None)
+        if inherited_digest:
+            record["inheritedAssetsDigest"] = inherited_digest
     return record
 
 
@@ -116,7 +128,10 @@ def recheck(root, role, namespace, candidate, probe, manifest, lock):
     else:
         proof = reader.verify_server(root, candidate, probe, namespace, session,
                                      allow_empty_blocks=lock.get("allowEmptyBlocks", False) or lock.get("allowEmpty", False),
-                                     sneak_placed=lock.get("sneakPlacedBlocks") or ())
+                                     sneak_placed=lock.get("sneakPlacedBlocks") or (),
+                                     support_blocks=lock.get("supportBlocks") or {},
+                                     block_item_nbt=lock.get("blockItemNbt") or {},
+                                     unplaceable_blocks=lock.get("unplaceableBlocks") or ())
         if manifest is not None:
             proof["manifestSha256"] = reader.sha(manifest)
     reader.require(json.loads((root / "checked.json").read_bytes()) == proof, "Stale or modified world evidence")
@@ -142,6 +157,9 @@ def run(args):
         before[manifest] = reader.sha(manifest)
         manifest_data = json.loads(manifest.read_bytes())
         args.sneak_placed_blocks = sorted(set(manifest_data.get("expectedSneakPlacedBlocks") or ()))
+        args.support_blocks = reader.validate_support_blocks(manifest_data.get("expectedSupportBlocks") or {}, args.namespace)
+        args.block_item_nbt = reader.validate_block_item_nbt(manifest_data.get("expectedBlockItemNbt") or {}, args.namespace)
+        args.unplaceable_blocks = sorted(set(manifest_data.get("expectedUnplaceableBlocks") or ()))
     if role == "integrated":
         reader.require(args.manifest is not None, "Supply the pinned independent expected registry manifest")
         if manifest_data.get("allowEmptyContent") is True:
@@ -149,6 +167,16 @@ def run(args):
         args.canceled_drops = sorted(set(manifest_data.get("expectedCanceledDrops") or ()))
         args.self_clearing_items = sorted(set(manifest_data.get("expectedSelfClearingItems") or ()))
         args.self_despawning_mobs = sorted(set(manifest_data.get("expectedSelfDespawningMobs") or ()))
+        if manifest_data.get("expectedInheritedAssetDiagnostics") is not None:
+            inherited = reader.validate_inherited_asset_diagnostics(
+                manifest_data["expectedInheritedAssetDiagnostics"],
+                args.namespace,
+                candidate,
+                runtime_jars=[p.resolve(strict=True) for p in args.library],
+            )
+            args.inherited_assets_digest = inherited["sourceAssetsDigest"]
+        else:
+            args.inherited_assets_digest = None
     else:
         reader.require(args.eula is not None and b"eula=true" in args.eula.read_bytes().splitlines(),
                        "Provide a file already accepted by the operator for this server version")
@@ -185,6 +213,12 @@ def run(args):
         settings["allowEmptyBlocks"]="true"
     if getattr(args, "sneak_placed_blocks", None):
         settings["sneakPlacedBlocks"]=",".join(args.sneak_placed_blocks)
+    if getattr(args, "support_blocks", None):
+        settings["supportBlocks"]=",".join(f"{k}={v}" for k, v in sorted(args.support_blocks.items()))
+    if getattr(args, "block_item_nbt", None):
+        settings["blockItemNbt"]=reader.encode_block_item_nbt(args.block_item_nbt)
+    if getattr(args, "unplaceable_blocks", None):
+        settings["unplaceableBlocks"]=",".join(args.unplaceable_blocks)
     if role=="integrated" and getattr(args, "canceled_drops", None):
         settings["canceledDrops"]=",".join(args.canceled_drops)
     if role=="integrated" and getattr(args, "self_clearing_items", None):
@@ -231,7 +265,12 @@ def run(args):
         proof=reader.verify_client(root,candidate,probe,args.namespace,session,manifest_data)
         proof["manifestSha256"]=before[manifest]
     else:
-        proof=reader.verify_server(root,candidate,probe,args.namespace,session,allow_empty_blocks=args.allow_empty_blocks,sneak_placed=getattr(args, "sneak_placed_blocks", None) or ())
+        proof=reader.verify_server(root,candidate,probe,args.namespace,session,
+                                   allow_empty_blocks=args.allow_empty_blocks,
+                                   sneak_placed=getattr(args, "sneak_placed_blocks", None) or (),
+                                   support_blocks=getattr(args, "support_blocks", None) or {},
+                                   block_item_nbt=getattr(args, "block_item_nbt", None) or {},
+                                   unplaceable_blocks=getattr(args, "unplaceable_blocks", None) or ())
         if manifest is not None:
             proof["manifestSha256"]=before[manifest]
     with (root/"checked.json").open("x",encoding="utf-8") as output:

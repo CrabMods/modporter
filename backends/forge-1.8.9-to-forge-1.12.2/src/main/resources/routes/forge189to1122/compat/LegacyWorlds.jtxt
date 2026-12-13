@@ -23,11 +23,14 @@ import net.minecraft.world.WorldProvider;
 import net.minecraft.world.biome.Biome;
 import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.gen.structure.StructureBoundingBox;
+import net.minecraftforge.common.ForgeChunkManager;
 import net.minecraftforge.fml.common.registry.ForgeRegistries;
 
 public final class LegacyWorlds {
     private static final Map<Block, AxisAlignedBB> LEGACY_BOUNDS =
         Collections.synchronizedMap(new IdentityHashMap<Block, AxisAlignedBB>());
+    private static final java.util.Set<Object> CHUNK_CALLBACK_MODS =
+        Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()));
 
     private LegacyWorlds() {}
 
@@ -223,5 +226,48 @@ public final class LegacyWorlds {
                 return world.isSideSolid(pos, side, _default);
             }
         };
+    }
+
+    public static void noop(Object... ignored) {
+    }
+
+    public static String sanitizeStateName(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "value";
+        }
+        String lower = raw.toLowerCase(java.util.Locale.ENGLISH);
+        StringBuilder sb = null;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+            if (!ok) {
+                if (sb == null) {
+                    sb = new StringBuilder(lower.length());
+                    sb.append(lower, 0, i);
+                }
+                sb.append('_');
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? lower : sb.toString();
+    }
+
+    public static void setForcedChunkLoadingCallback(Object mod, ForgeChunkManager.LoadingCallback callback) {
+        if (mod != null) {
+            CHUNK_CALLBACK_MODS.add(mod);
+        }
+        ForgeChunkManager.setForcedChunkLoadingCallback(mod, callback);
+    }
+
+    public static ForgeChunkManager.Ticket requestChunkTicket(Object mod, World world, ForgeChunkManager.Type type) {
+        if (mod == null || world == null || world.isRemote || type == null) {
+            return null;
+        }
+        if (!CHUNK_CALLBACK_MODS.contains(mod)) {
+            CHUNK_CALLBACK_MODS.add(mod);
+            ForgeChunkManager.setForcedChunkLoadingCallback(mod, null);
+        }
+        return ForgeChunkManager.requestTicket(mod, world, type);
     }
 }

@@ -32,6 +32,7 @@ net.minecraft.client.particle.EntitySpellParticleFX	net.minecraft.client.particl
 net.minecraft.client.particle.MobAppearance	net.minecraft.client.particle.ParticleMobAppearance
 net.minecraft.client.renderer.WorldRenderer	net.minecraft.client.renderer.BufferBuilder
 net.minecraft.client.renderer.WorldRenderer$State	net.minecraft.client.renderer.BufferBuilder$State
+net.minecraftforge.client.model.pipeline.WorldRendererConsumer	net.minecraftforge.client.model.pipeline.VertexBufferConsumer
 net.minecraft.client.renderer.block.model.BreakingFour	net.minecraft.client.renderer.block.model.BakedQuadRetextured
 net.minecraft.client.renderer.entity.ArmorStandRenderer	net.minecraft.client.renderer.entity.RenderArmorStand
 net.minecraft.client.renderer.entity.ArmorStandRenderer$1	net.minecraft.client.renderer.entity.RenderArmorStand$1

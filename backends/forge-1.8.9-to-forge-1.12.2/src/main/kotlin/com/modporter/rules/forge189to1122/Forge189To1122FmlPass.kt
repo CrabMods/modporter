@@ -5,6 +5,7 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BinaryExpr
@@ -15,7 +16,10 @@ import com.github.javaparser.ast.expr.MemberValuePair
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.VoidType
@@ -50,8 +54,18 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
             "ModelBakery.registerItemVariants(",
             "LegacyModels.itemModelMesher("
         )
+        val earlyClientEvents = setOf(
+            "ModelBakeEvent",
+            "TextureStitchEvent",
+            "TextureStitchEvent.Pre",
+            "TextureStitchEvent.Post",
+            "ModelRegistryEvent"
+        )
         var legacyModelsFqn: String? = null
         val modelRegMethods = HashSet<String>()
+        val modIdConstTargets = HashSet<Pair<String?, String>>()
+        val earlyClientEventClasses = HashSet<String>()
+        val candidateRegMethods = mutableListOf<Triple<String, String, String>>()
         for (file in allFiles) {
             val text = Files.readString(file)
             if (file.fileName.toString() == "LegacyModels.java") {
@@ -61,8 +75,51 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                 }
                 continue
             }
-            if (modelMarkers.none { it in text }) continue
+            val hasModelMarker = modelMarkers.any { it in text }
+            if ("@Mod" !in text && !hasModelMarker && "@SubscribeEvent" !in text && "EVENT_BUS" !in text) continue
             val cu = parser.parse(text).result.orElse(null) ?: continue
+            if ("@Mod" in text) {
+                for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
+                    if (ann.nameAsString !in setOf("Mod", "net.minecraftforge.fml.common.Mod")) continue
+                    val v = ann.pairs.firstOrNull { it.nameAsString == "modid" }?.value ?: continue
+                    when (v) {
+                        is FieldAccessExpr -> {
+                            val clsHint = (v.scope as? NameExpr)?.nameAsString ?: (v.scope as? FieldAccessExpr)?.nameAsString
+                            modIdConstTargets += clsHint to v.nameAsString
+                        }
+                        is NameExpr -> {
+                            val encl = ann.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.nameAsString
+                            modIdConstTargets += encl to v.nameAsString
+                        }
+                    }
+                }
+            }
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                for (m in cls.methods) {
+                    val isSub = m.annotations.any { it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent") }
+                    if (isSub && m.parameters.size == 1) {
+                        val t = m.getParameter(0).type.asString()
+                        if (earlyClientEvents.any { t == it || t.endsWith(".$it") }) {
+                            earlyClientEventClasses += cls.nameAsString
+                        }
+                    }
+                    if (m.parameters.isEmpty() && m.body.isPresent) {
+                        for (es in m.body.get().findAll(ExpressionStmt::class.java)) {
+                            val call = es.expression as? MethodCallExpr ?: continue
+                            if (call.nameAsString == "register" && call.arguments.size == 1 &&
+                                call.scope.orElse(null)?.toString()?.endsWith("EVENT_BUS") == true) {
+                                val target = when (val arg = call.getArgument(0)) {
+                                    is ThisExpr -> cls.nameAsString
+                                    is ObjectCreationExpr -> if (arg.arguments.isEmpty()) arg.type.nameAsString else null
+                                    else -> null
+                                }
+                                if (target != null) candidateRegMethods += Triple(cls.nameAsString, m.nameAsString, target)
+                            }
+                        }
+                    }
+                }
+            }
+            if (!hasModelMarker) continue
             for (m in cu.findAll(MethodDeclaration::class.java)) {
                 val isEventHandler = m.annotations.any {
                     it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler")
@@ -75,10 +132,22 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                 }
             }
         }
+        val earlyClientRegMethods = candidateRegMethods
+            .filter { it.third in earlyClientEventClasses }
+            .mapTo(HashSet()) { it.first to it.second }
+
+        val depModIdRegex = Regex("""\b((?:(?:required|optional)-)?(?:before|after):)([A-Za-z0-9_.-]+)""")
 
         for (file in allFiles) {
             val source = Files.readString(file)
-            if ("@Mod" !in source && "@SubscribeEvent" !in source && "EventHandler" !in source) continue
+            val hasConstTarget = modIdConstTargets.any { (clsName, fieldName) ->
+                fieldName in source && (clsName == null || clsName in source)
+            }
+            val hasEarlyRegTarget = earlyClientRegMethods.any { (clsName, methodName) ->
+                methodName in source && clsName in source
+            }
+            if ("@Mod" !in source && "@SubscribeEvent" !in source && "EventHandler" !in source &&
+                "Optional." !in source && !hasConstTarget && "EVENT_BUS" !in source && !hasEarlyRegTarget) continue
             val parsed = parser.parse(source)
             val cu = parsed.result.orElse(null) ?: continue
             val rightShift = cu.findAll(BinaryExpr::class.java).any {
@@ -88,22 +157,106 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
             val relative = project.relativize(file)
             var modified = false
 
-            // 1. @Mod(acceptedMinecraftVersions) pinned strictly to 1.8.9 -> update to [1.12.2]
+            // 1. @Mod normalization (acceptedMinecraftVersions, lowercase modid & dependencies), @Mod.Instance, and @Optional
             for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
-                if (ann.nameAsString !in setOf("Mod", "net.minecraftforge.fml.common.Mod")) continue
-                val pair = ann.pairs.firstOrNull { it.nameAsString == "acceptedMinecraftVersions" }
-                val lit = pair?.value as? StringLiteralExpr
-                if (lit != null && "1.8.9" in lit.asString() && "1.12.2" !in lit.asString()) {
+                when {
+                    ann.nameAsString in setOf("Mod", "net.minecraftforge.fml.common.Mod") -> {
+                        val verPair = ann.pairs.firstOrNull { it.nameAsString == "acceptedMinecraftVersions" }
+                        val verLit = verPair?.value as? StringLiteralExpr
+                        if (verLit != null && "1.8.9" in verLit.asString() && "1.12.2" !in verLit.asString()) {
+                            val prev = verLit.asString()
+                            verLit.replace(StringLiteralExpr("[1.12.2]"))
+                            changes += Change(relative, ann.begin.map { it.line }.orElse(1),
+                                "Update @Mod acceptedMinecraftVersions to [1.12.2]", prev, "[1.12.2]", Confidence.HIGH, "forge189-1122-mod-mcversion")
+                            modified = true
+                        }
+                        val idPair = ann.pairs.firstOrNull { it.nameAsString == "modid" }
+                        val idLit = idPair?.value as? StringLiteralExpr
+                        if (idLit != null && idLit.asString() != idLit.asString().lowercase()) {
+                            val prev = idLit.asString()
+                            val next = prev.lowercase()
+                            idLit.replace(StringLiteralExpr(next))
+                            changes += Change(relative, ann.begin.map { it.line }.orElse(1),
+                                "Lowercase @Mod modid for 1.12.2", prev, next, Confidence.HIGH, "forge189-1122-mod-id-lowercase")
+                            modified = true
+                        }
+                        val depPair = ann.pairs.firstOrNull { it.nameAsString == "dependencies" }
+                        if (depPair != null) {
+                            val literals = buildList {
+                                (depPair.value as? StringLiteralExpr)?.let { add(it) }
+                                addAll(depPair.value.findAll(StringLiteralExpr::class.java))
+                            }.distinct()
+                            for (lit in literals) {
+                                val prev = lit.asString()
+                                val next = depModIdRegex.replace(prev) { m ->
+                                    "${m.groupValues[1]}${m.groupValues[2].lowercase()}"
+                                }
+                                if (next != prev) {
+                                    lit.replace(StringLiteralExpr(next))
+                                    changes += Change(relative, lit.begin.map { it.line }.orElse(1),
+                                        "Lowercase dependency modid in @Mod dependencies", prev, next, Confidence.HIGH, "forge189-1122-mod-deps-lowercase")
+                                    modified = true
+                                }
+                            }
+                        }
+                    }
+                    ann.nameAsString in setOf("Mod.Instance", "net.minecraftforge.fml.common.Mod.Instance", "Instance") -> {
+                        val instLit = ann.pairs.firstOrNull { it.nameAsString == "value" }?.value as? StringLiteralExpr
+                        if (instLit != null && instLit.asString().isNotEmpty() && instLit.asString() != instLit.asString().lowercase()) {
+                            val prev = instLit.asString()
+                            val next = prev.lowercase()
+                            instLit.replace(StringLiteralExpr(next))
+                            changes += Change(relative, ann.begin.map { it.line }.orElse(1),
+                                "Lowercase @Mod.Instance modid", prev, next, Confidence.HIGH, "forge189-1122-mod-instance-lowercase")
+                            modified = true
+                        }
+                    }
+                    ann.nameAsString.endsWith("Optional.Interface") || ann.nameAsString.endsWith("Optional.Method") -> {
+                        val optLit = ann.pairs.firstOrNull { it.nameAsString == "modid" }?.value as? StringLiteralExpr
+                        if (optLit != null) {
+                            val prev = optLit.asString()
+                            if (prev != prev.lowercase() && '|' !in prev && !prev.endsWith("API")) {
+                                val next = prev.lowercase()
+                                optLit.replace(StringLiteralExpr(next))
+                                changes += Change(relative, ann.begin.map { it.line }.orElse(1),
+                                    "Lowercase @Optional modid for 1.12.2", prev, next, Confidence.HIGH, "forge189-1122-optional-modid-lowercase")
+                                modified = true
+                            }
+                        }
+                    }
+                }
+            }
+            for (ann in cu.findAll(SingleMemberAnnotationExpr::class.java)) {
+                if (ann.nameAsString in setOf("Mod.Instance", "net.minecraftforge.fml.common.Mod.Instance", "Instance")) {
+                    val lit = ann.memberValue as? StringLiteralExpr ?: continue
                     val prev = lit.asString()
-                    lit.replace(StringLiteralExpr("[1.12.2]"))
-                    changes += Change(relative, ann.begin.map { it.line }.orElse(1),
-                        "Update @Mod acceptedMinecraftVersions to [1.12.2]", prev, "[1.12.2]", Confidence.HIGH, "forge189-1122-mod-mcversion")
-                    modified = true
+                    if (prev.isNotEmpty() && prev != prev.lowercase()) {
+                        val next = prev.lowercase()
+                        lit.replace(StringLiteralExpr(next))
+                        changes += Change(relative, ann.begin.map { it.line }.orElse(1),
+                            "Lowercase @Mod.Instance modid", prev, next, Confidence.HIGH, "forge189-1122-mod-instance-lowercase")
+                        modified = true
+                    }
                 }
             }
 
-            // 2. Strip obsolete @Mod.EventHandler from FMLMissingMappingsEvent bridges (LegacyMissingMappingsEvent)
+            // 2. Strip obsolete @Mod.EventHandler from FMLMissingMappingsEvent bridges (LegacyMissingMappingsEvent), and lowercase @Mod modid constants
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                for (fd in cls.fields) {
+                    if (!fd.isStatic || !fd.isFinal) continue
+                    for (v in fd.variables) {
+                        if ((cls.nameAsString to v.nameAsString) !in modIdConstTargets && (null to v.nameAsString) !in modIdConstTargets) continue
+                        val init = v.initializer.orElse(null) as? StringLiteralExpr ?: continue
+                        val prev = init.asString()
+                        if (prev != prev.lowercase()) {
+                            val next = prev.lowercase()
+                            init.replace(StringLiteralExpr(next))
+                            changes += Change(relative, v.begin.map { it.line }.orElse(1),
+                                "Lowercase constant field used by @Mod modid", prev, next, Confidence.HIGH, "forge189-1122-mod-id-const-lowercase")
+                            modified = true
+                        }
+                    }
+                }
                 for (method in cls.methods.toList()) {
                     val handlerAnn = method.annotations.firstOrNull {
                         it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler")
@@ -119,26 +272,49 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                     val subAnn = method.annotations.firstOrNull {
                         it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent")
                     } ?: continue
-                    if (method.type.isVoidType || method.parameters.size != 1) continue
-                    val wrapperName = "${method.nameAsString}__modporterEvent"
-                    if (cls.methods.any { it.nameAsString == wrapperName }) continue
-                    val annCopy = subAnn.clone()
-                    subAnn.remove()
-                    val wrapper = MethodDeclaration()
-                    wrapper.setPublic(true)
-                    wrapper.setStatic(method.isStatic)
-                    wrapper.setType(VoidType())
-                    wrapper.setName(wrapperName)
-                    wrapper.addAnnotation(annCopy)
-                    val p = method.getParameter(0)
-                    wrapper.addParameter(p.type.clone(), p.nameAsString)
-                    val delegateCall = MethodCallExpr(null, method.nameAsString, NodeList<Expression>(NameExpr(p.nameAsString)))
-                    wrapper.setBody(BlockStmt(NodeList(ExpressionStmt(delegateCall))))
-                    cls.addMember(wrapper)
-                    changes += Change(relative, method.begin.map { it.line }.orElse(1),
-                        "Wrap non-void @SubscribeEvent method in void bridge", method.declarationAsString, wrapper.declarationAsString,
-                        Confidence.HIGH, "forge189-1122-subscribe-void")
-                    modified = true
+                    if (method.parameters.size != 1) continue
+                    val handlerMethod = if (!method.type.isVoidType) {
+                        val wrapperName = "${method.nameAsString}__modporterEvent"
+                        if (cls.methods.any { it.nameAsString == wrapperName }) continue
+                        val annCopy = subAnn.clone()
+                        subAnn.remove()
+                        val wrapper = MethodDeclaration()
+                        wrapper.setPublic(true)
+                        wrapper.setStatic(method.isStatic)
+                        wrapper.setType(VoidType())
+                        wrapper.setName(wrapperName)
+                        wrapper.addAnnotation(annCopy)
+                        val p = method.getParameter(0)
+                        wrapper.addParameter(p.type.clone(), p.nameAsString)
+                        val delegateCall = MethodCallExpr(null, method.nameAsString, NodeList<Expression>(NameExpr(p.nameAsString)))
+                        wrapper.setBody(BlockStmt(NodeList(ExpressionStmt(delegateCall))))
+                        cls.addMember(wrapper)
+                        changes += Change(relative, method.begin.map { it.line }.orElse(1),
+                            "Wrap non-void @SubscribeEvent method in void bridge", method.declarationAsString, wrapper.declarationAsString,
+                            Confidence.HIGH, "forge189-1122-subscribe-void")
+                        modified = true
+                        wrapper
+                    } else {
+                        method
+                    }
+                    if (handlerMethod.type.isVoidType && handlerMethod.parameters.size == 1 && handlerMethod.body.isPresent) {
+                        val p = handlerMethod.getParameter(0)
+                        val pType = p.type.asString()
+                        val origBodyText = method.body.map { it.toString() }.orElse("")
+                        val handlerBody = handlerMethod.body.get()
+                        val handlerText = handlerBody.toString()
+                        if ((pType == "FillBucketEvent" || pType.endsWith(".FillBucketEvent")) &&
+                            "getTarget()" in origBodyText &&
+                            "getTarget() == null" !in handlerText &&
+                            "getTarget() != null" !in handlerText) {
+                            val guardStmt = StaticJavaParser.parseStatement("if (${p.nameAsString}.getTarget() == null) { return; }")
+                            handlerBody.addStatement(0, guardStmt)
+                            changes += Change(relative, method.begin.map { it.line }.orElse(1),
+                                "Guard 1.8.9 FillBucketEvent handler against nullable 1.12.2 target",
+                                "", guardStmt.toString(), Confidence.HIGH, "forge189-1122-fill-bucket-null-target")
+                            modified = true
+                        }
+                    }
                 }
 
                 // 3. Promote 0-arg init-phase item model/variant registration calls into preInit ModelRegistryEvent listener
@@ -189,6 +365,75 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                                     callText, hookStmt.toString(), Confidence.HIGH, "forge189-1122-model-registry-event")
                                 modified = true
                             }
+                        }
+                    }
+                }
+
+                // 4. Promote ModelBakeEvent / TextureStitchEvent / ModelRegistryEvent bus registrations from init -> preInit
+                val preInitMethod = cls.methods.firstOrNull { m ->
+                    m.body.isPresent && (
+                        m.nameAsString.equals("preinit", ignoreCase = true) ||
+                            (m.annotations.any { it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler") } &&
+                                m.parameters.size == 1 && m.getParameter(0).type.asString().endsWith("FMLPreInitializationEvent"))
+                        )
+                }
+                if (preInitMethod != null && (earlyClientEventClasses.isNotEmpty() || earlyClientRegMethods.isNotEmpty())) {
+                    val initMethods = linkedSetOf<MethodDeclaration>()
+                    for (m in cls.methods) {
+                        if (m === preInitMethod || !m.body.isPresent) continue
+                        val isInit = m.nameAsString.equals("init", ignoreCase = true) ||
+                            m.nameAsString.equals("load", ignoreCase = true) ||
+                            (m.annotations.any { it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler") } &&
+                                m.parameters.size == 1 && m.getParameter(0).type.asString().endsWith("FMLInitializationEvent"))
+                        if (isInit) initMethods += m
+                    }
+                    var addedHelper = true
+                    while (addedHelper) {
+                        addedHelper = false
+                        for (im in initMethods.toList()) {
+                            for (c in im.body.get().findAll(MethodCallExpr::class.java)) {
+                                val s = c.scope.orElse(null)
+                                if (!c.arguments.isEmpty() || (s != null && s.toString() != "this")) continue
+                                val helper = cls.methods.firstOrNull { cand ->
+                                    cand !== preInitMethod && cand !in initMethods && cand.body.isPresent &&
+                                        cand.nameAsString == c.nameAsString && cand.parameters.isEmpty() &&
+                                        cand.annotations.none { a ->
+                                            a.nameAsString == "SubscribeEvent" || a.nameAsString.endsWith(".SubscribeEvent") ||
+                                                a.nameAsString == "EventHandler" || a.nameAsString.endsWith(".EventHandler")
+                                        }
+                                }
+                                if (helper != null && initMethods.add(helper)) {
+                                    addedHelper = true
+                                }
+                            }
+                        }
+                    }
+                    val preBody = preInitMethod.body.get()
+                    for (m in initMethods) {
+                        for (stmt in m.body.get().statements.toList()) {
+                            val exprStmt = stmt as? ExpressionStmt ?: continue
+                            val call = exprStmt.expression as? MethodCallExpr ?: continue
+                            val isDirectBusReg = call.nameAsString == "register" && call.arguments.size == 1 &&
+                                call.scope.orElse(null)?.toString()?.endsWith("EVENT_BUS") == true &&
+                                when (val arg = call.getArgument(0)) {
+                                    is ThisExpr -> cls.nameAsString in earlyClientEventClasses
+                                    is ObjectCreationExpr -> arg.arguments.isEmpty() && arg.type.nameAsString in earlyClientEventClasses
+                                    else -> false
+                                }
+                            val isHelperCall = call.arguments.isEmpty() &&
+                                (call.scope.orElse(null) as? NameExpr)?.let { (it.nameAsString to call.nameAsString) in earlyClientRegMethods } == true
+                            if (!isDirectBusReg && !isHelperCall) continue
+                            val stmtText = stmt.toString().trim()
+                            val lineNum = stmt.begin.map { it.line }.orElse(1)
+                            val moved = stmt.clone()
+                            stmt.remove()
+                            if (stmtText !in preBody.toString()) {
+                                preBody.addStatement(moved)
+                            }
+                            changes += Change(relative, lineNum,
+                                "Promote ModelBakeEvent/TextureStitchEvent bus registration to preInit for 1.12.2",
+                                stmtText, stmtText, Confidence.HIGH, "forge189-1122-early-client-event-bus")
+                            modified = true
                         }
                     }
                 }

@@ -101,9 +101,17 @@ def source_drops(manifest):
     return checked
 
 
-def validate_sample(key, sample, originals=None, canceled_drops=None, self_clearing=None, self_despawning=None):
+def validate_sample(key, sample, originals=None, canceled_drops=None, self_clearing=None, self_despawning=None, unplaceable_blocks=None):
     require(isinstance(sample, dict) and sample.get("clientLoaded") is True, f"Client did not load {key}")
     if key.startswith("BLOCK/"):
+        block_id = key.split("/", 1)[1]
+        if sample.get("unplaceable") is True:
+            require(block_id in (unplaceable_blocks or ()),
+                    f"Unexpected unplaceable block without manifest binding: {key}")
+            require(sample.get("expected") == block_id and "placed" not in sample,
+                    f"Invalid unplaceable block observation: {key}")
+            return
+        require("unplaceable" not in sample, f"Invalid unplaceable flag on placed block: {key}")
         block = sample.get("placed")
         require(isinstance(block, str) and ID.fullmatch(block) and block != "minecraft:air",
                 f"Missing actual placement of {key}")
@@ -157,7 +165,7 @@ def inherited(number, line, reviewed):
                               r"|Failed to create screen for menu type:|\[ModPorterContent\])", line))
 
 
-def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=None, self_despawning=None):
+def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=None, self_despawning=None, unplaceable_blocks=None):
     inventory = None
     observations = {}
     namespace = None
@@ -191,7 +199,7 @@ def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=
             elif action == "OK":
                 require(active == left, f"Unbound content observation: {left}")
                 sample = json.loads(right)
-                validate_sample(left, sample, originals, canceled_drops, self_clearing, self_despawning)
+                validate_sample(left, sample, originals, canceled_drops, self_clearing, self_despawning, unplaceable_blocks)
                 observations[left] = sample
                 active = None
             elif action == "RESTORED":
@@ -218,11 +226,20 @@ def verify(logs, harness=None, manifest=None, namespace=None, reviewed=None):
     require(all(isinstance(s, str) and ID.fullmatch(s) for s in self_clearing), "Invalid expectedSelfClearingItems")
     self_despawning = set((manifest or {}).get("expectedSelfDespawningMobs") or ())
     require(all(isinstance(s, str) and ID.fullmatch(s) for s in self_despawning), "Invalid expectedSelfDespawningMobs")
+    unplaceable_blocks = set((manifest or {}).get("expectedUnplaceableBlocks") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in unplaceable_blocks), "Invalid expectedUnplaceableBlocks")
     for log in logs:
-        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals, canceled_drops, self_clearing, self_despawning)
+        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals, canceled_drops, self_clearing, self_despawning, unplaceable_blocks)
         require(result is None or result == observed, "Console and game registry evidence disagree")
         result = observed
     require(result is not None, "Missing registry evidence")
+    if unplaceable_blocks:
+        observed_unplaceable = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("BLOCK/") and s.get("unplaceable") is True
+        }
+        require(observed_unplaceable == unplaceable_blocks,
+                f"Expected unplaceable blocks mismatch: {sorted(observed_unplaceable ^ unplaceable_blocks)}")
     if canceled_drops:
         observed_canceled = {
             k.split("/", 1)[1] for k, s in result["observations"].items()

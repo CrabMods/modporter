@@ -1457,4 +1457,237 @@ class Forge189To1122TypedApiPassTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `migrates tier4 generic patterns without reflection`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-tier4-generics")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("Tier4Sample.java"), """
+                package com.example.mod;
+                import java.util.Collections;
+                import java.util.List;
+                import net.minecraft.block.Block;
+                import net.minecraft.block.material.Material;
+                import net.minecraft.block.properties.PropertyEnum;
+                import net.minecraft.block.state.IBlockState;
+                import net.minecraft.client.renderer.block.model.BakedQuad;
+                import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
+                import net.minecraft.client.renderer.block.statemap.IStateMapper;
+                import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+                import net.minecraft.client.resources.model.IBakedModel;
+                import net.minecraft.creativetab.CreativeTabs;
+                import net.minecraft.init.Items;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.item.crafting.FurnaceRecipes;
+                import net.minecraft.tileentity.TileEntityFurnace;
+                import net.minecraft.util.BlockPos;
+                import net.minecraft.util.EnumFacing;
+                import net.minecraft.util.IStringSerializable;
+                import net.minecraft.world.World;
+                import net.minecraftforge.client.event.ModelBakeEvent;
+                import net.minecraftforge.client.event.TextureStitchEvent;
+                import net.minecraftforge.client.model.ISmartBlockModel;
+                import net.minecraftforge.client.model.ModelLoader;
+                import net.minecraftforge.common.ForgeChunkManager;
+                import net.minecraftforge.common.MinecraftForge;
+                import net.minecraftforge.event.entity.player.FillBucketEvent;
+                import net.minecraftforge.fluids.Fluid;
+                import net.minecraftforge.fluids.FluidContainerRegistry;
+                import net.minecraftforge.fluids.FluidStack;
+                import net.minecraftforge.fluids.FluidTankInfo;
+                import net.minecraftforge.fluids.IFluidContainerItem;
+                import net.minecraftforge.fluids.IFluidHandler;
+                import net.minecraftforge.fml.common.Loader;
+                import net.minecraftforge.fml.common.Mod;
+                import net.minecraftforge.fml.common.Optional;
+                import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+                import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
+                import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+                import net.minecraftforge.fml.common.registry.GameRegistry;
+                import net.minecraftforge.oredict.OreDictionary;
+                import net.minecraftforge.oredict.ShapedOreRecipe;
+
+                @Mod(modid = Tier4Sample.MODID, version = "1.0", dependencies = "required-after:DepMod;after:OtherMod")
+                public class Tier4Sample {
+                    public static final String MODID = "MixedMod";
+                    @Mod.Instance("MixedMod")
+                    public static Tier4Sample instance;
+
+                    public enum SampleVariant implements IStringSerializable {
+                        TYPE_A;
+                        @Override public String getName() { return "Type-Name"; }
+                    }
+
+                    public static final PropertyEnum<SampleVariant> VARIANT = PropertyEnum.create("Type-Name", SampleVariant.class);
+
+                    @Mod.EventHandler
+                    public void preInit(FMLPreInitializationEvent event) {}
+
+                    @Mod.EventHandler
+                    public void init(FMLInitializationEvent event) {
+                        MinecraftForge.EVENT_BUS.register(new EarlyClientHooks());
+                        MinecraftForge.EVENT_BUS.register(new BucketHooks());
+                    }
+
+                    public static class EarlyClientHooks {
+                        @SubscribeEvent public void onBake(ModelBakeEvent event) {}
+                        @SubscribeEvent public void onStitch(TextureStitchEvent.Pre event) {}
+                    }
+
+                    public static class BucketHooks {
+                        @SubscribeEvent
+                        public void onBucket(FillBucketEvent event) {
+                            BlockPos p = event.target.getBlockPos();
+                            if (p != null) {}
+                        }
+                    }
+
+                    @Optional.Method(modid = "OptionalMod")
+                    public void optionalMethod() {}
+
+                    public static class CustomOreRecipe extends ShapedOreRecipe {
+                        public CustomOreRecipe() {
+                            super(new ItemStack(Items.apple), "A", 'A', Items.stick);
+                        }
+                        public Object[] inspectInputs() { return super.getInput(); }
+                    }
+
+                    public static class CustomSubBlock extends Block {
+                        public CustomSubBlock() { super(Material.ROCK); }
+                        @Override
+                        public void getSubBlocks(Item itemIn, CreativeTabs tab, List<ItemStack> list) {
+                            super.getSubBlocks(itemIn, tab, list);
+                        }
+                    }
+
+                    public static class CustomSubItem extends Item {
+                        @Override
+                        public void getSubItems(Item itemIn, CreativeTabs tab, List<ItemStack> subItems) {
+                            super.getSubItems(itemIn, tab, subItems);
+                        }
+                    }
+
+                    public static class FluidTile implements IFluidHandler, IFluidContainerItem {
+                        @Override public int fill(EnumFacing from, FluidStack resource, boolean doFill) { return 0; }
+                        @Override public FluidStack drain(EnumFacing from, FluidStack resource, boolean doDrain) { return null; }
+                        @Override public FluidStack drain(EnumFacing from, int maxDrain, boolean doDrain) { return null; }
+                        @Override public boolean canFill(EnumFacing from, Fluid fluid) { return false; }
+                        @Override public boolean canDrain(EnumFacing from, Fluid fluid) { return false; }
+                        @Override public FluidTankInfo[] getTankInfo(EnumFacing from) { return new FluidTankInfo[0]; }
+                        @Override public FluidStack getFluid(ItemStack container) { return null; }
+                        @Override public int getCapacity(ItemStack container) { return 1000; }
+                        @Override public int fill(ItemStack container, FluidStack resource, boolean doFill) { return 0; }
+                        @Override public FluidStack drain(ItemStack container, int maxDrain, boolean doDrain) { return null; }
+                    }
+
+                    public static abstract class AbstractSmartBlock implements ISmartBlockModel {
+                        @Override public List<BakedQuad> getFaceQuads(EnumFacing f) { return Collections.emptyList(); }
+                        @Override public boolean isAmbientOcclusion() { return false; }
+                        @Override public boolean isGui3d() { return false; }
+                        @Override public boolean isBuiltInRenderer() { return false; }
+                        @Override public TextureAtlasSprite getParticleTexture() { return null; }
+                        @Override public ItemCameraTransforms getItemCameraTransforms() { return ItemCameraTransforms.DEFAULT; }
+                    }
+
+                    public static class ConcreteSmartBlock extends AbstractSmartBlock {
+                        @Override public IBakedModel handleBlockState(IBlockState state) { return this; }
+                        @Override public List<BakedQuad> getGeneralQuads() { return Collections.emptyList(); }
+                    }
+
+                    public static class QuadsFirstSmartBlock extends AbstractSmartBlock {
+                        @Override public List<BakedQuad> getGeneralQuads() { return Collections.emptyList(); }
+                        @Override public IBakedModel handleBlockState(IBlockState state) { return this; }
+                    }
+
+                    public void checkHelpers(ItemStack st, World w, Block blk, IStateMapper mapper, Fluid fl) {
+                        boolean missing = st == null || st.getItem() == null;
+                        boolean fuel = TileEntityFurnace.isItemFuel(st);
+                        int burn = TileEntityFurnace.getItemBurnTime(st);
+                        ItemStack smelted = FurnaceRecipes.instance().getSmeltingResult(st);
+                        int fuelVal = GameRegistry.getFuelValue(st);
+                        int[] oreIds = OreDictionary.getOreIDs(st);
+                        boolean loaded = Loader.isModLoaded("DepMod");
+                        ModelLoader.setCustomStateMapper(blk, mapper);
+                        ShapedOreRecipe mirrored = new ShapedOreRecipe(new ItemStack(Items.apple), true, new Object[] { "A", 'A', Items.stick });
+                        FluidContainerRegistry.FluidContainerData data = new FluidContainerRegistry.FluidContainerData(new FluidStack(fl, 1000), st, new ItemStack(Items.bucket));
+                        FluidContainerRegistry.registerFluidContainer(data);
+                        ForgeChunkManager.setForcedChunkLoadingCallback(this, (tickets, world) -> {});
+                        ForgeChunkManager.Ticket ticket = ForgeChunkManager.requestTicket(this, w, ForgeChunkManager.Type.NORMAL);
+                        if (missing && fuel && burn > 0 && smelted != null && fuelVal > 0 && oreIds.length >= 0 && loaded && mirrored != null && ticket != null) {}
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val srcCp = realSourceClasspath()
+            if (srcCp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", srcCp)
+            val gradleRes = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(gradleRes.errors.isEmpty(), gradleRes.errors.toString())
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+            val fmlRes = Forge189To1122FmlPass().apply(dir)
+            assertTrue(fmlRes.errors.isEmpty(), fmlRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("Tier4Sample.java"))
+            assertTrue("public static final String MODID = \"mixedmod\"" in ported, ported)
+            assertTrue("@Mod.Instance(\"mixedmod\")" in ported, ported)
+            assertTrue("dependencies = \"required-after:depmod;after:othermod\"" in ported, ported)
+            assertTrue("@Optional.Method(modid = \"optionalmod\")" in ported, ported)
+            assertTrue("if (event.getTarget() == null) {" in ported, ported)
+            val preInitSlice = ported.substringAfter("void preInit(").substringBefore("void init(")
+            val initSlice = ported.substringAfter("void init(").substringBefore("class EarlyClientHooks")
+            assertTrue("EarlyClientHooks" in preInitSlice, preInitSlice)
+            assertFalse("EarlyClientHooks" in initSlice, initSlice)
+            assertTrue("BucketHooks" in initSlice, initSlice)
+            assertTrue("LegacyGameRegistry.normalizeShapedRecipe" in ported, ported)
+            assertTrue("LegacyGameRegistry.getOreRecipeInputArray(super.getIngredients())" in ported, ported)
+            assertTrue("super.getSubBlocks(tab, " in ported, ported)
+            assertTrue("super.getSubItems(tab, " in ported, ported)
+            assertTrue("LegacyWorlds.sanitizeStateName(" in ported, ported)
+            assertTrue("LegacyFluids.FluidHandler" in ported, ported)
+            assertTrue("LegacyFluids.FluidContainerItem" in ported, ported)
+            assertTrue("LegacyFluids.FluidContainerData" in ported, ported)
+            assertTrue("ContainerRegistry.registerFluidContainer" in ported, ported)
+            assertTrue("LegacyModels.SmartBlockModel" in ported, ported)
+            assertTrue("LegacyModels.invokeSmartBlockModel" in ported, ported)
+            assertTrue("LegacyModels.setCustomStateMapper(blk, mapper)" in ported, ported)
+            assertTrue("LegacyItemStacks.isEmpty(st)" in ported, ported)
+            assertTrue("TileEntityFurnace.isItemFuel(k4unl" !in ported && "TileEntityFurnace.isItemFuel(" in ported && "LegacyItemStacks.nonNull(st)" in ported, ported)
+            assertTrue("LegacyItemStacks.getOreIDs(st)" in ported, ported)
+            assertTrue("LegacyGameRegistry.isModLoaded(\"DepMod\")" in ported, ported)
+            assertTrue("LegacyWorlds.setForcedChunkLoadingCallback(" in ported, ported)
+            assertTrue("LegacyWorlds.requestChunkTicket(" in ported, ported)
+
+            val compatDir = pkg.resolve("modporter1122")
+            assertTrue(Files.isDirectory(compatDir))
+            Files.walk(compatDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { f ->
+                    val txt = Files.readString(f)
+                    assertFalse("java.lang.reflect" in txt, "Reflection found in $f")
+                    assertFalse("Class.forName" in txt, "Class.forName found in $f")
+                    assertFalse("ReflectionHelper" in txt, "ReflectionHelper found in $f")
+                    assertFalse("ObfuscationReflectionHelper" in txt, "ObfuscationReflectionHelper found in $f")
+                    assertFalse("Unsafe" in txt, "Unsafe found in $f")
+                    assertFalse("setAccessible" in txt, "setAccessible found in $f")
+                }
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

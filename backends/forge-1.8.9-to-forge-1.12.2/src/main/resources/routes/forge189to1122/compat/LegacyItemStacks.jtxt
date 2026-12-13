@@ -181,4 +181,8 @@ public final class LegacyItemStacks {
             }
         };
     }
+
+    public static int[] getOreIDs(ItemStack stack) {
+        return isEmpty(stack) ? new int[0] : net.minecraftforge.oredict.OreDictionary.getOreIDs(stack);
+    }
 }

@@ -49,4 +49,47 @@ class Forge189To1122ResourcePassTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `synthesizes pack_format 3 when absent, lowercases nested mixed-case dirs, lowercases mcmod modid, and sanitizes blockstate keys`() {
+        val dir = createTempDirectory("fg189-res-stage6")
+        try {
+            val res = dir.resolve("src/main/resources")
+            Files.createDirectories(res.resolve("assets/MyMod/blockstates"))
+            Files.createDirectories(res.resolve("assets/MyMod/textures/Blocks/MySubDir"))
+            Files.writeString(
+                res.resolve("assets/MyMod/blockstates/TestPump.json"),
+                """{"forge_marker":1,"variants":{"tier":{"tier-0":{"textures":{"all":"MyMod:Model/Pump_Low"}}}}}"""
+            )
+            Files.write(res.resolve("assets/MyMod/textures/Blocks/MySubDir/SampleTex.png"), byteArrayOf(1, 2, 3))
+            Files.writeString(res.resolve("mcmod.info"), """[{"modid":"MyMod","mcversion":"1.8.9"}]""")
+
+            val result = Forge189To1122ResourcePass().apply(dir)
+            assertTrue(result.errors.isEmpty(), result.errors.toString())
+
+            val mcmeta = res.resolve("pack.mcmeta")
+            assertTrue(Files.isRegularFile(mcmeta), "Expected synthesized pack.mcmeta")
+            assertTrue("\"pack_format\": 3" in Files.readString(mcmeta), Files.readString(mcmeta))
+
+            val mcmod = Files.readString(res.resolve("mcmod.info"))
+            assertTrue("\"modid\":\"mymod\"" in mcmod, mcmod)
+            assertTrue("\"mcversion\":\"1.12.2\"" in mcmod, mcmod)
+
+            val bs = res.resolve("assets/mymod/blockstates/testpump.json")
+            assertTrue(Files.isRegularFile(bs))
+            val bsReal = bs.toRealPath().toString().replace('\\', '/')
+            assertTrue(bsReal.endsWith("/assets/mymod/blockstates/testpump.json"), bsReal)
+            val bsText = Files.readString(bs)
+            assertTrue("\"tier_0\"" in bsText, bsText)
+            assertFalse("\"tier-0\"" in bsText, bsText)
+            assertTrue("\"mymod:model/pump_low\"" in bsText, bsText)
+
+            val tex = res.resolve("assets/mymod/textures/blocks/mysubdir/sampletex.png")
+            assertTrue(Files.isRegularFile(tex))
+            val texReal = tex.toRealPath().toString().replace('\\', '/')
+            assertTrue(texReal.endsWith("/assets/mymod/textures/blocks/mysubdir/sampletex.png"), texReal)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

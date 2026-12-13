@@ -3,7 +3,10 @@ package $C;
 import com.google.common.base.Optional;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import net.minecraft.block.Block;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelBiped;
@@ -17,6 +20,7 @@ import net.minecraft.client.renderer.block.model.ItemOverride;
 import net.minecraft.client.renderer.block.model.ItemOverrideList;
 import net.minecraft.client.renderer.block.model.ModelBakery;
 import net.minecraft.client.renderer.block.model.ModelResourceLocation;
+import net.minecraft.client.renderer.block.statemap.IStateMapper;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -42,6 +46,14 @@ public final class LegacyModels {
     public interface SmartBlockModel extends IBakedModel {
         IBakedModel handleBlockState(IBlockState state);
     }
+
+    private static final ThreadLocal<java.util.Set<Class<?>>> ACTIVE_SMART_BLOCK_MODELS =
+        new ThreadLocal<java.util.Set<Class<?>>>() {
+            @Override
+            protected java.util.Set<Class<?>> initialValue() {
+                return new java.util.HashSet<Class<?>>();
+            }
+        };
 
     private LegacyModels() {}
 
@@ -187,6 +199,32 @@ public final class LegacyModels {
         }
     }
 
+    public static List<BakedQuad> invokeSmartBlockModel(
+        SmartBlockModel self,
+        IBlockState state,
+        EnumFacing side,
+        long rand
+    ) {
+        if (self == null || state == null) {
+            return null;
+        }
+        java.util.Set<Class<?>> active = ACTIVE_SMART_BLOCK_MODELS.get();
+        Class<?> cls = self.getClass();
+        if (!active.add(cls)) {
+            return null;
+        }
+        try {
+            IBakedModel next = self.handleBlockState(state);
+            if (next != null && next != self) {
+                List<BakedQuad> quads = next.getQuads(state, side, rand);
+                return quads != null ? quads : Collections.<BakedQuad>emptyList();
+            }
+        } finally {
+            active.remove(cls);
+        }
+        return null;
+    }
+
     public static List<BakedQuad> getFaceQuads(IBakedModel model, EnumFacing face) {
         return model != null ? model.getQuads(null, face, 0L) : Collections.<BakedQuad>emptyList();
     }
@@ -197,5 +235,41 @@ public final class LegacyModels {
 
     public static BakedQuad bakedQuad(int[] vertexData, int tintIndex, EnumFacing face) {
         return new BakedQuad(vertexData, tintIndex, face, Minecraft.getMinecraft().getTextureMapBlocks().getMissingSprite());
+    }
+
+    public static <T> java.util.Optional<T> toJavaOptional(Optional<T> opt) {
+        return opt != null && opt.isPresent() ? java.util.Optional.of(opt.get()) : java.util.Optional.<T>empty();
+    }
+
+    public static void setCustomStateMapper(Block block, final IStateMapper delegate) {
+        if (block == null) {
+            return;
+        }
+        LegacyGameRegistry.markCustomStateMapper(block);
+        if (delegate == null) {
+            ModelLoader.setCustomStateMapper(block, null);
+            return;
+        }
+        ModelLoader.setCustomStateMapper(block, new IStateMapper() {
+            @Override
+            public Map<IBlockState, ModelResourceLocation> putStateModelLocations(Block blockIn) {
+                Map<IBlockState, ModelResourceLocation> raw = delegate.putStateModelLocations(blockIn);
+                if (raw == null || raw.isEmpty()) {
+                    return Collections.<IBlockState, ModelResourceLocation>emptyMap();
+                }
+                Map<IBlockState, ModelResourceLocation> filtered = new LinkedHashMap<IBlockState, ModelResourceLocation>(raw.size());
+                for (Map.Entry<IBlockState, ModelResourceLocation> entry : raw.entrySet()) {
+                    ModelResourceLocation loc = entry.getValue();
+                    if (loc != null && !"null".equals(loc.getResourcePath())) {
+                        filtered.put(entry.getKey(), loc);
+                    }
+                }
+                return filtered;
+            }
+        });
+    }
+
+    public static <T> Optional<T> toGuavaOptional(java.util.Optional<? extends T> opt) {
+        return opt != null && opt.isPresent() ? Optional.<T>of(opt.get()) : Optional.<T>absent();
     }
 }

@@ -1,0 +1,313 @@
+package $C;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.init.Items;
+import net.minecraft.item.ItemBucket;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumFacing;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.FluidTankInfo;
+import net.minecraftforge.fluids.FluidUtil;
+import net.minecraftforge.fluids.UniversalBucket;
+import net.minecraftforge.fluids.capability.IFluidHandlerItem;
+import net.minecraftforge.fluids.capability.IFluidTankProperties;
+import net.minecraftforge.oredict.OreDictionary;
+
+public final class LegacyFluids {
+    private LegacyFluids() {}
+
+    public interface FluidHandler {
+        int fill(EnumFacing from, FluidStack resource, boolean doFill);
+
+        FluidStack drain(EnumFacing from, FluidStack resource, boolean doDrain);
+
+        FluidStack drain(EnumFacing from, int maxDrain, boolean doDrain);
+
+        boolean canFill(EnumFacing from, Fluid fluid);
+
+        boolean canDrain(EnumFacing from, Fluid fluid);
+
+        FluidTankInfo[] getTankInfo(EnumFacing from);
+    }
+
+    public interface FluidContainerItem {
+        FluidStack getFluid(ItemStack container);
+
+        int getCapacity(ItemStack container);
+
+        int fill(ItemStack container, FluidStack resource, boolean doFill);
+
+        FluidStack drain(ItemStack container, int maxDrain, boolean doDrain);
+    }
+
+    public static class FluidContainerData {
+        public final FluidStack fluid;
+        public final ItemStack filledContainer;
+        public final ItemStack emptyContainer;
+
+        public FluidContainerData(FluidStack fluid, ItemStack filledContainer, ItemStack emptyContainer) {
+            this(fluid, filledContainer, emptyContainer, false);
+        }
+
+        public FluidContainerData(FluidStack fluid, ItemStack filledContainer, ItemStack emptyContainer, boolean nullFluidAllowed) {
+            this.fluid = fluid == null ? null : fluid.copy();
+            this.filledContainer = LegacyItemStacks.copy(filledContainer);
+            this.emptyContainer = LegacyItemStacks.copy(emptyContainer);
+            if (this.fluid == null && !nullFluidAllowed) {
+                throw new RuntimeException("Invalid FluidContainerData - fluid is null");
+            }
+        }
+
+        public FluidContainerData copy() {
+            return new FluidContainerData(fluid, filledContainer, emptyContainer, true);
+        }
+    }
+
+    public static final class ContainerRegistry {
+        public static final int BUCKET_VOLUME = Fluid.BUCKET_VOLUME;
+        public static final ItemStack EMPTY_BUCKET = new ItemStack(Items.BUCKET);
+        public static final ItemStack EMPTY_BOTTLE = new ItemStack(Items.GLASS_BOTTLE);
+
+        private static final List<FluidContainerData> REGISTERED = new ArrayList<FluidContainerData>();
+
+        private ContainerRegistry() {}
+
+        public static boolean registerFluidContainer(FluidStack stack, ItemStack filledContainer, ItemStack emptyContainer) {
+            return registerFluidContainer(new FluidContainerData(stack, filledContainer, emptyContainer, false));
+        }
+
+        public static boolean registerFluidContainer(Fluid fluid, ItemStack filledContainer, ItemStack emptyContainer) {
+            if (fluid == null) {
+                return false;
+            }
+            return registerFluidContainer(new FluidStack(fluid, BUCKET_VOLUME), filledContainer, emptyContainer);
+        }
+
+        public static boolean registerFluidContainer(FluidStack stack, ItemStack filledContainer) {
+            return registerFluidContainer(new FluidContainerData(stack, filledContainer, EMPTY_BUCKET, false));
+        }
+
+        public static boolean registerFluidContainer(Fluid fluid, ItemStack filledContainer) {
+            if (fluid == null) {
+                return false;
+            }
+            return registerFluidContainer(new FluidStack(fluid, BUCKET_VOLUME), filledContainer, EMPTY_BUCKET);
+        }
+
+        public static boolean registerFluidContainer(FluidContainerData data) {
+            if (data == null || LegacyItemStacks.isEmpty(data.filledContainer)) {
+                return false;
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData existing : REGISTERED) {
+                    if (matchesTemplate(existing.filledContainer, data.filledContainer)) {
+                        return false;
+                    }
+                }
+                REGISTERED.add(data.copy());
+            }
+            return true;
+        }
+
+        public static FluidStack getFluidForFilledItem(ItemStack container) {
+            if (LegacyItemStacks.isEmpty(container)) {
+                return null;
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData data : REGISTERED) {
+                    if (matchesTemplate(data.filledContainer, container)) {
+                        return data.fluid == null ? null : data.fluid.copy();
+                    }
+                }
+            }
+            FluidStack contained = FluidUtil.getFluidContained(singleCopy(container));
+            return contained == null ? null : contained.copy();
+        }
+
+        public static ItemStack fillFluidContainer(FluidStack resource, ItemStack container) {
+            if (resource == null || resource.amount <= 0 || LegacyItemStacks.isEmpty(container)) {
+                return null;
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData data : REGISTERED) {
+                    if (!LegacyItemStacks.isEmpty(data.emptyContainer)
+                        && matchesTemplate(data.emptyContainer, container)
+                        && data.fluid != null
+                        && data.fluid.isFluidEqual(resource)
+                        && resource.amount >= data.fluid.amount) {
+                        return LegacyItemStacks.copy(data.filledContainer);
+                    }
+                }
+            }
+            ItemStack copy = singleCopy(container);
+            IFluidHandlerItem handler = FluidUtil.getFluidHandler(copy);
+            if (handler != null) {
+                int filled = handler.fill(resource, true);
+                if (filled > 0) {
+                    ItemStack result = handler.getContainer();
+                    if (!LegacyItemStacks.isEmpty(result)) {
+                        return result.copy();
+                    }
+                }
+            }
+            return null;
+        }
+
+        public static ItemStack drainFluidContainer(ItemStack container) {
+            if (LegacyItemStacks.isEmpty(container)) {
+                return null;
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData data : REGISTERED) {
+                    if (matchesTemplate(data.filledContainer, container)) {
+                        return LegacyItemStacks.isEmpty(data.emptyContainer) ? ItemStack.EMPTY : data.emptyContainer.copy();
+                    }
+                }
+            }
+            ItemStack copy = singleCopy(container);
+            IFluidHandlerItem handler = FluidUtil.getFluidHandler(copy);
+            if (handler != null) {
+                FluidStack drained = handler.drain(Integer.MAX_VALUE, true);
+                if (drained != null && drained.amount > 0) {
+                    ItemStack result = handler.getContainer();
+                    return LegacyItemStacks.nonNull(result);
+                }
+            }
+            return null;
+        }
+
+        public static int getContainerCapacity(ItemStack container) {
+            if (LegacyItemStacks.isEmpty(container)) {
+                return 0;
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData data : REGISTERED) {
+                    if (matchesTemplate(data.filledContainer, container) || matchesTemplate(data.emptyContainer, container)) {
+                        return data.fluid != null ? data.fluid.amount : BUCKET_VOLUME;
+                    }
+                }
+            }
+            IFluidHandlerItem handler = FluidUtil.getFluidHandler(singleCopy(container));
+            if (handler != null) {
+                IFluidTankProperties[] props = handler.getTankProperties();
+                if (props != null && props.length > 0 && props[0] != null) {
+                    return props[0].getCapacity();
+                }
+            }
+            return 0;
+        }
+
+        public static int getContainerCapacity(FluidStack fluid, ItemStack container) {
+            if (LegacyItemStacks.isEmpty(container)) {
+                return 0;
+            }
+            if (fluid == null) {
+                return getContainerCapacity(container);
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData data : REGISTERED) {
+                    if ((matchesTemplate(data.filledContainer, container) || matchesTemplate(data.emptyContainer, container))
+                        && data.fluid != null
+                        && data.fluid.isFluidEqual(fluid)) {
+                        return data.fluid.amount;
+                    }
+                }
+            }
+            IFluidHandlerItem handler = FluidUtil.getFluidHandler(singleCopy(container));
+            if (handler != null) {
+                IFluidTankProperties[] props = handler.getTankProperties();
+                if (props != null) {
+                    for (IFluidTankProperties prop : props) {
+                        if (prop != null && (prop.canFillFluidType(fluid) || (prop.getContents() != null && prop.getContents().isFluidEqual(fluid)))) {
+                            return prop.getCapacity();
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
+
+        public static boolean containsFluid(ItemStack container, FluidStack fluid) {
+            if (fluid == null) {
+                return false;
+            }
+            FluidStack contained = getFluidForFilledItem(container);
+            return contained != null && contained.isFluidEqual(fluid) && contained.amount >= fluid.amount;
+        }
+
+        public static boolean isBucket(ItemStack container) {
+            if (LegacyItemStacks.isEmpty(container)) {
+                return false;
+            }
+            if (container.getItem() == Items.BUCKET
+                || container.getItem() instanceof ItemBucket
+                || container.getItem() instanceof UniversalBucket
+                || matchesTemplate(EMPTY_BUCKET, container)) {
+                return true;
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData data : REGISTERED) {
+                    if (matchesTemplate(EMPTY_BUCKET, data.emptyContainer) && matchesTemplate(data.filledContainer, container)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static boolean isContainer(ItemStack container) {
+            return !LegacyItemStacks.isEmpty(container) && (isEmptyContainer(container) || isFilledContainer(container));
+        }
+
+        public static boolean isEmptyContainer(ItemStack container) {
+            if (LegacyItemStacks.isEmpty(container)) {
+                return false;
+            }
+            synchronized (REGISTERED) {
+                for (FluidContainerData data : REGISTERED) {
+                    if (!LegacyItemStacks.isEmpty(data.emptyContainer) && matchesTemplate(data.emptyContainer, container)) {
+                        return true;
+                    }
+                }
+            }
+            ItemStack copy = singleCopy(container);
+            IFluidHandlerItem handler = FluidUtil.getFluidHandler(copy);
+            return handler != null && FluidUtil.getFluidContained(copy) == null;
+        }
+
+        public static boolean isFilledContainer(ItemStack container) {
+            return getFluidForFilledItem(container) != null;
+        }
+
+        public static FluidContainerData[] getRegisteredFluidContainerData() {
+            synchronized (REGISTERED) {
+                FluidContainerData[] copy = new FluidContainerData[REGISTERED.size()];
+                for (int i = 0; i < REGISTERED.size(); i++) {
+                    copy[i] = REGISTERED.get(i).copy();
+                }
+                return copy;
+            }
+        }
+
+        private static ItemStack singleCopy(ItemStack stack) {
+            ItemStack copy = stack.copy();
+            copy.setCount(1);
+            return copy;
+        }
+
+        private static boolean matchesTemplate(ItemStack template, ItemStack candidate) {
+            if (LegacyItemStacks.isEmpty(template) || LegacyItemStacks.isEmpty(candidate)) {
+                return false;
+            }
+            if (template.getItem() != candidate.getItem()) {
+                return false;
+            }
+            if (template.getMetadata() != OreDictionary.WILDCARD_VALUE && template.getMetadata() != candidate.getMetadata()) {
+                return false;
+            }
+            return !template.hasTagCompound() || ItemStack.areItemStackTagsEqual(template, candidate);
+        }
+    }
+}

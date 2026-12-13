@@ -226,6 +226,342 @@ class PlacementReaderTest(unittest.TestCase):
             parsed = reader._server(path, "example", pin, self.session, sneak_placed=[self.id])
             self.assertTrue(parsed["observations"][self.id]["sneaking"])
 
+    def test_expected_support_blocks_and_item_nbt_are_opt_in_and_strict(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected support block"):
+            reader.validate(self.id, dict(self.server, support="minecraft:dirt"), False)
+        with self.assertRaisesRegex(ValueError, "Expected support block mismatch"):
+            reader.validate(self.id, self.integrated, True, support_blocks={self.id: "minecraft:dirt"})
+        with self.assertRaisesRegex(ValueError, "Unexpected block item NBT"):
+            reader.validate(self.id, dict(self.server, itemNbt='{name:"crops"}'), False)
+        with self.assertRaisesRegex(ValueError, "Expected block item NBT mismatch"):
+            reader.validate(self.id, self.integrated, True, block_item_nbt={self.id: '{name:"crops"}'})
+
+        bound_server = dict(self.server, support="minecraft:dirt", itemNbt='{name:"crops"}')
+        bound_client = dict(self.integrated, support="minecraft:dirt", itemNbt='{name:"crops"}')
+        reader.validate(self.id, bound_server, False,
+                        support_blocks={self.id: "minecraft:dirt"},
+                        block_item_nbt={self.id: '{name:"crops"}'})
+        reader.validate(self.id, bound_client, True,
+                        support_blocks={self.id: "minecraft:dirt"},
+                        block_item_nbt={self.id: '{name:"crops"}'})
+
+        for bad_support in ("minecraft:air", "minecraft:stone", "example:soil"):
+            with self.assertRaisesRegex(ValueError, "Bad expectedSupportBlocks"):
+                reader.validate_support_blocks({self.id: bad_support}, "example", {self.id})
+        for bad_nbt in ("", "{}", "name:crops", " {name:1} "):
+            with self.assertRaisesRegex(ValueError, "Bad expectedBlockItemNbt"):
+                reader.validate_block_item_nbt({self.id: bad_nbt}, "example", {self.id})
+
+        pin = "4" * 64
+        prefix = reader.ACTION
+        rows = [
+            f"{prefix}BEGIN example {pin} {self.session} "
+            + json.dumps(dict(BLOCK=[self.id], ITEM=[], MOB=[])),
+            f"{prefix}PLACED {self.id} " + json.dumps(bound_server),
+            f"{prefix}RESTORED {self.session} 1",
+            "Stopping server",
+            "Saving worlds",
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "bound-server.txt"
+            path.write_text("\n".join(rows), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unexpected support block"):
+                reader._server(path, "example", pin, self.session)
+            parsed = reader._server(path, "example", pin, self.session,
+                                    support_blocks={self.id: "minecraft:dirt"},
+                                    block_item_nbt={self.id: '{name:"crops"}'})
+            self.assertEqual(parsed["observations"][self.id]["support"], "minecraft:dirt")
+            self.assertEqual(parsed["observations"][self.id]["itemNbt"], '{name:"crops"}')
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            mod = root / "mods" / "test-file.jar"
+            mod.parent.mkdir()
+            mod.write_bytes(b"unit-test marker")
+            inputs_file = root / "inputs.json"
+            inputs_meta = dict(
+                supportBlocks={self.id: "minecraft:dirt"},
+                blockItemNbt={self.id: '{name:"crops"}'},
+            )
+            inputs_file.write_text(json.dumps(inputs_meta), encoding="utf-8")
+            state = root / ("qa1122-" + self.session) / "level.dat"
+            state.parent.mkdir()
+            state.write_bytes(b"world marker")
+            args = ["-Dmodporter.probe." + name + "=" + value for name, value in (
+                ("target", "example"),
+                ("root", str(root)),
+                ("sha256", reader.sha(mod)),
+                ("session", self.session),
+                ("role", "dedicated"),
+                ("supportBlocks", f"{self.id}=minecraft:dirt"),
+                ("blockItemNbt", reader.encode_block_item_nbt({self.id: '{name:"crops"}'})),
+            )]
+            plan_file = root / "launch-plan.json"
+            plan_file.write_text(json.dumps(dict(
+                session=self.session, gameDir=str(root), jvmArgs=args, role="dedicated",
+                mods={mod.name: reader.sha(mod)},
+            )), encoding="utf-8")
+            record = dict(
+                role="dedicated", launchPlanSha256=reader.sha(plan_file),
+                artifactSha256=reader.sha(mod), inputsSha256=reader.sha(inputs_file),
+                worldSha256=reader.sha(state), adapterSha256="1" * 64,
+            )
+            self.assertEqual(reader.check_plan(root, record, "example", "dedicated", self.session),
+                             record["launchPlanSha256"])
+
+    def test_expected_unplaceable_blocks_is_opt_in_and_strict(self):
+        import verify_world_content as content
+        srv = dict(item=self.id, expected=self.id, unplaceable=True, actor=self.server["actor"],
+                   actorKind="ForgeFakePlayer", serverTicks=10)
+        cli = dict(item=self.id, expected=self.id, unplaceable=True, actor=self.integrated["actor"],
+                   actorKind="IntegratedPlayer", serverTicks=10, clientLoaded=True)
+        with self.assertRaisesRegex(ValueError, "Unexpected unplaceable block"):
+            reader.validate(self.id, srv, False)
+        with self.assertRaisesRegex(ValueError, "Unexpected unplaceable block"):
+            reader.validate(self.id, cli, True)
+        with self.assertRaisesRegex(ValueError, "Unexpected unplaceable block"):
+            content.validate_sample("BLOCK/" + self.id, cli)
+        with self.assertRaisesRegex(ValueError, "Invalid unplaceable block observation"):
+            reader.validate(self.id, self.server, False, unplaceable_blocks=[self.id])
+
+        reader.validate(self.id, srv, False, unplaceable_blocks=[self.id])
+        reader.validate(self.id, cli, True, unplaceable_blocks=[self.id])
+        content.validate_sample("BLOCK/" + self.id, cli, unplaceable_blocks={self.id})
+
+        pin = "5" * 64
+        prefix = reader.ACTION
+        rows = [
+            f"{prefix}BEGIN example {pin} {self.session} " + json.dumps(dict(BLOCK=[self.id], ITEM=[], MOB=[])),
+            f"{prefix}UNPLACEABLE {self.id} " + json.dumps(srv),
+            f"{prefix}RESTORED {self.session} 1",
+            "Stopping server",
+            "Saving worlds",
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "unplaceable-server.txt"
+            path.write_text("\n".join(rows), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unplaceable block binding mismatch"):
+                reader._server(path, "example", pin, self.session)
+            parsed = reader._server(path, "example", pin, self.session, unplaceable_blocks=[self.id])
+            self.assertTrue(parsed["observations"][self.id]["unplaceable"])
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            mod = root / "mods" / "test-file.jar"
+            mod.parent.mkdir()
+            mod.write_bytes(b"unit-test marker")
+            inputs_file = root / "inputs.json"
+            inputs_file.write_text(json.dumps(dict(unplaceableBlocks=[self.id])), encoding="utf-8")
+            state = root / ("qa1122-" + self.session) / "level.dat"
+            state.parent.mkdir()
+            state.write_bytes(b"world marker")
+            args = ["-Dmodporter.probe." + name + "=" + value for name, value in (
+                ("target", "example"), ("root", str(root)), ("sha256", reader.sha(mod)),
+                ("session", self.session), ("role", "dedicated"), ("unplaceableBlocks", self.id))]
+            plan_file = root / "launch-plan.json"
+            plan_file.write_text(json.dumps(dict(
+                session=self.session, gameDir=str(root), jvmArgs=args, role="dedicated",
+                mods={mod.name: reader.sha(mod)})), encoding="utf-8")
+            record = dict(
+                role="dedicated", launchPlanSha256=reader.sha(plan_file),
+                artifactSha256=reader.sha(mod), inputsSha256=reader.sha(inputs_file),
+                worldSha256=reader.sha(state), adapterSha256="1" * 64)
+            self.assertEqual(reader.check_plan(root, record, "example", "dedicated", self.session),
+                             record["launchPlanSha256"])
+
+    def test_inherited_asset_diagnostics_are_source_proven_and_strict(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            src_res = base / "src_res"
+            src_ns = src_res / "assets" / "example"
+            (src_ns / "models" / "item").mkdir(parents=True)
+            (src_ns / "blockstates").mkdir(parents=True)
+            (src_ns / "textures" / "items").mkdir(parents=True)
+            (src_ns / "models" / "item" / "badTex.json").write_text(
+                '{"parent":"builtin/generated","textures":{"layer0":"example:items/missingTex"}}',
+                encoding="utf-8",
+            )
+            (src_ns / "models" / "item" / "goodItem.json").write_text(
+                '{"parent":"builtin/generated","textures":{"layer0":"example:items/realTex"}}',
+                encoding="utf-8",
+            )
+            (src_ns / "textures" / "items" / "realTex.png").write_bytes(b"PNG-DATA")
+            (src_ns / "blockstates" / "pump.json").write_text(
+                """{
+                  "forge_marker": 1,
+                  "variants": {
+                    "tier": { "tier-0": {}, "tier-1": {} },
+                    "rotation": { "east": {} }
+                  }
+                }""",
+                encoding="utf-8",
+            )
+            (src_ns / "blockstates" / "fluid.json").write_text(
+                """{
+                  "forge_marker": 1,
+                  "variants": { "level": { 0:{}, 1:{} }, "inventory": [{}] }
+                }""",
+                encoding="utf-8",
+            )
+
+            cand_jar = base / "example-1.12.2.jar"
+            with zipfile.ZipFile(cand_jar, "w") as z:
+                z.writestr(
+                    "assets/example/models/item/badtex.json",
+                    '{"parent":"builtin/generated","textures":{"layer0":"example:items/missingtex"}}',
+                )
+                z.writestr(
+                    "assets/example/models/item/gooditem.json",
+                    '{"parent":"builtin/generated","textures":{"layer0":"example:items/realtex"}}',
+                )
+                z.writestr("assets/example/textures/items/realtex.png", b"PNG-DATA")
+                z.writestr(
+                    "assets/example/blockstates/pump.json",
+                    '{"forge_marker":1,"variants":{"tier":{"tier_0":{},"tier_1":{}},"rotation":{"east":{}}}}',
+                )
+                z.writestr(
+                    "assets/example/blockstates/fluid.json",
+                    '{"forge_marker":1,"variants":{"level":{"0":{},"1":{}},"inventory":[{}]}}',
+                )
+
+            dep_jar = base / "dep-1.12.2.jar"
+            with zipfile.ZipFile(dep_jar, "w") as z:
+                z.writestr("assets/other/textures/items/other.png", b"PNG")
+
+            spec = {
+                "sourceResourcesDir": str(src_res),
+                "missingTextures": ["textures/items/missingtex.png"],
+                "missingVariants": [
+                    "example:absentblock#inventory",
+                    "example:absentblock#normal",
+                    "example:pump#rotation=east,tier=tier_3",
+                ],
+            }
+            validated = reader.validate_inherited_asset_diagnostics(
+                spec, "example", cand_jar, runtime_jars=[cand_jar, dep_jar]
+            )
+            self.assertEqual(validated["missingTextures"], ["textures/items/missingtex.png"])
+
+            # Construct valid pre-world + post-boot client log matching the spec
+            log_lines = [
+                "[08:00:00] [Client thread/INFO] [FML]: Loading",
+                "[08:00:01] [Client thread/ERROR] [FML]: Exception loading model for variant example:absentblock#inventory, normal location exception: ",
+                "net.minecraftforge.client.model.ModelLoaderRegistry$LoaderException: Exception loading model example:item/absentblock with loader VanillaLoader.INSTANCE, skipping",
+                "\tat net.minecraftforge.client.model.ModelLoaderRegistry.getModel(ModelLoaderRegistry.java:161)",
+                "Caused by: java.io.FileNotFoundException: example:models/item/absentblock.json",
+                "\tat net.minecraft.client.resources.FallbackResourceManager.func_110536_a(FallbackResourceManager.java:69)",
+                "[08:00:01] [Client thread/ERROR] [FML]: Exception loading model for variant example:pump#rotation=east,tier=tier_3",
+                "net.minecraftforge.client.model.ModelLoaderRegistry$LoaderException: Exception loading model example:pump#rotation=east,tier=tier_3 with loader VariantLoader.INSTANCE, skipping",
+                "\tat net.minecraftforge.client.model.ModelLoaderRegistry.getModel(ModelLoaderRegistry.java:161)",
+                "Caused by: net.minecraft.client.renderer.block.model.ModelBlockDefinition$MissingVariantException",
+                "\tat net.minecraft.client.renderer.block.model.ModelBlockDefinition.func_188004_c(ModelBlockDefinition.java:83)",
+                "[08:00:01] [Client thread/FATAL] [FML]: Suppressed additional 1 model loading errors for domain example",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: +=+=+=+=+=+=+=+=",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: The following texture errors were found.",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: ==================",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]:   DOMAIN example",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: ------------------",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]:   domain example is missing 1 texture",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]:     domain example has 1 location:",
+                f"[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]:       mod example resources at C:\\mods\\{cand_jar.name}",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: -------------------------",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]:     The missing resources for domain example are:",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]:       textures/items/missingtex.png",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: -------------------------",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]:     No other errors exist for domain example",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: ==================",
+                "[08:00:02] [Client thread/ERROR] [FML.TEXTURE_ERRORS]: +=+=+=+=+=+=+=+=",
+                f"[08:00:03] [Client thread/INFO] [STDOUT]: [ClientWorld1122:boot:1]: MODPORTER1122_CLIENT_TARGET_OK example {'1'*64} {self.session}",
+                "[08:00:04] [Server thread/INFO]: Loaded",
+            ]
+            log_text = "\n".join(log_lines)
+            audit = reader.verify_client_log_alarms(log_text, "example", cand_jar.name, inherited=validated)
+            self.assertEqual(audit["totalMissingVariants"], 3)
+            self.assertEqual(audit["suppressedVariantCount"], 1)
+
+            # 1. Default strict mode without binding rejects the log
+            with self.assertRaisesRegex(ValueError, "Failed or mixed client log"):
+                reader.verify_client_log_alarms(log_text, "example", cand_jar.name, inherited=None)
+
+            # 2. Any in-world error after MODPORTER1122_CLIENT_TARGET_OK fails even with binding
+            with self.assertRaisesRegex(ValueError, "Failed or mixed client log"):
+                reader.verify_client_log_alarms(
+                    log_text + "\n[08:00:05] [Server thread/ERROR]: Ticking block entity",
+                    "example",
+                    cand_jar.name,
+                    inherited=validated,
+                )
+
+            # 3. Extra suppressed model loading error fails
+            with self.assertRaisesRegex(ValueError, "Missing variant count mismatch"):
+                reader.verify_client_log_alarms(
+                    log_text.replace("Suppressed additional 1", "Suppressed additional 2"),
+                    "example",
+                    cand_jar.name,
+                    inherited=validated,
+                )
+
+            # 4. Non-ModelLoader pre-world error or JsonSyntaxException fails
+            with self.assertRaisesRegex(ValueError, "Unverified pre-world client error"):
+                reader.verify_client_log_alarms(
+                    "[08:00:00] [Client thread/ERROR] [FML]: Broken mixin\n" + log_text,
+                    "example",
+                    cand_jar.name,
+                    inherited=validated,
+                )
+            with self.assertRaisesRegex(ValueError, "Unexpected cause in ModelLoader"):
+                reader.verify_client_log_alarms(
+                    log_text.replace(
+                        "Caused by: java.io.FileNotFoundException: example:models/item/absentblock.json",
+                        "Caused by: com.google.gson.JsonSyntaxException: bad json",
+                    ),
+                    "example",
+                    cand_jar.name,
+                    inherited=validated,
+                )
+
+            # 5. Wrong domain fails
+            with self.assertRaisesRegex(ValueError, "Unverified pre-world client error"):
+                reader.verify_client_log_alarms(
+                    log_text.replace("example:absentblock#inventory", "other:absentblock#inventory"),
+                    "example",
+                    cand_jar.name,
+                    inherited=validated,
+                )
+
+            # 6. Unproven variants & textures fail validate_inherited_asset_diagnostics
+            with self.assertRaisesRegex(ValueError, "Variant example:pump#rotation=east,tier=tier_0 exists"):
+                reader.validate_inherited_asset_diagnostics(
+                    dict(spec, missingVariants=["example:pump#rotation=east,tier=tier_0"]),
+                    "example",
+                    cand_jar,
+                )
+            with self.assertRaisesRegex(ValueError, "Item model exists in 1.8.9 source resources"):
+                reader.validate_inherited_asset_diagnostics(
+                    dict(spec, missingVariants=["example:gooditem#inventory"]),
+                    "example",
+                    cand_jar,
+                )
+            with self.assertRaisesRegex(ValueError, "Inventory variant exists in 1.8.9 source blockstate"):
+                reader.validate_inherited_asset_diagnostics(
+                    dict(spec, missingVariants=["example:fluid#inventory"]),
+                    "example",
+                    cand_jar,
+                )
+            with self.assertRaisesRegex(ValueError, "Inherited missing texture exists in 1.8.9 source resources"):
+                reader.validate_inherited_asset_diagnostics(
+                    dict(spec, missingTextures=["textures/items/realtex.png"]),
+                    "example",
+                    cand_jar,
+                )
+            with self.assertRaisesRegex(ValueError, "not referenced by any 1.8.9 model/blockstate JSON"):
+                reader.validate_inherited_asset_diagnostics(
+                    dict(spec, missingTextures=["textures/items/unreferenced.png"]),
+                    "example",
+                    cand_jar,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

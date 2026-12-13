@@ -12,6 +12,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.Future;
+import net.minecraft.block.Block;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiIngameMenu;
@@ -63,6 +64,10 @@ public final class ClientWorld1122 {
     private final Set<String> selfClearingItems = new HashSet<>();
     private final Set<String> selfDespawningMobs = new HashSet<>();
     private final Set<String> sneakPlacedBlocks = new HashSet<>();
+    private Map<String, Block> supportBlocks;
+    private Map<String, String> blockItemNbt;
+    private Set<String> unplaceableBlocks;
+    private volatile Block currentSupport = Blocks.STONE;
     private Minecraft game;
     private IntegratedServer server;
     private WorldServer world;
@@ -77,7 +82,7 @@ public final class ClientWorld1122 {
     private Item item;
     private int age,step,selected,index,serverTick,frames,aimId,settled;
     private volatile int entityId;
-    private boolean flying,spawning,observed,ground,serverReady,dropCanceled,selfClearing,selfDespawning,sneakBlock;
+    private boolean flying,spawning,observed,ground,serverReady,dropCanceled,selfClearing,selfDespawning,sneakBlock,unplaceableBlock;
     private volatile boolean clientSeen;
     private double x,y,z;
     private float yaw,pitch;
@@ -126,6 +131,9 @@ public final class ClientWorld1122 {
             String trimmed = entry.trim();
             if (!trimmed.isEmpty()) sneakPlacedBlocks.add(trimmed);
         }
+        supportBlocks = LiveContent.parseSupportBlocks();
+        blockItemNbt = LiveContent.parseBlockItemNbt();
+        unplaceableBlocks = LiveContent.parseUnplaceableBlocks();
         game = Minecraft.getMinecraft();
         home = new File(System.getProperty("modporter.probe.root")).getCanonicalFile();
         require(home.equals(game.mcDataDir.getCanonicalFile()) && !new File(home,"saves/"+live.worldName).exists() &&
@@ -183,12 +191,16 @@ public final class ClientWorld1122 {
             IBlockState state = (floor && b.getY()==pos.getY()-1 ? Blocks.STONE : Blocks.AIR).getDefaultState();
             if (!world.getBlockState(b).equals(state)) require(world.setBlockState(b,state,3),"Failed to restore test area: "+b);
         }
+        for(Entity e:new ArrayList<Entity>(world.loadedEntityList)) {
+            if(e!=keep && !(e instanceof EntityPlayer) && !previous.contains(e.getUniqueID()) && e.getDistanceSq(pos)<110) e.setDead();
+        }
     }
     private void equip() {
         EntityPlayerMP p=player();
         if(p.openContainer!=p.inventoryContainer) p.closeScreen();
         p.stopActiveHand();
-        p.setHeldItem(EnumHand.MAIN_HAND,new ItemStack(item,1));
+        String nbt = "BLOCK".equals(kind) ? blockItemNbt.get(id) : null;
+        p.setHeldItem(EnumHand.MAIN_HAND,LiveContent.buildStack(item, nbt));
         p.inventoryContainer.detectAndSendChanges();
         require(p.getHeldItemMainhand().getItem()==item,"Missing server hand");
     }
@@ -197,12 +209,22 @@ public final class ClientWorld1122 {
         key=queue.get(index);
         String[] pair=key.split("/",2); kind=pair[0]; id=pair[1]; item=live.items.get(id);
         log("CHECK "+kind+" "+id);
-        sample=null; ground=false; placement=null; synced=null; dropCanceled=false; selfClearing=false; selfDespawning=false; sneakBlock=false; clientSeen=false; entityId=-1;
+        sample=null; ground=false; placement=null; synced=null; dropCanceled=false; selfClearing=false; selfDespawning=false; sneakBlock=false; unplaceableBlock=false; currentSupport=Blocks.STONE; clientSeen=false; entityId=-1;
         serverTick=server.getTickCounter();
         if(kind.equals("BLOCK")) {
+            if (unplaceableBlocks.contains(id)) {
+                Block expectedBlock = ((ItemBlock)item).getBlock();
+                require(expectedBlock != null && expectedBlock != Blocks.AIR && expectedBlock.getRegistryName() != null
+                    && expectedBlock.getRegistryName().toString().equals(id), "Invalid unplaceable block: " + id);
+                unplaceableBlock = true;
+                return;
+            }
+            Block support = supportBlocks.containsKey(id) ? supportBlocks.get(id) : Blocks.STONE;
+            currentSupport = support;
+            if (support != Blocks.STONE) require(world.setBlockState(pos.down(), support.getDefaultState(), 3), "Failed to set support block for " + id);
             equip();
             sneakBlock=sneakPlacedBlocks.contains(id);
-            placement=new LiveContent.Placement(world,player(),pos,(ItemBlock)item,sneakBlock);
+            placement=new LiveContent.Placement(world,player(),pos,(ItemBlock)item,sneakBlock,support,blockItemNbt.get(id));
             MinecraftForge.EVENT_BUS.register(placement);
             return;
         }
@@ -272,7 +294,15 @@ public final class ClientWorld1122 {
         int ticks=server.getTickCounter()-serverTick;
         Map<String,Object> result=new TreeMap<>();
         require(ticks>=10,"No sustained observation "+key);
-        if (kind.equals("BLOCK")) {
+        if (kind.equals("BLOCK") && unplaceableBlock) {
+            require(world.getBlockState(pos).getBlock() == Blocks.AIR, "Unplaceable block modified world: " + id);
+            result.put("item", id);
+            result.put("expected", id);
+            result.put("unplaceable", true);
+            result.put("actor", player().getUniqueID().toString());
+            result.put("actorKind", "IntegratedPlayer");
+            result.put("serverTicks", ticks);
+        } else if (kind.equals("BLOCK")) {
             result=placement.evidence(ticks);
             require(synced!=null && synced.equals(placement.read()),"Placement changed or client and server disagree");
             result.put("clientState",synced.toString()); result.put("clientBefore","minecraft:air");
@@ -377,9 +407,10 @@ public final class ClientWorld1122 {
                 preview=true;
                 p.setGameType(GameType.SURVIVAL);
                 for(Item entry:live.items.values()) {
-                    if(selfClearingItems.contains(entry.getRegistryName().toString())) continue;
+                    String entryId = entry.getRegistryName().toString();
+                    if(selfClearingItems.contains(entryId) || unplaceableBlocks.contains(entryId)) continue;
                     if(shown>=36) break;
-                    p.inventory.setInventorySlotContents(shown++,new ItemStack(entry));
+                    p.inventory.setInventorySlotContents(shown++,LiveContent.buildStack(entry,blockItemNbt.get(entryId)));
                 }
                 p.inventoryContainer.detectAndSendChanges();
                 break;
@@ -429,7 +460,7 @@ public final class ClientWorld1122 {
         if(hit==null || !held() || game.currentScreen!=null || game.player.isHandActive()) return false;
         if(action.endsWith("AIR")) return hit.typeOfHit.name().equals("MISS");
         if(action.endsWith("BLOCK")) return hit.typeOfHit.name().equals("BLOCK") && pos.down().equals(hit.getBlockPos()) &&
-            hit.sideHit==EnumFacing.UP && game.world.getBlockState(pos.down()).getBlock()==Blocks.STONE;
+            hit.sideHit==EnumFacing.UP && game.world.getBlockState(pos.down()).getBlock()==currentSupport;
         return hit.typeOfHit.name().equals("ENTITY") && hit.entityHit instanceof EntityCow &&
             hit.entityHit.isEntityAlive() && ((EntityCow)hit.entityHit).getHealth()>0 && hit.entityHit.getEntityId()==aimId;
     }
@@ -475,7 +506,8 @@ public final class ClientWorld1122 {
         if (game.playerController.getCurrentGameType()!=GameType.SURVIVAL || game.player.capabilities.isCreativeMode) return false;
         int i=0;
         for(Item entry:live.items.values()) {
-            if(selfClearingItems.contains(entry.getRegistryName().toString())) continue;
+            String entryId = entry.getRegistryName().toString();
+            if(selfClearingItems.contains(entryId) || unplaceableBlocks.contains(entryId)) continue;
             if(i==shown) break;
             if(game.player.inventory.getStackInSlot(i++).getItem()!=entry) return false;
         }
@@ -513,6 +545,7 @@ public final class ClientWorld1122 {
                     task(1,3); return;
                 case 3:
                     if(kind.equals("BLOCK")) {
+                        if(unplaceableBlock) { task(5,9); return; }
                         if(sneakBlock) KeyBinding.setKeyBindState(game.gameSettings.keyBindSneak.getKeyCode(), true);
                         if(game.world.getBlockState(pos).getBlock()==Blocks.AIR) queueInput("USE_BLOCK");
                     } else if(kind.equals("ITEM") && selfClearing) {
@@ -554,8 +587,9 @@ public final class ClientWorld1122 {
                     return;
                 case 9:
                     dismissScreen();
-                    if(kind.equals("BLOCK")) require(synced.equals(game.world.getBlockState(pos)),"Late client state divergence");
-                    else if(kind.equals("MOB") && selfDespawning) require(seenOnClient(),"Client never observed self-despawning mob");
+                    if(kind.equals("BLOCK")) {
+                        if(!unplaceableBlock) require(synced.equals(game.world.getBlockState(pos)),"Late client state divergence");
+                    } else if(kind.equals("MOB") && selfDespawning) require(seenOnClient(),"Client never observed self-despawning mob");
                     else require(visible(),"Late entity divergence");
                     if(!serverReady) {task(5,9);return;}
                     index++;next(2);return;

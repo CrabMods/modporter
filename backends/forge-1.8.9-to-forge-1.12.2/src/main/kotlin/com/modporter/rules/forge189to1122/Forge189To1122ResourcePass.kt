@@ -24,19 +24,23 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
         val moves = loadClassMoves()
 
         for (root in roots) {
-            // 1. mcmod.info version update
+            // 1. mcmod.info version and lowercase modid update
             val mcmod = root.resolve("mcmod.info")
             if (Files.isRegularFile(mcmod)) {
                 val before = Files.readString(mcmod)
-                val after = before.replace(Regex("""("mcversion"\s*:\s*")1\.8\.9(")"""), "${'$'}11.12.2${'$'}2")
+                var after = before.replace(Regex("""("mcversion"\s*:\s*")1\.8\.9(")"""), "${'$'}11.12.2${'$'}2")
+                after = Regex("""("modid"\s*:\s*")([^"]+)(")""").replace(after) { m ->
+                    "${m.groupValues[1]}${m.groupValues[2].lowercase()}${m.groupValues[3]}"
+                }
                 if (after != before) {
-                    changes += Change(project.relativize(mcmod), 1, "Update mcmod.info mcversion to 1.12.2", "1.8.9", "1.12.2",
+                    changes += Change(project.relativize(mcmod), 1, "Update mcmod.info mcversion to 1.12.2 and lowercase modid", "1.8.9 / mixed-case modid", "1.12.2 / lowercase modid",
                         Confidence.HIGH, "forge189-1122-mcmod-info")
                     if (apply) Files.writeString(mcmod, after, StandardCharsets.UTF_8)
                 }
             }
 
             // 2. pack.mcmeta pack_format 3
+            val assetsDir = root.resolve("assets")
             val mcmeta = root.resolve("pack.mcmeta")
             if (Files.isRegularFile(mcmeta)) {
                 val before = Files.readString(mcmeta)
@@ -46,10 +50,26 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                         Confidence.HIGH, "forge189-1122-pack-mcmeta")
                     if (apply) Files.writeString(mcmeta, after, StandardCharsets.UTF_8)
                 }
+            } else if (Files.isDirectory(assetsDir)) {
+                changes += Change(project.relativize(mcmeta), 1, "Create pack.mcmeta with pack_format 3 for 1.12.2 resources", "", "3",
+                    Confidence.HIGH, "forge189-1122-pack-mcmeta")
+                if (apply) {
+                    Files.writeString(
+                        mcmeta,
+                        """
+                        {
+                          "pack": {
+                            "pack_format": 3,
+                            "description": "Mod resources"
+                          }
+                        }
+                        """.trimIndent() + "\n",
+                        StandardCharsets.UTF_8
+                    )
+                }
             }
 
             // 3. Lowercase asset files & JSON asset references under assets/
-            val assetsDir = root.resolve("assets")
             if (Files.isDirectory(assetsDir)) {
                 val allFiles = Files.walk(assetsDir).use { s -> s.filter { Files.isRegularFile(it) }.sorted().toList() }
                 for (file in allFiles) {
@@ -72,6 +92,14 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                                 afterJson = qualifiedJson
                             }
                         }
+                        if (relToAssets.nameCount >= 3 && relToAssets.getName(1).toString().equals("blockstates", ignoreCase = true)) {
+                            val sanitizedBlockstate = sanitizeBlockstateJsonKeys(afterJson)
+                            if (sanitizedBlockstate != afterJson) {
+                                changes += Change(project.relativize(file), 1, "Sanitize blockstate property/variant names for 1.12.2",
+                                    "", loweredRel, Confidence.HIGH, "forge189-1122-blockstate-property-name")
+                                afterJson = sanitizedBlockstate
+                            }
+                        }
                         if (afterJson != beforeJson && apply) {
                             Files.writeString(file, afterJson, StandardCharsets.UTF_8)
                         }
@@ -90,7 +118,10 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                         }
                     }
                 }
-                if (apply) pruneEmptyDirectories(assetsDir)
+                if (apply) {
+                    pruneEmptyDirectories(assetsDir)
+                    lowercaseDirectories(assetsDir)
+                }
             }
 
             // 4. Existing Forge AT config class-move updates (both root-level and META-INF *_at.cfg)
@@ -113,7 +144,7 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
     }
 
     private fun lowercaseJsonAssetRefs(json: String): String =
-        Regex(""""([a-z0-9_.-]+:[A-Za-z0-9_./-]+)"""").replace(json) { m ->
+        Regex(""""([A-Za-z0-9_.-]+:(?!//)[A-Za-z0-9_./-]+)"""").replace(json) { m ->
             "\"" + m.groupValues[1].lowercase() + "\""
         }
 
@@ -209,6 +240,118 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
         return sb.toString()
     }
 
+    private fun sanitizeStateName(raw: String): String =
+        raw.lowercase(java.util.Locale.ENGLISH).replace(Regex("[^a-z0-9_]"), "_")
+
+    /** Sanitizes blockstate variant property names and values to match 1.12.2 `^[a-z0-9_]+$`. */
+    private fun sanitizeBlockstateJsonKeys(json: String): String {
+        val modelKeys = setOf(
+            "model", "textures", "x", "y", "z", "uvlock", "transform",
+            "submodel", "custom", "smooth_lighting", "gui3d", "weight",
+            "ambientocclusion", "elements", "display"
+        )
+        val sb = StringBuilder(json.length)
+        var i = 0
+        var braceDepth = 0
+        var bracketDepth = 0
+        var inVariants = false
+        var variantsDepth = 0
+        var lastKey: String? = null
+        var expectingValue = false
+
+        while (i < json.length) {
+            val c = json[i]
+            if (c == '"') {
+                val start = i
+                i++
+                val content = StringBuilder()
+                while (i < json.length) {
+                    val sc = json[i]
+                    if (sc == '\\' && i + 1 < json.length) {
+                        content.append(sc).append(json[i + 1])
+                        i += 2
+                    } else if (sc == '"') {
+                        i++
+                        break
+                    } else {
+                        content.append(sc)
+                        i++
+                    }
+                }
+                val rawValue = content.toString()
+                var j = i
+                while (j < json.length && json[j].isWhitespace()) j++
+                val isKey = j < json.length && json[j] == ':'
+
+                val replacementKey = if (isKey && inVariants && bracketDepth == 0) {
+                    when (braceDepth) {
+                        2 -> if ('=' in rawValue) {
+                            rawValue.split(',').joinToString(",") { part ->
+                                val eq = part.indexOf('=')
+                                if (eq >= 0) "${sanitizeStateName(part.substring(0, eq))}=${sanitizeStateName(part.substring(eq + 1))}"
+                                else sanitizeStateName(part)
+                            }
+                        } else if (rawValue !in setOf("normal", "inventory")) {
+                            sanitizeStateName(rawValue)
+                        } else null
+                        3 -> if (rawValue !in modelKeys) sanitizeStateName(rawValue) else null
+                        else -> null
+                    }
+                } else null
+
+                if (replacementKey != null && replacementKey != rawValue) {
+                    sb.append('"').append(replacementKey).append('"')
+                } else {
+                    sb.append(json, start, i)
+                }
+
+                if (isKey) {
+                    lastKey = rawValue
+                    expectingValue = false
+                } else {
+                    expectingValue = false
+                }
+                continue
+            }
+
+            when (c) {
+                '{' -> {
+                    braceDepth++
+                    if (!inVariants && braceDepth == 2 && expectingValue && lastKey == "variants") {
+                        inVariants = true
+                        variantsDepth = braceDepth
+                    }
+                    expectingValue = false
+                    lastKey = null
+                }
+                '}' -> {
+                    if (inVariants && braceDepth == variantsDepth) {
+                        inVariants = false
+                    }
+                    if (braceDepth > 0) braceDepth--
+                    expectingValue = false
+                    lastKey = null
+                }
+                '[' -> {
+                    bracketDepth++
+                    expectingValue = false
+                }
+                ']' -> {
+                    if (bracketDepth > 0) bracketDepth--
+                    expectingValue = false
+                }
+                ':' -> expectingValue = true
+                ',' -> {
+                    expectingValue = false
+                    lastKey = null
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
+
     private fun rewriteAtFile(text: String, moves: Map<String, String>): String =
         text.lineSequence().joinToString("\n") { line ->
             val trimmed = line.trim()
@@ -241,6 +384,39 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
         for (dir in dirs) {
             if (dir != root && Files.list(dir).use { !it.findFirst().isPresent }) {
                 Files.deleteIfExists(dir)
+            }
+        }
+    }
+
+    private fun lowercaseDirectories(assetsRoot: Path) {
+        val dirs = Files.walk(assetsRoot).use { s ->
+            s.filter { Files.isDirectory(it) && it != assetsRoot }
+                .sorted(compareByDescending<Path> { it.nameCount }.thenByDescending { it.toString() })
+                .toList()
+        }
+        for (dir in dirs) {
+            if (!Files.exists(dir)) continue
+            val name = dir.fileName.toString()
+            val lowered = name.lowercase(java.util.Locale.ENGLISH)
+            if (name == lowered) continue
+            val target = dir.parent.resolve(lowered)
+            if (!Files.exists(target) || Files.isSameFile(dir, target)) {
+                val temp = dir.parent.resolve("modporter-dir-rename-${java.util.UUID.randomUUID()}")
+                Files.move(dir, temp)
+                Files.move(temp, target)
+            } else {
+                val files = Files.walk(dir).use { s -> s.filter { Files.isRegularFile(it) }.toList() }
+                for (f in files) {
+                    val dst = target.resolve(dir.relativize(f))
+                    Files.createDirectories(dst.parent)
+                    if (!Files.exists(dst)) {
+                        Files.move(f, dst)
+                    }
+                }
+                pruneEmptyDirectories(dir)
+                if (Files.isDirectory(dir) && Files.list(dir).use { !it.findFirst().isPresent }) {
+                    Files.deleteIfExists(dir)
+                }
             }
         }
     }

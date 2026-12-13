@@ -31,6 +31,21 @@ internal class Forge189ApiRules private constructor(val entries: List<Entry>) {
     val argumentTargets: Set<String> = byKind["argument"].orEmpty().mapTo(HashSet()) { it.key.substringAfter('#') }
     private val arguments = byKind["argument"].orEmpty().associateBy { it.key }
     private val switches: Map<String, Entry> = byKind["switch"].orEmpty().associateBy { it.key }
+    private val callsByOwnerAndName: Map<Pair<String, String>, List<Pair<String, Entry>>> =
+        byKind["call"].orEmpty()
+            .mapNotNull { entry ->
+                val norm = normalizeKey(entry.key)
+                val hash = norm.indexOf('#')
+                val paren = norm.indexOf('(', hash + 1)
+                if (hash < 0 || paren < 0) null
+                else (norm.substring(0, hash) to norm.substring(hash + 1, paren)) to (norm.substring(paren) to entry)
+            }
+            .groupBy({ it.first }, { it.second })
+
+    fun callsFor(owner: String, methodName: String, superCall: Boolean): List<Pair<String, Entry>> =
+        callsByOwnerAndName[owner to methodName].orEmpty().filter { (_, e) ->
+            if (superCall) !e.flag("nonsuper") else !e.flag("super")
+        }
 
     fun call(key: String, superCall: Boolean): Entry? = keyed["call $key"].orEmpty().lastOrNull {
         if (superCall) !it.flag("nonsuper") else !it.flag("super")
