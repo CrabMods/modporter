@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
+import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import kotlin.io.path.exists
@@ -81,7 +82,7 @@ internal object Forge1192Metadata : Pass {
      * known table keys. Recognize their template forms without treating arbitrary
      * interpolation as TOML or reformatting the untouched table and dependencies.
      */
-    private fun nativeModIdTemplateBinding(project: Path): Boolean {
+    private fun nativeModIdTemplateBinding(project: Path, toml: String): Boolean {
         val build = project.resolve("build.gradle")
         val properties = project.resolve("gradle.properties")
         if (!build.isRegularFile(LinkOption.NOFOLLOW_LINKS) ||
@@ -100,23 +101,100 @@ internal object Forge1192Metadata : Pass {
         if (!simpleTopLevelGroovyPrefix(g.substring(0, block.range.first))) return false
         val lines = block.value.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
         val mapEnd = lines.indexOf("]")
-        if (mapEnd < 3 || lines[1] != "var replaceProperties = [" ||
-            lines.drop(mapEnd + 1) != listOf(
-                "inputs.properties replaceProperties",
-                "filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {",
-                "expand replaceProperties + [project: project]", "}", "}"
-            )) return false
+        if (mapEnd < 3 || lines[1] != "var replaceProperties = [") return false
+        val expand = listOf(
+            "inputs.properties replaceProperties",
+            "filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {",
+            "expand replaceProperties + [project: project]", "}"
+        )
+        if (lines.drop(mapEnd + 1).take(expand.size) != expand) return false
+        val tail = lines.drop(mapEnd + 1 + expand.size)
+        val extra = tail != listOf("}")
+        if (extra && !rootLogoCopy(project, g, toml, tail)) return false
         val parts = lines.subList(2, mapEnd).joinToString(" ").removeSuffix(",").split(',').map(String::trim)
         val pair = Regex("""([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*([A-Za-z_][A-Za-z0-9_]*)""")
         val pairs = parts.map { pair.matchEntire(it)?.groupValues ?: return false }
+        if (extra && pairs.any { it[1] != it[2] }) return false
         return pairs.map { it[1] }.distinct().size == pairs.size &&
             pairs.singleOrNull { it[1] == "mod_id" }?.get(2) == "mod_id"
+    }
+
+    private const val GENERATED_ROOT = "sourceSets.main.resources { srcDir 'src/generated/resources' }"
+
+    // A sibling copy spec can be disjoint from expansion. Prove only a
+    // single unmapped project-root image named by the mods table. Do not
+    // evaluate Groovy, decode the image or change any copy instructions.
+    private fun rootLogoCopy(project: Path, build: String, toml: String, lines: List<String>): Boolean {
+        if (lines.size != 4 || lines.first() != "from(project.projectDir) {" ||
+            lines.takeLast(2) != listOf("}", "}")) return false
+        val name = Regex("""include '([A-Za-z0-9][A-Za-z0-9_-]*\.png)'""")
+            .matchEntire(lines[1])?.groupValues?.get(1) ?: return false
+        val statements = build.lineSequence().map(String::trim).filterNot { it.startsWith("//") }.toList()
+        val activeBuild = statements.joinToString("\n")
+        if (Regex("""\bprocessResources\b""").findAll(activeBuild).count() != 1 ||
+            Regex("""\bProcessResources\b""").findAll(activeBuild).count() != 1 ||
+            Regex("""\b(?:sourceSets|mod_id|project|projectDir)\s*=""").containsMatchIn(activeBuild)) return false
+        val extraRoots = statements.filter {
+            Regex("""\bsrcDirs?\b""").containsMatchIn(it) ||
+                Regex("""\bsourceSets\s*\.\s*main\s*\.\s*resources\b""").containsMatchIn(it)
+        }.toList()
+        if (extraRoots.isNotEmpty() &&
+            extraRoots != listOf(GENERATED_ROOT)) return false
+
+        // A declaration inside a comment or another value does not bind.
+        val active = toml.lineSequence().map(String::trim).filter {
+            it.isNotEmpty() && !it.startsWith('#')
+        }.toList()
+        val section = Regex("""\[\[mods\]\][ \t]*(?:#.*)?""")
+        val start = active.indices.singleOrNull { section.matches(active[it]) } ?: return false
+        if (active.take(start).any { !keyValue.matches(it) }) return false
+        val declarations = active.drop(start + 1).takeWhile { !it.startsWith('[') }
+        val fields = mutableMapOf<String, String>()
+        for (line in declarations) {
+            if (Regex("""description[ \t]*=[ \t]*'''\$\{mod_description\}'''[ \t]*(?:#.*)?""").matches(line)) continue
+            val match = keyValue.matchEntire(line) ?: return false
+            if (fields.put(match.groupValues[1], match.groupValues[3]) != null) return false
+        }
+        if (fields["modId"] != "\${mod_id}" || fields["logoFile"] != name) return false
+
+        // Refuse links and case-folded duplicates in the supported roots.
+        return try {
+            val root = project.toAbsolutePath().normalize()
+            if (generateSequence(root) { it.parent }.any(Files::isSymbolicLink)) return false
+            val logo = root.resolve(name)
+            if (!logo.isRegularFile(LinkOption.NOFOLLOW_LINKS)) return false
+            fun copies(parent: Path): Int = Files.newDirectoryStream(parent).use { paths ->
+                paths.count { it.fileName.toString().equals(name, ignoreCase = true) }
+            }
+            if (copies(root) != 1) return false
+            roots@ for (relative in listOf("src/main/resources", "src/generated/resources")) {
+                var dir = root
+                for (part in relative.split('/')) {
+                    dir = dir.resolve(part)
+                    if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) continue@roots
+                    if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return false
+                }
+                if (copies(dir) != 0) return false
+            }
+            val resources = root.resolve("src/main/resources")
+            val meta = resources.resolve("META-INF")
+            if (!Files.isDirectory(meta, LinkOption.NOFOLLOW_LINKS)) return false
+            listOf(meta.resolve("mods.toml"), resources.resolve("pack.mcmeta"),
+                root.resolve("build.gradle"), root.resolve("gradle.properties")).all {
+                it.isRegularFile(LinkOption.NOFOLLOW_LINKS) && !Files.isSameFile(it, logo)
+            }
+        } catch (_: java.io.IOException) {
+            false
+        } catch (_: java.nio.file.DirectoryIteratorException) {
+            false
+        }
     }
 
     // Limit this rule to the simple active MDK task scope. Prefixes containing
     // opaque Groovy literal forms are left for a full build-model parser.
     private fun simpleTopLevelGroovyPrefix(prefix: String): Boolean {
         var depth = 0
+        val delimiters = mutableListOf<Char>()
         var quote: Char? = null
         var i = 0
         while (i < prefix.length) {
@@ -138,14 +216,27 @@ internal object Forge1192Metadata : Pass {
                     i = if (lineEnd < 0) prefix.length else lineEnd
                 }
                 '\\' -> return false
-                '{' -> depth++
-                '}' -> if (--depth < 0) return false
+                '{' -> { depth++; delimiters.add('}') }
+                '(' -> delimiters.add(')')
+                '[' -> delimiters.add(']')
+                '}', ')', ']' -> {
+                    if (delimiters.isEmpty() || delimiters.removeAt(delimiters.lastIndex) != c) return false
+                    if (c == '}') depth--
+                }
             }
             i++
         }
-        val last = prefix.lineSequence().map(String::trim)
-            .filter { it.isNotEmpty() && !it.startsWith("//") }.lastOrNull()
-        return quote == null && depth == 0 && (last == null || last == "}")
+        val statements = prefix.lineSequence().map(String::trim)
+            .filter { it.isNotEmpty() && !it.startsWith("//") }.toList()
+        if (quote != null || depth != 0 || delimiters.isNotEmpty()) return false
+        val previous = if (statements.lastOrNull() == GENERATED_ROOT) {
+            // This one complete statement neither guards nor calls the next
+            // task. Its own prefix must still end at the original boundary.
+            val before = statements.dropLast(1)
+            if (before.any { Regex("""\b(?:sourceSets|srcDirs?)\b""").containsMatchIn(it) }) return false
+            before.lastOrNull()
+        } else statements.lastOrNull()
+        return previous == null || previous == "}"
     }
 
     private fun planToml(project: Path, path: Path, text: String): Planned {
@@ -164,7 +255,7 @@ internal object Forge1192Metadata : Pass {
             Regex("""^[ \t]*\[\[dependencies\.${Regex.escape(mdkPlaceholder)}\]\][ \t]*(?:#.*)?$""") to "dependencies.template",
             Regex("""^[ \t]*\[modproperties\.${Regex.escape(mdkPlaceholder)}\][ \t]*(?:#.*)?$""") to "modproperties.template",
         )
-        val templateBinding by lazy { nativeModIdTemplateBinding(project) }
+        val templateBinding by lazy { nativeModIdTemplateBinding(project, text) }
         fun plainVersion(current: String, target: String, expected: Regex, property: String): String? {
             if (current == target || current == "${'$'}{$property}") return null
             require(expected.matches(current)) { "Unsupported Forge source range $current in $path" }
