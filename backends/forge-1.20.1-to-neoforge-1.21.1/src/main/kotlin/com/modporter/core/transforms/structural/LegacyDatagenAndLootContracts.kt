@@ -323,8 +323,9 @@ internal object LegacyDatagenAndLootContracts {
 
     // 1.20.1 inStructure accepted a key. The 1.21.1 advancement generator dereferences
     // it, so the vanilla lookup from GatherDataEvent no longer suffices for mod structures.
-    // Keep registration order. Bind only direct AdvancementProvider subclasses forwarding
-    // the lookup unchanged to super, with a single later datapack provider for this event.
+    // Loot tables and recipes can resolve enchantment keys before the mod's
+    // registry provider runs. Prove the forwarding constructors without changing
+    // registration order or passing the future back into its own producer.
     private fun wireEarlyAdvancements(
         ws: WorkingUnits, cu: CompilationUnit, src: String, method: MethodDeclaration, block: BlockStmt,
         lookupVars: Set<String>, providers: Set<String>, edits: MutableList<Pair<IntRange, String>>
@@ -360,22 +361,38 @@ internal object LegacyDatagenAndLootContracts {
             registration.getArgument(1).toString() != data.nameAsString) return
         val earlier = block.statements.subList(lookupIndex + 1, dataIndex)
         if (earlier.any { it !is ExpressionStmt }) return
+        fun forwardsLookup(type: String, arity: Int): Boolean {
+            var current = type
+            val seen = mutableSetOf<String>()
+            while (seen.add(current)) {
+                val path = ws.javaRoot.resolve(current.replace('.', '/') + ".java")
+                if (path !in ws.javaFiles) return false
+                val owner = ws.parse(path)?.types?.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+                val constructor = owner.constructors.singleOrNull() ?: return false
+                if (constructor.parameters.size != arity || arity !in 2..3) return false
+                val forward = constructor.body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+                    ?: return false
+                if (forward.isThis) return false
+                val parent = ws.parents[current] ?: return false
+                val slot = if (parent == "net.minecraft.data.loot.LootTableProvider") 3 else 1
+                if (forward.arguments.getOrNull(slot)?.toString() != constructor.getParameter(1).nameAsString) return false
+                when (parent) {
+                    "net.neoforged.neoforge.common.data.AdvancementProvider" -> return arity == 3
+                    "net.minecraft.data.loot.LootTableProvider" -> return arity == 2 && forward.arguments.size == 4
+                    "net.minecraft.data.recipes.RecipeProvider" -> return arity == 2 && forward.arguments.size == 2
+                }
+                if (forward.arguments.size != arity) return false
+                current = parent
+            }
+            return false
+        }
         val uses = earlier.mapNotNull { stmt ->
             val call = (stmt as ExpressionStmt).expression as? MethodCallExpr ?: return@mapNotNull null
             if (call.nameAsString != "addProvider" || call.arguments.size != 2 ||
                 call.scope != registration.scope || call.getArgument(0) != registration.getArgument(0)) return@mapNotNull null
             val ctor = call.getArgument(1) as? ObjectCreationExpr ?: return@mapNotNull null
             val fqn = resolve(ctor.type.nameWithScope)
-            if (ws.parents[fqn] != "net.neoforged.neoforge.common.data.AdvancementProvider" ||
-                ctor.arguments.size != 3 || ctor.getArgument(1).toString() != lookup) return@mapNotNull null
-            val path = ws.javaRoot.resolve(fqn.replace('.', '/') + ".java")
-            if (path !in ws.javaFiles) return@mapNotNull null
-            val owner = ws.parse(path)?.types?.singleOrNull() as? ClassOrInterfaceDeclaration ?: return@mapNotNull null
-            val constructor = owner.constructors.singleOrNull() ?: return@mapNotNull null
-            if (constructor.parameters.size != 3) return@mapNotNull null
-            val forward = constructor.body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
-                ?: return@mapNotNull null
-            if (forward.isThis || forward.arguments.size < 2 || forward.getArgument(1).toString() != constructor.getParameter(1).nameAsString)
+            if (ctor.arguments.getOrNull(1)?.toString() != lookup || !forwardsLookup(fqn, ctor.arguments.size))
                 return@mapNotNull null
             ws.range(src, ctor.getArgument(1))
         }

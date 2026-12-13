@@ -29,6 +29,15 @@ class StructuralRefactorExtraTest {
             import net.neoforged.neoforge.common.data.DatapackBuiltinEntriesProvider;
             class Entries extends DatapackBuiltinEntriesProvider {}
         """.trimIndent())
+        dir.resolve("Tables.java").writeText("""
+            package example;
+            import net.minecraft.data.loot.LootTableProvider;
+            class Tables extends LootTableProvider {
+                Tables(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup) {
+                    super(output, required, entries, lookup);
+                }
+            }
+        """.trimIndent())
         dir.resolve("Progress.java").writeText("""
             package example;
             import net.neoforged.neoforge.common.data.AdvancementProvider;
@@ -46,6 +55,7 @@ class StructuralRefactorExtraTest {
                 void collect(GatherDataEvent e) {
                     var registry = e.getLookupProvider();
                     g.addProvider(e.includeServer(), new Progress(out, registry, files));
+                    g.addProvider(e.includeServer(), new Tables(out, registry));
                     g.addProvider(e.includeServer(), new Other(out, registry, files));
                     var pack = new Entries(out, registry);
                     var ready = pack.getRegistryProvider();
@@ -57,6 +67,7 @@ class StructuralRefactorExtraTest {
         StructuralRefactorPass().apply(tempDir)
         val text = file.readText()
         assertTrue("new Progress(out, modporterAdvancementLookup, files)" in text, text)
+        assertTrue("new Tables(out, modporterAdvancementLookup)" in text, text)
         assertTrue("new Other(out, registry, files)" in text && "new Entries(out, registry)" in text)
         assertTrue(text.indexOf("new Progress(") < text.indexOf("new Entries("))
         assertTrue("ready.whenComplete(" in text && "completeExceptionally(modporterFailure)" in text)

@@ -351,8 +351,13 @@ internal object LegacyEnchantmentDatagenBootstrap {
             "anvil_cost", "description", "exclusive_set", "max_cost", "max_level", "min_cost",
             "primary_items", "slots", "supported_items", "weight"
         )
-        if (definition.keys.any { it !in known }) return null
+        if (definition.keys.any { it !in known && it != "effects" }) return null
         val (namespace, path) = key.id.split(':', limit = 2)
+        val effects = definition["effects"]?.let {
+            val value = it as? JsonObject ?: return null
+            if (!supportedEffects(value, namespace, path)) return null
+            JsonPrimitive(value.toString()).toString()
+        }
         val description = definition["description"] as? JsonObject ?: return null
         if (description.keys != setOf("translate") ||
             (description["translate"] as? JsonPrimitive)?.content != "enchantment.$namespace.$path"
@@ -374,12 +379,56 @@ internal object LegacyEnchantmentDatagenBootstrap {
         val arguments = listOfNotNull(supported, primary, "$weight", "$maxLevel", minCost, maxCost, "$anvilCost") +
             slots.map { "net.minecraft.world.entity.EquipmentSlotGroup.${it.uppercase()}" }
         return buildString {
-            append("    context.register(${key.field}, $ENCHANTMENT.enchantment($ENCHANTMENT.definition(\n")
+            val base = "modporterBase_" + key.field
+            if (effects != null) append("    var $base = ")
+            else append("    context.register(${key.field}, ")
+            append("$ENCHANTMENT.enchantment($ENCHANTMENT.definition(\n")
             append(arguments.joinToString(",\n") { "            $it" })
             append("))\n")
             if (exclusive != null) append("        .exclusiveWith($exclusive)\n")
-            append("        .build(${key.field}.location()));")
+            if (effects == null) append("        .build(${key.field}.location()));")
+            else {
+                append("        .build(${key.field}.location());\n")
+                append("    context.register(${key.field}, new $ENCHANTMENT($base.description(), $base.definition(), $base.exclusiveSet(),\n")
+                append("        net.minecraft.world.item.enchantment.EnchantmentEffectComponents.CODEC.parse(\n")
+                append("            com.mojang.serialization.JsonOps.INSTANCE, com.google.gson.JsonParser.parseString($effects)).getOrThrow()));")
+            }
         }
+    }
+
+    // These two emitted effect shapes have no lookup-dependent sub-objects. Let
+    // the target codec bind the registered types and reject invalid parameters.
+    private fun supportedEffects(effects: JsonObject, namespace: String, path: String): Boolean {
+        if (effects.isEmpty()) return false
+        for ((kind, entries) in effects) {
+            val list = entries as? JsonArray ?: return false
+            if (list.isEmpty()) return false
+            for (element in list) {
+                val record = element as? JsonObject ?: return false
+                val effect = record["effect"] as? JsonObject ?: return false
+                when (kind) {
+                    "minecraft:post_attack" -> {
+                        if (record.keys != setOf("enchanted", "affected", "effect") ||
+                            record["enchanted"] != JsonPrimitive("victim") || record["affected"] != JsonPrimitive("attacker") ||
+                            effect.keys != setOf("type") ||
+                            effect["type"] != JsonPrimitive("$namespace:modporter/post_hurt/$path")) return false
+                    }
+                    "minecraft:damage" -> {
+                        val value = effect["value"] as? JsonObject ?: return false
+                        if (record.keys != setOf("effect") || effect.keys != setOf("type", "value") ||
+                            effect["type"] != JsonPrimitive("minecraft:add") ||
+                            value.keys != setOf("type", "base", "per_level_above_first") ||
+                            value["type"] != JsonPrimitive("minecraft:linear")) return false
+                        for (name in listOf("base", "per_level_above_first")) {
+                            val number = value[name] as? JsonPrimitive ?: return false
+                            if (number.isString || number.content.toFloatOrNull()?.isFinite() != true) return false
+                        }
+                    }
+                    else -> return false
+                }
+            }
+        }
+        return true
     }
 
     private fun int(element: JsonElement?): Int? = (element as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
