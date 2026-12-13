@@ -12,6 +12,43 @@ class LegacyDatagenAndLootContractsTest {
     @TempDir lateinit var project: Path
 
     @Test
+    fun `inherited model selectors retain equal property reads but never guess a missing property`() {
+        val pkg = project.resolve("src/main/java/sample").createDirectories()
+        pkg.resolve("Models.java").writeText("""
+            package sample;
+            import net.neoforged.neoforge.client.model.generators.*;
+            abstract class Models extends BlockStateProvider {}
+        """.trimIndent())
+        val src = """
+            package sample;
+            class Generator extends Models {
+                void emit() {
+                    horizontalBlock(block, state -> state.getValue(Furnace.LIT) ? active : idle);
+                    directionalBlock(block, state -> state.getValue(CUSTOM) ? active : idle);
+                    unrelated(block, state -> state.getValue(Furnace.LIT) ? active : idle);
+                }
+            }
+        """.trimIndent()
+        val file = pkg.resolve("Generator.java").apply { writeText(src) }
+        val unrelated = pkg.resolve("Foreign.java").apply { writeText(src.replace("Generator extends Models", "Foreign")) }
+        val local = pkg.resolve("Shadow.java").apply {
+            writeText(src.replace("Generator", "Shadow").replace("void emit()", "void horizontalBlock(Object b, Object f) {} void emit()"))
+        }
+        val pass = StructuralRefactorPass()
+        val planned = LegacyDatagenAndLootContracts.migrate(pass, project, dryRun = true)
+        assertEquals(src, file.readText())
+        assertEquals(planned, LegacyDatagenAndLootContracts.migrate(pass, project, dryRun = false))
+        val text = file.readText()
+        assertTrue("modporterModelProperty(state, Furnace.LIT)" in text, text)
+        assertTrue("modporterModelProperty(state, CUSTOM)" in text)
+        assertTrue("key.equals(candidate)" in text && "return state.getValue(key);" in text)
+        assertTrue("unrelated(block, state -> state.getValue(Furnace.LIT)" in text)
+        assertFalse("modporterModelProperty" in unrelated.readText())
+        assertTrue("horizontalBlock(block, state -> state.getValue(Furnace.LIT)" in local.readText())
+        assertTrue(LegacyDatagenAndLootContracts.migrate(pass, project, dryRun = false).isEmpty())
+    }
+
+    @Test
     fun `generalized datagen loot and serializer contracts apply across arbitrary mod packages`() {
         fun put(path: String, text: String) = project.resolve(path).also {
             it.parent.createDirectories()

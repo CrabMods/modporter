@@ -63,6 +63,7 @@ internal object LegacyDatagenAndLootContracts {
         val workspace = WorkingUnits(pass, javaRoot, javaFiles)
         migrateBlockLootStaticAccessors(workspace)
         migrateDatapackBuiltinLookupChain(workspace)
+        migrateStateModelPropertyReads(workspace)
         migrateRecipeSerializerReturnTypes(workspace)
         migrateNamespacedLootContextParamSets(workspace, moduleDir.resolve("src/main/resources"))
 
@@ -466,6 +467,82 @@ internal object LegacyDatagenAndLootContracts {
                 RULE_LOOKUP_CHAIN,
                 "Thread DatapackBuiltinEntriesProvider.getRegistryProvider() into downstream GatherDataEvent lookup consumers"
             )
+        }
+    }
+
+    /**
+     * StateHolder switched from equality to identity keys. A model selector may
+     * request the vanilla property while the state was built with an equal local
+     * property. Rebind only this read; keep the distinct property objects intact.
+     */
+    private fun migrateStateModelPropertyReads(ws: WorkingUnits) {
+        val base = "net.neoforged.neoforge.client.model.generators.BlockStateProvider"
+        val helper = "modporterModelProperty"
+        val nodes = mutableMapOf<String, ClassOrInterfaceDeclaration?>()
+        fun declaration(fqn: String): ClassOrInterfaceDeclaration? = nodes.getOrPut(fqn) {
+            val path = ws.javaRoot.resolve(fqn.replace('.', '/') + ".java")
+            if (path !in ws.javaFiles) null else ws.parse(path)?.types?.singleOrNull() as? ClassOrInterfaceDeclaration
+        }
+        fun inherited(owner: ClassOrInterfaceDeclaration, name: String): Boolean {
+            var current = owner
+            val visited = mutableSetOf<String>()
+            while (true) {
+                val type = current.fullyQualifiedName.orElse(null) ?: return false
+                if (!visited.add(type) || current.getMethodsByName(name).any { it.parameters.size == 2 || it.parameters.any { p -> p.isVarArgs } }) return false
+                val superName = ws.parents[type] ?: return false
+                if (superName == base) return true
+                current = declaration(superName) ?: return false
+            }
+        }
+        for (file in ws.javaFiles) {
+            val text = ws.text(file)
+            if ("getValue" !in text || helper in text ||
+                ("horizontalBlock" !in text && "directionalBlock" !in text)) continue
+            val cu = ws.parse(file) ?: continue
+            val owner = cu.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            val edits = mutableListOf<Pair<IntRange, String>>()
+            for (call in owner.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString !in setOf("horizontalBlock", "directionalBlock") || call.arguments.size != 2 ||
+                    call.scope.map { it !is ThisExpr || it.typeName.isPresent }.orElse(false) ||
+                    call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) !== owner ||
+                    call.findAncestor(ObjectCreationExpr::class.java).isPresent ||
+                    !inherited(owner, call.nameAsString)) continue
+                val callback = call.getArgument(1) as? LambdaExpr ?: continue
+                val param = callback.parameters.singleOrNull() ?: continue
+                if (!param.type.isUnknownType && param.typeAsString !in setOf("BlockState", "net.minecraft.world.level.block.state.BlockState")) continue
+                for (read in callback.body.findAll(MethodCallExpr::class.java)) {
+                    if (read.nameAsString != "getValue" || read.arguments.size != 1 ||
+                        (read.scope.orElse(null) as? NameExpr)?.nameAsString != param.nameAsString ||
+                        read.findAncestor(LambdaExpr::class.java).orElse(null) !== callback ||
+                        read.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) !== owner ||
+                        read.findAncestor(ObjectCreationExpr::class.java).filter { it.anonymousClassBody.isPresent }.isPresent) continue
+                    val key = read.getArgument(0)
+                    if (key !is NameExpr && key !is FieldAccessExpr) continue
+                    val range = ws.range(text, read) ?: continue
+                    edits += range to "$helper(${param.nameAsString}, $key)"
+                }
+            }
+            if (edits.isEmpty()) continue
+            val end = ws.range(text, owner)?.last ?: continue
+            if (text[end] != '}') continue
+            val props = "net.minecraft.world.level.block.state.properties.Property"
+            edits += (end..end) to """
+
+                private static <T extends Comparable<T>> T $helper(
+                        net.minecraft.world.level.block.state.BlockState state, $props<T> key) {
+                    if (!state.hasProperty(key)) {
+                        for ($props<?> candidate : state.getProperties()) {
+                            if (key.equals(candidate) && key.getValueClass() == candidate.getValueClass()) {
+                                return key.getValueClass().cast(state.getValue(candidate));
+                            }
+                        }
+                    }
+                    return state.getValue(key);
+                }
+            }
+            """.trimIndent()
+            ws.applyReplacements(file, edits, "struct-model-state-property-identity",
+                "Resolve equivalent state properties for inherited block model selectors")
         }
     }
 
