@@ -933,6 +933,8 @@ def verify_lane(directory, lane, jar_sha, mod_id):
     verify_records(harness)
     verify_records(audit)
     import vanilla_sound_evidence
+    import verify_gametest_warnings
+    verify_gametest_warnings.verify(audit, lane, directory)
     vanilla_sound_evidence.verify_audit(audit, harness, directory)
     verify_inherited_log_conditions(audit, lane, jar_sha, mod_id, harness)
     verify_missing_model_texture_conditions(audit, harness, lane, jar_sha, mod_id)
@@ -2237,7 +2239,8 @@ def main():
     direct_data["native"] = verify_native_direct_data(args.server, direct_jar, direct_data)
     require(len({v["sourceSha256"] for v in lanes.values()}) == 1, "Native harness differs between lanes")
     dependencies = [artifact(Path(__file__).with_name(name)) for name in
-                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py")]
+                    ("verify_strict_acceptance.py", "verify_neo2612_direct_data.py", "verify_dimension_gate.py",
+                     "verify_gametest_warnings.py")]
     dependencies.extend(artifact(path) for path in (dimensions.HARNESS, dimensions.POLICY,
                         dimensions.HARNESS.with_name("ModPorterContentGate.java"), Path(dimensions.content.__file__)))
     if accounting is not None and accounting["relocatedClassCheck"] is not None:

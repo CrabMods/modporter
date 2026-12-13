@@ -287,6 +287,14 @@ or the pinned game assets. A namespace or a matching substring alone cannot
 establish origin. Crashes, incomplete interactions, missing registrations and
 failed runtime assertions remain failures regardless of origin.
 
+For a warning in an isolated upstream GameTest, both game logs must contain
+one matching warning in the same single-test batch. The full logger, server
+thread, message and all result values must agree. Only an unsigned time ID
+with a literal prefix in the identical test method can vary. The audit keeps
+both log locations, the source digests and the successful native test report.
+The final verifier reads that evidence again. A failed or skipped test cannot
+use this exception.
+
 For an external client dependency diagnostic, run the same pinned dependencies
 with a different zero-item target in an isolated client session. Set
 `MODPORTER_CLIENT_DEPENDENCY_CONTROL` to its validation evidence directory when
