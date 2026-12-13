@@ -63,6 +63,82 @@ internal object Forge1192JavaSources {
         }
     }
 
+
+    /** A nested build is *not* a second rewrite root. Only the coordinate
+     * parameter proof opts in: every Java file, even one from a nested test
+     * set, is a potential SDK shadow. Treat neither build file as executable
+     * evidence about the class path, nor the directory name as provenance. */
+    data class CoordinateWitness(
+        val java: Map<Path, String>, val builds: Set<Path>, val wrappers: Set<Path>,
+    )
+
+    private fun bootstrapOnly(path: Path): Boolean {
+        // Gradle's published 8.1 / 8.1.1 wrapper artifact (not distribution).
+        // https://gradle.org/release-checksums/ . Its 45 classes are confined
+        // to org.gradle.{wrapper,cli,util.internal}. Never open a classloader.
+        if (Files.size(path) != 62076L) return false
+        val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readNBytes(62077) }
+        return bytes.size == 62076 && java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes).contentEquals(java.util.HexFormat.of().parseHex(
+                "ed2c26eba7cfb93cc2b7785d05e534f07b5b48b5e7fc941921cd098628abca58"))
+    }
+
+    fun coordinateWitness(root: Path): CoordinateWitness? {
+        val src = root.resolve("src")
+        if (!Files.isDirectory(src, NOFOLLOW_LINKS) || !Files.isDirectory(src.resolve("main/java"), NOFOLLOW_LINKS))
+            return null
+        val graph = linkedMapOf<Path, String>()
+        val projects = linkedSetOf<Path>()
+        val wrappers = linkedSetOf<Path>()
+        val sourceSet = Regex("[A-Za-z][A-Za-z0-9_]*")
+        val other = setOf("kotlin", "groovy", "scala")
+        val paths = Files.walk(src).use { it.sorted().toList() }
+        if (paths.any { Files.isSymbolicLink(it) }) return null
+        for (path in paths) {
+            if (path.fileName.toString() != "settings.gradle" || !Files.isRegularFile(path, NOFOLLOW_LINKS)) continue
+            val dir = path.parent
+            val rel = src.relativize(dir)
+            if (dir == src || rel.first().toString() in setOf("main", "test") ||
+                rel.any { it.toString() == "java" } || !Files.isRegularFile(dir.resolve("build.gradle"), NOFOLLOW_LINKS) ||
+                !Files.isDirectory(dir.resolve("src/main/java"), NOFOLLOW_LINKS)) return null
+            if (projects.any { dir.startsWith(it) || it.startsWith(dir) }) return null
+            projects.add(dir)
+        }
+        if (projects.isEmpty()) return null
+        val seen = mutableSetOf<Path>()
+        for (path in paths) {
+            val nested = projects.singleOrNull { path.startsWith(it) }
+            val base = nested?.resolve("src") ?: src
+            val rel = base.relativize(path)
+            if (rel.nameCount == 2 && rel.getName(1).toString() in other) return null
+            if (Files.isDirectory(path, NOFOLLOW_LINKS)) continue
+            if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return null
+            val ext = path.fileName.toString().substringAfterLast('.', "")
+            when (ext.lowercase()) {
+                "jar" -> {
+                    if (nested == null || path != nested.resolve("gradle/wrapper/gradle-wrapper.jar") ||
+                        !bootstrapOnly(path)) return null
+                    wrappers.add(path)
+                }
+                "kt", "kts", "groovy", "scala", "class", "zip", "aar", "jmod" -> return null
+                "java" -> {
+                    if (ext != "java" || !path.startsWith(base) || rel.nameCount < 3 ||
+                        !sourceSet.matches(rel.first().toString()) || rel.getName(1).toString() != "java") return null
+                    if (nested != null) seen.add(nested)
+                    graph[path] = path.readText()
+                }
+            }
+        }
+        if (seen != projects) return null
+        return CoordinateWitness(graph, projects, wrappers)
+    }
+
+    fun publishCoordinates(root: Path, before: CoordinateWitness, after: Map<Path, String>): Boolean {
+        val main = root.resolve("src/main/java")
+        if (!after.keys.all { it.startsWith(main) }) return false
+        return publishIfStable(before.java, after) { coordinateWitness(root) == before }
+    }
+
     fun publishMainWithPeers(root: Path, before: Map<Path, String>, after: Map<Path, String>): Boolean {
         val main = root.resolve("src/main/java")
         if (!after.keys.all { it.startsWith(main) }) return false

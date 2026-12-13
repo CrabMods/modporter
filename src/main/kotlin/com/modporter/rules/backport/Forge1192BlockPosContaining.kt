@@ -121,6 +121,32 @@ internal object Forge1192BlockPosContaining : Pass {
 
     private data class Edit(val start: Int, val end: Int, val replacement: String)
 
+
+    // With nested projects the only extra role is a side-effect-free
+    // reference to an existing method parameter. Only Vec3 needs an
+    // upcast. For an exact Position parameter javac -Xlint:cast rejects it.
+    private const val vector = "net.minecraft.world.phys.Vec3"
+    private fun coordinateParameter(call: MethodCallExpr, unit: CompilationUnit, names: Set<String>): String? {
+        val argument = call.arguments.singleOrNull() as? NameExpr ?: return null
+        val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val top = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (method.parentNode.orElse(null) !== top || top.isInterface || top.extendedTypes.isNotEmpty() ||
+            top.implementedTypes.isNotEmpty() || unit.imports.any { it.isStatic || it.isAsterisk } ||
+            unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }) return null
+        val p = method.parameters.singleOrNull { it.nameAsString == argument.nameAsString } ?: return null
+        if (p.isVarArgs || !p.type.isClassOrInterfaceType ||
+            method.findAll(Parameter::class.java).any { it !== p && it.nameAsString == p.nameAsString } ||
+            method.findAll(VariableDeclarator::class.java).any { it.nameAsString == p.nameAsString } ||
+            method.findAll(TypePatternExpr::class.java).any { it.nameAsString == p.nameAsString }) return null
+        val type = p.type.asClassOrInterfaceType()
+        if (type.typeArguments.isPresent) return null
+        return listOf(position, vector).singleOrNull { native ->
+            val leaf = native.substringAfterLast('.')
+            leaf !in names && (type.nameWithScope == native ||
+                (type.nameWithScope == leaf && exactlyImported(unit, native)))
+        }
+    }
+
     private fun run(projectDir: Path, write: Boolean): PassResult {
         val source = projectDir.resolve("src/main/java")
         val none = PassResult(name, emptyList())
@@ -130,7 +156,9 @@ internal object Forge1192BlockPosContaining : Pass {
         fun hold(path: Path, reason: String) =
             PassResult(name, emptyList(), refusals = listOf(RuleRefusal(id, path, 1, reason)))
         val first = candidates.keys.first()
-        val graph = Forge1192JavaSources.snapshotWithPeers(projectDir)
+        val standard = Forge1192JavaSources.snapshotWithPeers(projectDir)
+        val nested = if (standard == null) Forge1192JavaSources.coordinateWitness(projectDir) else null
+        val graph = standard ?: nested?.java
             ?: return hold(first, "Unresolved native coordinate owner graph")
         if (graph.filterKeys { it.startsWith(source) } != input)
             return hold(first, "Coordinate inputs changed during inspection")
@@ -138,7 +166,8 @@ internal object Forge1192BlockPosContaining : Pass {
         // Attribute the actual package and top-level declaration across all
         // Java source sets. A foreign Position affects only the one-arg form.
         val blockConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(blockPos)) }
-        val positionConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(position)) }
+        val positionConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir,
+            if (nested == null) setOf(position) else setOf(position, vector)) }
         val particleConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(textureParticle)) }
         val entityConflict by lazy { Forge1192NativeOwnerCensus.conflict(projectDir, setOf(
             entity, "net.minecraftforge.common.capabilities.CapabilityProvider",
@@ -182,6 +211,8 @@ internal object Forge1192BlockPosContaining : Pass {
                         call.arguments.size !in setOf(1, 3)) continue
                     val owner = call.scope.orElse(null) as? NameExpr ?: continue
                     if (owner.nameAsString != "BlockPos") continue
+                    val parameter = coordinateParameter(call, unit, names)
+                    if (nested != null && parameter == null) continue
                     val onEntity = type != null && entityAxes(call, type)
                     if (!onEntity && !clearContainingScopes(call, unit, names) { particleConflict == null }) continue
                     val start = offsets(owner)?.first ?: return fail()
@@ -195,8 +226,10 @@ internal object Forge1192BlockPosContaining : Pass {
                         if (end >= argStart) return fail()
                         // Force old Position, never the more-specific Vec3 overload
                         // (which reads fields rather than interface coordinates).
-                        edits += Edit(argStart, argStart, "($position) (")
-                        edits += Edit(argEnd, argEnd, ")")
+                        if (parameter != position) {
+                            edits += Edit(argStart, argStart, "($position) (")
+                            edits += Edit(argEnd, argEnd, ")")
+                        }
                     }
                     if (onEntity) {
                         entityConflict?.let { return hold(file, it) }
@@ -207,6 +240,7 @@ internal object Forge1192BlockPosContaining : Pass {
                         if (call.arguments.size == 1) "BlockPos.containing(Position)" else "BlockPos.containing(x, y, z)",
                         when {
                             onEntity -> "$helper(x, y, z)"
+                            parameter == position -> "new BlockPos(value)"
                             call.arguments.size == 1 -> "new BlockPos((Position) value)"
                             else -> "new BlockPos(x, y, z)"
                         }, Confidence.HIGH, id)
@@ -230,8 +264,20 @@ internal object Forge1192BlockPosContaining : Pass {
                 outputs[file] = post
             }
         }
-        if (outputs.isEmpty()) return none
+        if (outputs.isEmpty()) return if (nested == null) none else
+            hold(first, "No direct native coordinate parameter proved in nested source graph")
         blockConflict?.let { return hold(first, it) }
+        if (nested != null) {
+            if (write && !Forge1192JavaSources.publishCoordinates(projectDir, nested, outputs))
+                return hold(first, "Coordinate witnesses changed before publication")
+            // Do not erase the original open-graph diagnostic for other roles.
+            val pending = input.keys.firstOrNull { file ->
+                val text = outputs[file] ?: input.getValue(file)
+                "BlockPos" in text && "containing" in text
+            }
+            return PassResult(name, changes, refusals = if (pending == null) emptyList() else listOf(
+                RuleRefusal(id, pending, 1, "Nested coordinate proof covers only direct Position or Vec3 parameters")))
+        }
         if (write && !Forge1192JavaSources.publishMainWithPeers(projectDir, graph, outputs))
             return hold(first, "Coordinate graph changed before publication")
         return PassResult(name, changes)

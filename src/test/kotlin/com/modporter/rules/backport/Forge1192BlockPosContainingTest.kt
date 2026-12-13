@@ -261,4 +261,166 @@ class Forge1192BlockPosContainingTest {
         assertEquals(before, f.readText())
         assertEquals("package tools; class BlockPos {}", extra.readText())
     }
+
+    private val readPosition = """
+        package example;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.core.Position;
+        public class Sample {
+            BlockPos cell(Position value) { return BlockPos.containing(value); }
+        }
+    """.trimIndent()
+
+    private fun nested(path: String = "packs/second.project"): Path {
+        val root = project.resolve("src").resolve(path)
+        val source = root.resolve("src/main/java/remote/Other.java")
+        source.parent.createDirectories()
+        root.resolve("build.gradle").writeText("// opaque build descriptor")
+        root.resolve("settings.gradle").writeText("// no evaluation")
+        source.writeText("package remote; class Other {}")
+        return source
+    }
+
+    @Test fun positionParametersHaveAnIndependentClosedNestedWitness() {
+        val nested = nested("samples/unrelated-3.2")
+        val prior = readPosition.replace("package example;", "package remote;").replace("Sample", "Other")
+        nested.writeText(prior)
+        val f = add("Sample", readPosition)
+        val second = add("Follow", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.phys.Vec3;
+            class Follow {
+                java.util.function.Supplier<BlockPos> capture(Vec3 input) {
+                    return () -> BlockPos.containing(input);
+                }
+                static BlockPos point(net.minecraft.world.phys.Vec3 p) {
+                    return BlockPos.containing(p);
+                }
+            }
+        """)
+        val untouched = second.readText()
+        assertEquals(null, Forge1192JavaSources.snapshotWithPeers(project))
+        val preview = rule.analyze(project)
+        assertEquals(3, preview.changes.size)
+        assertEquals(readPosition, f.readText())
+        assertEquals(untouched, second.readText())
+        assertEquals(prior, nested.readText())
+        val actual = rule.apply(project)
+        assertEquals(preview.changes, actual.changes)
+        assertTrue(actual.refusals.isEmpty())
+        assertContains(f.readText(), "new BlockPos(value)")
+        assertContains(second.readText(), "new BlockPos((net.minecraft.core.Position) (input))")
+        assertContains(second.readText(), "new BlockPos((net.minecraft.core.Position) (p))")
+        assertEquals(prior, nested.readText())
+        assertTrue(rule.apply(project).changes.isEmpty())
+    }
+
+    @Test fun allNestedJavaRootsRemainOwnerWitnesses() {
+        val f = add("Sample", readPosition)
+        val nested = nested()
+        val extra = nested.parent.parent.parent.parent.resolve("test/java/different/Shadow.java")
+        extra.parent.createDirectories()
+        for (declaration in listOf(
+            "package net.minecraft.core; class BlockPos {}",
+            "package net.minecraft.core; interface Position {}",
+            "package net.minecraft.world.phys; class Vec3 {}",
+            "package shadow; class net {}",
+            "package net.minecraft.core; class Block\\u0050os {}",
+        )) {
+            extra.writeText(declaration)
+            val result = rule.apply(project)
+            assertTrue(result.changes.isEmpty(), declaration)
+            assertTrue(result.refusals.isNotEmpty())
+            assertEquals(readPosition, f.readText())
+            assertEquals(declaration, extra.readText())
+        }
+    }
+
+    @Test fun aDescriptorOrDirectoryNameCannotProveAnArchiveOrForeignLanguage() {
+        val f = add("Sample", readPosition)
+        val other = nested("includes/standalone")
+        val root = project.resolve("src/includes/standalone")
+        for (name in listOf("gradle/wrapper/gradle-wrapper.jar", "src/main/java/Other.class",
+            "src/main/kotlin/Claim.kt", "lib/extra.JAR", "assets/stuff.zip", "unexpected/Extra.java")) {
+            val foreign = root.resolve(name)
+            foreign.parent.createDirectories()
+            java.nio.file.Files.write(foreign, ByteArray(62076))
+            assertTrue(rule.apply(project).changes.isEmpty(), name)
+            assertEquals(readPosition, f.readText())
+            java.nio.file.Files.delete(foreign)
+            if (name.endsWith(".kt")) java.nio.file.Files.delete(foreign.parent)
+            assertEquals(1, rule.analyze(project).changes.size)
+        }
+        java.nio.file.Files.delete(root.resolve("settings.gradle"))
+        assertTrue(rule.apply(project).changes.isEmpty())
+        assertEquals("package remote; class Other {}", other.readText())
+    }
+
+    @Test fun aNestedSourceGraphIsNotAuthorityForOtherCoordinateOverloads() {
+        nested()
+        val f = add("Sample", readPosition)
+        for (changed in listOf(
+            readPosition.replace("core.Position;", "other.Position;"),
+            readPosition.replace("class Sample", "class Sample extends Unknown"),
+            readPosition.replace("Position value", "Position... value"),
+            readPosition.replace("Position value", "Object value"),
+            readPosition.replace("Position value", "double value").replace("(value)", "(value, 1, 2)"),
+            readPosition.replace("containing(value)", "containing(value())"),
+            readPosition.replace("class Sample", "class Sample<Position>"),
+            readPosition.replace("class Sample", "class Sample<net>"),
+            readPosition.replace("Position value", "Position value, Object BlockPos"),
+            readPosition.replace("class Sample", "@Mixin(Object.class) class Sample"),
+        )) {
+            f.writeText(changed)
+            assertTrue(rule.apply(project).changes.isEmpty(), changed)
+            assertEquals(changed, f.readText())
+        }
+    }
+
+    @Test fun anUnprovedCoordinateRemainsHeldAlongsideAnIndependentChange() {
+        nested()
+        val f = add("Sample", readPosition)
+        val g = add("Unknown", readPosition.replace("Sample", "Unknown").replace("Position value", "Object value"))
+        val untouched = g.readText()
+        val result = rule.apply(project)
+        assertEquals(1, result.changes.size)
+        assertEquals(1, result.refusals.size)
+        assertContains(f.readText(), "new BlockPos(")
+        assertEquals(untouched, g.readText())
+        assertTrue(rule.apply(project).refusals.isNotEmpty())
+    }
+
+    @Test fun changedAndNonMainWitnessesAreNeverPublished() {
+        val f = add("Sample", readPosition)
+        val peer = nested()
+        val state = requireNotNull(Forge1192JavaSources.coordinateWitness(project))
+        assertTrue(!Forge1192JavaSources.publishCoordinates(project, state, mapOf(peer to "changed")))
+        assertEquals("package remote; class Other {}", peer.readText())
+        peer.writeText("package net.minecraft.core; class BlockPos {}")
+        assertTrue(!Forge1192JavaSources.publishCoordinates(project, state, mapOf(f to "changed")))
+        assertEquals(readPosition, f.readText())
+    }
+
+    @Test fun exactPositionDoesNotNeedTheVec3OverloadCast() {
+        val f = add("Sample", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Position;
+            import net.minecraft.world.phys.Vec3;
+
+            public final class Sample {
+                BlockPos one(Position p) { return BlockPos.containing(p); }
+                BlockPos two(net.minecraft.core.Position q) { return BlockPos.containing(/* retain */ q); }
+                BlockPos three(Vec3 v) { return BlockPos.containing(v); }
+            }
+        """)
+        val before = f.readText()
+        val result = rule.apply(project)
+        assertEquals(3, result.changes.size)
+        assertEquals(before.replace("BlockPos.containing(p)", "new BlockPos(p)")
+            .replace("BlockPos.containing(/* retain */ q)", "new BlockPos(/* retain */ q)")
+            .replace("BlockPos.containing(v)", "new BlockPos((net.minecraft.core.Position) (v))"), f.readText())
+        assertEquals(2, result.changes.count { it.after == "new BlockPos(value)" })
+    }
 }
