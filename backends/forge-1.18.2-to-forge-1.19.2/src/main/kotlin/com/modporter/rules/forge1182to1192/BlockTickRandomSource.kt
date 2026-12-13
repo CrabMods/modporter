@@ -214,12 +214,12 @@ internal class BlockTickRandomSource : Pass {
         if (owner.parentNode.orElse(null) !== unit || owner.isInterface || owner.implementedTypes.isNotEmpty()) return null
         val parent = owner.extendedTypes.singleOrNull() ?: return null
         val directBase = when (callback.nameAsString) {
-            "animateTick" -> "Block"
-            "shouldPlace" -> "PlacementFilter"
-            "test" -> "BlockMatchTest"
-            else -> return null
+            "animateTick" -> parent.nameWithScope == "Block"
+            "shouldPlace" -> parent.nameWithScope == "PlacementFilter"
+            "test" -> parent.nameWithScope in noDrawRuleTests
+            else -> false
         }
-        if (parent.nameWithScope != directBase || parent.typeArguments.isPresent) return null
+        if (!directBase || parent.typeArguments.isPresent) return null
         val animation = callback.nameAsString == "animateTick"
         val randomIndex = if (animation) 3 else 1
         var marked = false

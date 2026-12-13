@@ -32,16 +32,23 @@ class ReturnedNativeRandomCallerTest {
         }
     """.trimIndent()
 
-    private fun blockMatch(call: String) = """
+    private fun blockType(parent: String): String = when (parent) {
+        "BlockMatchTest" -> "Block"
+        "TagMatchTest" -> "net.minecraft.tags.TagKey<Block>"
+        "BlockStateMatchTest" -> "BlockState"
+        else -> error("Unexpected test parent: $parent")
+    }
+
+    private fun blockMatch(call: String, parent: String = "BlockMatchTest") = """
         package sample;
 
         import java.util.Random;
         import net.minecraft.world.level.block.Block;
         import net.minecraft.world.level.block.state.BlockState;
-        import net.minecraft.world.level.levelgen.structure.templatesystem.BlockMatchTest;
+        import net.minecraft.world.level.levelgen.structure.templatesystem.$parent;
 
-        public abstract class Masonry extends BlockMatchTest {
-            protected Masonry(Block block) { super(block); }
+        public abstract class Masonry extends $parent {
+            protected Masonry(${blockType(parent)} block) { super(block); }
 
             @Override
             public boolean test(BlockState state, Random rng) {
@@ -104,5 +111,37 @@ class ReturnedNativeRandomCallerTest {
 
     @Test fun blockMatchAllowsNoCaller(@TempDir root: Path) {
         verify(root, blockMatch("false"), "Masonry", "test", false)
+    }
+
+    @Test fun tagMatchKeepsDirectSeededCall(@TempDir root: Path) {
+        verify(root, blockMatch("this.test(candidate, new Random(83L))", "TagMatchTest"), "Masonry", "test", true)
+    }
+
+    @Test fun tagMatchKeepsDirectUnseededCall(@TempDir root: Path) {
+        verify(root, blockMatch("this.test(candidate, new Random())", "TagMatchTest"), "Masonry", "test", true)
+    }
+
+    @Test fun tagMatchAllowsUnrelatedReceiver(@TempDir root: Path) {
+        verify(root, blockMatch("other.test(candidate, new Random(83L))", "TagMatchTest"), "Masonry", "test", false)
+    }
+
+    @Test fun tagMatchAllowsNoCaller(@TempDir root: Path) {
+        verify(root, blockMatch("false", "TagMatchTest"), "Masonry", "test", false)
+    }
+
+    @Test fun stateMatchKeepsDirectSeededCall(@TempDir root: Path) {
+        verify(root, blockMatch("this.test(candidate, new Random(83L))", "BlockStateMatchTest"), "Masonry", "test", true)
+    }
+
+    @Test fun stateMatchKeepsDirectUnseededCall(@TempDir root: Path) {
+        verify(root, blockMatch("this.test(candidate, new Random())", "BlockStateMatchTest"), "Masonry", "test", true)
+    }
+
+    @Test fun stateMatchAllowsUnrelatedReceiver(@TempDir root: Path) {
+        verify(root, blockMatch("other.test(candidate, new Random(83L))", "BlockStateMatchTest"), "Masonry", "test", false)
+    }
+
+    @Test fun stateMatchAllowsNoCaller(@TempDir root: Path) {
+        verify(root, blockMatch("false", "BlockStateMatchTest"), "Masonry", "test", false)
     }
 }
