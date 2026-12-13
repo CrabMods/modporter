@@ -178,9 +178,14 @@ class AstTransformPass(
             "net.minecraftforge.eventbus.api.Cancelable",
             "net.neoforged.bus.api.Cancelable",
         )
-        return cu.imports.removeIf {
-            it.nameAsString in staleImports &&
-                (it.nameAsString != fmlLoadingContext || !loadingContextStillUsed)
+        val identifiers by lazy {
+            cu.types.flatMap { it.findAll(SimpleName::class.java) }.mapTo(mutableSetOf()) { it.identifier }
+        }
+        return cu.imports.removeIf { entry ->
+            val name = entry.nameAsString
+            val optional = name.startsWith("javax.json.") || name == "net.neoforged.neoforge.common.data.ForgeItemTagsProvider"
+            name in staleImports && (name != fmlLoadingContext || !loadingContextStillUsed) ||
+                optional && !entry.isAsterisk && !entry.isStatic && entry.name.identifier !in identifiers
         }
     }
 }
