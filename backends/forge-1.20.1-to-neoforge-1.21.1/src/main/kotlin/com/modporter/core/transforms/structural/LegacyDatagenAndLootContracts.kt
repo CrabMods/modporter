@@ -320,6 +320,80 @@ internal object LegacyDatagenAndLootContracts {
 
     // --- 2. GatherDataEvent DatapackBuiltinEntriesProvider lookupProvider chaining ---
 
+    // 1.20.1 inStructure accepted a key. The 1.21.1 advancement generator dereferences
+    // it, so the vanilla lookup from GatherDataEvent no longer suffices for mod structures.
+    // Keep registration order. Bind only direct AdvancementProvider subclasses forwarding
+    // the lookup unchanged to super, with a single later datapack provider for this event.
+    private fun wireEarlyAdvancements(
+        ws: WorkingUnits, cu: CompilationUnit, src: String, method: MethodDeclaration, block: BlockStmt,
+        lookupVars: Set<String>, providers: Set<String>, edits: MutableList<Pair<IntRange, String>>
+    ) {
+        val event = method.parameters.singleOrNull { it.typeAsString.substringAfterLast('.') == "GatherDataEvent" } ?: return
+        if (lookupVars.size != 1) return
+        val lookup = lookupVars.single()
+        val vars = block.statements.mapIndexedNotNull { index, statement ->
+            val expr = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return@mapIndexedNotNull null
+            expr.variables.singleOrNull()?.let { index to it }
+        }
+        val (lookupIndex, original) = vars.singleOrNull { it.second.nameAsString == lookup } ?: return
+        if (original.initializer.orElse(null)?.toString() != "${event.nameAsString}.getLookupProvider()") return
+        val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        fun resolve(type: String): String {
+            if ('.' in type) return type
+            return cu.imports.firstOrNull { !it.isStatic && !it.isAsterisk && it.name.identifier == type }?.nameAsString
+                ?: if (pkg.isEmpty()) type else "$pkg.$type"
+        }
+        val (dataIndex, data) = vars.singleOrNull { (_, v) ->
+            val ctor = v.initializer.orElse(null) as? ObjectCreationExpr ?: return@singleOrNull false
+            resolve(ctor.type.nameWithScope) in providers && ctor.arguments.any { it is NameExpr && it.nameAsString == lookup }
+        } ?: return
+        if (lookupIndex >= dataIndex || block.findAll(AssignExpr::class.java).any {
+                it.target.toString() in setOf(lookup, data.nameAsString)
+            }) return
+        val (readyIndex, ready) = vars.singleOrNull { (_, v) ->
+            v.initializer.orElse(null)?.toString() == "${data.nameAsString}.getRegistryProvider()"
+        } ?: return
+        if (readyIndex != dataIndex + 1) return
+        val registration = (block.statements.getOrNull(readyIndex + 1) as? ExpressionStmt)?.expression as? MethodCallExpr ?: return
+        if (registration.nameAsString != "addProvider" || registration.arguments.size != 2 ||
+            registration.getArgument(1).toString() != data.nameAsString) return
+        val earlier = block.statements.subList(lookupIndex + 1, dataIndex)
+        if (earlier.any { it !is ExpressionStmt }) return
+        val uses = earlier.mapNotNull { stmt ->
+            val call = (stmt as ExpressionStmt).expression as? MethodCallExpr ?: return@mapNotNull null
+            if (call.nameAsString != "addProvider" || call.arguments.size != 2 ||
+                call.scope != registration.scope || call.getArgument(0) != registration.getArgument(0)) return@mapNotNull null
+            val ctor = call.getArgument(1) as? ObjectCreationExpr ?: return@mapNotNull null
+            val fqn = resolve(ctor.type.nameWithScope)
+            if (ws.parents[fqn] != "net.neoforged.neoforge.common.data.AdvancementProvider" ||
+                ctor.arguments.size != 3 || ctor.getArgument(1).toString() != lookup) return@mapNotNull null
+            val path = ws.javaRoot.resolve(fqn.replace('.', '/') + ".java")
+            if (path !in ws.javaFiles) return@mapNotNull null
+            val owner = ws.parse(path)?.types?.singleOrNull() as? ClassOrInterfaceDeclaration ?: return@mapNotNull null
+            val constructor = owner.constructors.singleOrNull() ?: return@mapNotNull null
+            if (constructor.parameters.size != 3) return@mapNotNull null
+            val forward = constructor.body.statements.singleOrNull() as? com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+                ?: return@mapNotNull null
+            if (forward.isThis || forward.arguments.size < 2 || forward.getArgument(1).toString() != constructor.getParameter(1).nameAsString)
+                return@mapNotNull null
+            ws.range(src, ctor.getArgument(1))
+        }
+        if (uses.isEmpty()) return
+        val bridge = "modporterAdvancementLookup"
+        if (listOf(bridge, "modporterEntries", "modporterFailure").any { it in method.toString() }) return
+        val start = ws.range(src, block.statements[lookupIndex]) ?: return
+        val end = ws.range(src, block.statements[readyIndex]) ?: return
+        edits += start to (src.substring(start) + "\n        var $bridge = new java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider>();")
+        for (use in uses) edits += use to bridge
+        edits += end to (src.substring(end) + """
+
+            ${ready.nameAsString}.whenComplete((modporterEntries, modporterFailure) -> {
+                if (modporterFailure != null) $bridge.completeExceptionally(modporterFailure);
+                else $bridge.complete(modporterEntries);
+            });
+        """.trimIndent().let { "\n        " + it.replace("\n", "\n        ") })
+    }
+
     private fun migrateDatapackBuiltinLookupChain(ws: WorkingUnits) {
         val datapackProviderClasses = mutableSetOf<String>()
         for ((child, parent) in ws.parents) {
@@ -363,6 +437,7 @@ internal object LegacyDatagenAndLootContracts {
                     }
                 }
                 if (lookupVars.isEmpty()) continue
+                wireEarlyAdvancements(ws, cu, src, method, body, lookupVars, datapackProviderClasses, reps)
                 val stmts = body.statements
                 for (idx in stmts.indices) {
                     val stmt = stmts[idx] as? ExpressionStmt ?: continue

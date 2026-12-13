@@ -22,6 +22,52 @@ class StructuralRefactorExtraTest {
     lateinit var tempDir: Path
 
     @Test
+    fun `early advancement generators await mod structures without reordering or changing unrelated providers`() {
+        val dir = tempDir.resolve("src/main/java/example").createDirectories()
+        dir.resolve("Entries.java").writeText("""
+            package example;
+            import net.neoforged.neoforge.common.data.DatapackBuiltinEntriesProvider;
+            class Entries extends DatapackBuiltinEntriesProvider {}
+        """.trimIndent())
+        dir.resolve("Progress.java").writeText("""
+            package example;
+            import net.neoforged.neoforge.common.data.AdvancementProvider;
+            class Progress extends AdvancementProvider {
+                Progress(PackOutput out, CompletableFuture<HolderLookup.Provider> lookup, ExistingFileHelper helper) {
+                    super(out, lookup, helper, List.of(new Steps()));
+                }
+            }
+        """.trimIndent())
+        val file = dir.resolve("Generators.java")
+        val initial = """
+            package example;
+            import net.neoforged.neoforge.data.event.GatherDataEvent;
+            class Generators {
+                void collect(GatherDataEvent e) {
+                    var registry = e.getLookupProvider();
+                    g.addProvider(e.includeServer(), new Progress(out, registry, files));
+                    g.addProvider(e.includeServer(), new Other(out, registry, files));
+                    var pack = new Entries(out, registry);
+                    var ready = pack.getRegistryProvider();
+                    g.addProvider(e.includeServer(), pack);
+                }
+            }
+        """.trimIndent()
+        file.writeText(initial)
+        StructuralRefactorPass().apply(tempDir)
+        val text = file.readText()
+        assertTrue("new Progress(out, modporterAdvancementLookup, files)" in text, text)
+        assertTrue("new Other(out, registry, files)" in text && "new Entries(out, registry)" in text)
+        assertTrue(text.indexOf("new Progress(") < text.indexOf("new Entries("))
+        assertTrue("ready.whenComplete(" in text && "completeExceptionally(modporterFailure)" in text)
+        StructuralRefactorPass().apply(tempDir)
+        assertEquals(text, file.readText())
+        file.writeText(initial.replace("var pack =", "var duplicate = new Entries(out, registry); var pack ="))
+        StructuralRefactorPass().apply(tempDir)
+        assertFalse("modporterAdvancementLookup" in file.readText())
+    }
+
+    @Test
     fun `plain plant survival follows soil then original fallback and rejects custom contracts`() {
         val dir = tempDir.resolve("src/main/java/example").createDirectories()
         val imports = """

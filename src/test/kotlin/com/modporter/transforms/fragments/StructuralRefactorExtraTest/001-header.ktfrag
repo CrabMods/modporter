@@ -1,25 +1,3 @@
-package com.modporter.transforms
-
-import com.modporter.core.pipeline.Confidence
-import com.modporter.core.transforms.structural.StructuralRefactorPass
-import com.modporter.core.transforms.text.TextReplacementPass
-import com.modporter.mapping.MappingDatabase
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Path
-import java.util.zip.GZIPOutputStream
-import kotlin.io.path.*
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
-
-/**
- * Additional tests for StructuralRefactorPass edge cases and error handling.
- */
-class StructuralRefactorExtraTest {
-
-    @TempDir
-    lateinit var tempDir: Path
 
     private fun createFile(filename: String, content: String): Path {
         val srcDir = tempDir.resolve("src/main/java/com/example")
