@@ -18,8 +18,10 @@ import com.github.javaparser.ast.expr.MemberValuePair
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -190,6 +192,14 @@ internal object Forge1192WorldRegistryKeys {
             val use = method.findAll(NameExpr::class.java).singleOrNull { it.nameAsString == value.nameAsString }
                 ?: return false
             if (binding(use) !== value.type) return false
+            // JavaParser can parse a bare or dotted method-reference receiver
+            // as a type. Do not mistake that second use for an absent NameExpr.
+            if (method.findAll(MethodReferenceExpr::class.java).any { ref ->
+                    val scope = ref.scope as? TypeExpr ?: return@any false
+                    var root = scope.type as? ClassOrInterfaceType ?: return@any false
+                    while (root.scope.isPresent) root = root.scope.get()
+                    root.nameAsString == value.nameAsString
+                }) return false
             return when (val parent = use.parentNode.orElse(null)) {
                 is ReturnStmt -> parent.parentNode.orElse(null) === method.body.orElse(null) &&
                     parent.expression.orElse(null) === use && exact(method.type, HOLDER, role)

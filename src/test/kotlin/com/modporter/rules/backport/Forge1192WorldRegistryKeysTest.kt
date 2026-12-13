@@ -313,6 +313,21 @@ class Forge1192WorldRegistryKeysTest {
         convertHolder(unit)
     }
 
+    @Test fun boundMethodReferenceIsAnotherConsumerEvenWhenParsedAsAType() {
+        val capture = "java.util.function.Supplier<ResourceKey<Biome>> read = entry::key; "
+        hold(keyFile, holders.replace("return entry;", capture + "return entry;"))
+        val alias = holders.replace("entry", "selected").replace(
+            "return selected;", "Holder<Biome> base = selected; " +
+                "java.util.function.Supplier<Biome> read = selected::value; return base;",
+        )
+        hold(keyFile, alias)
+    }
+
+    @Test fun unrelatedMethodReferenceDoesNotHoldTheProvenUse() {
+        convertHolder(holders.replace("return entry;",
+            "java.util.function.Supplier<String> describe = key::toString; return entry;"))
+    }
+
     @Test fun noWideningAcrossConcreteOrEscapingUses() {
         for (body in listOf(
             "entry.key(); return entry;",
