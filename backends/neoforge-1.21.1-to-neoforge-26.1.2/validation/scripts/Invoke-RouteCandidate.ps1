@@ -671,6 +671,7 @@ Invoke-Step 'expected-content-manifest' {
         $receiptSet = [Collections.Generic.HashSet[string]]::new($receiptIds, [StringComparer]::Ordinal)
         foreach ($derivation in @($inputDerivation, $originalDerivation)) {
             $provable = @(if ($derivation.refused) { $derivation.provableSubsetItemIds } else { $derivation.itemIds })
+            if ($provable.Count -eq 0) { throw "No source registration anchors the runtime receipt ($($derivation.sourceRoot))" }
             $outside = @($provable | Where-Object { -not $receiptSet.Contains([string]$_) })
             if ($outside.Count -gt 0) { throw "Source-proven items are missing from the runtime registry receipt ($($derivation.sourceRoot)): $($outside -join ', ')" }
         }
