@@ -113,5 +113,78 @@ class ForgeDataProviderNameTimingTest {
         assertEquals(2, result.changes.size)
         assertEquals(input.replace("new Plain(g)", "true, new Plain(g)"), Files.readString(path))
     }
+
+    private val ignored = Character.toString(0x200d)
+
+    @Test fun generatedGetterHasTheSameJavaName() {
+        val source = base.replace("getName", "get" + ignored + "Name")
+        val file = write("src/generated/java/demo/Words.java", source)
+        hold()
+        assertEquals(source, Files.readString(file))
+    }
+
+    @Test fun escapeCanAlsoSpellAnIgnoredCharacter() {
+        write("src/main/java/demo/Words.java", base.replace("getName", "get\\u200dName"))
+        hold()
+    }
+
+    @Test fun inheritanceAcrossDifferentSpellingsCanReachASuppliedProvider() {
+        write("src/generated/java/demo/Meter.java", """
+            package demo;
+            class Meter implements java.security.Principal {
+                int calls;
+                public String getName() { ++calls; return "words"; }
+            }
+        """.trimIndent())
+        write("src/main/java/demo/Words.java", """
+            package demo;
+            abstract class Words extends Meter implements net.minecraft.data.DataProvider {
+                static Words supplied;
+            }
+        """.trimIndent().replace("extends Meter", "extends Me" + ignored + "ter"))
+        hold(use.replace("new Words(g)", "Words.supplied"))
+    }
+
+    @Test fun anImportedRootCanHaveAnAlternateSpelling() {
+        val source = base.replace("data.LanguageProvider;", "data.Lan" + ignored + "guageProvider;")
+        write("src/main/java/demo/Words.java",
+            source + "\nclass Factory { static Words make(DataGenerator g) { return new Words(g); } }")
+        hold(use.replace("new Words(g)", "Factory.make(g)"))
+    }
+
+    @Test fun anonymousEffectFreezesItsConcreteCompanion() {
+        val task = "new Plain(g) { int n; public String get" + ignored + "Name() { return \"id\" + (++n); } }"
+        hold(use.replace("final class Plain", "class Plain").replace("new Words(g)", task))
+    }
+
+    @Test fun aDifferentSpellingCannotGiveAnExemptionForAFreshObject() {
+        write("src/main/java/demo/Words.java", base)
+        hold(use.replace("new Words(g)", "new Pl" + ignored + "ain(g)"))
+    }
+
+    @Test fun alternateSelectorCannotLeaveTheCompanionHalfConverted() {
+        write("src/main/java/demo/Words.java", base)
+        val source = use.replaceFirst("g.addProvider", "g.addPro" + ignored + "vider")
+        val path = write("src/main/java/demo/Registry.java", source)
+        for (result in listOf(ForgeEventAccessors().apply(project), ForgeDataProviders().apply(project))) {
+            assertTrue(result.changes.isEmpty())
+            assertTrue(result.skipped.single().contains("getName"))
+        }
+        assertEquals(source, Files.readString(path))
+    }
+
+    @Test fun aLiteralGetterIsStillPureWithEitherSpelling() {
+        val source = base.replace("++n; ", "").replace("getName", "get" + ignored + "Name")
+        write("src/main/java/demo/Words.java", source)
+        val path = write("src/main/java/demo/Registry.java", use)
+        val event = ForgeEventAccessors().apply(project)
+        val providers = ForgeDataProviders().apply(project)
+        assertTrue(event.skipped.isEmpty() && providers.skipped.isEmpty())
+        assertEquals(1, event.changes.size)
+        assertEquals(2, providers.changes.size)
+        assertEquals(use.replace("net.minecraftforge.forge.event.lifecycle", "net.minecraftforge.data.event")
+            .replace("new Words(g)", "true, new Words(g)").replace("new Plain(g)", "true, new Plain(g)"),
+            Files.readString(path))
+    }
 }
 
