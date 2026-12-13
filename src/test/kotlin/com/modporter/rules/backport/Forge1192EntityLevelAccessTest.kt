@@ -611,4 +611,177 @@ class Forge1192EntityLevelAccessTest {
             assertEquals(body, extra.readText())
         }
     }
+
+    private fun headSource(
+        owner: String = "net.minecraft.world.entity.projectile.FishingHook",
+        selector: String = "catchingFish",
+        takesPos: Boolean = true,
+    ): String {
+        val target = owner.substringAfterLast('.')
+        val args = if (takesPos) "BlockPos pos, " else ""
+        return """
+            package example;
+            import $owner;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.world.level.Level;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin($target.class)
+            abstract class Beam {
+                @Inject(method = "$selector", at = @At("HEAD"), cancellable = true)
+                private void check(${args}CallbackInfo info) {
+                    $target local = ($target)(Object)this;
+                    Level first = local /* stay */ .level();
+                    if (first != local.level()) info.cancel();
+                }
+            }
+        """.trimIndent()
+    }
+
+    @Test fun exactHeadReceiverOnlyRewritesDirectGetterTokens() {
+        val file = source("Beam", "")
+        val examples = listOf(
+            headSource(),
+            headSource().replace("local", "line").replace("(Object)this", "( (Object) /* space */ (this))")
+                .replace("FishingHook line =", "final FishingHook line =").replace("\n", "\r\n"),
+            headSource().replace("package example;", "package example; import java.lang.Object;")
+                .replace("method = \"catchingFish\", at = @At(\"HEAD\"), cancellable = true",
+                    "at = @At(\"HEAD\"), method = \"catchingFish\"")
+                .replace("info.cancel()", "return"),
+        ) + listOf(entity, "net.minecraft.world.entity.LivingEntity", playerType,
+            "net.minecraft.world.entity.projectile.FishingHook").map { headSource(it, "tick", false) }
+        for (text in examples) {
+            file.writeText(text)
+            val dry = pass.analyze(dir)
+            assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+            assertEquals(2, dry.changeCount)
+            assertEquals(text, file.readText())
+            assertEquals(dry, pass.apply(dir))
+            val projected = text.replace(".level()", ".getLevel()")
+            assertEquals(projected, file.readText())
+            assertEquals(0, pass.apply(dir).changeCount)
+            assertEquals(projected, file.readText())
+        }
+    }
+
+    private fun heldHead(text: String) {
+        val file = source("Beam", text)
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), text)
+        assertEquals(text, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(text, file.readText())
+    }
+
+    @Test fun wrongReceiverBindingOrEscapeHoldsEvenTheFirstCall() {
+        val body = headSource()
+        for ((token, variant) in listOf(
+            "(Object)this" to "(Object)other",
+            "(Object)this" to "(Object)Beam.this",
+            "(Object)this" to "(Other)this",
+            "(Object)this" to "(java.lang.Object)this",
+            "(FishingHook)(Object)this" to "obtain()",
+            "(FishingHook)" to "(Hook)",
+            "(FishingHook)" to "(FishingHook[])",
+            "FishingHook local =" to "FishingHook next, local =",
+            "FishingHook local =" to "log(); FishingHook local =",
+            "FishingHook local =" to "class Object {} FishingHook local =",
+            "Level first =" to "local = other; Level first =",
+            "if (first" to "consume(local); if (first",
+            "if (first" to "consume(this); if (first",
+            "if (first" to "consume(local::level); if (first",
+            "if (first" to "consume(() -> local.level()); if (first",
+            "if (first" to "consume(new Other() {}); if (first",
+            "if (first" to "FishingHook other = local; if (first",
+            "if (first" to "other.level(); if (first",
+            "if (first" to "level(); if (first",
+            "if (first" to "local.level(4); if (first",
+            "if (first" to "local.m_9236_(); if (first",
+            "if (first" to "local.getLevel(); if (first",
+            "if (first" to "local = other; if (first",
+        )) {
+            assertContains(body, token)
+            heldHead(body.replace(token, variant))
+        }
+    }
+
+    @Test fun requireExactMixinHeadTargetSelectorSignatureAndImports() {
+        val body = headSource()
+        for ((token, variant) in listOf(
+            "asm.mixin.Mixin" to "wrong.Mixin",
+            "injection.Inject" to "wrong.Inject",
+            "injection.At" to "wrong.At",
+            "callback.CallbackInfo" to "wrong.CallbackInfo",
+            "core.BlockPos" to "wrong.BlockPos",
+            "package example;" to "package example; import wrong.Object;",
+            "package example;" to "package example; import wrong.*;",
+            "package example;" to "package example; import static wrong.Sample.*;",
+            "FishingHook.class" to "targets = \"example.Target\"",
+            "FishingHook.class" to "{FishingHook.class}",
+            "FishingHook.class" to "value = FishingHook.class, remap = false",
+            "abstract class Beam" to "class Beam<Object>",
+            "abstract class Beam" to "class Beam extends Unknown",
+            "abstract class Beam" to "class Beam implements Unknown",
+            "abstract class Beam {" to "class Beam { int extra;",
+            "abstract class Beam {" to "class Beam { void extra() {}",
+            "private void check" to "private static void check",
+            "private void check" to "public void check",
+            "private void check" to "private int check",
+            "BlockPos pos, " to "",
+            "BlockPos pos, " to "int pos, ",
+            "BlockPos pos, " to "BlockPos pos, Level level, ",
+            "CallbackInfo info" to "CallbackInfo... info",
+            "CallbackInfo info" to "CallbackInfo<Level> info",
+            "CallbackInfo info" to "CallbackInfoReturnable info",
+            "@At(\"HEAD\")" to "@At(\"TAIL\")",
+            "@At(\"HEAD\")" to "@At(value = \"HEAD\")",
+            "\"catchingFish\"" to "\"tick\"",
+            "\"catchingFish\"" to "\"catchingFish(Lnet/minecraft/core/BlockPos;)V\"",
+            "\"catchingFish\"" to "\"m_37145_\"",
+            "\"catchingFish\"" to "{\"catchingFish\"}",
+            "\"catchingFish\"" to "NAME",
+            "cancellable = true" to "remap = false",
+            "cancellable = true" to "cancellable = ACTIVE",
+        )) {
+            assertContains(body, token)
+            heldHead(body.replace(token, variant))
+        }
+        heldHead(body.replace("package example;", "package example; import $playerType;")
+            .replace("@Mixin(FishingHook.class)", "@Mixin(Player.class)"))
+        heldHead(headSource(entity))
+        heldHead(headSource(playerType))
+        heldHead(headSource("net.minecraft.server.level.ServerPlayer", "tick", false))
+        heldHead(headSource("net.minecraft.world.entity.projectile.ThrowableItemProjectile", "tick", false))
+    }
+
+    @Test fun handlerRuntimeTypesAndImplicitObjectParticipateInGraphCensus() {
+        val body = headSource()
+        val file = source("Beam", body)
+        val ordinary = source("Bodies", exact)
+        val extra = source("Peer", "")
+        for (peer in listOf(
+            "package example; class Object {}",
+            "package java.lang; class Object {}",
+            "package net.minecraft.world.entity.projectile; class Projectile {}",
+            "package net.minecraft.world.entity.projectile; class FishingHook {}",
+            "package net.minecraft.core; class BlockPos {}",
+            "package net.minecraft.world.level; class Level {}",
+            "package org.spongepowered.asm.mixin; @interface Mixin {}",
+            "package org.spongepowered.asm.mixin.injection; @interface Inject {}",
+            "package org.spongepowered.asm.mixin.injection; @interface At {}",
+            "package org.spongepowered.asm.mixin.injection.callback; class CallbackInfo {}",
+            "package example; class Shard extends FishingHook { Object getLevel() { return null; } }",
+        )) {
+            extra.writeText(peer)
+            val dry = pass.analyze(dir)
+            assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), peer)
+            assertContains(dry.refusals.single().reason, "Cannot prove the native world-access owner")
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(body, file.readText())
+            assertEquals(exact, ordinary.readText())
+            assertEquals(peer, extra.readText())
+        }
+    }
 }

@@ -461,6 +461,88 @@ internal object Forge1192EntityLevelAccess : Pass {
         return at.nameAsString == "At" && (at.memberValue as? StringLiteralExpr)?.asString() == "HEAD"
     }
 
+    private const val FISHING_HOOK = "net.minecraft.world.entity.projectile.FishingHook"
+    private const val BLOCK_POS = "net.minecraft.core.BlockPos"
+    private const val CALLBACK = "$MIXIN.injection.callback.CallbackInfo"
+    private val handlerTypes = helperTypes + setOf(BLOCK_POS, CALLBACK, "java.lang.Object",
+        "net.minecraft.world.entity.projectile.Projectile", "net.minecraft.world.level.Level")
+
+    // These selectors name one declared, non-static void method on each
+    // owner in both named APIs. No descriptor parsing, wildcard selectors,
+    // inherited callback targets, or mutations of remapping metadata.
+    private val headRoles = listOf(ENTITY, LIVING_ENTITY, PLAYER, FISHING_HOOK)
+        .associate { (it to "tick") to listOf(CALLBACK) } +
+        ((FISHING_HOOK to "catchingFish") to listOf(BLOCK_POS, CALLBACK))
+
+    private data class HeadReceiver(val owner: String, val packageObject: String)
+
+    // A direct (Target)(Object)this alias is type-safe only for the precise
+    // class literal and a non-escaping, single binding. Keep all other
+    // handlers closed. This is a source proof, not an AP/refmap verifier.
+    private fun closedHeadReceiver(unit: CompilationUnit, shadows: Set<String>): HeadReceiver? {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        if (type.isInterface || type.extendedTypes.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isStatic || it.isAsterisk } ||
+            unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            unit.findAll(AnnotationExpr::class.java).size != 3 ||
+            unit.findAll(ObjectCreationExpr::class.java).any(::anonymousBoundary) ||
+            unit.findAll(LambdaExpr::class.java).isNotEmpty() ||
+            unit.findAll(MethodReferenceExpr::class.java).isNotEmpty()) return null
+        val imports = unit.imports.associate {
+            it.nameAsString.substringAfterLast('.') to it.nameAsString
+        }
+        if (imports.size != unit.imports.size || imports.keys.any { it in shadows } ||
+            imports["Mixin"] != "$MIXIN.Mixin" || imports["Inject"] != "$MIXIN.injection.Inject" ||
+            imports["At"] != "$MIXIN.injection.At" || "Object" in shadows ||
+            ("Object" in imports && imports["Object"] != "java.lang.Object")) return null
+        fun imported(t: Type): String? {
+            val ref = t as? ClassOrInterfaceType ?: return null
+            if (ref.scope.isPresent || ref.typeArguments.isPresent) return null
+            return imports[ref.nameAsString]
+        }
+        val mixin = type.annotations.singleOrNull() as? SingleMemberAnnotationExpr ?: return null
+        if (mixin.nameAsString != "Mixin") return null
+        val target = mixin.memberValue as? ClassExpr ?: return null
+        val owner = imported(target.type) ?: return null
+        val method = type.members.singleOrNull() as? MethodDeclaration ?: return null
+        if (!method.isPrivate || method.modifiers.size != 1 || !method.type.isVoidType ||
+            method.receiverParameter.isPresent || method.thrownExceptions.isNotEmpty()) return null
+        val inject = method.annotations.singleOrNull() as? NormalAnnotationExpr ?: return null
+        if (!headInjection(inject)) return null
+        val selector = inject.pairs.single { it.nameAsString == "method" }.value.asStringLiteralExpr().asString()
+        val signature = headRoles[owner to selector] ?: return null
+        if (method.parameters.any { it.isVarArgs } || method.parameters.map { imported(it.type) } != signature ||
+            method.parameters.map { it.nameAsString }.distinct().size != signature.size) return null
+
+        val first = method.body.orElse(null)?.statements?.firstOrNull() as? ExpressionStmt ?: return null
+        val decl = first.expression as? VariableDeclarationExpr ?: return null
+        val variable = decl.variables.singleOrNull() ?: return null
+        if (imported(variable.type) != owner) return null
+        val outer = unwrap(variable.initializer.orElse(null) ?: return null) as? CastExpr ?: return null
+        val inner = unwrap(outer.expression) as? CastExpr ?: return null
+        val bridge = inner.type as? ClassOrInterfaceType ?: return null
+        val self = unwrap(inner.expression) as? ThisExpr ?: return null
+        if (imported(outer.type) != owner || bridge.nameWithScope != "Object" ||
+            bridge.typeArguments.isPresent || self.typeName.isPresent ||
+            unit.findAll(ThisExpr::class.java).size != 1) return null
+
+        val calls = unit.findAll(MethodCallExpr::class.java).filter { it.nameAsString in worldSlots }
+        if (calls.isEmpty()) return null
+        for (call in calls) {
+            val receiver = call.scope.orElse(null) as? NameExpr ?: return null
+            if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
+                receiver.nameAsString != variable.nameAsString ||
+                lexicalType(receiver.nameAsString, call) !== variable.type) return null
+        }
+        // Every matching call consumes one distinct NameExpr. Any further
+        // occurrence can be a reassignment, escape or alternate dispatch.
+        if (method.findAll(NameExpr::class.java).count { it.nameAsString == variable.nameAsString } != calls.size)
+            return null
+        return HeadReceiver(owner, "$pkg.Object")
+    }
+
     private fun hasMixin(unit: CompilationUnit) =
         unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }
 
@@ -513,6 +595,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         var openNativeFamily = false
         var checkLiquidHierarchy = false
         var checkHelperTypes = false
+        val handlerObjects = linkedSetOf<String>()
         candidate@ for ((path, before) in sources) {
             if ("level" !in before || (owners.none { it in before } &&
                     eventTypes.none { it.substringBeforeLast('.') in before })) continue
@@ -530,6 +613,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             var liquidScope = false
             val mixin = hasMixin(unit)
             val closedHelper = mixin && closedHelperMixin(unit, shadows)
+            val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
             val edits = mutableListOf<Edit>()
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
@@ -546,7 +630,8 @@ internal object Forge1192EntityLevelAccess : Pass {
                 // Lexical ambiguity is local to this unit: discard its full
                 // edit plan. Dispatch ambiguity still rejects the entire graph.
                 val liquid = owner == PLAYER && directLiquidPlayer(receiver, call, unit, shadows)
-                if ((mixin && (!closedHelper || owner != PLAYER)) || (!liquid && !clearAncestors(call, unit, shadows))) {
+                val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
+                if ((mixin && !ownCall) || (!liquid && !clearAncestors(call, unit, shadows))) {
                     refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
                         "World access inside a mixin requires its own remapping proof"
                         else "An inherited type may shadow the native world-access owner")
@@ -598,10 +683,12 @@ internal object Forge1192EntityLevelAccess : Pass {
             openNativeFamily = openNativeFamily || broad
             checkLiquidHierarchy = checkLiquidHierarchy || liquidScope
             checkHelperTypes = checkHelperTypes || closedHelper
+            if (handler != null) handlerObjects += handler.packageObject
         }
         if (pending.isNotEmpty()) {
             val checkedParents = (if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents) +
-                (if (checkHelperTypes) helperTypes else emptySet())
+                (if (checkHelperTypes) helperTypes else emptySet()) +
+                (if (handlerObjects.isNotEmpty()) handlerTypes + handlerObjects else emptySet())
             val conflict = if (graph == null || graph.filterKeys { it.startsWith(main) } != sources)
                 "open, linked, or changed Java graph"
             // Report a replaced SDK class before a peer-layout mismatch at
