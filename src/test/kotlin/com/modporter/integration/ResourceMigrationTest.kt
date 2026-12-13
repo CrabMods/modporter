@@ -1505,6 +1505,31 @@ class ResourceMigrationTest {
     }
 
     @Test
+    fun `banner patterns generated from tags are visible during datagen without replacing authored definitions`() {
+        val project = setupResourceProject()
+        project.resolve("build.gradle").writeText("""
+            neoForge { runs { data {
+                programArguments.addAll '--output', file('src/generated/resources/').getAbsolutePath(),
+                    '--existing', file('src/main/resources/').getAbsolutePath()
+            } } }
+        """.trimIndent())
+        val generated = project.resolve("src/generated/resources/data/resmod")
+        val main = project.resolve("src/main/resources/data/resmod/banner_pattern").createDirectories()
+        generated.resolve("tags/banner_pattern/pattern_item").createDirectories().resolve("all.json")
+            .writeText("""{"values":["resmod:naga","resmod:existing"]}""")
+        val authored = """{"asset_id":"resmod:authored","translation_key":"sample"}"""
+        main.resolve("existing.json").writeText(authored)
+        val pass = ResourceMigrationPass(MappingDatabase.loadDefault())
+        val result = pass.apply(project)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        assertTrue(main.resolve("naga.json").readText().contains("resmod:naga"))
+        assertTrue(main.resolve("existing.json").readText() == authored)
+        assertFalse(generated.resolve("banner_pattern/naga.json").exists())
+        assertFalse(generated.resolve("banner_pattern/existing.json").exists())
+        assertTrue(pass.apply(project).changes.none { it.ruleId == "res-banner-pattern-data-resource" })
+    }
+
+    @Test
     fun `banner pattern item tags materialize data driven banner patterns`() {
         val projectDir = setupResourceProject()
         val tagDir = projectDir.resolve("src/generated/resources/data/resmod/tags/banner_pattern/pattern_item")
