@@ -45,8 +45,76 @@ class Forge1192InputsTest(unittest.TestCase):
             self.assertEqual(plan["MODPORTER_BENCHMARK_SOURCE_CREATE"], str(create))
             self.assertEqual(plan["MODPORTER_BENCHMARK_SOURCE_WORLDEDIT"], str(worldedit))
 
+    def test_frozen_ledger_does_not_require_a_release_readme(self):
+        manifest, route_lock, report = self.records()
+        lock = inputs._validate_inputs(manifest, route_lock, report)
+        self.assertEqual(lock, inputs.load_lock())
+        rows = [line.split("\t") for line in manifest.decode().splitlines() if line and not line.startswith("#")]
+        required = [row for row in rows if row[6] == "true"]
+        self.assertEqual(len(required), 11)
+        for case, row in zip(lock["cases"], required):
+            self.assertEqual(case["id"], row[0])
+            self.assertEqual(case.get("commit", case.get("inputSha256")), row[4])
+
+    @staticmethod
+    def records():
+        return ((inputs.BENCHMARKS / "real-mods.tsv").read_bytes(),
+                (inputs.BENCHMARKS / "forge1192-strict-inputs.json").read_bytes(),
+                (inputs.ROOT / "docs/strict-0.5.1.json").read_bytes())
+
+    def test_same_prefix_different_commit_and_relocated_source_are_rejected(self):
+        manifest, lock, report = self.records()
+        cases = [case for case in json.loads(lock)["cases"] if "commit" in case]
+        self.assertEqual(len(cases), 10)
+        sources = {line.split(b"\t")[0]: line.split(b"\t")[3] for line in manifest.splitlines()
+                   if line and not line.startswith(b"#")}
+        for case in cases:
+            revision = case["commit"].encode("ascii")
+            changed = revision[:8] + b"0" * 32
+            self.assertNotEqual(revision, changed)
+            changed_lock = lock.replace(revision, changed)
+            changed_manifest = manifest.replace(revision, changed)
+            self.assertNotEqual(lock, changed_lock)
+            self.assertNotEqual(manifest, changed_manifest)
+            with self.subTest(source=case["id"]):
+                with self.assertRaisesRegex(ValueError, "Frozen strict manifest"):
+                    inputs._validate_inputs(changed_manifest, lock, report)
+                with self.assertRaisesRegex(ValueError, "Backport input lock"):
+                    inputs._validate_inputs(manifest, changed_lock, report)
+                with self.assertRaises(ValueError):
+                    inputs._validate_inputs(changed_manifest, changed_lock, report)
+                source = sources[case["id"].encode("ascii")]
+                url = case["url"].encode("ascii")
+                relocated = b"https://github.com/other/" + url.rsplit(b"/", 1)[-1]
+                with self.assertRaisesRegex(ValueError, "Backport input lock"):
+                    inputs._validate_inputs(manifest, lock.replace(url, relocated), report)
+                with self.assertRaisesRegex(ValueError, "Frozen strict manifest"):
+                    inputs._validate_inputs(manifest.replace(source, relocated), lock, report)
+
+    def test_records_cannot_redefine_their_own_trust_anchors(self):
+        manifest, lock, report = self.records()
+        # In-memory inputs only. The original snapshot and WorldEdit tree
+        # must stay locked, even when declared counts still add up.
+        invalid = (
+            (manifest, lock.replace(inputs.CREATE_HASH.encode(), b"0" * 64), report),
+            (manifest, lock.replace(inputs.WORLDEDIT_TREE.encode(), b"0" * 40), report),
+            (manifest, lock.replace(inputs.ORIGINAL_MANIFEST.encode(), inputs.FROZEN_MANIFEST.encode()), report),
+            (manifest, lock, report.replace(b'"requiredPassed": 1,', b'"requiredPassed": true,', 1)),
+            (manifest.replace(b"\tgit\t", b"\tsnapshot\t", 1), lock, report),
+            (manifest.replace(b"\ttrue\thotbath", b"\ttrue\t-", 1), lock, report),
+        )
+        for number, records in enumerate(invalid):
+            with self.subTest(case=number), self.assertRaises(ValueError):
+                inputs._validate_inputs(*records)
+
     def test_lock_rejects_uncovered_required_case_or_altered_prior_source(self):
         actual = inputs.load_lock()
+        manifest, route_lock, report = self.records()
+
+        def serialized(value):
+            return (json.dumps(value, indent=2) + "\n").encode()
+
+        self.assertEqual(serialized(actual), route_lock)
         for label in ("remove", "revision", "coverage", "dependency"):
             fake = deepcopy(actual)
             if label == "remove":
@@ -57,12 +125,8 @@ class Forge1192InputsTest(unittest.TestCase):
                 fake["cases"][3]["requiredGameTests"] = 1
             else:
                 fake["cases"][3]["requiredDependencies"] = []
-            with TemporaryDirectory() as temp:
-                dest = Path(temp)
-                (dest / "real-mods.tsv").write_bytes((inputs.BENCHMARKS / "real-mods.tsv").read_bytes())
-                (dest / "forge1192-strict-inputs.json").write_text(json.dumps(fake))
-                with self.assertRaises(ValueError):
-                    inputs.load_lock(dest)
+            with self.subTest(case=label), self.assertRaisesRegex(ValueError, "Backport input lock"):
+                inputs._validate_inputs(manifest, serialized(fake), report)
 
 
 if __name__ == "__main__":
