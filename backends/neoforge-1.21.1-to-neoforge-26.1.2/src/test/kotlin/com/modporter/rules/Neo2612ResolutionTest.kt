@@ -20,6 +20,51 @@ import kotlin.test.assertTrue
 class Neo2612ResolutionTest {
     @TempDir lateinit var temp: Path
 
+    @Test fun `a later local cannot create a cycle through a field and nested conditionals`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = parser.parse("""
+            class View {
+                StringBuilder text;
+                void render(Object value, boolean show) {
+                    var first = show ? (text == null ? null : text.toString()) : null;
+                    var text = first == null ? null : first.trim();
+                    if (text != null) text.length();
+                    var other = value instanceof String s ? (show ? s.trim() : null) : null;
+                    if (other != null) other.isEmpty();
+                }
+            }
+        """).result.orElseThrow()
+        val calls = unit.findAll(MethodCallExpr::class.java).associateBy { it.nameAsString }
+        for ((method, owner) in mapOf("toString" to "StringBuilder", "length" to "String", "isEmpty" to "String")) {
+            val call = calls.getValue(method)
+            assertTrue(!Neo2612Resolution.cannotBeOwnedBy(call, setOf("java.lang.$owner"), solver))
+            assertTrue(Neo2612Resolution.cannotBeOwnedBy(call, setOf("net.minecraft.client.Camera"), solver))
+        }
+    }
+
+    @Test fun `unresolved initializer cycles do not establish ownership or poison another expression`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val unit = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver))).parse("""
+            class Loop {
+                void read(boolean ok) {
+                    var a = ok ? b.get() : null;
+                    var b = ok ? a.get() : null;
+                    a.read();
+                }
+                void valid() { var a = "value"; a.length(); }
+            }
+        """).result.orElseThrow()
+        val calls = unit.findAll(MethodCallExpr::class.java).associateBy { it.nameAsString }
+        val owners = setOf("net.minecraft.client.Camera")
+        Neo2612Resolution.memoized {
+            assertTrue(!Neo2612Resolution.cannotBeOwnedBy(calls.getValue("read"), owners, solver))
+            assertTrue(Neo2612Resolution.cannotBeOwnedBy(calls.getValue("length"), owners, solver))
+        }
+    }
+
     @Test fun `a positive pattern with an explicit null alternative keeps the tested type`() {
         val solver = CombinedTypeSolver(ReflectionTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)

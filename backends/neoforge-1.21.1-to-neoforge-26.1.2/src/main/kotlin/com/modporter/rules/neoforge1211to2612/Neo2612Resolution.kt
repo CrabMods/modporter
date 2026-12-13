@@ -543,11 +543,14 @@ internal object Neo2612Resolution {
     }
 
     private fun typeOf(expression: Expression, types: TypeSolver): ResolvedType? {
-        val memo = typeMemo.get()
-        memo?.get(expression)?.let { return if (it === untyped) null else it as ResolvedType }
+        val memo = typeMemo.get() ?: return memoized { typeOf(expression, types) }
+        memo[expression]?.let { return if (it === untyped) null else it as ResolvedType }
+        // A recursive request for this exact node cannot prove a receiver type.
+        // Mark it before following any initializer, lambda or overload edges.
+        memo[expression] = untyped
         // An operand JavaParser cannot type is unknown, which every caller handles; it must not abort its neighbours.
         val type = runCatching { typed(expression, types) }.getOrNull()?.takeUnless { leaksInference(it) }
-        memo?.put(expression, type ?: untyped)
+        if (type != null) memo[expression] = type
         return type
     }
 
@@ -1125,8 +1128,11 @@ internal object Neo2612Resolution {
         val scope = name.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null) ?: return null
         val declarations = scope.findAll(VariableDeclarator::class.java).filter { it.nameAsString == name.nameAsString }
         val declarator = declarations.singleOrNull()?.takeIf { it.type.isVarType } ?: return null
-        val loop = (declarator.parentNode.orElse(null) as? VariableDeclarationExpr)?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.ForEachStmt
-        val type = if (loop != null && loop.variable.variables.any { it === declarator }) {
+        val declaration = declarator.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        val parent = declaration.parentNode.orElse(null)
+        val type = if (parent is com.github.javaparser.ast.stmt.ForEachStmt && parent.variable === declaration) {
+            val loop = parent
+            if (!loop.body.isAncestorOf(name)) return null
             val iterable = copiedList(loop.iterable, types) ?: typeOf(loop.iterable, types) ?: return null
             when {
                 iterable.isArray -> iterable.asArrayType().componentType
@@ -1135,6 +1141,20 @@ internal object Neo2612Resolution {
                 else -> return null
             }
         } else {
+            // A same-named field or pattern in an earlier/sibling statement must
+            // not follow this local's initializer back to the original use.
+            when (parent) {
+                is com.github.javaparser.ast.stmt.ExpressionStmt -> {
+                    val block = parent.parentNode.orElse(null) as? BlockStmt ?: return null
+                    val use = block.statements.indexOfFirst { it.isAncestorOf(name) }
+                    val start = block.statements.indexOfFirst { it === parent }
+                    if (start < 0 || use <= start) return null
+                }
+                is com.github.javaparser.ast.stmt.ForStmt -> {
+                    if (!parent.isAncestorOf(name) || declaration.isAncestorOf(name)) return null
+                }
+                else -> return null
+            }
             val value = declarator.initializer.orElse(null) ?: return null
             copiedList(value, types) ?: typeOf(value, types) ?: return null
         }
