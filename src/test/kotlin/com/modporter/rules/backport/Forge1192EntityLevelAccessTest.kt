@@ -370,4 +370,105 @@ class Forge1192EntityLevelAccessTest {
         assertContains(result.errors.single(), "ZBad.java")
         assertEquals(before, listOf(good.readText(), bad.readText()))
     }
+
+    private val liquidParent = "net.minecraft.world.level.block.LiquidBlock"
+    private val playerType = "net.minecraft.world.entity.player.Player"
+    private val current = """
+        package example;
+        import $liquidParent;
+        import $playerType;
+        import net.minecraft.world.level.Level;
+        abstract class Current extends LiquidBlock {
+            private record Reading(int age) {}
+            Level sample(Player visitor) { return visitor /* keep */ .level(); }
+        }
+    """.trimIndent()
+
+    @Test fun directLiquidBlockOnlyProvesAnImportedPlayerParameter() {
+        val body = current.replace("private record", "void foreign(LiquidBlock other) { this.level(); other.level(); } private record")
+            .replace("\n", "\r\n")
+        val file = source("Current", current)
+        file.writeText(body)
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(1, dry.changeCount)
+        assertEquals(body, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(body.replace("/* keep */ .level()", "/* keep */ .getLevel()"), file.readText())
+        assertEquals(0, pass.apply(dir).changeCount)
+    }
+
+    @Test fun ambiguousLiquidHierarchyOrSignatureCannotSupplyTheProof() {
+        val file = source("Current", current)
+        for (body in listOf(
+            current.replace(liquidParent, "fluid.LiquidBlock"),
+            current.replace(liquidParent, "net.minecraft.world.level.block.*"),
+            current.replace(playerType, "foreign.Player"),
+            current.replace("import $playerType;", "import $playerType; import foreign.*;"),
+            current.replace("import $playerType;", "import $playerType; import static foreign.Aux.help;"),
+            current.replace("class Current", "class Current<LiquidBlock>"),
+            current.replace("class Current", "class Current<net>"),
+            current.replace("extends LiquidBlock", "extends LiquidBlock implements Side"),
+            current.replace("extends LiquidBlock", "extends LiquidBlock<Other>"),
+            current.replace("extends LiquidBlock", "extends $liquidParent"),
+            current.replace("Player visitor", "$playerType visitor"),
+            current.replace("Level sample", "<Player> Level sample"),
+            current.replace("Level sample", "class Player {} Level sample"),
+            current.replace("abstract class", "@Mixin(Target.class) abstract class"),
+            current.replace("abstract class", "class Shell { abstract class") + "}",
+        )) {
+            file.writeText(body)
+            val dry = pass.analyze(dir)
+            assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), body)
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(body, file.readText())
+        }
+    }
+
+    @Test fun liquidProofDoesNotAuthorizeOtherBindingsAndDiscardsEarlierEdits() {
+        val file = source("Current", current)
+        for (extra in listOf(
+            "void f(Player p) { Player q = p; q.level(); }",
+            "void f(Player p) { ((Player) p).level(); }",
+            "void f(Object p) { if (p instanceof Player q) q.level(); }",
+            "void f(net.minecraft.world.entity.Entity e) { e.level(); }",
+            "void f() { run((Player p) -> p.level()); }",
+            "class Nested { void f(Player p) { p.level(); } }",
+        )) {
+            val body = current.dropLast(1) + extra + "}"
+            file.writeText(body)
+            val dry = pass.analyze(dir)
+            assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), extra)
+            assertEquals(1, dry.refusals.size, extra)
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(body, file.readText())
+        }
+    }
+
+    @Test fun authoredLiquidAncestorsOrOverriddenPlayerSlotsHoldEveryFile() {
+        val file = source("Current", current)
+        val prior = source("Bodies", exact)
+        val other = source("Other", "")
+        for (body in listOf(
+            "package net.minecraft.world.level.block; class LiquidBlock {}",
+            "package net.minecraft.world.level.block; class Block {}",
+            "package net.minecraft.world.level.block.state; class BlockBehaviour {}",
+            "package net.minecraft.world.level.block; interface BucketPickup {}",
+            "package net.minecraft.world.level; interface ItemLike {}",
+            "package net.minecraft.world.flag; interface FeatureElement {}",
+            "package net.minecraftforge.common.extensions; interface IForgeBlock { class Player {} }",
+            "package net.minecraftforge.common.extensions; interface IForgeBucketPickup {}",
+            "package net.minecraft.world.entity.player; class Player {}",
+            "package example; import $playerType; abstract class Other extends Player { Object getLevel() { return null; } }",
+        )) {
+            other.writeText(body)
+            val dry = pass.analyze(dir)
+            assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), body)
+            assertContains(dry.refusals.single().reason, "Cannot prove the native world-access owner")
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(current, file.readText())
+            assertEquals(exact, prior.readText())
+            assertEquals(body, other.readText())
+        }
+    }
 }

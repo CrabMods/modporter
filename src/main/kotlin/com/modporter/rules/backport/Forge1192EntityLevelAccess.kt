@@ -80,6 +80,21 @@ internal object Forge1192EntityLevelAccess : Pass {
     // hierarchy has no member type masking these SDK names on either side.
     private val lexicalParents = owners + ITEM
 
+    // LiquidBlock is a lexical scope, not an Entity receiver. On the pinned
+    // native APIs its block and bucket-pickup hierarchies do not supply a
+    // nested Player. Include both sides of that proof in the source census.
+    private const val LIQUID = "net.minecraft.world.level.block.LiquidBlock"
+    private val liquidHierarchy = setOf(
+        LIQUID,
+        "net.minecraft.world.level.block.Block",
+        "net.minecraft.world.level.block.state.BlockBehaviour",
+        "net.minecraft.world.level.block.BucketPickup",
+        "net.minecraft.world.level.ItemLike",
+        "net.minecraft.world.flag.FeatureElement",
+        "net.minecraftforge.common.extensions.IForgeBlock",
+        "net.minecraftforge.common.extensions.IForgeBucketPickup",
+    )
+
     private const val LIVING_TICK = "net.minecraftforge.event.entity.living.LivingEvent.LivingTickEvent"
     private const val USE_ITEM_FINISH = "net.minecraftforge.event.entity.living.LivingEntityUseItemEvent.Finish"
     private const val PLAYER_TICK = "net.minecraftforge.event.TickEvent.PlayerTickEvent"
@@ -268,6 +283,25 @@ internal object Forge1192EntityLevelAccess : Pass {
         return true
     }
 
+    // Do not widen lexicalParents: a verified Player parameter says nothing
+    // about this, a field, another native class, an event or a cast.
+    private fun directLiquidPlayer(
+        receiver: Expression, call: MethodCallExpr, unit: CompilationUnit, shadows: Set<String>,
+    ): Boolean {
+        val name = (receiver as? NameExpr)?.nameAsString ?: return false
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return false
+        val type = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (type.parentNode.orElse(null) !== unit || type.isInterface || type.implementedTypes.isNotEmpty()) return false
+        val parent = type.extendedTypes.singleOrNull() ?: return false
+        if (parent.scope.isPresent || parent.nameAsString != "LiquidBlock" ||
+            !nativePackageRootIsClear(unit, shadows) || unit.imports.any { it.isStatic } ||
+            nativeOwner(parent, unit, shadows, setOf(LIQUID)) != LIQUID) return false
+        val parameter = method.parameters.singleOrNull { it.nameAsString == name } ?: return false
+        val declared = parameter.type as? ClassOrInterfaceType ?: return false
+        return !declared.scope.isPresent && lexicalType(name, call) === declared &&
+            nativeOwner(declared, unit, shadows) == PLAYER
+    }
+
     private fun exactEventType(type: Type?, unit: CompilationUnit, shadows: Set<String>): String? {
         val ref = type as? ClassOrInterfaceType ?: return null
         var segment: ClassOrInterfaceType? = ref
@@ -386,6 +420,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val pending = linkedMapOf<Path, String>()
         val dispatchRoots = linkedSetOf<String>()
         var openNativeFamily = false
+        var checkLiquidHierarchy = false
         candidate@ for ((path, before) in sources) {
             if ("level" !in before || (owners.none { it in before } &&
                     eventTypes.none { it.substringBeforeLast('.') in before })) continue
@@ -400,6 +435,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             val fileChanges = mutableListOf<Change>()
             val roots = linkedSetOf<String>()
             var broad = false
+            var liquidScope = false
             val mixin = hasMixin(unit)
             val edits = mutableListOf<Edit>()
             for (call in unit.findAll(MethodCallExpr::class.java)) {
@@ -416,12 +452,14 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val at = call.name.range.orElse(null) ?: return fail()
                 // Lexical ambiguity is local to this unit: discard its full
                 // edit plan. Dispatch ambiguity still rejects the entire graph.
-                if (mixin || !clearAncestors(call, unit, shadows)) {
+                val liquid = owner == PLAYER && directLiquidPlayer(receiver, call, unit, shadows)
+                if (mixin || (!liquid && !clearAncestors(call, unit, shadows))) {
                     refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
                         "World access inside a mixin requires its own remapping proof"
                         else "An inherited type may shadow the native world-access owner")
                     continue@candidate
                 }
+                liquidScope = liquidScope || liquid
                 val offset = (starts.getOrNull(at.begin.line - 1) ?: return fail(at.begin.line)) + at.begin.column - 1
                 if (offset !in 0..before.length - 5 || before.substring(offset, offset + 5) != "level") return fail(at.begin.line)
                 // A call on this can only dispatch to the declaring class or
@@ -465,13 +503,15 @@ internal object Forge1192EntityLevelAccess : Pass {
             changes += fileChanges
             dispatchRoots += roots
             openNativeFamily = openNativeFamily || broad
+            checkLiquidHierarchy = checkLiquidHierarchy || liquidScope
         }
         if (pending.isNotEmpty()) {
+            val checkedParents = if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents
             val conflict = if (graph == null || graph.filterKeys { it.startsWith(main) } != sources)
                 "open, linked, or changed Java graph"
             // Report a replaced SDK class before a peer-layout mismatch at
             // the same path. Both conditions still hold the entire graph.
-            else Forge1192NativeOwnerCensus.conflict(projectDir, lexicalParents + eventTypes + "java.lang.Record",
+            else Forge1192NativeOwnerCensus.conflict(projectDir, checkedParents + eventTypes + "java.lang.Record",
                 dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
                 ?: graphConflict(graph, main, parser)
             if (conflict != null) {
