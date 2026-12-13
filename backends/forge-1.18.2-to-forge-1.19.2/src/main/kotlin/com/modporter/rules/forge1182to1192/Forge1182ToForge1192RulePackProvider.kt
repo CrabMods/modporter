@@ -350,7 +350,11 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         return listOfNotNull(localNames, holders, registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + typed + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, playerTransitions, playerInteractions, craftRemainder, blockPath, oreEntropy, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability) +
             listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
-            requireNotNull(context.target.resourcePackFormat)
+            requireNotNull(context.target.resourcePackFormat),
+            typed = context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
+                context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2" &&
+                context.source.resourcePackFormat == 8 && context.source.dataPackFormat == 9 &&
+                context.target.resourcePackFormat == 9 && context.target.dataPackFormat == 10
         ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
@@ -624,7 +628,11 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
  * Do not infer support for a project's other source sets, feature payloads,
  * richer descriptions, filters, data packs, generated resources or side effects.
  */
-private class PlainLanguagePackMetadata(private val source: Int, private val target: Int) : Pass {
+private class PlainLanguagePackMetadata @JvmOverloads constructor(
+    private val source: Int,
+    private val target: Int,
+    private val typed: Boolean = false
+) : Pass {
     private var output = ProjectCopy.PortOutput()
 
     @JvmSynthetic
@@ -633,18 +641,52 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
     override val name = "Forge plain language-pack metadata"
     override val order = 1
 
+    private val ws = """[ \t\r\n]*"""
+    private val glyph = """(?:[^"\\\p{Cntrl}]|\\u[0-9A-Fa-f]{4})"""
+
     // JSON member order is immaterial. Keep the same two-field grammar and capture
     // only the integer, so the description and original whitespace stay verbatim.
     private val metadataShapes = run {
-        val ws = """[ \t\r\n]*"""
         val format = """"pack_format"$ws:$ws(0|[1-9][0-9]*)"""
-        val glyph = """(?:[^"\\\p{Cntrl}]|\\u[0-9A-Fa-f]{4})"""
         val description = """"description"$ws:$ws"$glyph*+""""
         fun shape(first: String, second: String) = Regex(
             """\A$ws\{$ws"pack"$ws:$ws\{$ws$first$ws,$ws$second$ws}$ws}$ws\z"""
         )
         listOf(shape(format, description), shape(description, format))
     }
+    // Forge reads these two overrides ahead of pack_format. In the stock 1.18.2
+    // layout the fallback is already 9, not the effective client version (8).
+    private val typedStart = Regex("""\A$ws\{$ws"pack"$ws:$ws\{""")
+    private val typedField = Regex(
+        """$ws(?:"description"$ws:$ws"$glyph*+"|"(pack_format|forge:resource_pack_format|forge:data_pack_format)"$ws:$ws(0|[1-9][0-9]*))$ws"""
+    )
+    private val typedEnd = Regex("""}$ws}$ws\z""")
+
+    private fun typedMetadata(text: String): String? {
+        val start = typedStart.find(text) ?: return null
+        var cursor = start.range.last + 1
+        val numbers = mutableMapOf<String, MatchGroup>()
+        repeat(4) { index ->
+            if (index > 0) {
+                if (text.getOrNull(cursor) != ',') return null
+                cursor++
+            }
+            val field = typedField.matchAt(text, cursor) ?: return null
+            cursor = field.range.last + 1
+            val key = field.groups[1]?.value
+            if (key != null && numbers.put(key, requireNotNull(field.groups[2])) != null) return null
+        }
+        // Four fields, three distinct numeric keys, hence exactly one description.
+        if (!typedEnd.matchesAt(text, cursor) || numbers["pack_format"]?.value != "9") return null
+        val resource = numbers["forge:resource_pack_format"] ?: return null
+        val data = numbers["forge:data_pack_format"] ?: return null
+        if (resource.value == "9" && data.value == "10") return text
+        if (resource.value != "8" || data.value != "9") return null
+        // Replace the one-column resource value first: the data range remains valid
+        // in either order. Keep every other byte, including the description.
+        return text.replaceRange(resource.range, "9").replaceRange(data.range, "10")
+    }
+
     private val languagePath = Regex("""assets/[a-z0-9_.-]+/lang/[a-z0-9_]+\.json""")
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -666,14 +708,16 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
 
         val before = Files.readString(metadata)
         val token = metadataShapes.firstNotNullOfOrNull { it.matchEntire(before)?.groups?.get(1) }
-            ?: return skipped("Pack metadata is not in the supported plain form")
-        if ('\\' in before && !plainAfterDecoding(before)) {
+        val split = if (typed && token == null) typedMetadata(before) else null
+        if (token == null && split == null) return skipped("Pack metadata is not in the supported plain form")
+        if ((split != null || '\\' in before) && !plainAfterDecoding(before)) {
             return skipped("Pack description is not plain text after decoding")
         }
-        if (token.value == target.toString()) return PassResult(name, emptyList())
-        if (token.value != source.toString()) return skipped("Unexpected resource pack format")
+        if (token?.value == target.toString()) return PassResult(name, emptyList())
+        if (token != null && token.value != source.toString()) return skipped("Unexpected resource pack format")
         if (!isLanguageOnly(root, metadata)) return skipped("Resource root contains unsupported payload")
-        val after = before.replaceRange(token.range, target.toString())
+        if (split == before) return PassResult(name, emptyList())
+        val after = split ?: before.replaceRange(requireNotNull(token).range, target.toString())
         if (apply) output.writeString(metadata, after)
         return PassResult(name, listOf(Change(metadata, 1, "Update plain language-pack format",
             before, after, Confidence.HIGH, "forge-plain-language-pack-format")))
