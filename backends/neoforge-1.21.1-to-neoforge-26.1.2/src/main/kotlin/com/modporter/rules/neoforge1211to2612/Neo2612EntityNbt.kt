@@ -290,11 +290,21 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
         val write = call.nameAsString == "addAdditionalSaveData"
         val own = method != null && dataMethod(method) != null && method.nameAsString == call.nameAsString
+        val capture = if (scope is ArrayAccessExpr && method != null) {
+            val statement = call.parentNode.orElse(null) as? ExpressionStmt
+            val block = statement?.parentNode?.orElse(null) as? BlockStmt
+            require(statement != null && block != null && statement.expression === call) {
+                "An indexed entity receiver needs its own expression statement: $call"
+            }
+            val pos = call.begin.orElseThrow()
+            Triple(block, statement, freshName(method, "modporterEntity${pos.line}_${pos.column}"))
+        } else null
         val receiver: Expression = when (scope) {
             is SuperExpr -> { require(scope.typeName.isEmpty && own) { "A super entity data call outside its own override needs explicit transport: $call" }; SuperExpr() }
             null, is ThisExpr -> { require(enclosingClass(call) != null) { "An implicit entity data receiver outside its own class body needs explicit transport: $call" }; ThisExpr() }
             // A receiver named twice (the entity and the bound method reference) must be free of evaluation effects.
             is NameExpr -> scope.clone()
+            is ArrayAccessExpr -> NameExpr(requireNotNull(capture) { "Cannot capture indexed receiver: $call" }.third)
             is FieldAccessExpr -> { require(scope.scope is ThisExpr || scope.scope is NameExpr) { "An entity data receiver with evaluation effects needs explicit transport: $call" }; scope.clone() }
             else -> throw IllegalArgumentException("An entity data receiver with evaluation effects needs explicit transport: $call")
         }
@@ -317,7 +327,15 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             else -> null
         }
         actions += call to {
-            val entity: Expression = when (val current = call.scope.orElse(null)) {
+            // Evaluate the subscript once, before any compound argument or bound callback.
+            val entity: Expression = if (capture != null) {
+                val (block, statement, name) = capture
+                val index = block.statements.indexOfFirst { it === statement }
+                check(index >= 0)
+                val snapshot = StaticJavaParser.parseStatement("final var $name = ${call.scope.orElseThrow()};")
+                block.addStatement(index, snapshot)
+                NameExpr(name)
+            } else when (val current = call.scope.orElse(null)) {
                 null, is SuperExpr -> ThisExpr()
                 else -> current
             }
@@ -359,6 +377,36 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         var node: Node = call
         while (node.parentNode.orElse(null) is EnclosedExpr) node = node.parentNode.get()
         val parent = node.parentNode.orElse(null)
+        // RegisterEvent#register(key, id, supplier) already supplies its identifier.
+        // Only forward a captured name that is also the exact build(id.toString()) input.
+        val eventSupplier = node.findAncestor(LambdaExpr::class.java).orElse(null)
+        val registration = eventSupplier?.parentNode?.orElse(null) as? MethodCallExpr
+        if (eventSupplier != null && eventSupplier.parameters.isEmpty() && registration?.nameAsString == "register" &&
+            registration.arguments.size == 3 && registration.getArgument(2) === eventSupplier &&
+            runCatching { registration.scope.orElseThrow().calculateResolvedType().describe() }.getOrNull() ==
+                "net.neoforged.neoforge.registries.RegisterEvent") {
+            val keyField = registration.getArgument(0) as? FieldAccessExpr
+            val id = registration.getArgument(1) as? NameExpr
+            val string = call.arguments.singleOrNull() as? MethodCallExpr
+            val assignment = parent as? AssignExpr
+            val statements = (eventSupplier.body as? BlockStmt)?.statements
+            val returned = (statements?.lastOrNull() as? ReturnStmt)?.expression?.orElse(null)
+            val direct = eventSupplier.expressionBody.orElse(null) === node || parent is ReturnStmt &&
+                statements?.size == 1 && returned === node
+            val throughField = assignment != null && assignment.operator == AssignExpr.Operator.ASSIGN &&
+                assignment.value === node && assignment.target is FieldAccessExpr && statements?.size == 2 &&
+                statements.first() === assignment.parentNode.orElse(null) && returned?.toString() == assignment.target.toString()
+            if ((direct || throughField) && keyField?.nameAsString == "ENTITY_TYPE" &&
+                runCatching { keyField.resolve().asField().declaringType().qualifiedName }.getOrNull() == "net.minecraft.core.registries.Registries" &&
+                id != null && string?.nameAsString == "toString" && string.arguments.isEmpty() &&
+                string.scope.orElse(null)?.toString() == id.nameAsString) {
+                actions += call to {
+                    call.setArgument(0, StaticJavaParser.parseExpression(
+                        "net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ENTITY_TYPE, $id)"))
+                }
+                return
+            }
+        }
         val lambda = when (parent) {
             is LambdaExpr -> parent
             // An expression lambda body is an ExpressionStmt holding the expression.

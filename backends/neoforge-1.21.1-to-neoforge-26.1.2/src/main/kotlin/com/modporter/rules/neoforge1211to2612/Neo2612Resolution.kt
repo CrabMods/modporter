@@ -597,6 +597,9 @@ internal object Neo2612Resolution {
         for (parent in generateSequence(name.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
             if (parent is CallableDeclaration<*> || parent is LambdaExpr || parent is TypeDeclaration<*>) break
             when {
+                parent is ConditionalExpr && (parent.thenExpr === site || parent.thenExpr.isAncestorOf(site)) -> {
+                    positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
+                }
                 parent is IfStmt && (parent.thenStmt === site || parent.thenStmt.isAncestorOf(site)) -> {
                     positivePattern(parent.condition)?.let { return JavaParserFacade.get(types).convertToUsage(it.type) }
                 }
@@ -641,6 +644,9 @@ internal object Neo2612Resolution {
             val bound = if (type.isWildcard && type.asWildcard().isExtends) type.asWildcard().boundedType else type
             return bound.takeIf { it.isReferenceType && !mentionsTypeVariable(it) }
         }
+        // Only reference types survive upper(); no numeric conditional or null unboxing is introduced.
+        if (expression.elseExpr is NullLiteralExpr) return upper(expression.thenExpr)
+        if (expression.thenExpr is NullLiteralExpr) return upper(expression.elseExpr)
         val thenType = upper(expression.thenExpr) ?: return null
         val elseType = upper(expression.elseExpr) ?: return null
         // Leave numeric and boolean conditionals to JavaParser, including their boxed forms.

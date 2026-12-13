@@ -587,11 +587,23 @@ class Neo2612DataFamiliesTest {
 
     @Test fun `entity compound data, creation and registered builders keep their 1_21_1 effect`() {
         val (source, api) = fixture()
+        put(api, "net/minecraft/resources/ResourceLocation.java", "package net.minecraft.resources; public class ResourceLocation {}")
+        put(api, "net/minecraft/core/registries/Registries.java", """
+            package net.minecraft.core.registries;
+            public class Registries { public static final Object ENTITY_TYPE = new Object(); }
+        """.trimIndent())
+        put(api, "net/neoforged/neoforge/registries/RegisterEvent.java", """
+            package net.neoforged.neoforge.registries;
+            public class RegisterEvent { public void register(Object key, Object id, java.util.function.Supplier<?> value) {} }
+        """.trimIndent())
         val portal = put(source, "src/main/java/example/Portal.java", """
             package example;
             import net.minecraft.nbt.CompoundTag;
             public class Portal extends net.minecraft.world.entity.Entity {
                 int life;
+                void capture(Portal[] portals, int index, CompoundTag out) {
+                    portals[index++].addAdditionalSaveData(out);
+                }
                 @Override protected void readAdditionalSaveData(CompoundTag compound) { this.life = compound.getInt("Life"); }
                 @Override protected void addAdditionalSaveData(CompoundTag compound) {
                     if (life < 0) return;
@@ -612,12 +624,21 @@ class Neo2612DataFamiliesTest {
                 static final String MODID = "example";
                 static final DeferredRegister<EntityType<?>> TYPES = new DeferredRegister<>();
                 static final Object PORTAL = TYPES.register("portal", () -> EntityType.Builder.<Portal>of().build(MODID + ":portal"));
+                Object entry;
+                void dynamic(net.neoforged.neoforge.registries.RegisterEvent event, net.minecraft.resources.ResourceLocation id) {
+                    event.register(net.minecraft.core.registries.Registries.ENTITY_TYPE, id, () -> {
+                        this.entry = EntityType.Builder.<Portal>of().build(id.toString());
+                        return this.entry;
+                    });
+                }
             }
         """.trimIndent())
         val result = pass(source, api)
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         val helper = "com.modporter.generated.example.v2612.entity.LegacyEntityNbt"
         val output = portal.readText()
+        assertTrue(output.split("portals[index++]").size == 2 && "final var modporterEntity" in output, output)
+        assertTrue("ResourceKey.create(net.minecraft.core.registries.Registries.ENTITY_TYPE, id)" in types.readText(), types.readText())
         assertTrue(output.contains("protected void readAdditionalSaveData(net.minecraft.world.level.storage.ValueInput input) {") &&
             output.contains("CompoundTag compound = $helper.tag(input);"), output)
         assertTrue(output.contains("protected void addAdditionalSaveData(net.minecraft.world.level.storage.ValueOutput output) {") &&

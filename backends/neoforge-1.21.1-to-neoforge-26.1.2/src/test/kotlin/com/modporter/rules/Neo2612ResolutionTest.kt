@@ -20,6 +20,22 @@ import kotlin.test.assertTrue
 class Neo2612ResolutionTest {
     @TempDir lateinit var temp: Path
 
+    @Test fun `a positive pattern with an explicit null alternative keeps the tested type`() {
+        val solver = CombinedTypeSolver(ReflectionTypeSolver())
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setSymbolResolver(JavaSymbolSolver(solver)))
+        val unit = parser.parse("""
+            class View {
+                void render(Object value) {
+                    var item = value instanceof String s && !s.isBlank() ? s : null;
+                    if (item != null) item.length();
+                }
+            }
+        """).result.orElseThrow()
+        val read = unit.findAll(MethodCallExpr::class.java).single { it.nameAsString == "length" }
+        assertTrue(Neo2612Resolution.cannotBeOwnedBy(read, setOf("net.minecraft.client.Camera"), solver))
+    }
+
     @Test fun `a concrete collection copied into var keeps local and foreach element types`() {
         val solver = CombinedTypeSolver(ReflectionTypeSolver())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
