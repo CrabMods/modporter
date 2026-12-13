@@ -38,7 +38,6 @@ internal class ForgeArmorItemExtensions : Pass {
     private val next = "net.minecraftforge.client.extensions.common.IClientItemExtensions"
     private val oldSimple = old.substringAfterLast('.')
     private val nextSimple = next.substringAfterLast('.')
-    private val resultName = "modporterArmorResult"
     private val nativeTypes = mapOf(
         "Consumer" to "java.util.function.Consumer",
         "HumanoidModel" to "net.minecraft.client.model.HumanoidModel",
@@ -111,6 +110,13 @@ internal class ForgeArmorItemExtensions : Pass {
         return isNativeItem(parentType, parentUnit, java, parser, visited + sourceName)
     }
 
+    private fun freshLocal(stem: String, identifiers: Set<String>): String {
+        var name = stem
+        var suffix = 0
+        while (name in identifiers) name = stem + (++suffix)
+        return name
+    }
+
     private fun plan(text: String, file: Path, java: Path, parser: JavaParser): Pair<List<Edit>, List<Change>> {
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(text))
         val parsed = parser.parse(text)
@@ -122,18 +128,18 @@ internal class ForgeArmorItemExtensions : Pass {
         val typeNames = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
             unit.findAll(TypeParameter::class.java).map { it.nameAsString }
         val allNames = unit.findAll(SimpleName::class.java)
-        val identifiers = allNames.mapTo(mutableSetOf()) { it.identifier }
+        // Reserve declarations and references, including those captured in nested scopes.
+        val identifiers = allNames.mapTo(mutableSetOf()) { it.identifier.javaLookupKey() }
         if (Regex("""\\u+[0-9a-fA-F]{4}""").containsMatchIn(text)) {
             // Use the compiler's lexical view only for name freshness, not edit offsets.
             val decoded = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
                 .setPreprocessUnicodeEscapes(true)).parse(text)
             requireShape(decoded.isSuccessful)
-            decoded.result.orElseThrow().findAll(SimpleName::class.java).mapTo(identifiers) { it.identifier }
+            decoded.result.orElseThrow().findAll(SimpleName::class.java).mapTo(identifiers) { it.identifier.javaLookupKey() }
         }
-        val entryFallbackName = sequenceOf("modporterArmorEntryFallback").plus(
-            (1..identifiers.size).asSequence().map { "modporterArmorEntryFallback$it" }
-        ).first { it !in identifiers }
-        requireShape(oldSimple !in typeNames && imports[nextSimple].isNullOrEmpty() && allNames.none { it.identifier == nextSimple || it.identifier == resultName })
+        val entryFallbackName = freshLocal("modporterArmorEntryFallback", identifiers)
+        val resultName = freshLocal("modporterArmorResult", identifiers)
+        requireShape(oldSimple !in typeNames && imports[nextSimple].isNullOrEmpty() && allNames.none { it.identifier == nextSimple })
         requireShape(nativeTypes.all { (simple, qualified) ->
             simple !in typeNames && imports[simple]?.singleOrNull()?.nameAsString == qualified
         })

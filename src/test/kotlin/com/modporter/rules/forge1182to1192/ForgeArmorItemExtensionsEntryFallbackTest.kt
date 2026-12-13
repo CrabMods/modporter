@@ -26,7 +26,32 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
         assertTrue(out.contains("== null ? modporterArmorEntryFallback2 :"))
     }
 
-    private fun rewrite(member: String): String {
+    @Test fun bothTemporariesAvoidFieldsReferencedByTheReturnExpression() {
+        val expression = "modporterArmorResult1 ? modporterArmorResult : (original = null)"
+        val out = rewrite(
+            "HumanoidModel<?> modporterArmorResult; boolean modporterArmorResult1; " +
+                "int modporterArmorEntryFallback; int modporterArmorEntryFallback1;",
+            expression,
+        )
+        assertTrue(out.contains("final HumanoidModel<?> modporterArmorEntryFallback2 = original;"))
+        assertTrue(out.contains("final HumanoidModel<?> modporterArmorResult2 = $expression;"))
+        assertTrue(out.contains("return modporterArmorResult2 == null ? modporterArmorEntryFallback2 : modporterArmorResult2;"))
+    }
+
+    @Test fun resultUsesFirstFreeSuffixEvenWithHigherSuffixesPresent() {
+        val out = rewrite("int modporterArmorResult; int modporterArmorResult2;")
+        assertTrue(out.contains("final HumanoidModel<?> modporterArmorResult1 = (original = null);"))
+        assertTrue(out.contains("return modporterArmorResult1 == null ? modporterArmorEntryFallback : modporterArmorResult1;"))
+    }
+
+    @Test fun escapedFieldUsesItsJavaNameForFreshnessOnly() {
+        val field = "modporterArmorResul\\u0074"
+        val out = rewrite("HumanoidModel<?> $field;", field)
+        assertTrue(out.contains("final HumanoidModel<?> modporterArmorResult1 = $field;"))
+        assertTrue(out.contains("return modporterArmorResult1 == null ? modporterArmorEntryFallback : modporterArmorResult1;"))
+    }
+
+    private fun rewrite(member: String, expression: String = "(original = null)"): String {
         val input = """
             import java.util.function.Consumer;
             import net.minecraft.client.model.HumanoidModel;
@@ -46,7 +71,7 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
                         @Override
                         public HumanoidModel<?> getArmorModel(LivingEntity entity, ItemStack stack,
                                 EquipmentSlot slot, HumanoidModel<?> original) {
-                            return (original = null);
+                            return $expression;
                         }
                     });
                 }
