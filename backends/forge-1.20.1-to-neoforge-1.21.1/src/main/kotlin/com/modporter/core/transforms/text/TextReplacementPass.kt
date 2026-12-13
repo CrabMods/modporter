@@ -6016,6 +6016,31 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
         val changes: List<TextRuleReplacement>
     )
 
+    // The Forge 1.20.1 override takes LevelReader. Some classes also expose an
+    // older BlockGetter overload. Retain that overload when the real override
+    // already occupies the destination signature, even if their bodies differ.
+    private fun bonemealCompanionOffsets(source: String): Set<Int> {
+        if ("isValidBonemealTarget" !in source || "BlockGetter" !in source || "LevelReader" !in source) return emptySet()
+        val parsed = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)).parse(source)
+        if (!parsed.isSuccessful) return emptySet()
+        val starts = mutableListOf(0)
+        source.forEachIndexed { i, c -> if (c == '\n' || c == '\r' && source.getOrNull(i + 1) != '\n') starts += i + 1 }
+        val result = mutableSetOf<Int>()
+        for (owner in parsed.result.orElseThrow().findAll(ClassOrInterfaceDeclaration::class.java)) {
+            val methods = owner.getMethodsByName("isValidBonemealTarget").filter { it.typeAsString == "boolean" && !it.isStatic }
+            fun types(method: com.github.javaparser.ast.body.MethodDeclaration) =
+                method.parameters.map { it.typeAsString.substringAfterLast('.') }
+            val reader = listOf("LevelReader", "BlockPos", "BlockState")
+            if (methods.none { types(it) == reader || types(it) == reader + "boolean" }) continue
+            for (method in methods) {
+                if (types(method) != listOf("BlockGetter", "BlockPos", "BlockState", "boolean")) continue
+                val pos = method.name.begin.orElse(null) ?: continue
+                result += starts[pos.line - 1] + pos.column - 1
+            }
+        }
+        return result
+    }
+
     private fun replaceTextRuleInExecutableJava(input: TextRuleSource, rule: TextReplacement, pattern: Regex?): TextRuleResult {
         val source = input.source
         val executableOnlyCode = input.executableOnlyCode
@@ -6030,8 +6055,10 @@ public static final java.util.List<net.minecraft.resources.ResourceKey<Enchantme
         }
         val replacements = if (rule.isRegex) {
             val compiledPattern = requireNotNull(pattern)
+            val companions = if (rule.id == "isValidBonemealTarget-blockgetter") bonemealCompanionOffsets(source) else emptySet()
             compiledPattern.findAll(executableCode)
                 .filter { startsInExecutableCode(it.range) }
+                .filterNot { match -> companions.any { it in match.range } }
                 .mapNotNull { match ->
                     val original = source.substring(match.range.first, match.range.last + 1)
                     val migrated = compiledPattern.replace(original, rule.replacement)
