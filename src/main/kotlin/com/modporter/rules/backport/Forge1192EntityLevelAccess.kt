@@ -7,6 +7,7 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
@@ -14,16 +15,22 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.MarkerAnnotationExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MemberValuePair
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
@@ -296,6 +303,12 @@ internal object Forge1192EntityLevelAccess : Pass {
         if (parent.scope.isPresent || parent.nameAsString != "LiquidBlock" ||
             !nativePackageRootIsClear(unit, shadows) || unit.imports.any { it.isStatic } ||
             nativeOwner(parent, unit, shadows, setOf(LIQUID)) != LIQUID) return false
+        return directPlayerParameter(name, call, method, unit, shadows)
+    }
+
+    private fun directPlayerParameter(
+        name: String, call: MethodCallExpr, method: MethodDeclaration, unit: CompilationUnit, shadows: Set<String>,
+    ): Boolean {
         val parameter = method.parameters.singleOrNull { it.nameAsString == name } ?: return false
         val declared = parameter.type as? ClassOrInterfaceType ?: return false
         return !declared.scope.isPresent && lexicalType(name, call) === declared &&
@@ -369,15 +382,93 @@ internal object Forge1192EntityLevelAccess : Pass {
         }
     }
 
+    private const val MIXIN = "org.spongepowered.asm.mixin"
+    private val helperTypes = setOf("$MIXIN.Mixin", "$MIXIN.Unique", "$MIXIN.injection.Inject", "$MIXIN.injection.At")
+
+    // No selector, handler, target owner, or inferred mixin receiver is
+    // translated. Only the private helper's own imported Player parameter
+    // emits the ordinary Player -> Entity call under both named and SRG APIs.
+    private fun closedHelperMixin(unit: CompilationUnit, shadows: Set<String>): Boolean {
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (type.isInterface || type.extendedTypes.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isStatic } || unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            unit.findAll(ObjectCreationExpr::class.java).any(::anonymousBoundary)) return false
+
+        fun imported(simple: String): String? = unit.imports.singleOrNull {
+            !it.isAsterisk && it.nameAsString.substringAfterLast('.') == simple
+        }?.nameAsString?.takeUnless { simple in shadows }
+        fun marker(annotation: AnnotationExpr?) = annotation is MarkerAnnotationExpr &&
+            annotation.nameAsString == "Unique"
+
+        if (imported("Mixin") != "$MIXIN.Mixin" || imported("Unique") != "$MIXIN.Unique") return false
+        val mixin = type.annotations.singleOrNull { it.nameAsString == "Mixin" }
+            as? SingleMemberAnnotationExpr ?: return false
+        if (type.annotations.any { it !== mixin && it.nameAsString != "SuppressWarnings" }) return false
+        val literal = mixin.memberValue as? ClassExpr ?: return false
+        val target = literal.type as? ClassOrInterfaceType ?: return false
+        if (target.scope.isPresent || target.typeArguments.isPresent ||
+            (imported(target.nameAsString) ?: return false) in owners) return false
+
+        // Every member must have one unambiguous role. The only injections
+        // admitted alongside helpers are simple, literal HEAD handlers.
+        var annotations = type.annotations.size + type.members.size
+        for (member in type.members) {
+            val annotation = member.annotations.singleOrNull() ?: return false
+            when (member) {
+                is FieldDeclaration -> if (!marker(annotation) || !member.isPrivate || !member.isStatic ||
+                    !member.isFinal) return false
+                is MethodDeclaration -> {
+                    if (!member.isPrivate || member.isStatic || member.body.isEmpty) return false
+                    if (marker(annotation)) continue
+                    if (!member.type.isVoidType || !headInjection(annotation) ||
+                        imported("Inject") != "$MIXIN.injection.Inject" ||
+                        imported("At") != "$MIXIN.injection.At") return false
+                    annotations++ // nested @At
+                }
+                else -> return false
+            }
+        }
+        if (unit.findAll(AnnotationExpr::class.java).size != annotations ||
+            unit.findAll(MethodReferenceExpr::class.java).any { it.identifier in worldSlots }) return false
+
+        // Close the entire unit before the ordinary owner loop, which skips
+        // unbound receivers. A single open site must also hold earlier edits.
+        return unit.findAll(MethodCallExpr::class.java).all { call ->
+            if (call.nameAsString !in worldSlots) return@all true
+            if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent)
+                return@all false
+            val receiver = call.scope.orElse(null) as? NameExpr ?: return@all false
+            val helper = lexicalCallable(call) as? MethodDeclaration ?: return@all false
+            if (!marker(helper.annotations.singleOrNull()) || helper.parentNode.orElse(null) !== type ||
+                helper.findAll(LambdaExpr::class.java).isNotEmpty()) return@all false
+            directPlayerParameter(receiver.nameAsString, call, helper, unit, shadows)
+        }
+    }
+
+    private val worldSlots = setOf("level", "getLevel", "m_9236_")
+
+    private fun headInjection(annotation: AnnotationExpr): Boolean {
+        if (annotation !is NormalAnnotationExpr || annotation.nameAsString != "Inject") return false
+        val pairs = annotation.pairs.associateBy { it.nameAsString }
+        if (pairs.size != annotation.pairs.size || pairs.keys.any { it !in setOf("method", "at", "cancellable") })
+            return false
+        if ("cancellable" in pairs && pairs.getValue("cancellable").value !is BooleanLiteralExpr) return false
+        val selector = (pairs["method"]?.value as? StringLiteralExpr)?.asString() ?: return false
+        if (!Regex("""[A-Za-z_$][A-Za-z0-9_$]*""").matches(selector) ||
+            selector in worldSlots || selector.startsWith("m_")) return false
+        val at = pairs["at"]?.value as? SingleMemberAnnotationExpr ?: return false
+        return at.nameAsString == "At" && (at.memberValue as? StringLiteralExpr)?.asString() == "HEAD"
+    }
+
     private fun hasMixin(unit: CompilationUnit) =
         unit.findAll(AnnotationExpr::class.java).any { it.name.identifier == "Mixin" }
 
     // A mixin need not extend a game class in Java. Do not silently treat
     // a local injected override or a dynamic selector as a disjoint class.
     private fun unprovedSlot(unit: CompilationUnit): Boolean {
-        val slots = setOf("level", "getLevel", "m_9236_")
         if (unit.findAll(MethodDeclaration::class.java).any {
-                it.nameAsString.substringAfterLast('$') in slots && it.parameters.isEmpty()
+                it.nameAsString.substringAfterLast('$') in worldSlots && it.parameters.isEmpty()
             }) return true
         val exact = Regex("""(?:L[A-Za-z0-9_$/]+;)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\([^)]*\).+)?""")
         return unit.findAll(MemberValuePair::class.java).any { pair ->
@@ -385,7 +476,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             if (pair.nameAsString !in setOf("method", "target")) return@any false
             val selector = (pair.value as? StringLiteralExpr)?.asString() ?: return@any true
             val member = exact.matchEntire(selector)?.groupValues?.get(1) ?: return@any true
-            member in slots || member.startsWith("m_")
+            member in worldSlots || member.startsWith("m_")
         }
     }
 
@@ -421,6 +512,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val dispatchRoots = linkedSetOf<String>()
         var openNativeFamily = false
         var checkLiquidHierarchy = false
+        var checkHelperTypes = false
         candidate@ for ((path, before) in sources) {
             if ("level" !in before || (owners.none { it in before } &&
                     eventTypes.none { it.substringBeforeLast('.') in before })) continue
@@ -437,6 +529,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             var broad = false
             var liquidScope = false
             val mixin = hasMixin(unit)
+            val closedHelper = mixin && closedHelperMixin(unit, shadows)
             val edits = mutableListOf<Edit>()
             for (call in unit.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString != "level" || call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
@@ -453,7 +546,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 // Lexical ambiguity is local to this unit: discard its full
                 // edit plan. Dispatch ambiguity still rejects the entire graph.
                 val liquid = owner == PLAYER && directLiquidPlayer(receiver, call, unit, shadows)
-                if (mixin || (!liquid && !clearAncestors(call, unit, shadows))) {
+                if ((mixin && (!closedHelper || owner != PLAYER)) || (!liquid && !clearAncestors(call, unit, shadows))) {
                     refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
                         "World access inside a mixin requires its own remapping proof"
                         else "An inherited type may shadow the native world-access owner")
@@ -504,9 +597,11 @@ internal object Forge1192EntityLevelAccess : Pass {
             dispatchRoots += roots
             openNativeFamily = openNativeFamily || broad
             checkLiquidHierarchy = checkLiquidHierarchy || liquidScope
+            checkHelperTypes = checkHelperTypes || closedHelper
         }
         if (pending.isNotEmpty()) {
-            val checkedParents = if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents
+            val checkedParents = (if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents) +
+                (if (checkHelperTypes) helperTypes else emptySet())
             val conflict = if (graph == null || graph.filterKeys { it.startsWith(main) } != sources)
                 "open, linked, or changed Java graph"
             // Report a replaced SDK class before a peer-layout mismatch at

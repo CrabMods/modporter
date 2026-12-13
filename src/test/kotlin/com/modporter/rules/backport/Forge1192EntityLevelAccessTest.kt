@@ -471,4 +471,144 @@ class Forge1192EntityLevelAccessTest {
             assertEquals(body, other.readText())
         }
     }
+
+    private val helperMixin = """
+        package example;
+        import net.minecraft.world.item.Item;
+        import $playerType;
+        import net.minecraft.world.level.Level;
+        import org.spongepowered.asm.mixin.Mixin;
+        import org.spongepowered.asm.mixin.Unique;
+        import org.spongepowered.asm.mixin.injection.At;
+        import org.spongepowered.asm.mixin.injection.Inject;
+        import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+        @SuppressWarnings("unused")
+        @Mixin(Item.class)
+        abstract class Ink {
+            @Unique private static final int KEY = 8;
+            @Inject(method = "notifyTick", at = @At("HEAD"), cancellable = true)
+            private void tick(Player spectator, CallbackInfo callback) {
+                if (eye(spectator) == view(spectator)) callback.cancel();
+            }
+            @Unique private Level eye(Player visitor) { return visitor /* retain */ .level(); }
+            @Unique private Level view(Player witness) { return witness.level(); }
+        }
+    """.trimIndent()
+
+    @Test fun privateUniqueHelperParametersUseOrdinaryPlayerDispatchWithoutEditingSelectors() {
+        val file = source("Ink", helperMixin)
+        for (text in listOf(
+            helperMixin.replace("import $playerType;", "import $playerType; import unrelated.*;").replace("\n", "\r\n"),
+            helperMixin.replace("notifyTick", "other").replace(", cancellable = true", "")
+                .replace("eye(", "watch(").replace("visitor", "subject")
+                .replace("abstract class", "final class"),
+            helperMixin.substringBefore("    @Inject") + helperMixin.substringAfter("callback.cancel();\n    }"),
+        )) {
+            file.writeText(text)
+            val dry = pass.analyze(dir)
+            assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+            assertEquals(2, dry.changeCount)
+            assertEquals(text, file.readText())
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(text.replace(".level()", ".getLevel()"), file.readText())
+            assertEquals(0, pass.apply(dir).changeCount)
+        }
+    }
+
+    private fun heldHelper(text: String) {
+        val file = source("Ink", helperMixin)
+        file.writeText(text)
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), text)
+        assertEquals(text, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(text, file.readText())
+    }
+
+    @Test fun selectorsRolesAndAnnotationIdentitiesAreNotInferredFromNames() {
+        val source = helperMixin
+        for ((token, variant) in listOf(
+            "asm.mixin.Mixin" to "wrong.Mixin",
+            "asm.mixin.Unique" to "wrong.Unique",
+            "injection.Inject" to "elsewhere.Inject",
+            "injection.At" to "elsewhere.At",
+            "import org.spongepowered.asm.mixin.Unique;" to "import org.spongepowered.asm.mixin.*;",
+            "Item.class" to "{Item.class}",
+            "Item.class" to "targets = \"example.External\"",
+            "Item.class" to "value = Item.class, remap = false",
+            "Item.class" to "Player.class",
+            "Item.class" to "Unresolved.class",
+            "@Mixin(Item.class)" to "@Deprecated @Mixin(Item.class)",
+            "@At(\"HEAD\")" to "@At(\"RETURN\")",
+            "@At(\"HEAD\")" to "@At(value = \"HEAD\", remap = false)",
+            "\"notifyTick\"" to "{\"notifyTick\"}",
+            "\"notifyTick\"" to "\"tick*\"",
+            "\"notifyTick\"" to "\"getLevel\"",
+            "\"notifyTick\"" to "\"m_9236_\"",
+            "cancellable = true" to "remap = true",
+            "cancellable = true" to "cancellable = ACTIVE",
+            "private void tick" to "public void tick",
+            "@Unique private Level view" to "@Unique(silent = true) private Level view",
+            "@Unique private Level view" to "@Unique @Deprecated private Level view",
+            "@Unique private Level view" to "@Unique public Level view",
+            "@Unique private Level view" to "@Unique private static Level view",
+            "@Unique private Level view" to "private Level view",
+        )) {
+            assertContains(source, token)
+            heldHelper(source.replace(token, variant))
+        }
+    }
+
+    @Test fun mixinRequiresTheExactParameterForEveryCallInTheCompilationUnit() {
+        for (variant in listOf(
+            helperMixin.replace("if (eye(", "spectator.level(); if (eye("),
+            helperMixin.replace("return witness.level()", "Player other = witness; return other.level()"),
+            helperMixin.replace("witness.level()", "((Player) witness).level()"),
+            helperMixin.replace("witness.level()", "this.level()"),
+            helperMixin.replace("witness.level()", "obtain().level()"),
+            helperMixin.replace("witness.level()", "other.level(5)"),
+            helperMixin.replace("witness.level()", "level()"),
+            helperMixin.replace("witness.level()", "witness.getLevel()"),
+            helperMixin.replace("return witness.level()", "consume(witness::level); return witness.level()"),
+            helperMixin.replace("return visitor", "run(() -> visitor.level()); return visitor"),
+            helperMixin.replace("Player witness", "net.minecraft.server.level.ServerPlayer witness"),
+            helperMixin.replace("Player witness", "$playerType witness"),
+            helperMixin.replace("Player witness", "Player... witness"),
+            helperMixin.replace("private Level view", "private <Player> Level view"),
+            helperMixin.replace("class Ink", "class Ink extends Other"),
+            helperMixin.replace("class Ink", "class Ink implements Other"),
+            helperMixin.replace("class Ink", "class Ink<Player>"),
+            helperMixin.replace("class Ink {", "class Ink { class Player {}"),
+            helperMixin.replace("class Ink {", "class Ink { class Nested {}"),
+            helperMixin.replace("import $playerType;", "import foreign.Player;"),
+            helperMixin.replace("import $playerType;", "import $playerType; import static bridge.Support.*;"),
+        )) {
+            assertTrue(variant != helperMixin)
+            heldHelper(variant)
+        }
+    }
+
+    @Test fun replacingAHelperAnnotationOrTheNativePlayerHoldsAllFilesBeforeWrite() {
+        val file = source("Ink", helperMixin)
+        val ordinary = source("Bodies", exact)
+        val extra = source("Peer", "")
+        for (body in listOf(
+            "package org.spongepowered.asm.mixin; @interface Mixin {}",
+            "package org.spongepowered.asm.mixin; @interface Unique {}",
+            "package org.spongepowered.asm.mixin.injection; @interface Inject {}",
+            "package org.spongepowered.asm.mixin.injection; @interface At {}",
+            "package net.minecraft.world.entity.player; class Player {}",
+            "package example; import $playerType; class Peer extends Player { Object getLevel() { return null; } }",
+            "package example; @Mixin(Target.class) class Peer { @Inject(method = \"level\") void hook() {} }",
+        )) {
+            extra.writeText(body)
+            val dry = pass.analyze(dir)
+            assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), body)
+            assertContains(dry.refusals.single().reason, "Cannot prove the native world-access owner")
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(helperMixin, file.readText())
+            assertEquals(exact, ordinary.readText())
+            assertEquals(body, extra.readText())
+        }
+    }
 }
