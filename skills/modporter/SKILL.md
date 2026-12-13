@@ -9,13 +9,16 @@ Use `modporter` to run deterministic, rule-based migrations of Minecraft mod sou
 
 ## Supported Routes
 
+<!-- modporter:auto:skill-routes:start -->
 | From | To | Target Stack | CLI Flags |
 | --- | --- | --- | --- |
 | `forge@1.20.1` | `neoforge@1.21.1` | Java 21, Gradle 8.14.4, ModDevGradle 2.0.140, NeoForge 21.1.230 | Default route |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | Java 25, unobfuscated Minecraft, Gradle 9.2.1, ModDevGradle 2.0.148, NeoForge 26.1.2.126 | `--experimental` |
 
 For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequentially and inspect/build the `1.21.1` intermediate output before hopping to `26.1.2`.
+<!-- modporter:auto:skill-routes:end -->
 
+<!-- modporter:auto:skill-workflow:start -->
 ## 1. Acquire and Verify the Release JAR
 
 Download `modporter-0.5.1-all.jar` and `SHA256SUMS` from https://github.com/CrabMods/modporter/releases/tag/v0.5.1 and verify the checksum before executing:
@@ -73,6 +76,7 @@ java -jar modporter-0.5.1-all.jar port \
 ```
 
 Use `--port-catalog <catalog.json>` when migrating mods that depend on another generated port whose official upstream artifact is not yet published.
+<!-- modporter:auto:skill-workflow:end -->
 
 ## 4. Inspect Output & Report Generalizable Issues Upstream
 

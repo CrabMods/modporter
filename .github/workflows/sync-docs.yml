@@ -1,0 +1,81 @@
+name: Sync Docs
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - docs/tested-mods.json
+      - docs/strict-*.json
+      - src/main/resources/routes/migrations.json
+      - src/main/resources/platforms/profiles.json
+      - scripts/update_release_readme.py
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: Optional published release tag (vMAJOR.MINOR.PATCH) to sync against
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-docs:
+    name: Synchronize README, skill, and example workflow
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: modporter-release-readme
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Regenerate synced docs from catalog and route metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REQUESTED_TAG: ${{ inputs.release-tag }}
+        run: |
+          set -euo pipefail
+          synced_files=(
+            README.md
+            skills/modporter/SKILL.md
+            examples/github-workflows/modporter-port.yml
+          )
+          if [[ -n "$REQUESTED_TAG" ]]; then
+            [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            jar="modporter-${REQUESTED_TAG#v}-all.jar"
+            gh release view "$REQUESTED_TAG" --json isDraft,assets --jq \
+              ".isDraft == false and ([.assets[].name] | contains([\"$jar\",\"SHA256SUMS\"]))" | grep -qx true
+            commit_msg="Update README and docs for $REQUESTED_TAG"
+          else
+            commit_msg="Sync README and docs with catalog and route metadata"
+          fi
+          for attempt in 1 2; do
+            if [[ -n "$REQUESTED_TAG" ]]; then
+              python -B scripts/update_release_readme.py "$REQUESTED_TAG"
+            else
+              python -B scripts/update_release_readme.py
+            fi
+            if git diff --quiet -- "${synced_files[@]}"; then exit 0; fi
+            author_name=$(git show -s --format=%an HEAD)
+            author_email=$(git show -s --format=%ae HEAD)
+            git add -- "${synced_files[@]}"
+            git -c user.name="$author_name" -c user.email="$author_email" \
+              commit -m "$commit_msg"
+            if git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 2 ]]; then
+              exit 1
+            fi
+            git fetch --no-tags origin "$DEFAULT_BRANCH"
+            git reset --hard "origin/$DEFAULT_BRANCH"
+          done

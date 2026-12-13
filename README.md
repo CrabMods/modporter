@@ -7,14 +7,17 @@ isolated versioned AST rules, Gradle toolchain rewrites, and resource/datagen
 transports convert projects across explicit routes so developers can focus on
 mod-specific behavior and testing.
 
+<!-- modporter:auto:header-links:start -->
 **[Download v0.5.5](https://github.com/CrabMods/modporter/releases/tag/v0.5.5)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
 **[Report Rule Issue](https://github.com/CrabMods/modporter/issues)**
+<!-- modporter:auto:header-links:end -->
 
 ## Supported Migration Routes
 
+<!-- modporter:auto:routes:start -->
 | Route | Source | Target Stack | CLI Flag | `v0.5.1` Strict Result |
 | --- | --- | --- | --- | --- |
 | **`1.20.1 -> 1.21.1`** | Forge `1.20.1` | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11 / 11** passed (`274` GameTests) |
@@ -34,9 +37,11 @@ reconstructed inputs or rebuilt dependencies.
 *For `Forge 1.20.1 -> NeoForge 26.1.2`, run the two routes sequentially
 (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`), validated end-to-end on
 ConstructionWand.*
+<!-- modporter:auto:routes:end -->
 
 ## Quick Start
 
+<!-- modporter:auto:quickstart:start -->
 ### 1. Download & Verify `v0.5.5`
 
 *(Running the ModPorter CLI requires Java 17+.)*
@@ -99,9 +104,11 @@ npx skills add CrabMods/modporter
 - **GitHub Actions** ([examples/github-workflows/modporter-port.yml](examples/github-workflows/modporter-port.yml)):
   Copy into `.github/workflows/` to run zero-local-install cloud migrations and
   download the converted project artifact.
+<!-- modporter:auto:quickstart:end -->
 
-## `v0.5.1` Strict Benchmark Matrix (11 / 11 Real-World Mods)
+## Tested Mods & Strict Benchmarks
 
+<!-- modporter:auto:benchmarks:start -->
 Starting with [v0.5.3](docs/releases/0.5.3.md), the NeoForge 26.1.2 gate
 checks and runs the JAR built from the direct migration output before
 datagen. The server receipt records the load result for each packaged
@@ -121,13 +128,14 @@ NeoForge conditions.
 | **StarMeowCraft** | `rawchickenNEG/StarMeowCraft@77c9f63b` | Passed (`1/1` GameTest) | Server · GameTest · Client | `307/307` datagen equivalence vs `1.21.1` |
 | **Create** | Create 1.20.1 snapshot (`d6a74820`) | Passed (`60/60` GameTests) | Server · GameTest · Client | `2,406/2,406` datagen items + `60/60` native `26.1.2` GameTests |
 | **WorldEdit (Forge)** | `EngineHub/WorldEdit@b04ab0e2` | Passed (`1/1` GameTest) | Server · GameTest · Client | Multi-module Kotlin DSL + ShadowJar relocation |
+<!-- modporter:auto:benchmarks:end -->
 
 What each strict run verifies:
-- **Compile & Datagen**: Build-system, source, and resource migration plus datagen parity against `1.21.1` baselines (`0` errors on `1.21.1` across `38,900` rule transformations).
-- **Dedicated Server**: Clean server boot, world save, and shutdown gate.
-- **Native GameTests**: All `274` required GameTests on `1.21.1` and `60/60` native Create GameTests plus lane suites on `26.1.2`.
+- **Compile & Datagen**: Build-system, source, and resource migration plus datagen parity against baseline outputs (starting with [v0.5.3](docs/releases/0.5.3.md), NeoForge 26.1.2 also verifies packaged recipes, loot tables, biomes, and worldgen features directly before datagen).
+- **Dedicated Server**: Clean server boot, world save, and shutdown gate (Windows and Linux dedicated servers for legacy Forge 1.8.9).
+- **Native GameTests & World Checks**: Required GameTest suites on modern NeoForge routes, plus native client block placement, item interaction, entity tracking, and dimension visit checks.
 - **Client & Saved-World Load**: Client boot, saved-world loading, creative-tab inventory browsing, and icon checks.
-- **Zero Unexplained Log Findings**: `0` unexplained warnings or errors across all `33` exact-JAR `26.1.2` receipts (full hashes in [docs/strict-0.5.1.json](docs/strict-0.5.1.json) and [docs/BENCHMARKING.md](docs/BENCHMARKING.md)).
+- **Zero Unexplained Log Findings**: Unexplained warnings or errors fail strict acceptance; exact hashes and gate details live in [docs/tested-mods.json](docs/tested-mods.json), [docs/BENCHMARKING.md](docs/BENCHMARKING.md), and [docs/legacy-world-validation.md](docs/legacy-world-validation.md).
 
 Automated gates verify compilation, datagen parity, server/client world loading,
 creative-tab presentation, and clean logs. Detailed gameplay behavior of
@@ -141,11 +149,13 @@ so reusable rules can be improved.
 Public candidate repositories are published only when a mod's complete license
 (both code and assets) permits open-source redistribution:
 
+<!-- modporter:auto:public-ports:start -->
 | Mod | License | Default Branch (`26.1.2`) | Legacy Branch | Releases |
 | --- | --- | --- | --- | --- |
 | **ConstructionWand** | MIT | [CrabMods/construction-wand-modporter-port](https://github.com/CrabMods/construction-wand-modporter-port) | [`1.21.1`](https://github.com/CrabMods/construction-wand-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/construction-wand-modporter-port/releases) |
 | **Sakura Mod** | MIT | [CrabMods/sakura-modporter-port](https://github.com/CrabMods/sakura-modporter-port) | [`1.21.1`](https://github.com/CrabMods/sakura-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/sakura-modporter-port/releases) |
 | **WorldEdit (Forge)** | GPL-3.0 | [CrabMods/worldedit-modporter-port](https://github.com/CrabMods/worldedit-modporter-port) | [`1.21.1`](https://github.com/CrabMods/worldedit-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/worldedit-modporter-port/releases) |
+<!-- modporter:auto:public-ports:end -->
 
 ## Architecture & Building from Source
 
