@@ -41,8 +41,8 @@
     "rulePacks": [
       "forge189-forge1122"
     ],
-    "validationProfile": "forge-1.12.2-source-only",
+    "validationProfile": "forge-1.12.2-strict10",
     "status": "EXPERIMENTAL",
-    "note": "Opt-in source-only world-generator and MathHelper API migration. It does not retarget project build or qualify a runtime candidate; --experimental is required."
+    "note": "Use --experimental and --sdk-lock with named 1.8.9 and 1.12.2 Forge development SDKs."
   }
 ]

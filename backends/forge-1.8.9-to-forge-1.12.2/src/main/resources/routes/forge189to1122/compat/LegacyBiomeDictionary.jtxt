@@ -1,0 +1,17 @@
+package $C;
+
+import java.util.Set;
+import net.minecraft.world.biome.Biome;
+import net.minecraftforge.common.BiomeDictionary;
+
+public final class LegacyBiomeDictionary {
+    private LegacyBiomeDictionary() {}
+
+    public static BiomeDictionary.Type[] getTypesForBiome(Biome biome) {
+        if (biome == null) {
+            return new BiomeDictionary.Type[0];
+        }
+        Set<BiomeDictionary.Type> types = BiomeDictionary.getTypes(biome);
+        return types.toArray(new BiomeDictionary.Type[0]);
+    }
+}

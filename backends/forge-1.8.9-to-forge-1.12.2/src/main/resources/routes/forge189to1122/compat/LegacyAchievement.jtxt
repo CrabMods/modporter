@@ -1,0 +1,52 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.stats.StatBase;
+import net.minecraft.util.text.TextComponentTranslation;
+
+public class LegacyAchievement extends StatBase {
+    public final int displayColumn;
+    public final int displayRow;
+    public final LegacyAchievement parentAchievement;
+    public final ItemStack theItemStack;
+    private boolean isSpecial;
+
+    public LegacyAchievement(String statIdIn, String unlocalizedName, int column, int row, Item itemIn, LegacyAchievement parent) {
+        this(statIdIn, unlocalizedName, column, row, itemIn == null ? ItemStack.EMPTY : new ItemStack(itemIn), parent);
+    }
+
+    public LegacyAchievement(String statIdIn, String unlocalizedName, int column, int row, Block blockIn, LegacyAchievement parent) {
+        this(statIdIn, unlocalizedName, column, row, blockIn == null ? ItemStack.EMPTY : new ItemStack(blockIn), parent);
+    }
+
+    public LegacyAchievement(String statIdIn, String unlocalizedName, int column, int row, ItemStack stack, LegacyAchievement parent) {
+        super(statIdIn, new TextComponentTranslation("achievement." + unlocalizedName));
+        this.displayColumn = column;
+        this.displayRow = row;
+        this.parentAchievement = parent;
+        this.theItemStack = stack == null ? ItemStack.EMPTY : stack;
+    }
+
+    @Override
+    public LegacyAchievement initIndependentStat() {
+        this.isIndependent = true;
+        return this;
+    }
+
+    public LegacyAchievement setSpecial() {
+        this.isSpecial = true;
+        return this;
+    }
+
+    @Override
+    public LegacyAchievement registerStat() {
+        super.registerStat();
+        return this;
+    }
+
+    public boolean getSpecial() {
+        return this.isSpecial;
+    }
+}

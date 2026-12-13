@@ -1,0 +1,56 @@
+// AT: public-f net.minecraft.entity.player.InventoryPlayer field_70462_a # mainInventory
+// AT: public-f net.minecraft.entity.player.InventoryPlayer field_70460_b # armorInventory
+// AT: public-f net.minecraft.entity.player.InventoryPlayer field_184440_g # allInventories
+package $C;
+
+import java.util.Arrays;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.NonNullList;
+
+public final class LegacyInventory {
+    private LegacyInventory() {}
+
+    public static NonNullList<ItemStack> resizeMain(InventoryPlayer inv, int size) {
+        NonNullList<ItemStack> list = NonNullList.<ItemStack>withSize(Math.max(0, size), ItemStack.EMPTY);
+        inv.mainInventory = list;
+        inv.allInventories = Arrays.<NonNullList<ItemStack>>asList(inv.mainInventory, inv.armorInventory, inv.offHandInventory);
+        return list;
+    }
+
+    public static NonNullList<ItemStack> resizeArmor(InventoryPlayer inv, int size) {
+        NonNullList<ItemStack> list = NonNullList.<ItemStack>withSize(Math.max(0, size), ItemStack.EMPTY);
+        inv.armorInventory = list;
+        inv.allInventories = Arrays.<NonNullList<ItemStack>>asList(inv.mainInventory, inv.armorInventory, inv.offHandInventory);
+        return list;
+    }
+
+    public static NonNullList<ItemStack> setMain(InventoryPlayer inv, ItemStack[] src) {
+        int len = src == null ? 0 : src.length;
+        NonNullList<ItemStack> list = resizeMain(inv, len);
+        for (int i = 0; i < len; i++) {
+            list.set(i, LegacyItemStacks.nonNull(src[i]));
+        }
+        return list;
+    }
+
+    public static NonNullList<ItemStack> setArmor(InventoryPlayer inv, ItemStack[] src) {
+        int len = src == null ? 0 : src.length;
+        NonNullList<ItemStack> list = resizeArmor(inv, len);
+        for (int i = 0; i < len; i++) {
+            list.set(i, LegacyItemStacks.nonNull(src[i]));
+        }
+        return list;
+    }
+
+    public static NonNullList<ItemStack> setArmor(InventoryPlayer inv, NonNullList<ItemStack> src) {
+        if (src == null) {
+            return resizeArmor(inv, 0);
+        }
+        NonNullList<ItemStack> list = resizeArmor(inv, src.size());
+        for (int i = 0; i < src.size(); i++) {
+            list.set(i, LegacyItemStacks.nonNull(src.get(i)));
+        }
+        return list;
+    }
+}

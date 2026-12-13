@@ -101,7 +101,7 @@ def source_drops(manifest):
     return checked
 
 
-def validate_sample(key, sample, originals=None):
+def validate_sample(key, sample, originals=None, canceled_drops=None, self_clearing=None):
     require(isinstance(sample, dict) and sample.get("clientLoaded") is True, f"Client did not load {key}")
     if key.startswith("BLOCK/"):
         block = sample.get("placed")
@@ -112,8 +112,25 @@ def validate_sample(key, sample, originals=None):
         require(type(sample.get("serverTicks")) is int and sample["serverTicks"] > 0,
                 f"Missing server ticks for {key}")
         if key.startswith("ITEM/"):
+            if sample.get("selfCleared") is True:
+                item = key.split("/", 1)[1]
+                require(item in (self_clearing or ()), f"Unexpected self-clearing item without manifest binding: {key}")
+                require(sample.get("held") is False and sample.get("inputs") == [] and sample.get("serverTicks") >= 10,
+                        f"Invalid self-clearing observation: {key}")
+                if sample.get("dropCancelled") is True and "replacement" not in sample:
+                    require(item in (canceled_drops or ()) and sample.get("onGround") is False,
+                            f"Invalid self-clearing canceled drop: {key}")
+                else:
+                    require(sample.get("onGround") is True, f"Missing onGround observation for {key}")
+                return
             require(sample.get("inputs") == INPUTS, f"Missing or repeated interaction targets for {key}")
             require(sample.get("held") is True, f"Missing held observation for {key}")
+            if sample.get("dropCancelled") is True and "replacement" not in sample:
+                item = key.split("/", 1)[1]
+                require(item in (canceled_drops or ()), f"Unexpected canceled drop without manifest binding: {key}")
+                require(sample.get("onGround") is False and sample.get("serverTicks") >= 10,
+                        f"Invalid canceled drop observation: {key}")
+                return
             if "replacement" not in sample:
                 require(sample.get("onGround") is True, f"Missing onGround observation for {key}")
                 return
@@ -136,7 +153,7 @@ def inherited(number, line, reviewed):
                               r"|Failed to create screen for menu type:|\[ModPorterContent\])", line))
 
 
-def parse(path, reviewed=(), originals=None):
+def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=None):
     inventory = None
     observations = {}
     namespace = None
@@ -170,7 +187,7 @@ def parse(path, reviewed=(), originals=None):
             elif action == "OK":
                 require(active == left, f"Unbound content observation: {left}")
                 sample = json.loads(right)
-                validate_sample(left, sample, originals)
+                validate_sample(left, sample, originals, canceled_drops, self_clearing)
                 observations[left] = sample
                 active = None
             elif action == "RESTORED":
@@ -191,11 +208,29 @@ def parse(path, reviewed=(), originals=None):
 def verify(logs, harness=None, manifest=None, namespace=None, reviewed=None):
     result = None
     originals = source_drops(manifest)
+    canceled_drops = set((manifest or {}).get("expectedCanceledDrops") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in canceled_drops), "Invalid expectedCanceledDrops")
+    self_clearing = set((manifest or {}).get("expectedSelfClearingItems") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in self_clearing), "Invalid expectedSelfClearingItems")
     for log in logs:
-        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals)
+        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals, canceled_drops, self_clearing)
         require(result is None or result == observed, "Console and game registry evidence disagree")
         result = observed
     require(result is not None, "Missing registry evidence")
+    if canceled_drops:
+        observed_canceled = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("ITEM/") and s.get("dropCancelled") is True and "replacement" not in s
+        }
+        require(observed_canceled == canceled_drops,
+                f"Expected canceled drops mismatch: {sorted(observed_canceled ^ canceled_drops)}")
+    if self_clearing:
+        observed_self_clearing = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("ITEM/") and s.get("selfCleared") is True
+        }
+        require(observed_self_clearing == self_clearing,
+                f"Expected self-clearing items mismatch: {sorted(observed_self_clearing ^ self_clearing)}")
     if originals:
         used = {key.split("/", 1)[1] for key, sample in result["observations"].items()
                 if key.startswith("ITEM/") and "replacement" in sample}

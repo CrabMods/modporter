@@ -114,6 +114,69 @@ class PlacementReaderTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 runner.recheck(root, "integrated", "example", None, None, None, dict(namespace="before"))
 
+    def test_empty_block_mode_is_opt_in_and_requires_restored_summary(self):
+        pin = "2" * 64
+        prefix = reader.ACTION
+        rows = [
+            f"{prefix}BEGIN example {pin} {self.session} " +
+            json.dumps(dict(BLOCK=[], ITEM=["example:item_a"], MOB=[])),
+            f"{prefix}RESTORED {self.session} 0", "Stopping server", "Saving worlds",
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "item-only.txt"
+            path.write_text("\n".join(rows), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                reader._server(path, "example", pin, self.session)
+            parsed = reader._server(path, "example", pin, self.session, allow_empty_blocks=True)
+            self.assertEqual(parsed["inventory"]["ITEM"], ["example:item_a"])
+
+    def test_expected_canceled_drop_is_opt_in_and_strict(self):
+        import verify_world_content as content
+        sample = dict(
+            clientLoaded=True,
+            uuid=self.session[:8] + "-0000-4000-8000-" + self.session[8:20],
+            networkId=-1,
+            serverTicks=15,
+            held=True,
+            onGround=False,
+            dropCancelled=True,
+            inputs=list(content.INPUTS),
+        )
+        with self.assertRaisesRegex(ValueError, "Unexpected canceled drop"):
+            content.validate_sample("ITEM/example:item_a", sample)
+        content.validate_sample("ITEM/example:item_a", sample, canceled_drops={"example:item_a"})
+        bad_ground = dict(sample, onGround=True)
+        with self.assertRaisesRegex(ValueError, "Invalid canceled drop"):
+            content.validate_sample("ITEM/example:item_a", bad_ground, canceled_drops={"example:item_a"})
+        with self.assertRaisesRegex(ValueError, "Invalid canceled drop"):
+            content.validate_sample("ITEM/example:item_a", dict(sample, serverTicks=5), canceled_drops={"example:item_a"})
+
+    def test_expected_self_clearing_item_is_opt_in_and_strict(self):
+        import verify_world_content as content
+        sample = dict(
+            clientLoaded=True,
+            uuid=self.session[:8] + "-0000-4000-8000-" + self.session[8:20],
+            networkId=-1,
+            serverTicks=15,
+            held=False,
+            selfCleared=True,
+            onGround=False,
+            dropCancelled=True,
+            inputs=[],
+        )
+        with self.assertRaisesRegex(ValueError, "Unexpected self-clearing item"):
+            content.validate_sample("ITEM/example:item_a", sample, canceled_drops={"example:item_a"})
+        content.validate_sample(
+            "ITEM/example:item_a", sample, canceled_drops={"example:item_a"}, self_clearing={"example:item_a"}
+        )
+        with self.assertRaisesRegex(ValueError, "Invalid self-clearing observation"):
+            content.validate_sample(
+                "ITEM/example:item_a", dict(sample, held=True), canceled_drops={"example:item_a"}, self_clearing={"example:item_a"}
+            )
+        grounded = dict(sample, networkId=42, onGround=True)
+        del grounded["dropCancelled"]
+        content.validate_sample("ITEM/example:item_a", grounded, self_clearing={"example:item_a"})
+
 
 if __name__ == "__main__":
     unittest.main()

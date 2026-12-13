@@ -38,7 +38,7 @@ def validate(key, sample, native_client):
                 sample["actorKind"] == "ForgeFakePlayer" and sample["dispatch"] == "PlayerInteractionManager.processRightClickBlock"
                 and sample["result"] == "SUCCESS" and sample["consumed"] is True, "Invalid server-only control")
 
-def _server(path, namespace, pin, session):
+def _server(path, namespace, pin, session, allow_empty_blocks=False):
     content = Path(path).read_text(encoding="utf-8-sig",errors="strict")
     require("[ModPorterContent]" not in content and not ALARM.search(content), "Server claimed client evidence or logged an error")
     checks = {}
@@ -56,7 +56,8 @@ def _server(path, namespace, pin, session):
             inventory = json.loads(encoded)
             from verify_world_content import validate_inventory
             validate_inventory(inventory,namespace)
-            require(inventory["BLOCK"], "No placed control blocks")
+            if not allow_empty_blocks:
+                require(inventory["BLOCK"], "No placed control blocks")
         elif op == "PLACED":
             key, encoded = data.split(" ",1)
             require(inventory is not None and key in inventory["BLOCK"] and key not in checks, "Unregistered or repeated block")
@@ -75,7 +76,7 @@ def _server(path, namespace, pin, session):
     return dict(schema="modporter.forge1122.server-placement.v1",namespace=namespace,artifact=pin,session=session,
                 inventory=inventory,observations=checks,serverRestored=True,client="NOT_RUN")
 
-def verify_server(root,candidate,probe,namespace,session):
+def verify_server(root,candidate,probe,namespace,session,allow_empty_blocks=False):
     root=Path(root)
     require(re.fullmatch("[0-9a-f]{32}", session) and (root/".modporter-disposable").read_text().splitlines()==[session], "Unbound disposable run")
     pin = sha(candidate)
@@ -87,12 +88,12 @@ def verify_server(root,candidate,probe,namespace,session):
             and result["probeSha256"]==sha(probe) and result["session"]==session, "Failed or foreign launch")
     logs=[root/"console.log",root/"logs/latest.log"]
     require(not logs[0].samefile(logs[1]) and [sha(p) for p in logs]==result["logs"],"Logs changed or duplicated")
-    one,two=(_server(p,namespace,pin,session) for p in logs)
+    one,two=(_server(p,namespace,pin,session,allow_empty_blocks=allow_empty_blocks) for p in logs)
     require(one==two, "Server logs disagree")
     return one
 
 
-def check_plan(root, process, namespace, role, session):
+def check_plan(root, process, namespace, role, session, allow_empty=None, allow_empty_blocks=None):
     path = root / "launch-plan.json"
     require(process["role"] == role and sha(path) == process["launchPlanSha256"],
             "Launch plan changed or is for the wrong lane")
@@ -103,10 +104,27 @@ def check_plan(root, process, namespace, role, session):
             and plan["role"] == role and jars == plan["mods"], "Wrong game directory or runtime set")
     settings = {"target": namespace, "root": str(root.resolve()), "sha256": process["artifactSha256"],
                 "session": session, "role": role}
+    inputs_file = root / "inputs.json"
+    inputs_meta = json.loads(inputs_file.read_bytes())
+    if allow_empty is None:
+        allow_empty = bool(inputs_meta.get("allowEmpty", False))
+    if allow_empty_blocks is None:
+        allow_empty_blocks = bool(inputs_meta.get("allowEmptyBlocks", False))
+    if allow_empty:
+        settings["allowEmpty"] = "true"
+    if role == "dedicated" and allow_empty_blocks:
+        settings["allowEmptyBlocks"] = "true"
+    if role == "integrated":
+        canceled_drops = inputs_meta.get("canceledDrops") or []
+        if canceled_drops:
+            settings["canceledDrops"] = ",".join(canceled_drops)
+        self_clearing = inputs_meta.get("selfClearingItems") or []
+        if self_clearing:
+            settings["selfClearingItems"] = ",".join(self_clearing)
     require(plan["jvmArgs"] == ["-Dmodporter.probe." + k + "=" + v for k, v in settings.items()],
             "Unbound probe settings")
     require(re.fullmatch(r"[0-9a-f]{64}", process["adapterSha256"]), "Missing launch adapter")
-    require(sha(root / "inputs.json") == process["inputsSha256"], "Runner input lock changed")
+    require(sha(inputs_file) == process["inputsSha256"], "Runner input lock changed")
     world = root / ("qa1122-" + session) / "level.dat"
     if role == "dedicated":
         require(world.stat().st_size > 0 and sha(world) == process["worldSha256"], "Dedicated world changed")
@@ -130,6 +148,16 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
     expected=manifest["expectedRegisteredItemIds"]
     require(all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected)
             and expected==sorted(set(expected)), "Bad independent item inventory")
+    expected_canceled=manifest.get("expectedCanceledDrops",[])
+    require(isinstance(expected_canceled,list) and
+            all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected_canceled)
+            and expected_canceled==sorted(set(expected_canceled)) and set(expected_canceled)<=set(expected),
+            "Bad expectedCanceledDrops inventory")
+    expected_self_clearing=manifest.get("expectedSelfClearingItems",[])
+    require(isinstance(expected_self_clearing,list) and
+            all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected_self_clearing)
+            and expected_self_clearing==sorted(set(expected_self_clearing)) and set(expected_self_clearing)<=set(expected),
+            "Bad expectedSelfClearingItems inventory")
     require(not manifest.get("sourceDropTrials"), "No original replacement adapter for this probe")
     logs=[root/"console.log",root/"logs/latest.log"]
     require(not logs[0].samefile(logs[1]) and [sha(p) for p in logs]==process["logs"],"Logs changed or duplicated")
@@ -140,7 +168,8 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
     result=dimensions.verify(logs,[candidate],namespace=namespace,manifest=manifest)
     world=result["worldContent"]
     inventory=world["inventory"]
-    require(any(inventory.values()),"No live subjects")
+    if not manifest.get("allowEmptyContent"):
+        require(any(inventory.values()),"No live subjects")
     expected_inputs={}
     for key,sample in world["observations"].items():
         name=key.split("/",1)[1]
@@ -149,17 +178,26 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
             require(sample["actor"]==world["player"],"Foreign placement player")
             expected_inputs[key]=["USE_BLOCK"]
         elif key.startswith("ITEM/"):
-            require(type(sample["networkId"]) is int and sample["serverTicks"]>=10,"No tracked item entity")
-            expected_inputs[key]=content.INPUTS
+            if sample.get("dropCancelled") is True and "replacement" not in sample:
+                require(name in expected_canceled and sample.get("networkId") == -1 and sample["serverTicks"] >= 10,
+                        "Unbound canceled drop item")
+            else:
+                require(type(sample["networkId"]) is int and sample["networkId"] >= 0 and sample["serverTicks"] >= 10,
+                        "No tracked item entity")
+            if sample.get("selfCleared") is True:
+                require(name in expected_self_clearing, "Unbound self-clearing item")
+            else:
+                expected_inputs[key] = content.INPUTS
         else:
             require(type(sample["networkId"]) is int and sample["serverTicks"]>=10,"No tracked living entity")
     trace=None
+    preview_count=min(36,len([s for s in expected if s not in set(expected_self_clearing)]))
     for path in logs:
         text=path.read_text(encoding="utf-8-sig")
         require(not ALARM.search(text) and "MODPORTER1122_CLIENT_FAIL" not in text and
                 "[ModPorterServerPlacement]" not in text,"Failed or mixed client log")
         for marker in ("CLIENT_TARGET_OK "+namespace+" "+pin+" "+session,
-                       "CLIENT_RENDER_OK "+namespace+" "+str(min(36,len(expected))),
+                       "CLIENT_RENDER_OK "+namespace+" "+str(preview_count),
                        "INTEGRATED_SERVER_STOPPED "+namespace):
             require(sum(line.rstrip().endswith("MODPORTER1122_"+marker) for line in text.splitlines())==1,
                     "Missing or repeated client receipt: "+marker)
@@ -196,7 +234,10 @@ def verify_pair(root, candidate, probe, namespace, session, manifest, server_roo
     require(server_session != session, "A session cannot be reused across roles")
     record = json.loads((server_root / "process.json").read_bytes())
     check_plan(server_root, record, namespace, "dedicated", server_session)
-    dedicated = verify_server(server_root, candidate, server_probe, namespace, server_session)
+    allow_empty_blocks = bool(manifest.get("allowEmptyContent")) or (
+        bool(manifest.get("expectedRegisteredItemIds")) and bool(json.loads((server_root / "inputs.json").read_bytes()).get("allowEmptyBlocks"))
+    )
+    dedicated = verify_server(server_root, candidate, server_probe, namespace, server_session, allow_empty_blocks=allow_empty_blocks)
     integrated = verify_client(root, candidate, probe, namespace, session, manifest)
     world = integrated["checks"]["worldContent"]
     require(dedicated["inventory"] == world["inventory"] and
@@ -219,6 +260,8 @@ def main():
     cli.add_argument("--dedicated-probe",type=Path)
     cli.add_argument("--namespace",required=True)
     cli.add_argument("--session",required=True)
+    cli.add_argument("--allow-empty-blocks",action="store_true")
+    cli.add_argument("--allow-empty",action="store_true")
     args=cli.parse_args()
     if args.role in ("integrated","paired"):
         require(args.manifest is not None,"Independent registry expectation required")
@@ -234,7 +277,8 @@ def main():
     else:
         process = json.loads((args.root / "process.json").read_bytes())
         check_plan(args.root, process, args.namespace, "dedicated", args.session)
-        result=verify_server(args.root,args.candidate,args.probe,args.namespace,args.session)
+        result=verify_server(args.root,args.candidate,args.probe,args.namespace,args.session,
+                             allow_empty_blocks=args.allow_empty_blocks or args.allow_empty)
     with args.output.open("x",encoding="utf-8") as output:
         json.dump(result,output,indent=2,sort_keys=True)
         output.write("\n")

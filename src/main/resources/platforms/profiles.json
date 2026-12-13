@@ -56,6 +56,10 @@
     "mappingMode": "mcp-srg",
     "loaderVersion": "14.23.5.2860",
     "gradleVersion": "4.9",
+    "buildPlugin": "net.minecraftforge.gradle",
+    "buildPluginVersion": "3.0.197",
+    "minecraftRange": "[1.12.2]",
+    "resourcePackFormat": 3,
     "gradleDistributionSha256": "e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28"
   }
 ]

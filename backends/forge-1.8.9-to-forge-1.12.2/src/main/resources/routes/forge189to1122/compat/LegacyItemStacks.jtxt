@@ -1,0 +1,68 @@
+package $C;
+
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.util.NonNullList;
+
+public final class LegacyItemStacks {
+    private LegacyItemStacks() {}
+
+    public static boolean isEmpty(ItemStack stack) {
+        return stack == null || stack.isEmpty();
+    }
+
+    public static ItemStack nonNull(ItemStack stack) {
+        return stack == null ? ItemStack.EMPTY : stack;
+    }
+
+    public static ItemStack copy(ItemStack stack) {
+        return stack == null || stack.isEmpty() ? ItemStack.EMPTY : stack.copy();
+    }
+
+    public static ItemStack loadFromNBT(NBTTagCompound compound) {
+        if (compound == null) {
+            return ItemStack.EMPTY;
+        }
+        return new ItemStack(compound);
+    }
+
+    public static ItemStack[] toArray(NonNullList<ItemStack> list) {
+        if (list == null) {
+            return new ItemStack[0];
+        }
+        ItemStack[] arr = new ItemStack[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            arr[i] = list.get(i);
+        }
+        return arr;
+    }
+
+    public static int armorSlotIndex(EntityEquipmentSlot slot) {
+        return slot == null ? 0 : 3 - slot.getIndex();
+    }
+
+    public static int postInc(ItemStack stack) {
+        int prev = stack.getCount();
+        stack.setCount(prev + 1);
+        return prev;
+    }
+
+    public static int preInc(ItemStack stack) {
+        int next = stack.getCount() + 1;
+        stack.setCount(next);
+        return next;
+    }
+
+    public static int postDec(ItemStack stack) {
+        int prev = stack.getCount();
+        stack.setCount(prev - 1);
+        return prev;
+    }
+
+    public static int preDec(ItemStack stack) {
+        int next = stack.getCount() - 1;
+        stack.setCount(next);
+        return next;
+    }
+}

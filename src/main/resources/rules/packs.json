@@ -43,8 +43,15 @@
   },
   {
     "id": "forge189-forge1122",
-    "revision": 1,
+    "revision": 2,
+    "requiresSdkPair": true,
     "from": "forge@1.8.9",
-    "to": "forge@1.12.2"
+    "to": "forge@1.12.2",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.util.BlockPos",
+      "net.minecraft.world.biome.BiomeGenBase",
+      "net.minecraftforge.common.IExtendedEntityProperties"
+    ]
   }
 ]

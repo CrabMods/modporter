@@ -1,0 +1,41 @@
+package $C;
+
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.SoundEvents;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.SoundCategory;
+import net.minecraft.util.SoundEvent;
+import net.minecraft.world.World;
+
+public final class LegacySounds {
+    private LegacySounds() {}
+
+    public static SoundEvent resolve(String name) {
+        if (name == null || name.isEmpty()) {
+            return SoundEvents.ENTITY_ITEM_PICKUP;
+        }
+        if ("random.levelup".equals(name)) return SoundEvents.ENTITY_PLAYER_LEVELUP;
+        if ("random.pop".equals(name)) return SoundEvents.ENTITY_ITEM_PICKUP;
+        if ("random.click".equals(name)) return SoundEvents.UI_BUTTON_CLICK;
+        if ("random.bow".equals(name)) return SoundEvents.ENTITY_ARROW_SHOOT;
+        if ("random.bowhit".equals(name)) return SoundEvents.ENTITY_ARROW_HIT;
+        if ("random.explode".equals(name)) return SoundEvents.ENTITY_GENERIC_EXPLODE;
+        if ("random.orb".equals(name)) return SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP;
+        if ("random.hurt".equals(name)) return SoundEvents.ENTITY_PLAYER_HURT;
+        String converted = name.replace('.', '_');
+        SoundEvent found = SoundEvent.REGISTRY.getObject(new ResourceLocation(converted));
+        if (found == null) {
+            found = SoundEvent.REGISTRY.getObject(new ResourceLocation(name));
+        }
+        return found != null ? found : SoundEvents.UI_BUTTON_CLICK;
+    }
+
+    public static void playAtEntity(World world, Entity entity, String name, float volume, float pitch) {
+        if (world == null || entity == null) {
+            return;
+        }
+        SoundCategory category = entity instanceof EntityPlayer ? SoundCategory.PLAYERS : SoundCategory.NEUTRAL;
+        world.playSound(null, entity.posX, entity.posY, entity.posZ, resolve(name), category, volume, pitch);
+    }
+}

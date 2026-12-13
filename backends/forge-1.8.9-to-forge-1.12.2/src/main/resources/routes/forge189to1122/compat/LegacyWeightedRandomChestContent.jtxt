@@ -1,0 +1,22 @@
+package $C;
+
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.WeightedRandom;
+
+public class LegacyWeightedRandomChestContent extends WeightedRandom.Item {
+    public ItemStack theItemId;
+    public int minStackSize;
+    public int maxStackSize;
+
+    public LegacyWeightedRandomChestContent(Item item, int meta, int minimumChance, int maximumChance, int weight) {
+        this(new ItemStack(item, 1, meta), minimumChance, maximumChance, weight);
+    }
+
+    public LegacyWeightedRandomChestContent(ItemStack stack, int minimumChance, int maximumChance, int weight) {
+        super(weight);
+        this.theItemId = stack == null ? ItemStack.EMPTY : stack;
+        this.minStackSize = minimumChance;
+        this.maxStackSize = maximumChance;
+    }
+}

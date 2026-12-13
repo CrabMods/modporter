@@ -1,0 +1,13 @@
+LegacyAchievement
+LegacyAchievementPage
+LegacyBiomeDictionary
+LegacyChestGenHooks
+LegacyCrashReports
+LegacyEntityProperties
+LegacyExtendedEntityProperties
+LegacyGameRegistry
+LegacyInventory
+LegacyItemStacks
+LegacyLanguageRegistry
+LegacySounds
+LegacyWeightedRandomChestContent

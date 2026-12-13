@@ -1,0 +1,22 @@
+package $C;
+
+import java.util.concurrent.Callable;
+import net.minecraft.crash.CrashReportCategory;
+import net.minecraft.crash.ICrashReportDetail;
+
+public final class LegacyCrashReports {
+    private LegacyCrashReports() {}
+
+    public static void addDetail(CrashReportCategory category, String name, final Callable callable) {
+        if (category == null || callable == null) {
+            return;
+        }
+        category.addDetail(name, new ICrashReportDetail<String>() {
+            @Override
+            public String call() throws Exception {
+                Object value = callable.call();
+                return value == null ? null : String.valueOf(value);
+            }
+        });
+    }
+}

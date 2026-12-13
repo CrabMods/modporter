@@ -1,4 +1,4 @@
-"""Compile test-only 1.12.2 placement probes against the exact offline Forge .2859 SDK.
+"""Compile test-only 1.12.2 placement probes against the exact offline Forge .2860 SDK.
 Never modifies input jars, remaps an author mod, or invokes a migration.
 """
 import argparse
@@ -14,11 +14,11 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ROOT / "backends/forge-1.8.9-to-1.12.2/src/test/resources/routes/world"
+SOURCES = ROOT / "backends/forge-1.8.9-to-forge-1.12.2/src/test/resources/routes/world"
 PINS = {
-    "forge2859-SERVER-named.jar": "b6ded4c2aa2562b99b6221969486858ef7f92cac82ceabaa6076e43c6933f6ec",
-    "forge2859-CLIENT-installed-r2.jar": "af1585360cf9bafa0f8c19feb587ada7a6a20362c022252edb0961c16551401d",
-    "forge-1.12.2-14.23.5.2859-userdev3.jar": "a53ba5db24966e9bd628a8689fba093ab5d729c90daeb05341ac7091b47e9930",
+    "forge2860-SERVER-named.jar": "12afc57a5c5c7e634519d615bbad615c87bc3b44592444d222d7069bb47fb84c",
+    "forge2860-CLIENT-installed-r2.jar": "1a1dfdcc64e51027c332bf1651dd5c8784476df624d00178413461821f15103b",
+    "forge-1.12.2-14.23.5.2860-userdev3.jar": "9040f8f95d7296eb2f4ae9dd638021b6af43cedfa1ca4d30a2beae5491e9f3e2",
     "mcp_config-1.12.2-20200226.224830.zip": "e2ddd3a7bb65618ad0de1d8fc0334527e5c346180300d94bfc7d3727b1976b42",
     "mcp_snapshot-20171003-1.12.zip": "b346508f8d25e7b2bcf7484b3b1d2e549be1b8e1ba477665153ea64fd138f50c",
     "minecraft-1.12.2-server.jar": "fe1f9274e6dad9191bf6e6e8e36ee6ebc737f373603df0946aafcded0d53167e",
@@ -137,7 +137,7 @@ class ClassFile:
 
 def bind(sdk, named, compiled):
     names = read_mappings(sdk)
-    with zipfile.ZipFile(sdk / "forge-1.12.2-14.23.5.2859-userdev3.jar") as patched:
+    with zipfile.ZipFile(sdk / "forge-1.12.2-14.23.5.2860-userdev3.jar") as patched:
         patch = patched.read("patches/net/minecraft/world/WorldProvider.java.patch").decode().splitlines()
     require("+    public int getDimension()" in patch, "Missing Forge dimension accessor")
     result = {}
@@ -198,10 +198,10 @@ def export_sdk(sdk, java_home, out, role):
     export = ROOT / "src/test/resources/com/modporter/rules/forge189to1122/export-forge1122-named-sdk.js"
     require(digest(export) == "e8d94c900d6d6f03a3a2d29ae5b3af3d95ecae595b9330126fcbb356fb7cab1b",
             "Unexpected exporter; preserve original LF bytes")
-    universal = "forge-1.12.2-14.23.5.2859-universal.jar"
+    universal = "forge-1.12.2-14.23.5.2860-universal.jar"
     client = role == "integrated"
     toolchain = {
-        universal: "bd8314729d787e35164476d75afb337afb9783917e4f6fa1f77f049adba22f2d",
+        universal: "cd3fbf85d7ca744507fd6a37a41b90122d43e616a4f8962332b1b658655e8a64",
         "asm-debug-all-5.2.jar": PINS["asm-debug-all-5.2.jar"],
         "launchwrapper-1.12.jar": PINS["launchwrapper-1.12.jar"],
         "lzma-0.0.1.jar": "0c3085cb93c3ef95d731c274b6f2dd195aa0405fe9328d69cab7f5e899d5e124",
@@ -218,7 +218,7 @@ def export_sdk(sdk, java_home, out, role):
         inputs["minecraft-1.12.2-client.jar"] = "8ada07da5ee77dad3527bd7278fbd05ee1fc8a597813b216a871a2d7d64cc64f"
     for name, pin in inputs.items():
         require(digest(sdk / name) == pin, f"Changed original input {name}")
-    output = sdk / ("forge2859-CLIENT-installed-r2.jar" if client else "forge2859-SERVER-named.jar")
+    output = sdk / ("forge2860-CLIENT-installed-r2.jar" if client else "forge2860-SERVER-named.jar")
     require(not output.exists() and not output.is_symlink(), "Do not overwrite an SDK")
     out.mkdir(mode=0o700, exist_ok=False)
     forge = sdk / universal
@@ -231,7 +231,7 @@ def export_sdk(sdk, java_home, out, role):
         installed = next(line.partition(": ")[2].split() for line in manifest.splitlines()
                          if line.startswith("Class-Path: "))
         require(installed[-1] == "minecraft_server.1.12.2.jar", "Stock installation expected")
-        forge = out / "forge-1.12.2-14.23.5.2859.jar"
+        forge = out / "forge-1.12.2-14.23.5.2860.jar"
         shutil.copyfile(cp[0], forge)
         cp[0] = forge
         shutil.copyfile(sdk / "minecraft-1.12.2-server.jar", out / installed[-1])
@@ -282,10 +282,10 @@ def package(destination, role):
 
 def build(sdk, java_home, out, role):
     client = role == "integrated"
-    named = "forge2859-CLIENT-installed-r2.jar" if client else "forge2859-SERVER-named.jar"
+    named = "forge2860-CLIENT-installed-r2.jar" if client else "forge2860-SERVER-named.jar"
     deps = [named, "minecraft-1.12.2-server.jar", "launchwrapper-1.12.jar", "asm-debug-all-5.2.jar",
             "guava-21.0.jar"]
-    required = [name for name in PINS if not name.startswith("forge2859-") or name == named]
+    required = [name for name in PINS if not name.startswith("forge2860-") or name == named]
     for name in required:
         require(digest(sdk / name) == PINS[name], f"Wrong SDK input: {name}")
     src = ["LiveContent.java"]

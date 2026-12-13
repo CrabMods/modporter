@@ -1,0 +1,139 @@
+package $C;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.storage.loot.LootEntryItem;
+import net.minecraft.world.storage.loot.LootPool;
+import net.minecraft.world.storage.loot.LootTableList;
+import net.minecraft.world.storage.loot.RandomValueRange;
+import net.minecraft.world.storage.loot.conditions.LootCondition;
+import net.minecraft.world.storage.loot.functions.LootFunction;
+import net.minecraft.world.storage.loot.functions.SetCount;
+import net.minecraft.world.storage.loot.functions.SetMetadata;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.LootTableLoadEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+public class LegacyChestGenHooks {
+    public static final String MINESHAFT_CORRIDOR = "mineshaftCorridor";
+    public static final String PYRAMID_DESERT_CHEST = "pyramidDesertyChest";
+    public static final String PYRAMID_JUNGLE_CHEST = "pyramidJungleChest";
+    public static final String PYRAMID_JUNGLE_DISPENSER = "pyramidJungleDispenser";
+    public static final String STRONGHOLD_CORRIDOR = "strongholdCorridor";
+    public static final String STRONGHOLD_LIBRARY = "strongholdLibrary";
+    public static final String STRONGHOLD_CROSSING = "strongholdCrossing";
+    public static final String VILLAGE_BLACKSMITH = "villageBlacksmith";
+    public static final String BONUS_CHEST = "bonusChest";
+    public static final String DUNGEON_CHEST = "dungeonChest";
+    public static final String NETHER_FORTRESS = "netherBridge";
+
+    private static final Map<ResourceLocation, List<LegacyWeightedRandomChestContent>> BY_TABLE =
+        new HashMap<ResourceLocation, List<LegacyWeightedRandomChestContent>>();
+    private static boolean registered = false;
+    private static int entryCounter = 0;
+
+    static {
+        BY_TABLE.put(LootTableList.CHESTS_ABANDONED_MINESHAFT, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_DESERT_PYRAMID, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_JUNGLE_TEMPLE, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_JUNGLE_TEMPLE_DISPENSER, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_STRONGHOLD_CORRIDOR, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_STRONGHOLD_LIBRARY, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_STRONGHOLD_CROSSING, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_VILLAGE_BLACKSMITH, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_SPAWN_BONUS_CHEST, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_SIMPLE_DUNGEON, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+        BY_TABLE.put(LootTableList.CHESTS_NETHER_BRIDGE, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+    }
+
+    private final ResourceLocation table;
+
+    public LegacyChestGenHooks(String category) {
+        this.table = tableFor(category);
+    }
+
+    private static ResourceLocation tableFor(String category) {
+        if (MINESHAFT_CORRIDOR.equals(category)) return LootTableList.CHESTS_ABANDONED_MINESHAFT;
+        if (PYRAMID_DESERT_CHEST.equals(category)) return LootTableList.CHESTS_DESERT_PYRAMID;
+        if (PYRAMID_JUNGLE_CHEST.equals(category)) return LootTableList.CHESTS_JUNGLE_TEMPLE;
+        if (PYRAMID_JUNGLE_DISPENSER.equals(category)) return LootTableList.CHESTS_JUNGLE_TEMPLE_DISPENSER;
+        if (STRONGHOLD_CORRIDOR.equals(category)) return LootTableList.CHESTS_STRONGHOLD_CORRIDOR;
+        if (STRONGHOLD_LIBRARY.equals(category)) return LootTableList.CHESTS_STRONGHOLD_LIBRARY;
+        if (STRONGHOLD_CROSSING.equals(category)) return LootTableList.CHESTS_STRONGHOLD_CROSSING;
+        if (VILLAGE_BLACKSMITH.equals(category)) return LootTableList.CHESTS_VILLAGE_BLACKSMITH;
+        if (BONUS_CHEST.equals(category)) return LootTableList.CHESTS_SPAWN_BONUS_CHEST;
+        if (DUNGEON_CHEST.equals(category)) return LootTableList.CHESTS_SIMPLE_DUNGEON;
+        if (NETHER_FORTRESS.equals(category)) return LootTableList.CHESTS_NETHER_BRIDGE;
+        return new ResourceLocation(category);
+    }
+
+    public static synchronized void addItem(String category, LegacyWeightedRandomChestContent item) {
+        if (item == null || item.theItemId == null || item.theItemId.isEmpty()) {
+            return;
+        }
+        if (!registered) {
+            MinecraftForge.EVENT_BUS.register(new LootListener());
+            registered = true;
+        }
+        ResourceLocation table = tableFor(category);
+        List<LegacyWeightedRandomChestContent> list = BY_TABLE.get(table);
+        if (list == null) {
+            list = new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>();
+            BY_TABLE.put(table, list);
+        }
+        list.add(item);
+    }
+
+    public static LegacyChestGenHooks getInfo(String category) {
+        return new LegacyChestGenHooks(category);
+    }
+
+    public void addItem(LegacyWeightedRandomChestContent item) {
+        List<LegacyWeightedRandomChestContent> list = BY_TABLE.get(this.table);
+        if (list == null) {
+            list = new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>();
+            BY_TABLE.put(this.table, list);
+        }
+        if (!registered) {
+            MinecraftForge.EVENT_BUS.register(new LootListener());
+            registered = true;
+        }
+        list.add(item);
+    }
+
+    public static final class LootListener {
+        @SubscribeEvent
+        public void onLootTableLoad(LootTableLoadEvent event) {
+            List<LegacyWeightedRandomChestContent> additions = BY_TABLE.get(event.getName());
+            if (additions == null || additions.isEmpty()) {
+                return;
+            }
+            LootPool main = event.getTable().getPool("main");
+            if (main == null) {
+                main = new LootPool(new LootEntryItem[0], new LootCondition[0], new RandomValueRange(1.0F), new RandomValueRange(0.0F), "modporter_loot");
+                event.getTable().addPool(main);
+            }
+            for (LegacyWeightedRandomChestContent entry : additions) {
+                List<LootFunction> funcs = new ArrayList<LootFunction>();
+                int meta = entry.theItemId.getMetadata();
+                if (meta != 0) {
+                    funcs.add(new SetMetadata(new LootCondition[0], new RandomValueRange((float) meta)));
+                }
+                funcs.add(new SetCount(new LootCondition[0], new RandomValueRange((float) entry.minStackSize, (float) entry.maxStackSize)));
+                String name = "modporter_loot_" + (++entryCounter) + "_" + entry.theItemId.getItem().getRegistryName();
+                main.addEntry(new LootEntryItem(
+                    entry.theItemId.getItem(),
+                    entry.itemWeight,
+                    0,
+                    funcs.toArray(new LootFunction[0]),
+                    new LootCondition[0],
+                    name
+                ));
+            }
+        }
+    }
+}

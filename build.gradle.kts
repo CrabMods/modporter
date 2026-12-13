@@ -273,7 +273,7 @@ tasks.register<Test>("privateRealModBenchmark") {
 }
 
 val forge1710ToForge189 = layout.projectDirectory.dir("backends/forge-1.7.10-to-forge-1.8.9")
-val forge189ToForge1122 = layout.projectDirectory.dir("backends/forge-1.8.9-to-1.12.2")
+val forge189ToForge1122 = layout.projectDirectory.dir("backends/forge-1.8.9-to-forge-1.12.2")
 val forge1201ToNeo1211 = layout.projectDirectory.dir("backends/forge-1.20.1-to-neoforge-1.21.1")
 
 kotlin {
@@ -291,10 +291,12 @@ kotlin {
 
 sourceSets.named("main") {
     resources.srcDir(forge1710ToForge189.dir("src/main/resources"))
+    resources.srcDir(forge189ToForge1122.dir("src/main/resources"))
     resources.srcDir(forge1201ToNeo1211.dir("src/main/resources"))
 }
 sourceSets.named("test") {
     resources.srcDir(forge1710ToForge189.dir("src/test/resources"))
+    resources.srcDir(forge189ToForge1122.dir("src/test/resources"))
 }
 
 tasks.processResources {

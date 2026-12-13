@@ -13,7 +13,7 @@ import verify_forge1122_world as reader
 def configured_profile(path, role, root, jvm):
     """A trusted launcher executable, not a shell command. Authentication stays with its owner."""
     profile = json.loads(path.read_text(encoding="utf-8-sig"))
-    reader.require(profile["version"] == "1.12.2-14.23.5.2859" and profile["role"] == role,
+    reader.require(profile["version"] == "1.12.2-14.23.5.2860" and profile["role"] == role,
                    "The launch profile must match the requested runtime and role")
     program = Path(profile["program"]).resolve(strict=True)
     reader.require(reader.sha(program) == profile["sha256"] and program.suffix.lower() not in (".cmd", ".bat"),
@@ -21,7 +21,7 @@ def configured_profile(path, role, root, jvm):
     files = [Path(row["path"]).resolve(strict=True) for row in profile["inputs"]]
     hashes = [reader.sha(p) for p in files]
     reader.require(len(files) == len(set(files)) and hashes == [row["sha256"] for row in profile["inputs"]]
-                   and "bd8314729d787e35164476d75afb337afb9783917e4f6fa1f77f049adba22f2d" in hashes,
+                   and "cd3fbf85d7ca744507fd6a37a41b90122d43e616a4f8962332b1b658655e8a64" in hashes,
                    "The runtime must include the pinned Forge universal")
     if role == "dedicated":
         reader.require(program.stem.lower() == "java" and
@@ -35,7 +35,8 @@ def configured_profile(path, role, root, jvm):
         shutil.copyfile(maven[0], destination)
         reader.require(reader.sha(destination) == reader.sha(maven[0]), "Failed to install Maven bootstrap")
         argv = ["-Xms160m", "-Xmx1024m", "-Djava.awt.headless=true", "-Duser.home=" + str(root),
-                "-Djava.io.tmpdir=" + str(root), "-Dlog4j2.formatMsgNoLookups=true",
+                "-Djava.io.tmpdir=" + str(root), "-Dfile.encoding=UTF-8",
+                "-Dlog4j2.formatMsgNoLookups=true",
                 "-Dforge.disableVersionCheck=true", *jvm, "-cp", os.pathsep.join(map(str, files)),
                 "net.minecraftforge.fml.relauncher.ServerLaunchWrapper", "nogui"]
     else:
@@ -78,10 +79,18 @@ def runtime_inputs(args, role, adapter, jars, before):
     before.update({file: reader.sha(file) for file in scripts})
     record = dict(role=role, namespace=args.namespace, executable=platform.python_version(),
                   platform=platform.platform(), profile=bool(args.profile), adapter=str(adapter),
-                  jars=[str(p) for p in jars], inputs={str(p):value for p,value in before.items()})
+                  jars=[str(p) for p in jars], inputs={str(p):value for p,value in before.items()},
+                  allowEmpty=bool(getattr(args, "allow_empty", False)),
+                  allowEmptyBlocks=bool(getattr(args, "allow_empty_blocks", False)))
     if role == "integrated":
         import verify_dimension_gate as dimensions
         record["worldContract"] = dimensions.live_contract()
+        canceled = sorted(set((getattr(args, "canceled_drops", None) or ())))
+        if canceled:
+            record["canceledDrops"] = canceled
+        self_clearing = sorted(set((getattr(args, "self_clearing_items", None) or ())))
+        if self_clearing:
+            record["selfClearingItems"] = self_clearing
     return record
 
 
@@ -95,10 +104,12 @@ def recheck(root, role, namespace, candidate, probe, manifest, lock):
                    process["adapterSha256"] == lock["inputs"][lock["adapter"]], "Unbound runtime inputs")
     reader.check_plan(root, process, namespace, role, session)
     if role == "integrated":
-        proof = reader.verify_client(root, candidate, probe, namespace, session, json.loads(manifest.read_bytes()))
+        manifest_data = json.loads(manifest.read_bytes())
+        proof = reader.verify_client(root, candidate, probe, namespace, session, manifest_data)
         proof["manifestSha256"] = reader.sha(manifest)
     else:
-        proof = reader.verify_server(root, candidate, probe, namespace, session)
+        proof = reader.verify_server(root, candidate, probe, namespace, session,
+                                     allow_empty_blocks=lock.get("allowEmptyBlocks", False) or lock.get("allowEmpty", False))
     reader.require(json.loads((root / "checked.json").read_bytes()) == proof, "Stale or modified world evidence")
     print("RECHECKED_NO_LAUNCH", role, session, proof["artifact"])
     return proof
@@ -107,6 +118,7 @@ def recheck(root, role, namespace, candidate, probe, manifest, lock):
 def run(args):
     role=args.role
     manifest=None
+    manifest_data=None
     reader.require(not any(os.getenv(key) for key in
                            ("CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS")),
                    "Remove inherited JVM or classpath overrides first")
@@ -120,9 +132,16 @@ def run(args):
         reader.require(args.manifest is not None, "Supply the pinned independent expected registry manifest")
         manifest=args.manifest.resolve(strict=True)
         before[manifest]=reader.sha(manifest)
+        manifest_data=json.loads(manifest.read_bytes())
+        if manifest_data.get("allowEmptyContent") is True:
+            args.allow_empty=True
+        args.canceled_drops = sorted(set(manifest_data.get("expectedCanceledDrops") or ()))
+        args.self_clearing_items = sorted(set(manifest_data.get("expectedSelfClearingItems") or ()))
     else:
         reader.require(args.eula is not None and b"eula=true" in args.eula.read_bytes().splitlines(),
                        "Provide a file already accepted by the operator for this server version")
+        if args.allow_empty:
+            args.allow_empty_blocks=True
     root=args.root.resolve()
     lock = runtime_inputs(args,role,adapter,jars,before)
     if root.exists():
@@ -148,6 +167,14 @@ def run(args):
             "view-distance=3\nspawn-monsters=false\nspawn-animals=false\nonline-mode=true\ngamemode=0\n",
             encoding="ascii")
     settings={"target":args.namespace,"root":str(root),"sha256":before[candidate],"session":session,"role":role}
+    if args.allow_empty:
+        settings["allowEmpty"]="true"
+    if role=="dedicated" and args.allow_empty_blocks:
+        settings["allowEmptyBlocks"]="true"
+    if role=="integrated" and getattr(args, "canceled_drops", None):
+        settings["canceledDrops"]=",".join(args.canceled_drops)
+    if role=="integrated" and getattr(args, "self_clearing_items", None):
+        settings["selfClearingItems"]=",".join(args.self_clearing_items)
     jvm=["-Dmodporter.probe."+key+"="+value for key,value in settings.items()]
     session_file=root/"launch-plan.json"
     session_file.write_text(json.dumps({"gameDir":str(root),"jvmArgs":jvm,"role":role,"session":session,
@@ -183,10 +210,10 @@ def run(args):
     installed={p.relative_to(root/"mods").as_posix():reader.sha(p) for p in (root/"mods").rglob("*.jar")}
     reader.require(installed=={p.name:before[p] for p in jars},"Runtime mod set changed")
     if role=="integrated":
-        proof=reader.verify_client(root,candidate,probe,args.namespace,session,json.loads(manifest.read_bytes()))
+        proof=reader.verify_client(root,candidate,probe,args.namespace,session,manifest_data)
         proof["manifestSha256"]=before[manifest]
     else:
-        proof=reader.verify_server(root,candidate,probe,args.namespace,session)
+        proof=reader.verify_server(root,candidate,probe,args.namespace,session,allow_empty_blocks=args.allow_empty_blocks)
     with (root/"checked.json").open("x",encoding="utf-8") as output:
         json.dump(proof,output,indent=2,sort_keys=True)
     print(role,proof["schema"],session,record["artifactSha256"])
@@ -203,6 +230,8 @@ def main():
     cli.add_argument("--library",type=Path,action="append",default=[])
     cli.add_argument("--eula",type=Path)
     cli.add_argument("--manifest",type=Path)
+    cli.add_argument("--allow-empty-blocks",action="store_true")
+    cli.add_argument("--allow-empty",action="store_true")
     run(cli.parse_args())
 
 if __name__=="__main__":

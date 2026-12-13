@@ -1,0 +1,344 @@
+# Forge 1.8.9 -> Forge 1.12.2 typed API migration table.
+# Every rule is keyed strictly by 1.8.9/1.12.2 SDK declarations; zero reflection, zero mod-specific rules.
+
+# ---- Removed SDK types mapped to zero-reflection compatibility helpers ------------------------------------
+
+== type net.minecraft.stats.Achievement
+$C.LegacyAchievement
+
+== type net.minecraftforge.common.AchievementPage
+$C.LegacyAchievementPage
+
+== type net.minecraftforge.common.ChestGenHooks
+$C.LegacyChestGenHooks
+
+== type net.minecraft.util.WeightedRandomChestContent
+$C.LegacyWeightedRandomChestContent
+
+== type net.minecraftforge.common.IExtendedEntityProperties
+$C.LegacyExtendedEntityProperties
+
+== type net.minecraftforge.fml.common.registry.LanguageRegistry
+$C.LegacyLanguageRegistry
+
+# ---- Biome constants and helpers ---------------------------------------------------------------------------
+
+== get net.minecraft.world.biome.BiomeGenBase#ocean
+net.minecraft.init.Biomes.OCEAN
+
+== get net.minecraft.world.biome.BiomeGenBase#plains
+net.minecraft.init.Biomes.PLAINS
+
+== get net.minecraft.world.biome.BiomeGenBase#desert
+net.minecraft.init.Biomes.DESERT
+
+== get net.minecraft.world.biome.BiomeGenBase#extremeHills
+net.minecraft.init.Biomes.EXTREME_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#forest
+net.minecraft.init.Biomes.FOREST
+
+== get net.minecraft.world.biome.BiomeGenBase#taiga
+net.minecraft.init.Biomes.TAIGA
+
+== get net.minecraft.world.biome.BiomeGenBase#swampland
+net.minecraft.init.Biomes.SWAMPLAND
+
+== get net.minecraft.world.biome.BiomeGenBase#river
+net.minecraft.init.Biomes.RIVER
+
+== get net.minecraft.world.biome.BiomeGenBase#hell
+net.minecraft.init.Biomes.HELL
+
+== get net.minecraft.world.biome.BiomeGenBase#sky
+net.minecraft.init.Biomes.SKY
+
+== get net.minecraft.world.biome.BiomeGenBase#frozenOcean
+net.minecraft.init.Biomes.FROZEN_OCEAN
+
+== get net.minecraft.world.biome.BiomeGenBase#frozenRiver
+net.minecraft.init.Biomes.FROZEN_RIVER
+
+== get net.minecraft.world.biome.BiomeGenBase#icePlains
+net.minecraft.init.Biomes.ICE_PLAINS
+
+== get net.minecraft.world.biome.BiomeGenBase#iceMountains
+net.minecraft.init.Biomes.ICE_MOUNTAINS
+
+== get net.minecraft.world.biome.BiomeGenBase#mushroomIsland
+net.minecraft.init.Biomes.MUSHROOM_ISLAND
+
+== get net.minecraft.world.biome.BiomeGenBase#mushroomIslandShore
+net.minecraft.init.Biomes.MUSHROOM_ISLAND_SHORE
+
+== get net.minecraft.world.biome.BiomeGenBase#beach
+net.minecraft.init.Biomes.BEACH
+
+== get net.minecraft.world.biome.BiomeGenBase#desertHills
+net.minecraft.init.Biomes.DESERT_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#forestHills
+net.minecraft.init.Biomes.FOREST_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#taigaHills
+net.minecraft.init.Biomes.TAIGA_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#extremeHillsEdge
+net.minecraft.init.Biomes.EXTREME_HILLS_EDGE
+
+== get net.minecraft.world.biome.BiomeGenBase#jungle
+net.minecraft.init.Biomes.JUNGLE
+
+== get net.minecraft.world.biome.BiomeGenBase#jungleHills
+net.minecraft.init.Biomes.JUNGLE_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#jungleEdge
+net.minecraft.init.Biomes.JUNGLE_EDGE
+
+== get net.minecraft.world.biome.BiomeGenBase#deepOcean
+net.minecraft.init.Biomes.DEEP_OCEAN
+
+== get net.minecraft.world.biome.BiomeGenBase#stoneBeach
+net.minecraft.init.Biomes.STONE_BEACH
+
+== get net.minecraft.world.biome.BiomeGenBase#coldBeach
+net.minecraft.init.Biomes.COLD_BEACH
+
+== get net.minecraft.world.biome.BiomeGenBase#birchForest
+net.minecraft.init.Biomes.BIRCH_FOREST
+
+== get net.minecraft.world.biome.BiomeGenBase#birchForestHills
+net.minecraft.init.Biomes.BIRCH_FOREST_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#roofedForest
+net.minecraft.init.Biomes.ROOFED_FOREST
+
+== get net.minecraft.world.biome.BiomeGenBase#coldTaiga
+net.minecraft.init.Biomes.COLD_TAIGA
+
+== get net.minecraft.world.biome.BiomeGenBase#coldTaigaHills
+net.minecraft.init.Biomes.COLD_TAIGA_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#megaTaiga
+net.minecraft.init.Biomes.REDWOOD_TAIGA
+
+== get net.minecraft.world.biome.BiomeGenBase#megaTaigaHills
+net.minecraft.init.Biomes.REDWOOD_TAIGA_HILLS
+
+== get net.minecraft.world.biome.BiomeGenBase#extremeHillsPlus
+net.minecraft.init.Biomes.EXTREME_HILLS_WITH_TREES
+
+== get net.minecraft.world.biome.BiomeGenBase#savanna
+net.minecraft.init.Biomes.SAVANNA
+
+== get net.minecraft.world.biome.BiomeGenBase#savannaPlateau
+net.minecraft.init.Biomes.SAVANNA_PLATEAU
+
+== get net.minecraft.world.biome.BiomeGenBase#mesa
+net.minecraft.init.Biomes.MESA
+
+== get net.minecraft.world.biome.BiomeGenBase#mesaPlateau_F
+net.minecraft.init.Biomes.MESA_ROCK
+
+== get net.minecraft.world.biome.BiomeGenBase#mesaPlateau
+net.minecraft.init.Biomes.MESA_CLEAR_ROCK
+
+== get net.minecraft.world.biome.BiomeGenBase#field_180279_ad
+net.minecraft.init.Biomes.VOID
+
+== get net.minecraft.world.biome.BiomeGenBase#biomeID
+net.minecraft.world.biome.Biome.getIdForBiome($r)
+
+== call net.minecraftforge.common.BiomeDictionary$Type#name()
+$r.getName()
+
+== call net.minecraftforge.common.BiomeDictionary$Type#valueOf(java.lang.String)
+net.minecraftforge.common.BiomeDictionary.Type.getType($0)
+
+== call net.minecraftforge.common.BiomeDictionary#getTypesForBiome(net.minecraft.world.biome.BiomeGenBase)
+$C.LegacyBiomeDictionary.getTypesForBiome($0)
+
+== call net.minecraftforge.common.BiomeDictionary#isBiomeOfType(net.minecraft.world.biome.BiomeGenBase,net.minecraftforge.common.BiomeDictionary$Type)
+net.minecraftforge.common.BiomeDictionary.hasType($0, $1)
+
+# ---- World generation --------------------------------------------------------------------------------------
+
+== override net.minecraftforge.fml.common.IWorldGenerator#generate(java.util.Random,int,int,net.minecraft.world.World,net.minecraft.world.chunk.IChunkProvider,net.minecraft.world.chunk.IChunkProvider) retain
+@Override
+public void generate(java.util.Random a0, int a1, int a2, net.minecraft.world.World a3, net.minecraft.world.gen.IChunkGenerator a4, net.minecraft.world.chunk.IChunkProvider a5) {
+    $self(a0, a1, a2, a3, (net.minecraft.world.chunk.IChunkProvider) null, a5);
+}
+
+# ---- Registry and recipes ----------------------------------------------------------------------------------
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#registerBlock(net.minecraft.block.Block,java.lang.String)
+$C.LegacyGameRegistry.registerBlock($0, $1)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#registerBlock(net.minecraft.block.Block,java.lang.Class,java.lang.String)
+$C.LegacyGameRegistry.registerBlock($0, $1, $2)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#registerItem(net.minecraft.item.Item,java.lang.String)
+$C.LegacyGameRegistry.registerItem($0, $1)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#registerItem(net.minecraft.item.Item,java.lang.String,java.lang.String)
+$C.LegacyGameRegistry.registerItem($0, $1, $2)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#findBlock(java.lang.String,java.lang.String)
+$C.LegacyGameRegistry.findBlock($0, $1)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#findItem(java.lang.String,java.lang.String)
+$C.LegacyGameRegistry.findItem($0, $1)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#addRecipe(net.minecraft.item.crafting.IRecipe)
+$C.LegacyGameRegistry.addRecipe($0)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#addRecipe(net.minecraft.item.ItemStack,java.lang.Object[]) forward-tail
+$C.LegacyGameRegistry.addShapedRecipe($0)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#addShapedRecipe(net.minecraft.item.ItemStack,java.lang.Object[]) forward-tail
+$C.LegacyGameRegistry.addShapedRecipe($0)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#addShapelessRecipe(net.minecraft.item.ItemStack,java.lang.Object[]) forward-tail
+$C.LegacyGameRegistry.addShapelessRecipe($0)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#addSmelting(net.minecraft.item.Item,net.minecraft.item.ItemStack,float)
+$C.LegacyGameRegistry.addSmelting($0, $1, $2)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#addSmelting(net.minecraft.block.Block,net.minecraft.item.ItemStack,float)
+$C.LegacyGameRegistry.addSmelting($0, $1, $2)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#addSmelting(net.minecraft.item.ItemStack,net.minecraft.item.ItemStack,float)
+$C.LegacyGameRegistry.addSmelting($0, $1, $2)
+
+== call net.minecraftforge.fml.common.registry.GameData#getBlockRegistry()
+net.minecraft.block.Block.REGISTRY
+
+== call net.minecraftforge.fml.common.registry.GameData#getItemRegistry()
+net.minecraft.item.Item.REGISTRY
+
+# ---- ItemStack & Inventory ---------------------------------------------------------------------------------
+
+== get net.minecraft.item.ItemStack#stackSize
+$r.getCount()
+
+== set net.minecraft.item.ItemStack#stackSize
+$r.setCount($v)
+
+== get net.minecraft.item.ItemStack#animationsToGo
+$r.getAnimationsToGo()
+
+== set net.minecraft.item.ItemStack#animationsToGo
+$r.setAnimationsToGo($v)
+
+== call net.minecraft.item.ItemStack#copyItemStack(net.minecraft.item.ItemStack)
+$C.LegacyItemStacks.copy($0)
+
+== call net.minecraft.item.ItemStack#loadItemStackFromNBT(net.minecraft.nbt.NBTTagCompound)
+$C.LegacyItemStacks.loadFromNBT($0)
+
+== call net.minecraft.inventory.Slot#putStack(net.minecraft.item.ItemStack)
+$r.putStack($C.LegacyItemStacks.nonNull($0))
+
+== call net.minecraft.inventory.IInventory#setInventorySlotContents(int,net.minecraft.item.ItemStack)
+$r.setInventorySlotContents($0, $C.LegacyItemStacks.nonNull($1))
+
+== call net.minecraft.entity.player.InventoryPlayer#setInventorySlotContents(int,net.minecraft.item.ItemStack)
+$r.setInventorySlotContents($0, $C.LegacyItemStacks.nonNull($1))
+
+== call net.minecraft.inventory.Slot#onPickupFromSlot(net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack)
+$r.onTake($0, $1)
+
+== override net.minecraft.inventory.Slot#onPickupFromSlot(net.minecraft.entity.player.EntityPlayer,net.minecraft.item.ItemStack) retain
+@Override
+public net.minecraft.item.ItemStack onTake(net.minecraft.entity.player.EntityPlayer a0, net.minecraft.item.ItemStack a1) {
+    $self(a0, a1);
+    return $C.LegacyItemStacks.nonNull(a1);
+}
+
+== call net.minecraft.crash.CrashReportCategory#addCrashSectionCallable(java.lang.String,java.util.concurrent.Callable)
+$C.LegacyCrashReports.addDetail($r, $0, $1)
+
+== get net.minecraft.item.ItemArmor#armorType
+$C.LegacyItemStacks.armorSlotIndex($r.armorType)
+
+== override net.minecraft.item.Item#onItemRightClick(net.minecraft.item.ItemStack,net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer) retain
+@Override
+public net.minecraft.util.ActionResult<net.minecraft.item.ItemStack> onItemRightClick(net.minecraft.world.World a0, net.minecraft.entity.player.EntityPlayer a1, net.minecraft.util.EnumHand a2) {
+    return new net.minecraft.util.ActionResult<net.minecraft.item.ItemStack>(net.minecraft.util.EnumActionResult.SUCCESS, $C.LegacyItemStacks.nonNull($self(a1.getHeldItem(a2), a0, a1)));
+}
+
+== override net.minecraft.entity.player.InventoryPlayer#setCurrentItem(net.minecraft.item.Item,int,boolean,boolean) retain
+# Retained method; InventoryPlayer replaced setCurrentItem with setPickedItemStack
+
+# ---- Gui / Client / Screen ---------------------------------------------------------------------------------
+
+== override net.minecraft.client.gui.GuiButton#drawButton(net.minecraft.client.Minecraft,int,int) retain
+@Override
+public void drawButton(net.minecraft.client.Minecraft a0, int a1, int a2, float a3) {
+    $self(a0, a1, a2);
+}
+
+== call net.minecraft.client.gui.GuiButton#drawButton(net.minecraft.client.Minecraft,int,int)
+$r.drawButton($0, $1, $2, 0.0F)
+
+== get net.minecraft.client.Minecraft#thePlayer
+$r.player
+
+== get net.minecraft.client.gui.GuiScreen#fontRendererObj
+$r.fontRenderer
+
+== get net.minecraft.client.gui.GuiButton#xPosition
+$r.x
+
+== set net.minecraft.client.gui.GuiButton#xPosition
+$r.x = $v
+
+== get net.minecraft.client.gui.GuiButton#yPosition
+$r.y
+
+== set net.minecraft.client.gui.GuiButton#yPosition
+$r.y = $v
+
+== get net.minecraft.inventory.Slot#xDisplayPosition
+$r.xPos
+
+== set net.minecraft.inventory.Slot#xDisplayPosition
+$r.xPos = $v
+
+== get net.minecraft.inventory.Slot#yDisplayPosition
+$r.yPos
+
+== set net.minecraft.inventory.Slot#yDisplayPosition
+$r.yPos = $v
+
+# ---- Entities / IEEP / World / Server / Events -------------------------------------------------------------
+
+== call net.minecraft.entity.Entity#registerExtendedProperties(java.lang.String,net.minecraftforge.common.IExtendedEntityProperties)
+$C.LegacyEntityProperties.register($r, $0, $1)
+
+== call net.minecraft.entity.Entity#getExtendedProperties(java.lang.String)
+$C.LegacyEntityProperties.get($r, $0)
+
+== call net.minecraft.server.MinecraftServer#getServer()
+net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance()
+
+== call net.minecraft.server.MinecraftServer#worldServerForDimension(int)
+$r.getWorld($0)
+
+== call net.minecraft.world.World#playSoundAtEntity(net.minecraft.entity.Entity,java.lang.String,float,float)
+$C.LegacySounds.playAtEntity($r, $0, $1, $2, $3)
+
+== call net.minecraft.world.WorldProvider#getDimensionId()
+$r.getDimension()
+
+== get net.minecraft.world.WorldProvider#dimensionId
+$r.getDimension()
+
+== call net.minecraftforge.fml.common.FMLCommonHandler#bus()
+net.minecraftforge.common.MinecraftForge.EVENT_BUS
+
+== call net.minecraftforge.fml.common.registry.LanguageRegistry#instance()
+$C.LegacyLanguageRegistry.instance()
+
+== call net.minecraftforge.fml.common.registry.LanguageRegistry#addName(java.lang.Object,java.lang.String)
+$C.LegacyLanguageRegistry.addName($0, $1)

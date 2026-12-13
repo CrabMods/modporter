@@ -60,10 +60,6 @@ class PortCommand : CliktCommand(
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
-    private val routeRuleInputs by option("--route-rule-inputs",
-        help = "Explicit manifest for additional opt-in rules supported by the selected route")
-        .path(mustExist = true, canBeDir = false)
-
     private val sdkLock by option("--sdk-lock", help = "Route-specific SDK and library checksums")
         .path(mustExist = true, canBeDir = false)
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
@@ -101,7 +97,6 @@ class PortCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
-        migrationUsage { MigrationEngine.requireRouteRuleMode(context, routeRuleInputs, dryRun) }
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         val suffix = if (request.legacy) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
@@ -118,17 +113,6 @@ class PortCommand : CliktCommand(
             )
         }
 
-        val options = PipelineOptions(
-            offline = offline,
-            resolveDeps = resolveDeps,
-            addToolCredit = addToolCredit,
-            portCandidates = candidates,
-            sdkPair = sdk,
-            routeRuleInputs = routeRuleInputs
-        )
-
-        // Resolve the selected passes once, before allocating the requested destination.
-        val execute = migrationUsage { MigrationEngine.preparePort(context, options, dryRun, confidence) }
         val inPlace = projectDir.toAbsolutePath().normalize() == sourceRoot &&
             src.toAbsolutePath().normalize() == sourceRoot
         if (!dryRun && !inPlace) {
@@ -140,6 +124,14 @@ class PortCommand : CliktCommand(
         }
 
         val targetDir = if (dryRun) sourceRoot else projectDir
+        val options = PipelineOptions(
+            offline = offline,
+            resolveDeps = resolveDeps,
+            addToolCredit = addToolCredit,
+            portCandidates = candidates,
+            sdkPair = sdk
+        )
+
         echo("===========================================")
         echo("  ${AppInfo.name} v${AppInfo.version}")
         echo("  Route: ${context.route.id}")
@@ -152,7 +144,7 @@ class PortCommand : CliktCommand(
         echo("===========================================")
         echo()
 
-        val result = migrationUsage { execute(targetDir) }
+        val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
@@ -184,10 +176,6 @@ class AnalyzeCommand : CliktCommand(
     private val from by option("--from", help = "Source loader@Minecraft version, or auto")
     private val to by option("--to", help = "Target loader@Minecraft version")
     private val pipelineId by option("--pipeline", "-p", help = "Deprecated fixed-route alias")
-    private val routeRuleInputs by option("--route-rule-inputs",
-        help = "Explicit manifest for additional opt-in rules supported by the selected route")
-        .path(mustExist = true, canBeDir = false)
-
     private val sdkLock by option("--sdk-lock", help = "Route-specific SDK and library checksums")
         .path(mustExist = true, canBeDir = false)
     private val portCatalog by option("--port-catalog", help = "Pinned ModPorter dependency candidates")
@@ -200,16 +188,11 @@ class AnalyzeCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
-        migrationUsage { MigrationEngine.requireRouteRuleInputs(context, routeRuleInputs) }
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         echo("Analyzing mod at: ${request.sourceRoot} (route: ${context.route.id})")
-        val result = migrationUsage {
-            MigrationEngine.run(request.sourceRoot, context, PipelineOptions(
-                portCandidates = candidates, sdkPair = sdk, routeRuleInputs = routeRuleInputs
-            ), dryRun = true)
-        }
+        val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates, sdkPair = sdk), dryRun = true)
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
