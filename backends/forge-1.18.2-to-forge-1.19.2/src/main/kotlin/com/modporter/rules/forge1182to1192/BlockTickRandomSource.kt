@@ -205,6 +205,49 @@ internal class BlockTickRandomSource : Pass {
         return false
     }
 
+    // Changing the override alone strands an explicit legacy call on this same
+    // declaration. Only trust direct statements with the other three arguments
+    // bound to the corresponding, already verified parameter types.
+    private fun directAnimationCaller(
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, callback: MethodDeclaration
+    ): MethodCallExpr? {
+        if (owner.parentNode.orElse(null) !== unit || owner.isInterface || owner.implementedTypes.isNotEmpty()) return null
+        val parent = owner.extendedTypes.singleOrNull() ?: return null
+        if (parent.nameWithScope != "Block" || parent.typeArguments.isPresent) return null
+        var marked = false
+        for (annotation in callback.annotations) {
+            if (annotation.nameAsString == "Override" || annotation.nameAsString == "java.lang.Override") marked = true
+        }
+        if (!marked) return null
+        for (caller in owner.methods) {
+            if (caller.isStatic || caller === callback) continue
+            val body = caller.body.orElse(null) ?: continue
+            sites@ for (statement in body.statements) {
+                val call = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+                val self = call.scope.orElse(null) as? ThisExpr ?: continue
+                if (self.typeName.isPresent || call.typeArguments.isPresent ||
+                    call.nameAsString != callback.nameAsString || call.arguments.size != 4) continue
+                val generator = call.arguments[3] as? ObjectCreationExpr ?: continue
+                if (generator.scope.isPresent || generator.typeArguments.isPresent ||
+                    generator.anonymousClassBody.isPresent || generator.type.typeArguments.isPresent ||
+                    generator.type.nameWithScope != "Random" || generator.arguments.size > 1) continue
+                for (i in 0..2) {
+                    val argument = call.arguments[i] as? NameExpr ?: continue@sites
+                    var binding: Parameter? = null
+                    for (parameter in caller.parameters) {
+                        if (parameter.nameAsString != argument.nameAsString) continue
+                        if (binding != null) continue@sites
+                        binding = parameter
+                    }
+                    if (binding == null || binding.isVarArgs || binding.typeAsString != callback.parameters[i].typeAsString)
+                        continue@sites
+                }
+                return call
+            }
+        }
+        return null
+    }
+
     private fun migrate(project: Path, apply: Boolean): PassResult {
         val ancestors = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = ancestors.last()
@@ -472,6 +515,14 @@ internal class BlockTickRandomSource : Pass {
                     if (!compatible) {
                         skipped += "${project.relativize(file)}: ambiguous or unsupported native callback random usage"
                         continue
+                    }
+                    if (animation) {
+                        val caller = directAnimationCaller(unit, declaration, method)
+                        if (caller != null) {
+                            skipped += "${project.relativize(file)}:${caller.begin.orElseThrow().line}: " +
+                                "explicit this.animateTick passes java.util.Random; keep caller and callback together"
+                            continue
+                        }
                     }
                     val rule = when {
                         ruleTest -> "forge-native-no-draw-rule-test"
