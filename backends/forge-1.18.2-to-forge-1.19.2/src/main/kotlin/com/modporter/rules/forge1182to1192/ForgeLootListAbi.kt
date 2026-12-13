@@ -24,6 +24,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -32,6 +33,14 @@ import java.nio.file.Path
 internal class ForgeLootListAbi : Pass {
     override val name = "Forge in-place loot list signature"
     override val order = 18
+    private var ordinaryOutput: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forOutput(output: ProjectCopy.PortOutput): ForgeLootListAbi {
+        ordinaryOutput = output
+        return this
+    }
+
     private val legacy = "List<ItemStack>"
     private val native = "it.unimi.dsi.fastutil.objects.ObjectArrayList<ItemStack>"
     private val newName = "modporterNativeLoot"
@@ -64,9 +73,13 @@ internal class ForgeLootListAbi : Pass {
                 if (names.getValue("LootModifier") !in text || "doApply" !in text) continue
                 try {
                     val (edits, receipts) = plan(text, file, parser)
-                    if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
-                        source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
-                    })
+                    if (apply && edits.isNotEmpty()) {
+                        val rewritten = edits.sortedByDescending(Edit::start).fold(text) { source, edit ->
+                            source.replaceRange(edit.start, edit.end, edit.value)
+                        }
+                        val sink = ordinaryOutput
+                        if (sink == null) Files.writeString(file, rewritten) else sink.writeString(file, rewritten)
+                    }
                     changes.addAll(receipts)
                 } catch (_: Refusal) {
                     skipped += "${project.relativize(file)}: unsupported in-place loot list shape"
