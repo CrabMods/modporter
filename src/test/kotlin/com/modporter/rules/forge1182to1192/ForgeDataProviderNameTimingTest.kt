@@ -186,5 +186,68 @@ class ForgeDataProviderNameTimingTest {
             .replace("new Words(g)", "true, new Words(g)").replace("new Plain(g)", "true, new Plain(g)"),
             Files.readString(path))
     }
+
+    private val constants = """
+        package demo;
+        enum Words implements net.minecraft.data.DataProvider {
+            FIRST,
+            SECOND { @Override public String getName() { ++calls; return "second"; } };
+            static int calls;
+            @Override public String getName() { return "first"; }
+            @Override public void run(net.minecraft.data.HashCache output) {}
+        }
+    """.trimIndent()
+
+    @Test fun aConstantCanOverrideTheOrdinaryLiteralGetter() {
+        val path = write("src/main/java/demo/Words.java", constants)
+        hold(use.replace("new Words(g)", "Words.SECOND"))
+        assertEquals(constants, Files.readString(path))
+    }
+
+    @Test fun generatedEnumCanInheritTheProviderContractAndEscapeThroughAFactory() {
+        val source = constants.replace("implements net.minecraft.data.DataProvider", "implements Named")
+            .replaceFirst("getName()", "get" + ignored + "Name()")
+        write("src/generated/java/demo/Words.java", source)
+        write("src/main/java/demo/Named.java", """
+            package demo;
+            interface Named extends net.minecraft.data.DataProvider {
+                static Named create() { return Words.SECOND; }
+            }
+        """.trimIndent())
+        hold(use.replace("new Words(g)", "Named.create()"))
+    }
+
+    @Test fun literalOverridesStillKeepTheGroupEligible() {
+        val source = constants.replace("++calls; ", "")
+        write("src/main/java/demo/Words.java", source)
+        val input = use.replace("new Words(g)", "Words.SECOND")
+        val path = write("src/main/java/demo/Registry.java", input)
+        val event = ForgeEventAccessors().apply(project)
+        val providers = ForgeDataProviders().apply(project)
+        assertTrue(event.skipped.isEmpty() && providers.skipped.isEmpty())
+        assertEquals(1, event.changes.size)
+        assertEquals(2, providers.changes.size)
+        assertEquals(input.replace("net.minecraftforge.forge.event.lifecycle", "net.minecraftforge.data.event")
+            .replace("Words.SECOND", "true, Words.SECOND").replace("new Plain(g)", "true, new Plain(g)"),
+            Files.readString(path))
+    }
+
+    @Test fun unrelatedEnumDoesNotMakeAProviderFactoryObservable() {
+        write("src/main/java/demo/Signs.java", """
+            package demo;
+            enum Signs implements java.security.Principal {
+                NORTH { public String getName() { return "north" + (++calls); } };
+                static int calls;
+            }
+        """.trimIndent())
+        val input = use.replace("new Words(g)", "source(g)")
+            .replace("static void schedule", "static Plain source(DataGenerator g) { return new Plain(g); }\n    static void schedule")
+        val path = write("src/main/java/demo/Registry.java", input)
+        val providers = ForgeDataProviders().apply(project)
+        assertTrue(providers.skipped.isEmpty())
+        assertEquals(2, providers.changes.size)
+        assertEquals(input.replace("source(g)", "true, source(g)").replace("new Plain(g));", "true, new Plain(g));"),
+            Files.readString(path))
+    }
 }
 

@@ -59,6 +59,12 @@ final class DataProviderNameRisk {
             var owner = type.getNameAsString();
             for (var base : bases) edge(unit, owner, base);
             for (var member : type.getMembers()) if (observable(member)) effects.add(javaLookupKey(owner));
+            // A constant can override a literal enum implementation. JavaParser stores
+            // those bodies on the constants, not in the enum's ordinary members.
+            if (type instanceof EnumDeclaration e)
+                for (var value : e.getEntries())
+                    if (value.getClassBody().stream().anyMatch(DataProviderNameRisk::observable))
+                        effects.add(javaLookupKey(owner));
         });
         for (var site : unit.findAll(ObjectCreationExpr.class)) {
             if (site.getAnonymousClassBody().isEmpty()) continue;
