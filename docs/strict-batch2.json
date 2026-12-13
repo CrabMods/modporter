@@ -121,6 +121,7 @@
         "repository": "https://github.com/immortius/museumcurator",
         "commit": "5af9526eed7393156cf052c902d7e6511a5dd17b",
         "tree": "9afd17d66b58e1e037c8761256c89d55770f1839",
+        "archiveSha256": "de27ba5004b3ceaddf630ce6d12653571ac80c0c8d8653456b773e63043caa32",
         "module": "neoforge",
         "commonModule": "common",
         "version": "1.21.1"

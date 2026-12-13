@@ -13,6 +13,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$OriginalSourceRoot,
 
+    # For a batch-pinned GitHub source ZIP only. The full Git tree and extracted
+    # bytes are checked again at each lane. No fallback from a failed checkout.
+    [string]$OriginalSourceArchive = '',
+
     # The 1.21.1 input the candidate was ported from.
     [Parameter(Mandatory = $true)]
     [string]$InputRoot,
@@ -207,6 +211,7 @@ function Get-GradleCommand([string]$Root, [string[]]$Arguments, [switch]$UseBuil
 }
 
 . (Join-Path $PSScriptRoot 'RouteCandidateSupport.ps1')
+. (Join-Path $PSScriptRoot 'ExpectedContentManifest.ps1')
 
 # Control data run (modporter.datagen-control-run.v1, datagen_log_audit.py): when a WARN line of the candidate's data run
 # has no pinned evidence without it, a generated empty-mod project with the candidate run's NeoForge build, run type and
@@ -624,14 +629,34 @@ Invoke-Step 'expected-content-manifest' {
     $fromInput = Join-Path $evidenceRoot 'registrations-input.json'
     $fromOriginal = Join-Path $evidenceRoot 'registrations-original.json'
     $moduleArguments = @(if ($SourceModule) { '--module'; $SourceModule }) + @('--source-set', $sourceSet)
+    $archivePin = $null
+    if ($OriginalSourceArchive) {
+        if ($InputRoot -cne $OriginalSourceRoot -or $sourceSet -cne 'main' -or $ExpectedContentReceipt) {
+            throw 'Archive source verification requires the original main input and a static registration proof'
+        }
+        $archivePin = Read-PinnedSourceArchive -Root $OriginalSourceRoot -Archive $OriginalSourceArchive -ModId $modId
+        if ($SourceModule -cne $archivePin.module) { throw 'Source module does not match the pinned archive' }
+        if ($archivePin.sharedModule) {
+            $moduleArguments += @('--shared-module', [string]$archivePin.sharedModule)
+        }
+    }
     & $python -B -I $deriver $InputRoot $modId $fromInput @moduleArguments | Out-Null
     $inputExit = $LASTEXITCODE
     $inputDerivation = Get-Content -Raw -LiteralPath $fromInput | ConvertFrom-Json
     & $python -B -I $deriver $OriginalSourceRoot $modId $fromOriginal @moduleArguments | Out-Null
     $originalExit = $LASTEXITCODE
     $originalDerivation = Get-Content -Raw -LiteralPath $fromOriginal | ConvertFrom-Json
-    $commit = (git -C $OriginalSourceRoot --no-optional-locks rev-parse --verify 'HEAD^{commit}').Trim().ToLowerInvariant()
-    $origin = (git -C $OriginalSourceRoot --no-optional-locks remote get-url origin).Trim()
+    if ($null -ne $archivePin) {
+        $commit = $archivePin.commit
+        $origin = $archivePin.repository
+    } else {
+        $commit = git -C $OriginalSourceRoot --no-optional-locks rev-parse --verify 'HEAD^{commit}'
+        if ($LASTEXITCODE -ne 0 -or !$commit) { throw 'Original source requires a Git checkout or a plan-pinned source archive' }
+        $commit = $commit.Trim().ToLowerInvariant()
+        $origin = git -C $OriginalSourceRoot --no-optional-locks remote get-url origin
+        if ($LASTEXITCODE -ne 0 -or !$origin) { throw 'Could not read the original source origin' }
+        $origin = $origin.Trim()
+    }
     $receiptEvidence = $null
     if ([string]::IsNullOrWhiteSpace($ExpectedContentReceipt)) {
         if ($inputExit -ne 0 -or $inputDerivation.refused) { throw "1.21.1 input items are not statically enumerable: $(@($inputDerivation.reasons) -join '; ')" }
@@ -691,8 +716,12 @@ Invoke-Step 'expected-content-manifest' {
             jarSha256 = [string]$registryReceipt.build.jar.sha256
         }
     }
-    $dirty = git -C $OriginalSourceRoot --no-optional-locks status --porcelain=v1 --untracked-files=all -- @($evidenceFiles)
-    if (-not [string]::IsNullOrWhiteSpace(($dirty -join ''))) { throw "Pinned derivation inputs are dirty: $dirty" }
+    if ($null -eq $archivePin) {
+        $dirty = git -C $OriginalSourceRoot --no-optional-locks status --porcelain=v1 --untracked-files=all -- @($evidenceFiles)
+        if ($LASTEXITCODE -ne 0 -or -not [string]::IsNullOrWhiteSpace(($dirty -join ''))) { throw "Could not verify clean derivation inputs: $dirty" }
+    } elseif ($noItems -or !$evidenceFiles.Count) {
+        throw 'A source archive requires positive, source-bound registrations'
+    }
     $source = [ordered]@{
         repository = $origin
         commit = $commit
@@ -701,6 +730,9 @@ Invoke-Step 'expected-content-manifest' {
             [ordered]@{ path = $_; sha256 = Get-Sha256 (Join-Path $OriginalSourceRoot $_) } })
     }
     if ($null -ne $receiptEvidence) { $source.runtimeReceipt = $receiptEvidence }
+    if ($null -ne $archivePin) {
+        $source.archive = [ordered]@{ path = $archivePin.path; sha256 = $archivePin.sha256; tree = $archivePin.tree }
+    }
     $manifest = [ordered]@{
         schemaVersion = 1
         targetModId = $modId
@@ -723,11 +755,13 @@ Invoke-Step 'expected-content-manifest' {
     }
     Write-JsonOnce $manifestPath $manifest
     [ordered]@{ manifest = Get-Artifact $manifestPath; itemCount = $expectedIds.Count; noItemRegistrations = $noItems
+        sharedModule = $(if ($archivePin) { $archivePin.sharedModule } else { '' })
         derivationRule = $derivationRule; runtimeReceipt = $receiptEvidence
         inputDerivation = Get-Artifact $fromInput; originalDerivation = Get-Artifact $fromOriginal }
 } | Out-Null
 
 # --- package the migration output before a data run can overwrite checked-in resources -------------------------
+$buildScope = Get-RouteBuildScope $ProjectRoot $SourceModule $ledger.steps['expected-content-manifest'].result.sharedModule
 $directDataPath = Join-Path $evidenceRoot 'direct-data.json'
 $priorBuild = $null
 if (!$Fresh -and !$LibraryGate -and @(Get-ChildItem -LiteralPath (Join-Path $ModuleRoot 'build/libs') -File -Filter '*.jar' -ErrorAction SilentlyContinue).Count) {
@@ -776,7 +810,7 @@ $directBuild = if ($priorBuild) {
             '--project-prop', "modporterArchiveProject=$gradleProjectPath",
             '--project-prop', "modporterArchiveExport=$(Get-PortablePath $directExport)",
             '--project-prop', 'modporterBuildWithoutDatagen=true',
-            '--no-configuration-cache', '--no-daemon', '--console=plain') + $cacheArguments
+            '--no-configuration-cache', '--no-daemon', '--console=plain') + $buildScope.options + $cacheArguments
         $sourceBefore = Get-DirectDataSourceDigest
         $command = Get-GradleCommand $ProjectRoot $tasks -UseBuildEntry
         $exit = Invoke-HiddenProcess $command.executable $command.arguments $ProjectRoot $directLog (Get-BuildEnvironment)
@@ -850,7 +884,7 @@ Invoke-Step 'datagen' {
     $command.arguments += @('--init-script', (Join-Path $PSScriptRoot 'route-datagen.init.gradle'),
         '--project-prop', "modporterRuntimeDirectory=$(Get-PortablePath $runtime)",
         '--project-prop', "modporterDataRun=$run", '--project-prop', "modporterDataMaxHeap=$MaxHeap",
-        '--console=plain', '--no-daemon') + $cacheArguments
+        '--console=plain', '--no-daemon') + $buildScope.options + $cacheArguments
     $saved = @{}
     $environment = Get-BuildEnvironment
     $environment.EXACT_ROUTE_COMMAND_JSON = ($command | ConvertTo-Json -Compress -Depth 5)
@@ -1045,7 +1079,7 @@ $jar = if ($priorBuild) {
     # the very same failing test suite again, sometimes for nearly an hour.
     $failureInit = Join-Path $PSScriptRoot 'strict-failures.init.gradle'
     $failureVerifier = Join-Path $PSScriptRoot '../../../../scripts/verify_inherited_build.py'
-    $baseArguments = @('build', 'modporterRouteArchive', '--continue', '--init-script', $failureInit,
+    $baseArguments = $buildScope.build + $buildScope.options + @('--continue', '--init-script', $failureInit,
         '--init-script', (Join-Path $PSScriptRoot 'route-archive.init.gradle'),
         '--project-prop', "modporterArchiveProject=$gradleProjectPath",
         '--project-prop', "modporterArchiveExport=$(Get-PortablePath $archiveExport)",
@@ -1087,7 +1121,7 @@ $jar = if ($priorBuild) {
             TMP = $env:TMP
         }
         $inheritedAssembleLog = Join-Path $evidenceRoot 'inherited-1211-assemble.log'
-        $assembleExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') (@('assemble', '--no-daemon', '--console=plain') + $cacheArguments) `
+        $assembleExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($buildScope.assemble + $buildScope.options + @('--no-daemon', '--console=plain') + $cacheArguments) `
             $inputProbeDir $inheritedAssembleLog $inputEnv
         if ($assembleExit -ne 0) {
             throw "1.21.1 input assemble failed ($assembleExit), so candidate failure cannot be proven inherited; see $inheritedAssembleLog"
@@ -1108,7 +1142,7 @@ $jar = if ($priorBuild) {
                 }
             }
         }
-        $inputExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($failedTasks + @('--continue',
+        $inputExit = Invoke-HiddenProcess (Join-Path $inputProbeDir 'gradlew.bat') ($failedTasks + $buildScope.options + @('--continue',
             '--init-script', $failureInit, '--no-configuration-cache', '--no-daemon', '--console=plain') + $upstreamArguments + $cacheArguments) `
             $inputProbeDir $inheritedTasksLog $inputEnv
         # Retain the sealed logs even if the failure does not reproduce. Clean up the probe

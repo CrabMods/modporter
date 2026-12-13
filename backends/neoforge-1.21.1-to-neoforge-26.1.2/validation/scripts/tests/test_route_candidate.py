@@ -28,6 +28,25 @@ class RouteCandidateSupportTests(unittest.TestCase):
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             return result
 
+    def test_scoped_route_requires_both_projects_and_retains_build_tasks(self):
+        files = {'main/src/main/java/M.java': 'class M {}', 'common/src/main/java/C.java': 'class C {}',
+                 'common/build.gradle': '// modporter-shared-compile-inputs-v1'}
+        cmd = ("$src = @('ROOT/main/src/main/java/M.java','ROOT/common/src/main/java/C.java'); "
+               "@{mainCompileSources=$src} | ConvertTo-Json | Set-Content 'ROOT/.modporter/source-sdk/classpath-current.json'; "
+               "Get-RouteBuildScope 'ROOT' 'main' 'common'")
+        files['.modporter/source-sdk/classpath-current.json'] = '{}'
+        result = self.call(cmd, files)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scope = json.loads(result.stdout)
+        self.assertEqual(scope['build'], [':common:build', ':main:build', ':main:modporterRouteArchive'])
+        self.assertEqual(scope['assemble'], [':common:assemble', ':main:assemble'])
+        self.assertEqual(scope['options'], ['--configure-on-demand'])
+        self.assertNotEqual(self.call(cmd.replace(",'ROOT/common/src/main/java/C.java'", ''), files).returncode, 0)
+        files['common/build.gradle'] = ''
+        self.assertNotEqual(self.call(cmd, files).returncode, 0)
+        normal = json.loads(self.call("Get-RouteBuildScope 'ROOT' 'main' ''", files).stdout)
+        self.assertEqual(normal, dict(build=['build', 'modporterRouteArchive'], assemble=['assemble'], options=[]))
+
     def test_tree_digest_is_the_receipt_format(self):
         # Runtime registry receipts bind their 1.21.1 input by this digest (Python writes it, the runner checks it).
         import hashlib
@@ -254,7 +273,7 @@ mandatory=true
 
     def test_failed_candidate_is_diagnosed_from_one_complete_invocation(self):
         source = RUNNER.read_text(encoding="utf-8-sig")
-        section = source.split("$baseArguments = @('build', 'modporterRouteArchive',", 1)[1]
+        section = source.split("$baseArguments = $buildScope.build + $buildScope.options + @(", 1)[1]
         first, retry = section.split("$retryArguments =", 1)
         self.assertIn("'--continue'", first.split("$exit =", 1)[0])
         self.assertEqual(first.count("Invoke-CandidateGradle "), 1)

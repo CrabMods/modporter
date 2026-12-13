@@ -199,16 +199,31 @@ if ([string]$baseline.expectedContentManifest.path -cne $expectedContentManifest
         [string]$baseline.expectedContentManifest.sha256 -cne $expectedContentManifestEvidence.sha256) {
     throw 'Original-source baseline expected-content manifest binding does not match staging input'
 }
+$archivePin = $null
+if ($expectedManifest.source.Contains('archive')) {
+    $archivePin = Read-PinnedSourceArchive -Root $baseline.originalSource.rootPath -Archive $expectedManifest.source.archive.path -ModId $modId
+    if ($baseline.originalSource.derivationInputMode -cne 'exact-pinned-archive-blobs' -or
+        $baseline.originalSource.observedArchiveCommit -cne $archivePin.commit -or
+        $baseline.originalSource.observedArchiveTree -cne $archivePin.tree -or
+        $baseline.originalSource.tree -cne $archivePin.tree -or $baseline.originalSource.commit -cne $archivePin.commit -or
+        $baseline.originalSource.repository -cne $archivePin.repository -or
+        $baseline.originalSource.archive.sha256 -cne $archivePin.sha256 -or
+        $expectedManifest.source.archive.sha256 -cne $archivePin.sha256 -or
+        $expectedManifest.source.archive.tree -cne $archivePin.tree -or $baseline.originalSource.noItemRegistrations -ne $false) {
+        throw 'Pinned source archive does not match the baseline'
+    }
+} elseif ([string]$baseline.originalSource.observedHead -cne [string]$expectedManifest.source.commit -or
+        [string]$baseline.originalSource.observedHeadTree -cne [string]$baseline.originalSource.tree -or
+        [string]$baseline.originalSource.derivationInputMode -cne 'exact-pinned-git-blobs' -or
+        $baseline.originalSource.gitOptionalLocksDisabled -ne $true) {
+    throw 'Original-source baseline lacks an exact clean pinned-tree derivation binding'
+}
 if ([string]$baseline.originalSource.repository -cne [string]$expectedManifest.source.repository -or
         [string]$baseline.originalSource.commit -cne [string]$expectedManifest.source.commit -or
-        [string]$baseline.originalSource.observedHead -cne [string]$expectedManifest.source.commit -or
         [string]$baseline.originalSource.derivation -cne [string]$expectedManifest.source.derivation) {
     throw 'Original-source baseline repository, commit, or derivation does not match the pinned manifest'
 }
 if ([string]$baseline.originalSource.tree -notmatch '^[0-9a-f]{40}$' -or
-        [string]$baseline.originalSource.observedHeadTree -cne [string]$baseline.originalSource.tree -or
-        [string]$baseline.originalSource.derivationInputMode -cne 'exact-pinned-git-blobs' -or
-        $baseline.originalSource.gitOptionalLocksDisabled -ne $true -or
         $baseline.originalSource.relevantInputStatusClean -ne $true) {
     throw 'Original-source baseline lacks an exact clean pinned-tree derivation binding'
 }
@@ -225,10 +240,18 @@ for ($index = 0; $index -lt $expectedSourceFiles.Count; $index++) {
             [string]$baselineFile.pinnedBlobSha256 -cne [string]$expectedFile.sha256 -or
             [string]$baselineFile.worktreeSha256 -cne [string]$expectedFile.sha256 -or
             [string]$baselineFile.pinnedBlobId -notmatch '^[0-9a-f]{40}$' -or
-            [string]$baselineFile.indexBlobId -cne [string]$baselineFile.pinnedBlobId -or
             [long]$baselineFile.bytes -le 0 -or
-            $baselineFile.indexMatchesPinnedBlob -ne $true -or
             $baselineFile.worktreeMatchesPinnedBlob -ne $true) {
+        throw "Original-source baseline pinned-blob binding differs at index $index"
+    }
+    if ($null -ne $archivePin) {
+        $record = $archivePin.files[$baselineFile.path]
+        if (!$record -or $record.blob -cne $baselineFile.pinnedBlobId -or $record.sha256 -cne $baselineFile.pinnedBlobSha256 -or
+            $record.bytes -ne $baselineFile.bytes -or $baselineFile.archiveMatchesPinnedBlob -ne $true) {
+            throw "Archive evidence differs at index $index"
+        }
+    } elseif ([string]$baselineFile.indexBlobId -cne [string]$baselineFile.pinnedBlobId -or
+              $baselineFile.indexMatchesPinnedBlob -ne $true) {
         throw "Original-source baseline pinned-blob binding differs at index $index"
     }
 }

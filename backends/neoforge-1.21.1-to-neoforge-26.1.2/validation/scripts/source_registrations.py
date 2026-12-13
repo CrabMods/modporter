@@ -1056,22 +1056,32 @@ def main(argv):
     root = Path(argv[1]).resolve()
     mod_id = argv[2]
     output = Path(argv[3])
-    module, source_set = '', 'main'
+    module, source_set, shared = '', 'main', []
     rest = list(argv[4:])
-    while rest[:1] in (['--module'], ['--source-set']):
+    while rest[:1] in (['--module'], ['--source-set'], ['--shared-module']):
         if rest[0] == '--module':
             module = rest[1].strip('/\\')
+        elif rest[0] == '--shared-module':
+            path = rest[1]
+            if not re.fullmatch(r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*', path):
+                raise SystemExit('invalid shared module')
+            shared.append(path)
         else:
             source_set = rest[1]
             if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', source_set):
                 raise SystemExit(f'source set is not a Gradle source set name: {source_set}')
         rest = rest[2:]
     if rest:
-        if rest[0] != '--files':
+        if rest[0] != '--files' or shared:
             raise SystemExit('expected --module <dir>, --source-set <name> and/or --files <paths>')
         files = rest[1:]
     else:
         files = module_java_files(root, module, source_set)
+        for name in shared:
+            extra = module_java_files(root, name, source_set)
+            if not extra or not files or set(extra).intersection(files):
+                raise SystemExit(f'Missing or overlapping source tree for shared module {name}')
+            files = sorted(files + extra)
     no_items, proof = False, None
     try:
         ids, reasons, registers, used, contracts, proof = derive(root, mod_id, files)
@@ -1079,6 +1089,8 @@ def main(argv):
             reasons.append('no Java source was scanned')
         elif proof is not None:
             other = [] if rest else other_jvm_sources(root, module, source_set)
+            if shared:
+                reasons.append('A shared project with no proven items needs a full cross-module zero-item inventory')
             extra_java = [path for path in other if Path(path).suffix == '.java']
             if extra_java:
                 # A separately named Java source set may be part of the production build. Scan its contents

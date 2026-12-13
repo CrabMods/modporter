@@ -306,6 +306,37 @@ function Get-CandidateModuleRoot([string]$ProjectRoot, [string]$SourceModule) {
     return (Resolve-Path -LiteralPath $module).Path
 }
 
+# Only a pinned shared-source route may scope the Gradle graph to the two
+# migrated projects. Both projects still run their full build lifecycle.
+function Get-RouteBuildScope([string]$ProjectRoot, [string]$SourceModule, [string]$SharedModule) {
+    if (!$SharedModule) {
+        return @{ options = @(); build = @('build', 'modporterRouteArchive'); assemble = @('assemble') }
+    }
+    if (!$SourceModule -or $SharedModule -eq $SourceModule -or
+        $SharedModule.Split('/') -contains '.' -or $SourceModule.Split('/') -contains '.') {
+        throw 'Shared source scope requires two distinct modules'
+    }
+    $sdk = Get-Content -LiteralPath (Join-Path $ProjectRoot '.modporter/source-sdk/classpath-current.json') -Raw | ConvertFrom-Json
+    foreach ($name in @($SourceModule, $SharedModule)) {
+        $root = Get-CandidateModuleRoot $ProjectRoot $name
+        $prefix = [IO.Path]::GetFullPath((Join-Path $root 'src/main/java')) + [IO.Path]::DirectorySeparatorChar
+        if (!@($sdk.mainCompileSources | Where-Object {
+            [IO.Path]::GetFullPath($_).StartsWith($prefix, [StringComparison]::Ordinal) -and (Test-Path -LiteralPath $_ -PathType Leaf)
+        }).Count) { throw "No main compile source from pinned project $name" }
+    }
+    $sharedBuild = Join-Path $ProjectRoot "$SharedModule/build.gradle"
+    if (!(Select-String -LiteralPath $sharedBuild -Pattern '^// modporter-shared-compile-inputs-v1$' -CaseSensitive -Quiet)) {
+        throw "Unverified shared compile inputs for $SharedModule"
+    }
+    $main = ':' + $SourceModule.Replace('/', ':')
+    $shared = ':' + $SharedModule.Replace('/', ':')
+    return @{
+        options = @('--configure-on-demand')
+        build = @("${shared}:build", "${main}:build", "${main}:modporterRouteArchive")
+        assemble = @("${shared}:assemble", "${main}:assemble")
+    }
+}
+
 # The archive the mod project's build ships, from its route-archive.init.gradle record (modporter.route-archive.v1):
 # the record must name that Gradle project and an archive in its build/libs whose bytes are unchanged. It also returns
 # the source-format lint tasks the build disabled (path and type; the acceptance verifier re-checks both).
