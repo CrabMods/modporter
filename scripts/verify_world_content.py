@@ -112,6 +112,10 @@ def validate_sample(key, sample, originals=None):
         require(type(sample.get("serverTicks")) is int and sample["serverTicks"] > 0,
                 f"Missing server ticks for {key}")
         if key.startswith("ITEM/"):
+            if "floorContact" in sample:
+                require(sample["floorContact"] == "NATIVE_MOVE_NO_DISPLACEMENT" and sample.get("onGround") is True
+                        and "replacement" not in sample and "dropType" not in sample,
+                        f"Invalid stationary drop collision evidence for {key}")
             require(sample.get("inputs") == INPUTS, f"Missing or repeated interaction targets for {key}")
             require(sample.get("held") is True, f"Missing held observation for {key}")
             if "replacement" not in sample:

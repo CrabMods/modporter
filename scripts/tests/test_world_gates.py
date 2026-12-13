@@ -128,6 +128,16 @@ class WorldGatesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing block use"):
             self.check(self.transcript())
 
+    def test_stationary_collision_never_replaces_the_ground_or_held_observation(self):
+        sample = self.samples["ITEM/aether:wand"]
+        sample["floorContact"] = "NATIVE_MOVE_NO_DISPLACEMENT"
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(onGround=False), dict(held=False), dict(floorContact="NO_GRAVITY"),
+                        dict(replacement={}), dict(dropType="minecraft:cow")):
+            self.samples["ITEM/aether:wand"] = dict(sample, **changes)
+            with self.assertRaises(ValueError):
+                self.check(self.transcript())
+
     def test_custom_drop_requires_matching_entity_stack_and_regular_interactions(self):
         item = "create:cardboard_package_10x12"
         self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])

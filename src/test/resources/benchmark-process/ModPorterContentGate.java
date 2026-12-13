@@ -77,6 +77,21 @@ abstract class ModPorterContentGate {
     private CompletableFuture<Live> pending;
     private Live current;
     private int waiting;
+    private int waitServerTick;
+    private long waitStarted;
+
+    private void resetWait() {
+        waiting = 0;
+        waitServerTick = server.getTickCount();
+        waitStarted = System.nanoTime();
+    }
+
+    // A synchronous integrated-server save can occupy many client ticks.
+    // Never credit an input before the server actually handled it, and bound
+    // the wait even when the server has stopped ticking entirely.
+    static boolean timedOut(int clientTicks, int serverTicks, long nanos) {
+        return (clientTicks > 240 && serverTicks > 240) || nanos >= 60_000_000_000L;
+    }
     private int confirmed;
     private enum Input {
         ATTACK_AIR, ATTACK_BLOCK, ATTACK_ENTITY, USE_AIR, USE_ENTITY, USE_BLOCK;
@@ -88,7 +103,7 @@ abstract class ModPorterContentGate {
     private CompletableFuture<UUID> target;
     private UUID targetId;
     private int targetNetworkId = -1;
-    private record GroundProof(UUID uuid, Item item, int ticks) {}
+    private record GroundProof(UUID uuid, Item item, int ticks, boolean probedFloor) {}
     private GroundProof groundProof;
     private Set<UUID> beforeDrop = Set.of();
     private ItemStack primedStack;
@@ -146,6 +161,7 @@ abstract class ModPorterContentGate {
                 throw new IllegalStateException("Content gate requires an isolated singleplayer overworld");
             }
             playerId = mc.player.getUUID();
+            resetWait();
             pending = server.submit(this::start);
             return false;
         }
@@ -153,11 +169,11 @@ abstract class ModPorterContentGate {
                 || mc.level == null || !mc.level.dimension().equals(Level.OVERWORLD) || !mc.player.isAlive()) {
             throw new IllegalStateException("Lost client player during content check " + current);
         }
-        if (pending != null) {
-            if (!pending.isDone()) return false;
+        if (pending != null && pending.isDone()) {
             current = pending.join();
             pending = null;
-            waiting = confirmed = settle = aimTicks = 0;
+            resetWait();
+            confirmed = settle = aimTicks = 0;
             dispatched.clear();
             issued = null;
             observed = false;
@@ -167,7 +183,7 @@ abstract class ModPorterContentGate {
                 serverRestored = null;
             }
         }
-        if (++waiting > 240) {
+        if (timedOut(++waiting, server.getTickCount() - waitServerTick, System.nanoTime() - waitStarted)) {
             throw new IllegalStateException("Timed out verifying " + current + " inputs=" + dispatched
                 + " expected=" + (issued == null && dispatched.size() < Input.values().length
                     ? Input.values()[dispatched.size()] : issued)
@@ -180,6 +196,7 @@ abstract class ModPorterContentGate {
                 + " serverTick=" + server.getTickCount() + " serverThread=" +
                     java.util.Arrays.toString(server.getRunningThread().getStackTrace()));
         }
+        if (pending != null) return false;
         if (restoring) {
             // The return trip can pick up drops at the spawn point after the server
             // teleports the player. Restore the original inventory exactly once, after
@@ -317,7 +334,7 @@ abstract class ModPorterContentGate {
         Live live = current;
         // A new attempt begins only after the preceding input was witnessed.
         // Apply the same deadline to each action regardless of time spent by the previous one.
-        waiting = 0;
+        resetWait();
         targetNetworkId = -1;
         target = server.submit(() -> prepareTarget(live, input));
         issued = null;
@@ -333,12 +350,28 @@ abstract class ModPorterContentGate {
             // on the client. Seal the same live drop on the server, then remove it before
             // testing actions that can move or destroy nearby item entities.
             Entity drop = level.getEntity(live.networkId());
+            // A stationary item without gravity periodically moves by zero.
+            // Vanilla then clears onGround even when its box is exactly on the
+            // floor. Recheck that collision without setting the flag ourselves.
+            boolean probed = false;
+            if (drop instanceof ItemEntity && live.uuid().equals(drop.getUUID()) && drop.isAlive()
+                    && matchesDrop(drop, live.subject()) && !drop.onGround() && drop.isNoGravity()
+                    && drop.getDeltaMovement().y == 0 && drop.getBoundingBox().minY == live.pos().getY()
+                    && level.getBlockState(drop.blockPosition().below()).is(Blocks.STONE)) {
+                Vec3 point = drop.position();
+                drop.move(net.minecraft.world.entity.MoverType.SELF, new Vec3(0, -1.0 / 64, 0));
+                if (!drop.position().equals(point)) throw new IllegalStateException("Drop was above the floor " + live.subject().id());
+                probed = true;
+            }
             if (drop == null || !live.uuid().equals(drop.getUUID()) || !drop.isAlive()
                     || !drop.onGround() || !matchesDrop(drop, live.subject())
                     || player.getMainHandItem().getItem() != live.subject().item() || drop.tickCount <= live.startTick()) {
-                throw new IllegalStateException("Missing ground or held stack for " + live.subject().id());
+                throw new IllegalStateException("Missing ground or held stack for " + live.subject().id()
+                    + " held=" + player.getMainHandItem() + " entity=" + drop
+                    + (drop == null ? "" : " grounded=" + drop.onGround() + " gravityDisabled=" + drop.isNoGravity()
+                        + " position=" + drop.position() + " velocity=" + drop.getDeltaMovement()));
             }
-            groundProof = new GroundProof(drop.getUUID(), live.subject().item(), drop.tickCount - live.startTick());
+            groundProof = new GroundProof(drop.getUUID(), live.subject().item(), drop.tickCount - live.startTick(), probed);
             drop.discard();
         }
         if (player.containerMenu != player.inventoryMenu) player.closeContainer();
@@ -563,7 +596,10 @@ abstract class ModPorterContentGate {
         }
         // Keep the drop away from the block being mined and the native entity hit box.
         ItemEntity drop = new ItemEntity(level, pos.getX() - 1.5, pos.getY() + 0.05, pos.getZ() + 0.5, stack.copy());
-        drop.setDeltaMovement(0, 0, 0);
+        // A mod may disable gravity on the first entity tick. Release the stack
+        // towards the floor so that the normal collision code establishes contact.
+        // Only observed server and client onGround states count as evidence.
+        drop.setDeltaMovement(0, -0.1, 0);
         String replacement = livingDrop(subject);
         if (replacement != null) {
             // NeoForge cancels the vanilla spawn and schedules its replacement.
@@ -1195,6 +1231,7 @@ abstract class ModPorterContentGate {
             }
             result.put("uuid", live.uuid().toString());
             result.put("serverTicks", groundProof.ticks());
+            if (groundProof.probedFloor()) result.put("floorContact", "NATIVE_MOVE_NO_DISPLACEMENT");
             if (livingDrop(subject) != null) {
                 result.put("dropType", live.placed());
                 result.put("dropStackSynced", true);
