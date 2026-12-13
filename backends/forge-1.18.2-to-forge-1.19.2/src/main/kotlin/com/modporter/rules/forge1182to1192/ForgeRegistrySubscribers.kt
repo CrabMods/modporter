@@ -3,12 +3,15 @@ package com.modporter.rules.forge1182to1192
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.Position
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
@@ -27,12 +30,14 @@ internal class ForgeRegistrySubscribers : Pass {
     private val old = "net.minecraftforge.event.RegistryEvent"
     private val next = "net.minecraftforge.registries.RegisterEvent"
     private val keys = "net.minecraftforge.registries.ForgeRegistries.Keys"
+    private val sound = "net.minecraft.sounds.SoundEvent"
     private val nativeTypes = mapOf(
         "RecipeSerializer<?>" to ("net.minecraft.world.item.crafting.RecipeSerializer" to "RECIPE_SERIALIZERS"),
         "Item" to ("net.minecraft.world.item.Item" to "ITEMS"),
         "Block" to ("net.minecraft.world.level.block.Block" to "BLOCKS"),
         "EntityType<?>" to ("net.minecraft.world.entity.EntityType" to "ENTITY_TYPES"),
         "BlockEntityType<?>" to ("net.minecraft.world.level.block.entity.BlockEntityType" to "BLOCK_ENTITY_TYPES"),
+        "SoundEvent" to (sound to "SOUND_EVENTS"),
         "MobEffect" to ("net.minecraft.world.effect.MobEffect" to "MOB_EFFECTS"),
     )
     private class Refusal(val note: String? = null) : IllegalArgumentException(note)
@@ -57,6 +62,9 @@ internal class ForgeRegistrySubscribers : Pass {
             files.filter { it.fileName.toString().endsWith(".java") && Files.isRegularFile(it, NOFOLLOW_LINKS) }
                 .sorted().toList()
         }
+        val soundOwners = lazy {
+            sourceDeclaredOwners(project, java)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+        }
         val authoredOwner by lazy {
             sourceFiles.any { file ->
                 val declarationSource = Files.readString(file)
@@ -71,7 +79,7 @@ internal class ForgeRegistrySubscribers : Pass {
             val text = Files.readString(file)
             if (old !in text || "RegistryEvent.Register" !in text) continue
             try {
-                val (edits, receipts) = plan(text, file, parser)
+                val (edits, receipts) = plan(text, file, parser, soundOwners)
                 if (edits.isNotEmpty() && authoredOwner)
                     throw Refusal("authored source declares the historical Forge registry event owner")
                 if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
@@ -85,7 +93,46 @@ internal class ForgeRegistrySubscribers : Pass {
         return PassResult(name, changes, skipped = skipped)
     }
 
-    private fun plan(text: String, file: Path, parser: JavaParser): Pair<List<Edit>, List<Change>> {
+    // The notification-only pass must not claim a prepared-sound registration.
+    // Require a stock MOD-bus listener and an unambiguous generated key selector.
+    private fun checkSoundObserver(
+        unit: CompilationUnit, text: String, method: MethodDeclaration, owners: Set<String>?
+    ) {
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: throw Refusal()
+        requireShape(owner.isTopLevelType && !owner.isInterface && method.isStatic &&
+            owner.methods.count { it.nameAsString.javaLookupKey() == method.nameAsString.javaLookupKey() } == 1)
+        val subscriber = owner.annotations.singleOrNull { it.nameAsString == "Mod.EventBusSubscriber" }
+            as? NormalAnnotationExpr ?: throw Refusal()
+        val bus = subscriber.pairs.singleOrNull { it.nameAsString == "bus" }
+        requireShape(bus?.value?.toString() == "Mod.EventBusSubscriber.Bus.MOD")
+        val mod = "net.minecraftforge.fml.common.Mod"
+        val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
+        if (owners == null || listOf(old, next, keys, mod, subscribe).any { sourceOwnsQualifiedType(owners, it) } ||
+            nativeTypes.values.any { sourceOwnsQualifiedType(owners, it.first) } ||
+            !unambiguousRoot(unit, text, owners, "net", true) || !unambiguousRoot(unit, text, owners, "Mod", false))
+            throw Refusal("unproved stock sound registry notification owner")
+        val declared = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString.javaLookupKey() }.toSet() +
+            unit.findAll(TypeParameter::class.java).map { it.nameAsString.javaLookupKey() }
+        for (qualified in listOf(old, sound, mod, subscribe)) {
+            val name = qualified.substringAfterLast('.')
+            val imported = unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == name }
+            requireShape(imported != null && !imported.isStatic && !imported.isAsterisk && imported.nameAsString == qualified)
+            requireShape(name !in declared)
+        }
+        // Dropping the old import must not strand an otherwise equivalent spelling.
+        requireShape(unit.findAll(SimpleName::class.java).none {
+            it.identifier != "RegistryEvent" && it.identifier.javaLookupKey() == "RegistryEvent"
+        })
+        val event = method.parameters.single().nameAsString.javaLookupKey()
+        val registryAccess = setOf(event, "ForgeRegistries", "getForgeRegistry", "getRegistry", "register", "registerAll")
+        requireShape(method.body.orElseThrow().findAll(SimpleName::class.java).none {
+            it.identifier.javaLookupKey() in registryAccess
+        })
+    }
+
+    private fun plan(
+        text: String, file: Path, parser: JavaParser, soundOwners: Lazy<Set<String>?>
+    ): Pair<List<Edit>, List<Change>> {
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(text))
         val parsed = parser.parse(text)
         requireShape(parsed.isSuccessful)
@@ -134,6 +181,7 @@ internal class ForgeRegistrySubscribers : Pass {
                 throw Refusal("unproved inherited namespace for generated Forge registry selector")
             val body = method.body.orElse(null) ?: throw Refusal()
             requireShape(body.findAll(NameExpr::class.java).none { it.nameAsString == event })
+            if (qualified == sound) checkSoundObserver(unit, text, method, soundOwners.value)
             val opening = body.begin.orElseThrow()
             val at = offset(opening) + 1
             requireShape(text.getOrNull(at - 1) == '{')
