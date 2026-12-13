@@ -148,4 +148,203 @@ class Forge1192GameTestAssertionsTest {
         put(root.resolve("src/other/java/Peer.java"), "package custom; class Peer {}")
         reject(code)
     }
+
+    private fun witness(): Path {
+        val project = root.resolve("src/fixtures/foreign-project")
+        put(project.resolve("build.gradle"), "// Never evaluated")
+        put(project.resolve("settings.gradle"), "// No parent relation assumed")
+        return project.resolve("src/main/java/peer/Marker.java").also {
+            put(it, "package peer; final class Marker {}")
+        }
+    }
+
+    private fun qualified(source: String = code) = source
+        .replace("import net.minecraft.gametest.framework.GameTest;", "")
+        .replace("@GameTest(", "@net.minecraft.gametest.framework.GameTest(")
+
+    private val record = """
+        private record Stamp(String value) {
+            void clear(GameTestHelper other) { other.toString(); }
+        }
+    """.trimIndent()
+
+    @Test fun anIndependentRecordDoesNotBecomeAnotherTestEntry() {
+        val peer = witness()
+        val marker = peer.readText()
+        val before = code.replace("class Checks {", "class Checks {\n$record")
+        put(file, before)
+        val dry = gate.analyze(root)
+        assertEquals(3, dry.changes.size)
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(before, file.readText())
+        val applied = gate.apply(root)
+        assertEquals(dry.changes, applied.changes)
+        assertTrue(record in file.readText())
+        assertTrue("modporter\$checkGameTest(context, true, condition(), describe())" in file.readText())
+        assertEquals(marker, peer.readText())
+        assertTrue(gate.apply(root).changes.isEmpty())
+    }
+
+    @Test fun resolveOnlyTheExactFullyQualifiedAnnotationInWitnessedLayouts() {
+        reject(qualified()) // unchanged strict single-root path
+        witness()
+        put(file, qualified())
+        assertEquals(3, gate.apply(root).changes.size)
+        assertTrue("@net.minecraft.gametest.framework.GameTest(" in file.readText())
+        reject(qualified().replace("@net.minecraft.gametest.framework.GameTest(", "@external.GameTest("))
+        reject(qualified().replace("package sample;", "package sample; import external.GameTest;"))
+        reject(qualified().replace("class Checks", "class Checks<net>"))
+        reject(qualified().replace("public final class Checks", "@local.Mixin public final class Checks"))
+        reject(qualified().replace("@GameTestHolder(", "@other.GameTestHolder("))
+    }
+
+    @Test fun allEntriesMustStillBeClosedOverEveryPeer() {
+        witness()
+        val location = root.resolve("src/fixtures/foreign-project/src/test/java/peer/Indirect.java")
+        for (text in listOf(
+            "package peer; class Indirect { void use() { sample.Checks.runCheck(null); } }",
+            "package peer; class Indirect { Object use = sample.Checks::runCheck; }",
+            "package peer; class Indirect extends net.minecraft.gametest.framework.GameTestHelper {}",
+            "package peer; class GameTestHel\\u0070er {}",
+            "package peer; class GameTestAssertException {}",
+            "package peer; class Unparseable { ",
+            "package peer; class net {}",
+            "package peer; class java {}"
+        )) {
+            put(location, text)
+            reject(code)
+            assertEquals(text, location.readText())
+        }
+    }
+
+    @Test fun implicitRecordScopesAreNeverAdditionalAssertionOwners() {
+        witness()
+        for (invalid in listOf(
+            record.replace("private record", "public record"),
+            record.replace("Stamp(", "Stamp<GameTestHelper>("),
+            record.replace("other.toString();", "other.assertTrue(true, \"message\");"),
+            record.replace("void clear", "@GameTest void clear"),
+            record.replace("other.toString();", "Checks.runCheck(other);"),
+            "private static class Stamp { }"
+        )) reject(code.replace("class Checks {", "class Checks {\n$invalid"))
+    }
+
+    @Test fun aWildcardSuiteIsHeldWithoutOwningTheExplicitSuite() {
+        witness()
+        val other = source.resolve("sample/Loose.java")
+        val unknown = code.replace("class Checks", "class Loose").replace("runCheck", "different")
+            .replace("import net.minecraft.gametest.framework.GameTest;", "")
+            .replace("import net.minecraft.gametest.framework.GameTestHelper;",
+                "import net.minecraft.gametest.framework.*;")
+        put(file, code)
+        put(other, unknown)
+        val an = gate.analyze(root)
+        assertEquals(3, an.changes.size)
+        assertEquals(1, an.refusals.size)
+        assertEquals(code, file.readText())
+        val applied = gate.apply(root)
+        assertEquals(an.changes, applied.changes)
+        assertEquals(an.refusals, applied.refusals)
+        assertEquals(unknown, other.readText())
+        assertEquals(1, gate.apply(root).refusals.size)
+    }
+
+    @Test fun unrelatedWildcardOrLocalAssertionDoesNotTriggerThePass() {
+        witness()
+        val foreign = code.replace("import net.minecraft.gametest.framework.GameTestHelper;", "import other.*;")
+        put(file, foreign)
+        val result = gate.apply(root)
+        assertTrue(result.refusals.isEmpty() && result.changes.isEmpty())
+        assertEquals(foreign, file.readText())
+    }
+
+    @Test fun aNestedSuiteCannotMaskAnUnprovenDirectTransfer() {
+        witness()
+        put(source.resolve("sample/Peer.java"), code.replace("class Checks", "class Peer")
+            .replace("runCheck", "different").replace("relay(context);", "relay(null);"))
+        reject(code)
+    }
+
+    private val local = """
+        package sample;
+        import net.minecraft.gametest.framework.GameTestHelper;
+        import net.minecraft.gametest.framework.GameTestAssertException;
+        public final class Local {
+            private static void assertFalse(boolean value, String message) {
+                if (value) throw new GameTestAssertException(message);
+            }
+            static void inspect(GameTestHelper argument) {
+                assertFalse(false, "local");
+            }
+        }
+    """.trimIndent()
+
+    private fun leaveLocalAlone(value: String) {
+        witness()
+        val other = source.resolve("sample/Local.java")
+        put(other, value)
+        put(file, code)
+        val before = Forge1192JavaSources.readSources(root)
+        val dry = gate.analyze(root)
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(3, dry.changes.size)
+        assertEquals(before, Forge1192JavaSources.readSources(root))
+        val wet = gate.apply(root)
+        assertEquals(dry.changes, wet.changes)
+        assertTrue(wet.refusals.isEmpty())
+        assertEquals(value, other.readText())
+        assertTrue("modporter\$checkGameTest(context, true, condition(), describe())" in file.readText())
+    }
+
+    @Test fun aPrivateStaticCheckIsNotANativeReceiver() {
+        leaveLocalAlone(local)
+        leaveLocalAlone(local.replace("assertFalse", "assertTrue").replace("String message", "java.lang.String message"))
+    }
+
+    @Test fun unrelatedAnonymousCodeDoesNotBecomeAHelperOwner() {
+        leaveLocalAlone(local.replace("assertFalse(false", "Runnable unused = new Runnable() { public void run() {} }; assertFalse(false"))
+    }
+
+    @Test fun anIgnoredLocalClassStillParticipatesInTheWholeGraph() {
+        witness()
+        val other = source.resolve("sample/Local.java")
+        for (edge in listOf("Checks.runCheck(argument);",
+                "java.util.function.Consumer<GameTestHelper> b = Checks::runCheck;")) {
+            put(other, local.replace("assertFalse(false", "$edge assertFalse(false"))
+            reject(code)
+        }
+    }
+
+    @Test fun mixedReceiverOrUnresolvedBindingIsNotExempt() {
+        witness()
+        val other = source.resolve("sample/Local.java")
+        for (body in listOf(
+            "argument.assertFalse(false, \"native\");",
+            "Local.assertFalse(false, \"qualified\");",
+            "java.util.function.BiConsumer<Boolean, String> cb = Local::assertFalse;",
+            "Runnable x = new Runnable() { public void run() { assertFalse(false, \"other\"); } };",
+            "Object x = new Object() { { assertFalse(false, \"initializer\"); } };"
+        )) {
+            put(other, local.replace("assertFalse(false", "$body assertFalse(false"))
+            reject(code)
+        }
+    }
+
+    @Test fun closedLocalChecksRequireUnambiguousStaticOwnership() {
+        witness()
+        val other = source.resolve("sample/Local.java")
+        for (value in listOf(
+            local.replace("private static void assertFalse", "public static void assertFalse"),
+            local.replace("static void inspect", "void inspect"),
+            local.replace("String message", "String... message").replace("Exception(message)", "Exception(message[0])"),
+            local.replace("boolean value", "Boolean value"),
+            local.replace("class Local {", "class Local extends Parent {"),
+            local.replace("class Local {", "class Local { private static void assertFalse(int n, String s) {}"),
+            local.replace("class Local {", "class Local { static class Shadow {}"),
+            local.replace("package sample;", "package sample; import static sample.Imported.*;")
+        )) {
+            put(other, value)
+            reject(code)
+        }
+    }
 }

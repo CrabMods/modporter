@@ -64,8 +64,8 @@ internal object Forge1192JavaSources {
     }
 
 
-    /** A nested build is *not* a second rewrite root. Only the coordinate
-     * parameter proof opts in: every Java file, even one from a nested test
+    /** A nested build is *not* a second rewrite root. Only independently
+     * proven callers opt in: every Java file, even one from a nested test
      * set, is a potential SDK shadow. Treat neither build file as executable
      * evidence about the class path, nor the directory name as provenance. */
     data class CoordinateWitness(

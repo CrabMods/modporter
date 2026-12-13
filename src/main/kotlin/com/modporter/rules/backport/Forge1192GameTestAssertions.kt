@@ -7,12 +7,16 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -71,7 +75,13 @@ internal object Forge1192GameTestAssertions : Pass {
         return p
     }
 
-    internal fun verifyFlow(holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>): Set<String> {
+    // Preserve the original caller contract (also used by the player rule).
+    internal fun verifyFlow(holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>): Set<String> =
+        verifyFlow(holder, calls, "GameTest")
+
+    private fun verifyFlow(
+        holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>, annotation: String,
+    ): Set<String> {
         val helpers = holder.methods.filter { m -> m.parameters.any { it.type.toString() == "GameTestHelper" } }
         require(helpers.isNotEmpty())
         val roots = mutableSetOf<String>()
@@ -92,7 +102,7 @@ internal object Forge1192GameTestAssertions : Pass {
             })
             val test = method.annotations.filter { it.name.identifier == "GameTest" }
             if (test.isNotEmpty()) {
-                require(test.singleOrNull()?.nameAsString == "GameTest")
+                require(test.singleOrNull()?.nameAsString == annotation)
                 require(method.isPublic && method.type.isVoidType && method.parameters.size == 1)
                 roots += id
             } else require(method.isPrivate)
@@ -120,21 +130,82 @@ internal object Forge1192GameTestAssertions : Pass {
         return roots
     }
 
-    private fun plan(file: Path, source: String, unit: CompilationUnit): UnitPlan? {
+    // A name in an on-demand import is not authority to rewrite. If a direct
+    // suite proceeds beside such a site, keep an explicit unresolved edge.
+    private fun unresolvedPeer(u: CompilationUnit): Boolean {
+        if (u.imports.none { it.isAsterisk && !it.isStatic && it.nameAsString == HELPER.substringBeforeLast('.') } ||
+            u.imports.any { !it.isAsterisk && it.name.identifier == "GameTestHelper" }) return false
+        if (u.imports.none { !it.isStatic && (it.nameAsString == HOLDER ||
+                    (it.isAsterisk && it.nameAsString == HOLDER.substringBeforeLast('.'))) }) return false
+        if (u.findAll(AnnotationExpr::class.java).none { it.name.identifier == "GameTestHolder" }) return false
+        return u.findAll(MethodDeclaration::class.java).any { method ->
+            val possible = method.parameters.filter { it.type.toString() == "GameTestHelper" }.map { it.nameAsString }
+            possible.isNotEmpty() && method.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString in names && (it.scope.orElse(null) as? NameExpr)?.nameAsString in possible
+            }
+        }
+    }
+
+    // A distinct, statically bound local assertion is not a helper call.
+    // Exclude only an entire unit of such calls; leave it in the peer graph
+    // so it can still invalidate a suite via references or helper escapes.
+    private fun localChecks(unit: CompilationUnit, assertions: List<MethodCallExpr>): Boolean {
+        if (assertions.isEmpty() ||
+            unit.findAll(MethodReferenceExpr::class.java).any { it.identifier in names }) return false
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (!type.isPublic || !type.isFinal || type.isInterface || type.typeParameters.isNotEmpty() ||
+            type.extendedTypes.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
+            unit.findAll(TypeDeclaration::class.java).size != 1) return false
+        if (unit.imports.count { it.nameAsString == HELPER } != 1) return false
+        val declared = unit.findAll(MethodDeclaration::class.java).groupBy { it.nameAsString }
+        return assertions.all { call ->
+            if (call.scope.isPresent || call.typeArguments.isPresent || call.arguments.size != 2) return@all false
+            val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return@all false
+            if (statement.expression !== call) return@all false
+            val caller = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return@all false
+            if (caller.parentNode.orElse(null) !== type || !caller.isStatic) return@all false
+            // Anonymous field initializers may otherwise have an enclosing
+            // method which belongs to the outer class.
+            if (generateSequence<Node>(call) { it.parentNode.orElse(null) }
+                    .any { it is ObjectCreationExpr && it.anonymousClassBody.isPresent }) return@all false
+            val local = declared[call.nameAsString]?.singleOrNull() ?: return@all false
+            local.parentNode.orElse(null) === type && local.isPrivate && local.isStatic &&
+                local.type.isVoidType && local.typeParameters.isEmpty() && local.body.isPresent &&
+                local.parameters.size == 2 && local.parameters.none { it.isVarArgs } &&
+                local.parameters[0].type.toString() == "boolean" &&
+                local.parameters[1].type.toString() in setOf("String", "java.lang.String")
+        }
+    }
+
+    private fun plan(file: Path, source: String, unit: CompilationUnit, witnessed: Boolean): UnitPlan? {
         val calls = unit.findAll(MethodCallExpr::class.java)
         val assertions = calls.filter { it.nameAsString in names }
         if (assertions.isEmpty() && unit.findAll(MethodReferenceExpr::class.java).none { it.identifier in names }) return null
         require("\\u" !in source && '\u0000' !in source && CHECK !in source)
         require(unit.imports.none { it.isAsterisk || it.isStatic })
-        require(imports.all { fqn -> unit.imports.count { it.nameAsString == fqn } == 1 })
-        require(unit.imports.none { it.nameAsString !in imports && it.name.identifier in protectedNames })
+        if (witnessed) require(unit.findAll(AnnotationExpr::class.java).none { it.name.identifier == "Mixin" })
+        if (witnessed && localChecks(unit, assertions)) return null
+        val qualified = witnessed && unit.imports.none { it.name.identifier == "GameTest" }
+        val required = if (qualified) imports - TEST else imports
+        require(required.all { fqn -> unit.imports.count { it.nameAsString == fqn } == 1 })
+        require(unit.imports.none { it.nameAsString !in required && it.name.identifier in protectedNames })
+        if (qualified) require(unit.findAll(AnnotationExpr::class.java)
+            .filter { it.name.identifier == "GameTest" }.all { it.nameAsString == TEST })
         val type = requireNotNull(unit.types.singleOrNull() as? ClassOrInterfaceDeclaration)
         require(type.isPublic && type.isFinal && !type.isInterface && type.extendedTypes.isEmpty() && type.implementedTypes.isEmpty())
         require(type.annotations.filter { it.name.identifier == "GameTestHolder" }.singleOrNull()?.nameAsString == "GameTestHolder")
-        require(unit.findAll(TypeDeclaration::class.java).size == 1)
+        // A record directly owned by this suite is implicitly static. Never
+        // rewrite it, use it as an entry, or accept an assertion from within it.
+        for (t in unit.findAll(TypeDeclaration::class.java)) {
+            if (t === type) continue
+            require(witnessed && t is RecordDeclaration && t.parentNode.orElse(null) === type && t.isPrivate)
+            require(t.implementedTypes.isEmpty() && t.typeParameters.isEmpty())
+            require(t.findAll(AnnotationExpr::class.java).none { it.name.identifier in protectedNames })
+            require(t.findAll(MethodCallExpr::class.java).none { it.nameAsString in names })
+        }
         require(unit.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent })
         require(unit.findAll(TypeParameter::class.java).none { it.nameAsString in protectedNames })
-        val roots = verifyFlow(type, calls)
+        val roots = verifyFlow(type, calls, if (qualified) TEST else "GameTest")
         require(assertions.isNotEmpty())
         val starts = listOf(0) + source.indices.filter { source[it] == '\n' }.map { it + 1 }
         fun offset(line: Int, column: Int) = requireNotNull(starts.getOrNull(line - 1)) + column - 1
@@ -165,31 +236,52 @@ internal object Forge1192GameTestAssertions : Pass {
     private fun run(root: Path, write: Boolean): PassResult {
         val files = Forge1192JavaSources.readSources(root)
         val candidates = files.filterValues { HELPER in it && candidate.containsMatchIn(it) }
-        if (candidates.isEmpty()) return PassResult(name, emptyList())
-        var current = candidates.keys.first()
+        val hints = files.filterValues {
+            "GameTestHolder" in it && HELPER.substringBeforeLast('.') in it && candidate.containsMatchIn(it)
+        }
+        var current = candidates.keys.firstOrNull() ?: hints.keys.firstOrNull() ?: return PassResult(name, emptyList())
         fun held(reason: String) = PassResult(name, emptyList(), refusals = listOf(RuleRefusal(CALL, current, 1, reason)))
-        if (!Forge1192JavaSources.closedRoot(root)) return held("GameTest helper scope must have one unlinked Java root")
+        val sourceRoot = root.resolve("src/main/java")
+        // The nested-build snapshot proves only the inventory. It does not
+        // prove helper ownership. Re-check *all* entry, call, reference and
+        // inheritance edges against it; write only plans under the main root.
+        val single = Forge1192JavaSources.closedRoot(root)
+        val nested = if (single) null else Forge1192JavaSources.coordinateWitness(root)
+        if (candidates.isEmpty() && nested == null) return PassResult(name, emptyList())
+        val graph = nested?.java ?: if (single) files else
+            return held("GameTest helper scope must have a closed Java source graph")
+        if (graph.filterKeys { it.startsWith(sourceRoot) } != files)
+            return held("GameTest main set changed during inspection")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setTabSize(1).setPreprocessUnicodeEscapes(true))
         val plans = linkedMapOf<Path, UnitPlan>()
         val units = mutableMapOf<Path, CompilationUnit>()
         fun parse(path: Path): CompilationUnit = units.getOrPut(path) {
-            val result = parser.parse(files.getValue(path))
+            val result = parser.parse(graph.getValue(path))
             require(result.isSuccessful && result.result.isPresent)
             result.result.get()
         }
+        val unresolved: Path?
         try {
+            unresolved = if (nested == null) null else hints.keys.firstOrNull {
+                current = it
+                unresolvedPeer(parse(it))
+            }
             for ((file, text) in candidates) {
                 current = file
-                val result = plan(file, text, parse(file)) ?: continue
+                val result = plan(file, text, parse(file), nested != null) ?: continue
                 plans[file] = result
             }
-            if (plans.isEmpty()) return PassResult(name, emptyList())
+            if (plans.isEmpty() && unresolved == null) return PassResult(name, emptyList())
             val entries = plans.values.flatMap { it.entries }.toSet()
-            for ((file, text) in files) {
-                if ("\\u" !in text && "GameTest" !in text && !qualifiedShadow.containsMatchIn(text) && entries.none { it in text }) continue
+            for ((file, text) in graph) {
+                if (nested == null && "\\u" !in text && "GameTest" !in text && !qualifiedShadow.containsMatchIn(text) && entries.none { it in text }) continue
                 current = file
                 val u = parse(file)
+                if (nested != null) {
+                    require(u.findAll(SimpleName::class.java).none { it.identifier.any(Character::isIdentifierIgnorable) })
+                    require(u.findAll(Name::class.java).none { it.identifier.any(Character::isIdentifierIgnorable) })
+                }
                 require(u.findAll(TypeDeclaration::class.java).none { it.nameAsString in protectedNames })
                 require(u.findAll(ClassOrInterfaceDeclaration::class.java).none { t ->
                     t.extendedTypes.any { it.nameAsString == "GameTestHelper" }
@@ -207,8 +299,13 @@ internal object Forge1192GameTestAssertions : Pass {
             }
             code.toString()
         }
-        if (write && !Forge1192JavaSources.publish(root, files, output))
-            return held("GameTest source graph changed before publication")
-        return PassResult(name, plans.values.flatMap { p -> p.edits.map { it.change } })
+        if (write && output.isNotEmpty()) {
+            val published = if (nested == null) Forge1192JavaSources.publish(root, files, output)
+                else Forge1192JavaSources.publishCoordinates(root, nested, output)
+            if (!published) return held("GameTest source graph changed before publication")
+        }
+        val pending = unresolved?.let { listOf(RuleRefusal(CALL, it, 1,
+            "Unresolved on-demand GameTest helper owner; no wildcard rewrite")) }.orEmpty()
+        return PassResult(name, plans.values.flatMap { p -> p.edits.map { it.change } }, refusals = pending)
     }
 }
