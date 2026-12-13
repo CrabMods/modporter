@@ -7,8 +7,10 @@
     "twilightforest:lich_minion": "twilightforest:lich"
   },
   "summonItems": {
-    "aether:cloud_minion": "aether:cloud_staff"
+    "aether:cloud_minion": "aether:cloud_staff",
+    "create:package": "create:cardboard_package_12x10"
   },
+  "blockUseSummons": ["create:package"],
   "naturalMobs": {
     "aether:the_aether": [
       "aether:sheepuff"

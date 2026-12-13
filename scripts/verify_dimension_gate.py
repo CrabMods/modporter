@@ -204,6 +204,8 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
             require("spawnedUuids" not in observed and "spawnedType" not in observed,
                     f"Unapproved placement substitution for {item}")
     summons = policy["summonItems"]
+    block_summons = set(policy.get("blockUseSummons", []))
+    require(block_summons <= set(summons), "Block summons must identify a registered spawning item")
     companions = policy["companionMobs"]
     for creature in coverage["inventory"]["MOB"]:
         if creature in companions:
@@ -218,6 +220,10 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
             require(item in coverage["inventory"]["ITEM"] and
                     coverage["observations"][f"MOB/{creature}"].get("spawnItem") == item,
                     f"Missing native summoning evidence for {creature} from {item}")
+        if creature in block_summons:
+            sample = coverage["observations"][f"MOB/{creature}"]
+            require(sample.get("spawnInput") == "USE_BLOCK" and sample.get("spawnStackSynced") is True,
+                    f"Missing block use and synchronized entity stack for {creature}")
     require(coverage["player"] == result["player"], "Player changed between dimension and content checks")
     return {"passed": True, "contract": live_contract(), "expectedDimensions": sorted(expected),
             "runtime": result, "worldContent": coverage}

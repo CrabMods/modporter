@@ -387,7 +387,8 @@ abstract class ModPorterContentGate {
         }
         Entity entity = mc.level.getEntity(current.networkId());
         if (entity == null || !entity.isAlive() || !entity.getUUID().equals(current.uuid())) return false;
-        if (subject.kind() == Kind.MOB) return entity.getType() == subject.type() && entity.tickCount >= 2;
+        if (subject.kind() == Kind.MOB) return entity.getType() == subject.type() && entity.tickCount >= 2 &&
+            (!usesBlockSummon(subject) || hasSummonedItem(subject, entity));
         return entity instanceof ItemEntity drop && drop.getItem().getItem() == subject.item() &&
             drop.onGround() && mc.player.getMainHandItem().getItem() == subject.item();
     }
@@ -606,7 +607,7 @@ abstract class ModPorterContentGate {
             throw new IllegalStateException("Spawn environment changed before spawning " + subject.id());
         }
         Entity mob = summonItems.has(subject.id())
-            ? summon(level, subject, summonItems.get(subject.id()).getAsString())
+            ? summon(level, subject, summonItems.get(subject.id()).getAsString(), live.pos())
             : spawn(subject.type(), level, live.pos());
         if (!(mob instanceof LivingEntity) || mob.getType() != subject.type() || level.getEntity(mob.getId()) != mob) {
             throw new IllegalStateException("Registered creature did not spawn: " + subject.id());
@@ -616,7 +617,21 @@ abstract class ModPorterContentGate {
 
     // A summon-only creature needs its real owner, lifetime and attachment data. Let the
     // registered item initialize them and require a newly admitted entity of the exact type.
-    private Entity summon(ServerLevel level, Subject subject, String itemId) {
+    private boolean usesBlockSummon(Subject subject) {
+        return policy.has("blockUseSummons") && policy.getAsJsonArray("blockUseSummons")
+            .contains(new com.google.gson.JsonPrimitive(subject.id()));
+    }
+
+    // Item-backed living entities may be invalid until initialized by their
+    // block interaction. Require the actual item to reach both entity copies.
+    private boolean hasSummonedItem(Subject subject, Entity entity) {
+        if (!(entity instanceof LivingEntity living)) return false;
+        var held = living.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND);
+        return !held.isEmpty() && BuiltInRegistries.ITEM.getKey(held.getItem()).toString()
+            .equals(summonItems.get(subject.id()).getAsString());
+    }
+
+    private Entity summon(ServerLevel level, Subject subject, String itemId, BlockPos pos) {
         Item item = subjects.stream().filter(entry -> entry.item() != null && entry.id().equals(itemId))
             .map(Subject::item).findFirst().orElseThrow(() -> new IllegalStateException("Missing summon item " + itemId));
         ServerPlayer player = player();
@@ -625,7 +640,15 @@ abstract class ModPorterContentGate {
         player.inventoryMenu.broadcastChanges();
         Set<UUID> before = new HashSet<>();
         for (Entity entity : level.getAllEntities()) if (entity.getType() == subject.type()) before.add(entity.getUUID());
-        player.gameMode.useItem(player, level, stack, InteractionHand.MAIN_HAND);
+        if (usesBlockSummon(subject)) {
+            BlockPos support = pos.below();
+            Vec3 point = Vec3.atCenterOf(support).add(0.0, 0.5, 0.0);
+            BlockHitResult hit = new BlockHitResult(point, Direction.UP, support, false);
+            var result = player.gameMode.useItemOn(player, level, stack, InteractionHand.MAIN_HAND, hit);
+            if (!result.consumesAction()) throw new IllegalStateException("Summon interaction was rejected for " + subject.id());
+        } else {
+            player.gameMode.useItem(player, level, stack, InteractionHand.MAIN_HAND);
+        }
         for (Entity entity : level.getAllEntities()) {
             if (entity.getType() == subject.type() && !before.contains(entity.getUUID()) && entity.isAlive()) return entity;
         }
@@ -842,6 +865,11 @@ abstract class ModPorterContentGate {
                 companion = null;
             }
             if (summonItems.has(subject.id())) result.put("spawnItem", summonItems.get(subject.id()).getAsString());
+            if (usesBlockSummon(subject)) {
+                if (!hasSummonedItem(subject, entity)) throw new IllegalStateException("Lost summon stack for " + subject.id());
+                result.put("spawnInput", "USE_BLOCK");
+                result.put("spawnStackSynced", true);
+            }
             entity.discard();
         }
         if (player.containerMenu != player.inventoryMenu) player.closeContainer();

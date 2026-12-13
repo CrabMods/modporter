@@ -110,6 +110,23 @@ class WorldGatesTest(unittest.TestCase):
         mob["spawnItem"] = "aether:cloud_staff"
         self.assertTrue(self.check(self.transcript())["passed"])
 
+    def test_item_backed_entities_require_the_real_block_interaction_and_synced_stack(self):
+        item, creature = "create:cardboard_package_12x10", "create:package"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[], ITEM=[item], MOB=[creature])
+        mob = dict(self.samples["MOB/aether:sheepuff"], spawnItem=item)
+        self.samples = {"ITEM/" + item: self.samples["ITEM/aether:wand"], "MOB/" + creature: mob}
+        with self.assertRaisesRegex(ValueError, "Missing block use"):
+            self.check(self.transcript())
+        mob.update(spawnInput="USE_BLOCK", spawnStackSynced=False)
+        with self.assertRaisesRegex(ValueError, "Missing block use"):
+            self.check(self.transcript())
+        mob["spawnStackSynced"] = True
+        self.assertTrue(self.check(self.transcript())["passed"])
+        mob["spawnInput"] = "USE_AIR"
+        with self.assertRaisesRegex(ValueError, "Missing block use"):
+            self.check(self.transcript())
+
     def test_disabled_spawner_is_a_persistent_block_and_its_mob_is_still_required(self):
         # TeamTwilight/twilightforest@1bc3a4c21213bc443967e92125613cb9ef47891e
         # FinalBossSpawnerBlockEntity.spawnMyBoss returns false. BossSpawnerBlockEntity.tick
