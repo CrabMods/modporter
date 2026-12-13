@@ -18,6 +18,61 @@ import kotlin.test.*
 
 class Neo2612ItemRecipeContractsTest {
     @TempDir lateinit var temp: Path
+
+    @Test fun `static result holder lookup scans the source graph once and keeps units separate`() {
+        val (source, api) = fixture("indexed")
+        val java = source.resolve("src/main/java")
+        val imports = """
+            package demo;
+            import net.minecraft.world.InteractionResultHolder;
+            import net.minecraft.world.item.ItemStack;
+        """.trimIndent()
+        val helper = put(java, "demo/Utility.java", """
+            $imports
+            class Utility {
+                static InteractionResultHolder<ItemStack> box(ItemStack stack) {
+                    return InteractionResultHolder.pass(stack);
+                }
+                static int box(int other) { return other; }
+            }
+        """)
+        val caller = put(java, "demo/Consumer.java", """
+            $imports
+            class Consumer {
+                void use(ItemStack value) {
+                    InteractionResultHolder<ItemStack> held = Utility.box(value);
+                }
+            }
+        """)
+        val unrelated = put(java, "demo/Other.java", """
+            package demo;
+            class Other { int use() { return Utility.box(5); } }
+        """)
+        val types = CombinedTypeSolver()
+        val config = ParserConfiguration().setSymbolResolver(JavaSymbolSolver(types))
+        types.add(JavaParserTypeSolver(api, config))
+        types.add(JavaParserTypeSolver(java, config))
+        types.add(ReflectionTypeSolver())
+        val parser = JavaParser(config)
+        val files = listOf(helper, caller, unrelated).map { parser.parse(it).result.orElseThrow() }
+        var scans = 0
+        val sourceGraph = object : AbstractList<com.github.javaparser.ast.CompilationUnit>() {
+            override val size = files.size
+            override fun get(index: Int) = files[index].also { scans++ }
+        }
+        val results = com.modporter.rules.neoforge1211to2612.Neo2612ItemUseResults(source,
+            com.modporter.rules.neoforge1211to2612.Neo2612GeneratedMixins(), emptySet())
+        val index = com.modporter.rules.neoforge1211to2612.Neo2612ItemContracts.retainedStaticHolders(sourceGraph, types, results)
+        assertEquals(2, index.size)
+        assertNull(index[files[2]])
+        assertNull(index[files[0].clone()])
+        for (file in files) index[file].orEmpty().forEach { it() }
+        assertContains(files[0].toString(), "LegacyItemUseResults.Holder box(ItemStack stack)")
+        assertContains(files[0].toString(), "InteractionResult.PASS")
+        assertContains(files[1].toString(), "LegacyItemUseResults.Holder held = Utility.box(value)")
+        assertContains(files[2].toString(), "Utility.box(5)")
+        assertEquals(files.size * 2, scans)
+    }
     private fun put(root: Path, name: String, content: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(content.trimIndent()) }
     private fun snapshot(root: Path) = Files.walk(root).use { stream -> stream.filter { it.isRegularFile() }
         .toList().associate { root.relativize(it).toString() to it.readText() } }

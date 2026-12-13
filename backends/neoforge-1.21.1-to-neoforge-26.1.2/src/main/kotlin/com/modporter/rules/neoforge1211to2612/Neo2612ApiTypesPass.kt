@@ -654,6 +654,9 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove item interaction holder producers: ${failure.message}"))
         }
+        val retainedStaticHolders by lazy {
+            Neo2612ItemContracts.retainedStaticHolders(projectUnits, types(), itemRecipes.itemUseResults)
+        }
         val blockConstructors = Neo2612BlockConstructors(project, types())
         val containerOpeners = try { Neo2612ContainerOpenersContracts(project, sourceUnits.values.map { it.second }, types()) }
         catch (failure: Exception) {
@@ -1387,7 +1390,7 @@ class Neo2612ApiTypesPass(
                     val itemActions = Neo2612ItemContracts.plan(unit, types(), interactions.itemUse(project, unit, types()),
                         itemProducers, retainedItemProducers, useExits, itemRecipes.itemUseResults, tooltipAppenders)
                     actions += itemActions
-                    actions += Neo2612ItemContracts.retainedStaticHolders(unit, projectUnits, types(), itemRecipes.itemUseResults)
+                    actions += retainedStaticHolders[unit].orEmpty()
                     val recipeActions = recipes.plan(project, unit)
                     actions += recipeActions
                     actions += serializers.plan(unit)

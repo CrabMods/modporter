@@ -91,13 +91,13 @@ internal object Neo2612ItemContracts {
         return used.intersect(candidates.keys)
     }
 
-    /** Static helper methods returning InteractionResultHolder<ItemStack> whose callers bind them to local holder variables. */
+    /** Resolve the project-wide producer/consumer relation once, before modifying any source unit.
+     * Unit keys use identity because JavaParser nodes have mutable structural equality. */
     fun retainedStaticHolders(
-        unit: CompilationUnit,
         units: List<CompilationUnit>,
         types: TypeSolver,
         results: Neo2612ItemUseResults
-    ): List<() -> Unit> {
+    ): Map<CompilationUnit, List<() -> Unit>> {
         val staticCandidates = linkedMapOf<String, MethodDeclaration>()
         for (u in units) for (method in u.findAll(MethodDeclaration::class.java)) {
             if (!method.isStatic || method.body.isEmpty || method.nameAsString == "use") continue
@@ -114,34 +114,31 @@ internal object Neo2612ItemContracts {
             if (!allHolderFactories) continue
             staticCandidates[resolved.qualifiedSignature] = method
         }
-        if (staticCandidates.isEmpty()) return emptyList()
+        if (staticCandidates.isEmpty()) return emptyMap()
         val names = staticCandidates.values.map { it.nameAsString }.toSet()
-        val matchedSignatures = mutableSetOf<String>()
+        val matchedSignatures = linkedSetOf<String>()
+        val callers = mutableListOf<Pair<CompilationUnit, VariableDeclarator>>()
         for (u in units) for (variable in u.findAll(VariableDeclarator::class.java)) {
             val call = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
             if (call.nameAsString !in names) continue
             if (runCatching { variable.type.resolve().describe() }.getOrNull() != HOLDER_STACK) continue
             val sig = runCatching { Neo2612Resolution.method(call, types).qualifiedSignature }.getOrNull() ?: continue
-            if (sig in staticCandidates) matchedSignatures += sig
+            if (sig in staticCandidates) {
+                matchedSignatures += sig
+                callers += u to variable
+            }
         }
-        if (matchedSignatures.isEmpty()) return emptyList()
+        if (matchedSignatures.isEmpty()) return emptyMap()
 
-        val actions = mutableListOf<() -> Unit>()
-        var usesRetained = false
+        val byUnit = java.util.IdentityHashMap<CompilationUnit, MutableList<() -> Unit>>()
         val holder = results.retainHolder()
-        for (variable in unit.findAll(VariableDeclarator::class.java)) {
-            val call = variable.initializer.orElse(null) as? MethodCallExpr ?: continue
-            if (call.nameAsString !in names) continue
-            if (runCatching { variable.type.resolve().describe() }.getOrNull() != HOLDER_STACK) continue
-            val sig = runCatching { Neo2612Resolution.method(call, types).qualifiedSignature }.getOrNull() ?: continue
-            if (sig !in matchedSignatures) continue
-            usesRetained = true
+        for ((unit, variable) in callers) {
+            val actions = byUnit.getOrPut(unit) { mutableListOf() }
             actions += { variable.setType(holder); Unit }
         }
-        for (method in unit.findAll(MethodDeclaration::class.java)) {
-            val sig = runCatching { method.resolve().qualifiedSignature }.getOrNull() ?: continue
-            if (sig !in matchedSignatures) continue
-            usesRetained = true
+        for (sig in matchedSignatures) {
+            val method = staticCandidates.getValue(sig)
+            val actions = byUnit.getOrPut(method.findCompilationUnit().orElseThrow()) { mutableListOf() }
             val returns = method.findAll(ReturnStmt::class.java).map { it.expression.orElseThrow() }
             for (expr in returns) {
                 if (expr is ObjectCreationExpr) {
@@ -168,12 +165,12 @@ internal object Neo2612ItemContracts {
             }
             actions += { method.setType(holder); Unit }
         }
-        if (usesRetained) {
+        for ((unit, actions) in byUnit) {
             unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == HOLDER }.forEach { imported ->
                 actions += { imported.remove(); Unit }
             }
         }
-        return actions
+        return byUnit
     }
 
     /**
