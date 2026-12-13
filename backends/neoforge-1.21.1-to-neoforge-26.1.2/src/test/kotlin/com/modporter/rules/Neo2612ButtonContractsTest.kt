@@ -7,6 +7,7 @@ import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.neoforge1211to2612.Neo2612ApiTypesPass
+import com.modporter.rules.neoforge1211to2612.Neo2612LegacyGuiFinish
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -17,6 +18,40 @@ import kotlin.test.*
 class Neo2612ButtonContractsTest {
     @TempDir lateinit var temp: Path
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent()) }
+
+    @Test fun `loading overlay defers only the unbound registered icon before stack construction`() {
+        fun render(entry: String): String {
+            val parser = com.github.javaparser.JavaParser()
+            val registry = parser.parse("""
+                package sample;
+                import $entry;
+                class Icons { public static final ItemEntry<Item> HAT = register(); }
+            """.trimIndent()).result.orElseThrow()
+            val file = put(temp, "HatButton.java", """
+                package sample.ui;
+                import sample.Icons;
+                class HatButton extends Button {
+                    public void renderString(GuiGraphics graphics, Font pFont, int pColor) {
+                        ItemStack icon = Icons.HAT.asStack();
+                        graphics.renderItem(icon, getX() + 2, getY() + 2);
+                    }
+                }
+            """)
+            val unit = parser.parse(file).result.orElseThrow()
+            val rule = Neo2612LegacyGuiFinish(temp, units = listOf(registry, unit))
+            rule.plan(unit).single().invoke()
+            assertTrue(rule.plan(unit).isEmpty())
+            return unit.toString()
+        }
+        val text = render("com.tterrag.registrate.util.entry.ItemEntry")
+        val guard = "getOverlay() instanceof net.minecraft.client.gui.screens.LoadingOverlay && " +
+            "!Icons.HAT.get().builtInRegistryHolder().areComponentsBound()"
+        assertContains(text, guard)
+        assertTrue(text.indexOf("extractDefaultSprite") < text.indexOf(guard))
+        assertTrue(text.indexOf(guard) < text.indexOf("Icons.HAT.asStack()"))
+        assertContains(text, "graphics.renderItem(icon")
+        assertFalse("areComponentsBound" in render("other.ItemEntry"))
+    }
 
     private fun pass(source: Path): com.modporter.core.pipeline.PassResult {
         val api = temp.resolve("api")

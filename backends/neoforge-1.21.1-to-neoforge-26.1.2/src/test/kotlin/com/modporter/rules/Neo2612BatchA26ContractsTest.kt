@@ -111,6 +111,12 @@ class Neo2612BatchA26ContractsTest {
             import net.minecraft.world.level.block.state.BlockBehaviour;
 
             public class SampleGameplay extends HangingEntity {
+                protected void updateFacingWithBoundingBox(Direction facing, Direction vertical) {
+                    this.direction = facing;
+                }
+                public void copyFacing(SampleGameplay other) {
+                    other.direction = this.direction;
+                }
                 public void apply() {
                     this.direction = Direction.from2DDataValue(0);
                     this.setDirection(this.direction);
@@ -140,7 +146,11 @@ class Neo2612BatchA26ContractsTest {
         val result = run(project, api)
         assertTrue(result.errors.isEmpty(), "Unexpected errors: ${result.errors}")
         val text = project.resolve("src/main/java/com/example/SampleGameplay.java").readText()
-        assertTrue(text.contains("this.setDirection(Direction.from2DDataValue(0));"), text)
+        assertTrue(text.contains("this.setDirectionRaw(Direction.from2DDataValue(0));"), text)
+        assertTrue(text.contains("this.setDirectionRaw(facing);"), text)
+        assertFalse(text.contains("this.setDirection(facing);"), text)
+        assertTrue(text.contains("other.setDirectionRaw(this.getDirection());"), text)
+        assertTrue(text.contains("this.setDirection(this.getDirection());"), text)
         assertTrue(text.contains("this.getDirection()"), text)
         assertTrue(text.contains("LegacyServerCompat.dropHangingItem(this, (Entity) null)"), text)
         assertTrue(text.contains("public void dropItem(net.minecraft.server.level.ServerLevel modporterLevel, net.minecraft.world.entity.@org.jspecify.annotations.Nullable Entity modporterEntity)"), text)

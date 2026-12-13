@@ -2726,6 +2726,7 @@ internal class Neo2612ServerAndDatagenContracts {
             owner to name
         }.getOrNull()
 
+        val handledDirections = Collections.newSetFromMap(IdentityHashMap<Expression, Boolean>())
         for (td in unit.findAll(TypeDeclaration::class.java)) {
             if (td !is ClassOrInterfaceDeclaration || td.extendedTypes.isEmpty()) continue
             val decl = runCatching { td.resolve() }.getOrNull() ?: continue
@@ -2738,24 +2739,25 @@ internal class Neo2612ServerAndDatagenContracts {
                         assignTargets[assign.target] = assign
                     }
                 }
-                val handledAssigns = Collections.newSetFromMap(IdentityHashMap<AssignExpr, Boolean>())
-                for (expr in td.findAll(Expression::class.java)) {
+                // Rewrite RHS reads before copying them into a setter. The old field
+                // write did not perform rotation, validate horizontal axes or call
+                // overridden setDirection methods (which can re-enter this write).
+                for (expr in td.findAll(Expression::class.java).asReversed()) {
                     if (expr !is FieldAccessExpr && expr !is NameExpr) continue
                     val name = if (expr is FieldAccessExpr) expr.nameAsString else (expr as NameExpr).nameAsString
                     if (name != "direction") continue
                     val owner = resolveFieldOwnerFqn(expr)?.first ?: continue
-                    if (owner != HANGING_ENTITY) continue
+                    if (owner != HANGING_ENTITY || !handledDirections.add(expr)) continue
+                    val receiver = (expr as? FieldAccessExpr)?.scope ?: ThisExpr()
                     val assign = assignTargets[expr]
-                    if (assign != null && assign !in handledAssigns) {
-                        handledAssigns += assign
+                    if (assign != null) {
                         actions += assign to {
-                            val rhs = assign.value.clone()
-                            val call = MethodCallExpr(ThisExpr(), "setDirection", NodeList(rhs))
+                            val call = MethodCallExpr(receiver.clone(), "setDirectionRaw", NodeList(assign.value.clone()))
                             assign.replace(call)
                         }
-                    } else if (expr !in assignTargets) {
+                    } else {
                         actions += expr to {
-                            expr.replace(MethodCallExpr(ThisExpr(), "getDirection"))
+                            expr.replace(MethodCallExpr(receiver.clone(), "getDirection"))
                         }
                     }
                 }

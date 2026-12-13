@@ -692,7 +692,7 @@ class Neo2612ApiTypesPass(
         val dynamicTileRenderer = Neo2612DynamicTileRenderer(project, targetPonderPinned)
         val legacyAddresses = Neo2612LegacyAddresses(project, targetPonderPinned, mixins)
         val legacyMenuSupport = Neo2612LegacyMenuSupport(project, projectUnits, targetPonderPinned, mixins)
-        val legacyGuiFinish = Neo2612LegacyGuiFinish(project)
+        val legacyGuiFinish = Neo2612LegacyGuiFinish(project, units = projectUnits)
         val legacyGuiVisuals = Neo2612LegacyGuiVisuals(project)
         val legacyModelPreviews = Neo2612LegacyModelPreviews(project, targetPonderPinned, mixins)
         val legacyCachedBuffers = Neo2612LegacyCachedBuffers(project, targetPonderPinned)
