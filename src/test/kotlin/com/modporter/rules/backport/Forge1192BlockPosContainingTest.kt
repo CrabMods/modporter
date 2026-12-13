@@ -456,6 +456,90 @@ class Forge1192BlockPosContainingTest {
         assertEquals(emitted, f.readText())
     }
 
+    @Test fun retainPositionArgumentTargetAndUseOneBridgeForMultipleExpressions() {
+        val f = add("Adapt", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import java.util.function.UnaryOperator;
+            final class Adapt {
+                interface Source { <V> V map(UnaryOperator<V> transform); }
+                BlockPos a(Source s) { return BlockPos.containing(s.map(p -> p.x() < 0 ? p : null) /* keep */); }
+                BlockPos b(Source s) { return BlockPos.containing((s.map(p -> p.y() < p.z() ? null : p))); }
+            }
+        """)
+        val old = f.readText().replace("\n", "\r\n")
+        f.writeText(old)
+        val dry = rule.analyze(project)
+        assertEquals(2, dry.changes.size)
+        assertTrue(dry.refusals.isEmpty() && dry.errors.isEmpty())
+        assertEquals(old, f.readText())
+        assertEquals(dry, rule.apply(project))
+        val emitted = f.readText()
+        assertContains(emitted, "modporterFloorPosition(s.map(p -> p.x() < 0 ? p : null) /* keep */)")
+        assertContains(emitted, "modporterFloorPosition((s.map(p -> p.y() < p.z() ? null : p)))")
+        assertEquals(1, emitted.split("private static BlockPos modporterFloorPosition(").size - 1)
+        assertContains(emitted, "(net.minecraft.core.Position value) {\r\n        return new BlockPos(value);")
+        assertTrue(!emitted.replace("\r\n", "").contains('\n'))
+        assertTrue(rule.apply(project).changes.isEmpty())
+        assertEquals(emitted, f.readText())
+    }
+
+    @Test fun positionAndTripleBridgesShareOneInsertionAndKeepDirectParameters() {
+        val f = add("Mixed", """
+            package example;
+            import net.minecraft.core.BlockPos;
+            import net.minecraft.core.Position;
+            import net.minecraft.world.phys.Vec3;
+            class Mixed {
+                interface Source { <V> V read(); }
+                BlockPos via(Source s) { return BlockPos.containing(s.read()); }
+                BlockPos axes(Source s) { return BlockPos.containing(s.read(), 1, 2); }
+                BlockPos position(Position p) { return BlockPos.containing(p); }
+                BlockPos vec(Vec3 v) { return BlockPos.containing(v); }
+            }
+        """)
+        val result = rule.apply(project)
+        assertEquals(4, result.changes.size)
+        assertTrue(result.errors.isEmpty() && result.refusals.isEmpty())
+        val emitted = f.readText()
+        assertContains(emitted, "modporterFloorPosition(s.read())")
+        assertContains(emitted, "modporterFloorCoordinates(s.read(), 1, 2)")
+        assertEquals(1, emitted.split("private static BlockPos modporterFloorPosition(").size - 1)
+        assertEquals(1, emitted.split("private static BlockPos modporterFloorCoordinates(").size - 1)
+        assertContains(emitted, "return new BlockPos(p);")
+        assertContains(emitted, "return new BlockPos((net.minecraft.core.Position) (v));")
+        assertTrue(rule.apply(project).changes.isEmpty())
+        assertEquals(emitted, f.readText())
+    }
+
+    @Test fun doNotReuseExistingPositionHelperOrMoveTheClassInitializationBoundary() {
+        val head = "package example; import net.minecraft.core.BlockPos; import net.minecraft.core.Position; "
+        val source = "interface Source { <V> V map(java.util.function.UnaryOperator<V> f); }"
+        val call = "BlockPos.containing(s.map(p -> p.x() < 0 ? null : p))"
+        val body = "BlockPos read(Source s) { return $call; }"
+        val file = add("Adapt", head + "class Adapt {}")
+        for (tail in listOf(
+            "class Adapt { $source private static BlockPos modporterFloorPosition(Position p) { return null; } $body }",
+            "class Adapt { $source int modporterFloorPosition; $body }",
+            "class Adapt { $source static class Inner { $body } }",
+            "class Adapt { $source Source s; BlockPos cell = $call; }",
+            "class Adapt { $source java.util.function.Supplier<BlockPos> f(Source s) { return () -> $call; } }",
+            "class Adapt<T> { $source $body }",
+            "import static java.lang.Math.abs; class Adapt { $source $body }",
+            "@Deprecated class Adapt { $source $body }",
+            "import net.minecraft.client.particle.TextureSheetParticle; class Adapt extends TextureSheetParticle { $source $body }",
+        )) {
+            val before = head + tail
+            file.writeText(before)
+            val preview = rule.analyze(project)
+            assertEquals(1, preview.refusals.size, tail)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isEmpty(), tail)
+            assertEquals(before, file.readText())
+            assertEquals(preview, rule.apply(project))
+            assertEquals(before, file.readText())
+        }
+    }
+
     @Test fun directWidePurePrimitivesNeedNoBridge() {
         val f = add("Axes", """
             package example;

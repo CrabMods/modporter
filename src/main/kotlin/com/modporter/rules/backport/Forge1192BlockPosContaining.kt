@@ -40,6 +40,7 @@ internal object Forge1192BlockPosContaining : Pass {
 
     private const val entity = "net.minecraft.world.entity.Entity"
     private const val helper = "modporterFloorCoordinates"
+    private const val positionHelper = "modporterFloorPosition"
     private const val id = "forge1192-blockpos-containing"
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
@@ -122,6 +123,12 @@ internal object Forge1192BlockPosContaining : Pass {
     private val entityBridge = """
         |    private static BlockPos $helper(double x, double y, double z) {
         |        return new BlockPos(x, y, z);
+        |    }
+    """.trimMargin()
+
+    private val positionBridge = """
+        |    private static BlockPos $positionHelper($position value) {
+        |        return new BlockPos(value);
         |    }
     """.trimMargin()
 
@@ -212,6 +219,7 @@ internal object Forge1192BlockPosContaining : Pass {
 
                 val type = directEntity(unit, names, before)
                 var bridge: ClassOrInterfaceDeclaration? = null
+                var positionOwner: ClassOrInterfaceDeclaration? = null
                 val edits = mutableListOf<Edit>()
                 for (call in unit.findAll(MethodCallExpr::class.java)) {
                     if (call.nameAsString != "containing" || call.typeArguments.isPresent ||
@@ -227,13 +235,25 @@ internal object Forge1192BlockPosContaining : Pass {
                     // Unknown spelling or intervening trivia is left intact.
                     if (start >= end || before.substring(start, end) != "BlockPos.containing") continue
                     val line = call.name.begin.orElse(null)?.line ?: return fail()
+                    var viaPosition = false
                     if (call.arguments.size == 1) {
                         if (!safeQualifiedName || positionConflict != null) continue
                         val (argStart, argEnd) = offsets(call.arguments.single()) ?: return fail()
                         if (end >= argStart) return fail()
-                        // Force old Position, never the more-specific Vec3 overload
-                        // (which reads fields rather than interface coordinates).
-                        if (parameter != position) {
+                        // A cast disambiguates Vec3, but unlike a method argument it
+                        // does not target-type a generic call (e.g. one taking a lambda).
+                        val method = directCoordinateMethod(call)
+                        if (parameter == null && !fixedPositionRead(unit, method, call, names)) {
+                            val host = plainBridgeOwner(unit, method, before, positionHelper)
+                            if (host == null) {
+                                unbound += RuleRefusal(id, file, line,
+                                    "Cannot preserve Position invocation context in this scope")
+                                continue
+                            }
+                            positionOwner = host
+                            viaPosition = true
+                        } else if (parameter != position) {
+                            // Select Position, never the overload reading Vec3 fields.
                             edits += Edit(argStart, argStart, "($position) (")
                             edits += Edit(argEnd, argEnd, ")")
                         }
@@ -245,7 +265,7 @@ internal object Forge1192BlockPosContaining : Pass {
                     } else if (call.arguments.size == 3) {
                         val method = directCoordinateMethod(call)
                         if (!directTriple(call, method)) {
-                            val host = plainTripleOwner(unit, method, before)
+                            val host = plainBridgeOwner(unit, method, before, helper)
                             if (host == null) {
                                 unbound += RuleRefusal(id, file, line,
                                     "Cannot preserve three-double inference and evaluation order in this scope")
@@ -255,10 +275,15 @@ internal object Forge1192BlockPosContaining : Pass {
                             bridged = true
                         }
                     }
-                    edits += Edit(start, end, if (bridged) helper else "new BlockPos")
+                    edits += Edit(start, end, when {
+                        viaPosition -> positionHelper
+                        bridged -> helper
+                        else -> "new BlockPos"
+                    })
                     changes += Change(file, line, "Preserve native floor and coordinate reads",
                         if (call.arguments.size == 1) "BlockPos.containing(Position)" else "BlockPos.containing(x, y, z)",
                         when {
+                            viaPosition -> "$positionHelper(value)"
                             bridged -> "$helper(x, y, z)"
                             parameter == position -> "new BlockPos(value)"
                             call.arguments.size == 1 -> "new BlockPos((Position) value)"
@@ -266,11 +291,18 @@ internal object Forge1192BlockPosContaining : Pass {
                         }, Confidence.HIGH, id)
                 }
                 if (edits.isEmpty()) continue
-                if (bridge != null) {
-                    val end = offsets(bridge)?.second ?: return fail()
+                val host = bridge ?: positionOwner
+                if (host != null) {
+                    if (positionOwner != null && positionOwner !== host) return fail()
+                    val end = offsets(host)?.second ?: return fail()
                     if (end < 1 || before[end - 1] != '}') return fail()
                     val eol = if ("\r\n" in before) "\r\n" else "\n"
-                    edits += Edit(end - 1, end - 1, eol + entityBridge.replace("\n", eol) + eol)
+                    val helpers = when {
+                        bridge == null -> positionBridge
+                        positionOwner == null -> entityBridge
+                        else -> entityBridge + "\n\n" + positionBridge
+                    }
+                    edits += Edit(end - 1, end - 1, eol + helpers.replace("\n", eol) + eol)
                 }
                 val out = StringBuilder(before)
                 var previous = before.length
@@ -356,15 +388,33 @@ internal object Forge1192BlockPosContaining : Pass {
 
     // A direct method's own class is already active. Do not move a
     // first active use to an enclosing class, or let the new name bind
-    // to some other member. Keep the existing three-double bridge.
-    private fun plainTripleOwner(
-        unit: CompilationUnit, method: MethodDeclaration?, before: String,
+    // to some other member. The two signatures have independent names.
+    private fun plainBridgeOwner(
+        unit: CompilationUnit, method: MethodDeclaration?, before: String, name: String,
     ): ClassOrInterfaceDeclaration? {
         val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         if (method == null || method.parentNode.orElse(null) !== host || host.isInterface ||
             host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
             host.typeParameters.isNotEmpty() || unit.imports.any { it.isAsterisk || it.isStatic } ||
-            unit.findAll(AnnotationExpr::class.java).isNotEmpty() || helper in before) return null
+            unit.findAll(AnnotationExpr::class.java).isNotEmpty() || name in before) return null
         return host
+    }
+
+    // Keep the prior non-poly case in an already verified inherited scope:
+    // a call to this class's own zero-argument, non-generic Position method.
+    // An unknown return type or a caller nested under another type is not proof.
+    private fun fixedPositionRead(
+        unit: CompilationUnit, method: MethodDeclaration?, call: MethodCallExpr, names: Set<String>,
+    ): Boolean {
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (method == null || method.parentNode.orElse(null) !== host || host.extendedTypes.isEmpty()) return false
+        val arg = call.arguments.singleOrNull() as? MethodCallExpr ?: return false
+        if (arg.scope.isPresent || arg.typeArguments.isPresent || arg.arguments.isNotEmpty()) return false
+        val getter = host.methods.singleOrNull { it.nameAsString == arg.nameAsString } ?: return false
+        if (getter.parameters.isNotEmpty() || getter.typeParameters.isNotEmpty() ||
+            !getter.type.isClassOrInterfaceType || "Position" in names) return false
+        val returned = getter.type.asClassOrInterfaceType()
+        return !returned.typeArguments.isPresent && (returned.nameWithScope == position ||
+            (returned.nameWithScope == "Position" && exactlyImported(unit, position)))
     }
 }
