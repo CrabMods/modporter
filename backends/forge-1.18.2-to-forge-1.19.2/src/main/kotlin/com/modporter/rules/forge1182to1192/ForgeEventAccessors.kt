@@ -3,7 +3,9 @@ package com.modporter.rules.forge1182to1192
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.Position
+import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -112,6 +114,26 @@ internal class ForgeEventAccessors private constructor(
             else api
         }
 
+    /** The syntactic callback pass has no classpath proof of the dynamic receiver.
+     * A project-owned direct subclass also opens dispatch to its descendants.
+     * Simple names are blockers only, never positive evidence or edit locations. */
+    private class AuthoredReceivers {
+        private val parents = mutableSetOf<String>()
+
+        fun collect(unit: CompilationUnit) {
+            unit.findAll(ClassOrInterfaceDeclaration::class.java).forEach { declaration ->
+                if (!declaration.isInterface) declaration.extendedTypes.forEach { parent ->
+                    parents += parent.nameAsString.javaLookupKey()
+                }
+            }
+            unit.findAll(ObjectCreationExpr::class.java).forEach { creation ->
+                if (creation.anonymousClassBody.isPresent) parents += creation.type.nameAsString.javaLookupKey()
+            }
+        }
+
+        fun mayDispatch(types: Set<String>) = types.any { it.substringAfterLast('.') in parents }
+    }
+
     private data class Edit(val start: Int, val end: Int, val value: String)
     // A field initializer inside a local or anonymous class can see its own inherited
     // member in preference to the outer callback parameter. Its nearest *method*
@@ -145,8 +167,9 @@ internal class ForgeEventAccessors private constructor(
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val providerNames = DataProviderNameRisk()
+        val receivers = AuthoredReceivers()
         val ownerCensus by lazy {
-            sourceDeclaredOwners(project, java, providerNames)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+            inspectSourceOwners(project, java, providerNames, receivers::collect)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
@@ -272,6 +295,10 @@ internal class ForgeEventAccessors private constructor(
                                 skipped += "${project.relativize(file)}: $why; no event edit"
                                 continue
                             }
+                            if (api.accessors.isNotEmpty() && receivers.mayDispatch(api.parameterTypes)) {
+                                skipped += "${project.relativize(file)}: possible authored ${api.old} subtype; no event edit"
+                                continue
+                            }
                         }
                         if (boundEdits.isNotEmpty() && api.old == "GatherDataEvent" && providerNames.holds(unit)) {
                             skipped += "${project.relativize(file)}: provider getName evaluation order is not stable; event import unchanged"
@@ -302,6 +329,11 @@ internal fun sourceDeclaredOwners(project: Path, sourceRoot: Path): Set<String>?
 
 internal fun sourceDeclaredOwners(
     project: Path, sourceRoot: Path, providerNames: DataProviderNameRisk?
+): Set<String>? = inspectSourceOwners(project, sourceRoot, providerNames, null)
+
+private fun inspectSourceOwners(
+    project: Path, sourceRoot: Path, providerNames: DataProviderNameRisk?,
+    inspect: ((CompilationUnit) -> Unit)?,
 ): Set<String>? = try {
     val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
         .setPreprocessUnicodeEscapes(true))
@@ -320,6 +352,7 @@ internal fun sourceDeclaredOwners(
                 val unit = parsed.result.orElse(null)
                 require(parsed.isSuccessful && unit != null)
                 providerNames?.collect(unit)
+                inspect?.invoke(unit)
                 val namespace = unit.packageDeclaration.orElse(null)?.nameAsString
                 unit.types.forEach {
                     found += if (namespace == null) it.nameAsString else "$namespace.${it.nameAsString}"
