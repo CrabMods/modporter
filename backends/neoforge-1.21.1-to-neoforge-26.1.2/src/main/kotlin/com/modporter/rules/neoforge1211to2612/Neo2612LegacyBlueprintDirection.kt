@@ -28,7 +28,18 @@ internal object Neo2612LegacyBlueprintDirection {
         if (!hasUpdateFacing) return emptyList()
 
         val builder = data.getParameter(0).nameAsString
+        val box = entity.getMethodsByName("calculateBoundingBox").singleOrNull { method ->
+            method.parameters.size == 2 && method.getParameter(0).nameAsString.startsWith("modporterAnchor") &&
+                method.getParameter(1).nameAsString.startsWith("modporterFacing")
+        }
+        val staleGuards = box?.findAll(com.github.javaparser.ast.stmt.ReturnStmt::class.java).orEmpty().filter {
+            val guard = it.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.IfStmt
+            guard != null && guard.thenStmt === it && guard.condition.toString() in setOf("this.direction == null", "this.verticalOrientation == null")
+                && it.expression.orElse(null)?.toString() == "this.getBoundingBox()"
+        }
         return listOf({
+            for (guard in staleGuards) guard.setExpression(StaticJavaParser.parseExpression(
+                "this.getBoundingBox().move(this.position().subtract(this.getBoundingBox().getCenter()))"))
             body.addStatement("super.defineSynchedData($builder);")
             entity.members.addFirst(StaticJavaParser.parseBodyDeclaration(
                 "protected net.minecraft.core.Direction direction = net.minecraft.core.Direction.SOUTH;"

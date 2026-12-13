@@ -15,6 +15,27 @@ import kotlin.test.*
 
 class Neo2612EntityRenderingContractsTest {
     @TempDir lateinit var temp: Path
+    @Test fun `only the unshaded partial block path receives the solid entity sheet attributes`() {
+        val buffers = com.modporter.rules.neoforge1211to2612.Neo2612LegacyCachedBuffers(temp, true)
+        fun selected(factory: String, lighting: String, layer: String): Boolean {
+            val unit = com.github.javaparser.StaticJavaParser.parse("""
+                class Preview { void render() {
+                    SuperByteBuffer sbb = $factory;
+                    sbb.$lighting.renderInto(pose, buffers.getBuffer($layer));
+                } }
+            """.trimIndent())
+            return unit.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java).any(buffers::requiresEntityQuad)
+        }
+        val factory = "CachedBuffers.partial(model, state)"
+        val light = "disableDiffuse().light(packed)"
+        val sheet = "Sheets.solidBlockSheet()"
+        assertTrue(selected(factory, light, sheet))
+        assertFalse(selected("other.partial(model, state)", light, sheet))
+        assertFalse(selected(factory, "light(packed)", sheet))
+        assertFalse(selected(factory, light, "Sheets.translucentBlockSheet()"))
+        assertFalse(selected(factory, "disableDiffuse().overlay(overlay).light(packed)", sheet))
+    }
+
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent()) }
 
     private val api = mapOf(

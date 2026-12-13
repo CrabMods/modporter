@@ -273,7 +273,7 @@ class FinalizedVanillaHooksTest {
         StructuralRefactorPass().apply(directory)
         val source = file.readText()
         assertTrue(source.contains("calculateBoundingBox(net.minecraft.core.BlockPos modporterAnchor, net.minecraft.core.Direction modporterFacing)"), source)
-        assertTrue(source.contains("return this.getBoundingBox()"), source)
+        assertTrue(source.contains("return this.getBoundingBox().move(this.position().subtract(this.getBoundingBox().getCenter()))"), source)
         assertTrue(source.contains("return new AABB(x, y, z, x + getWidth(), y + getHeight(), z + 1)"), source)
     }
 }
