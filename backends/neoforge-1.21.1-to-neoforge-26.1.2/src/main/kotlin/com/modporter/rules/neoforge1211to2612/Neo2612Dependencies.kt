@@ -808,7 +808,14 @@ internal class Neo2612Dependencies(target: PlatformCoordinate, candidates: PortC
                     val rewrite = rewrite(source, declaration, pin, plan.sourceProperties, plan.finalProperties, plan.managedProperties)
                     require(rewrite.errors.isEmpty()) { rewrite.errors.joinToString() }
                     val settings = mutableListOf<String>()
-                    if (!pin.transitive) settings += "setTransitive(false)"
+                    // Retain an exact existing non-transitive closure, including
+                    // its DSL spelling. Other settings still require independent
+                    // proof and are never dropped when replacing a coordinate.
+                    val alreadyNonTransitive = !pin.transitive && declaration.removable &&
+                        declaration.configurations.size == 1 && !declaration.simple &&
+                        Regex("""\s*\)\s*\{\s*(?:${if (kotlinDsl) "isTransitive" else "transitive"}\s*=\s*false|setTransitive\s*\(\s*false\s*\))\s*;?\s*}\s*""")
+                            .matches(source.substring(declaration.literal.end, declaration.end))
+                    if (!pin.transitive && !alreadyNonTransitive) settings += "setTransitive(false)"
                     require(declaration.removable || declaration.configurations.size == 1 ||
                         pin.runtimeExclusions.isEmpty() || declaration.configurations.none { runtimeOnly(it) }) {
                         "Runtime exclusions require an explicit declaration for $module"

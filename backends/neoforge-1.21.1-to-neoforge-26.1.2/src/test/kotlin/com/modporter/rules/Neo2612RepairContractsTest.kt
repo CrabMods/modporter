@@ -203,6 +203,25 @@ class Neo2612RepairContractsTest {
         assertTrue(result.errors.isEmpty(), result.errors.joinToString())
         assertTrue(build.readText().contains("compileOnly(\"example:port:2\") { setTransitive(false) }"), build.readText())
         assertEquals(0, pass.apply(source).changeCount)
+
+        for ((file, option) in listOf("build.gradle" to "transitive = false",
+            "build.gradle.kts" to "isTransitive = false", "build.gradle" to "setTransitive(false)")) {
+            val module = temp.resolve("preserve-" + option.hashCode()).createDirectories()
+            val script = put(module, file, "dependencies {\n    runtimeOnly(\"example:source:1\") { $option }\n}\n")
+            val planned = Neo2612BuildPass(context(), PortCandidateCatalog.load(catalog))
+            val migrated = planned.apply(module)
+            assertTrue(migrated.errors.isEmpty(), migrated.errors.joinToString())
+            assertTrue(script.readText().contains("runtimeOnly(\"example:port:2\") { $option }"), script.readText())
+            assertEquals(0, planned.apply(module).changeCount)
+        }
+        for (option in listOf("transitive = true", "transitive = false; exclude group: 'other'", "custom()")) {
+            val module = temp.resolve("reject-" + option.hashCode()).createDirectories()
+            val script = put(module, "build.gradle", "dependencies {\n    runtimeOnly(\"example:source:1\") { $option }\n}\n")
+            val before = script.readText()
+            val rejected = Neo2612BuildPass(context(), PortCandidateCatalog.load(catalog)).apply(module)
+            assertTrue(rejected.errors.isNotEmpty(), option)
+            assertEquals(before, script.readText())
+        }
     }
     @Test fun `bundled config dependency replaces only its duplicate runtime edge in both Gradle DSLs`() {
         for (kotlin in listOf(false, true)) {
