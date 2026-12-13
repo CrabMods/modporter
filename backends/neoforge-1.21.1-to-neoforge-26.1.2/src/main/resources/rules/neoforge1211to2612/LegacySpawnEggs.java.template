@@ -12,7 +12,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * 1.21.1 SpawnEggItem.byId(type): the NeoForge DeferredSpawnEggItem of the type, else the vanilla egg constructed with
  * it, else null. 26.1.2 SpawnEggItem.byId answers any item whose default ENTITY_DATA names the type, as an
- * Optional<Holder<Item>>. 26.1.2 vanilla adds spawn eggs only for entity types 1.21.1 did not have (Items.java: nautilus,
+ * {@code Optional<Holder<Item>>}. 26.1.2 vanilla adds spawn eggs only for entity types 1.21.1 did not have (Items.java: nautilus,
  * copper golem, camel husk, parched, zombie nautilus, creaking, happy ghast), and ported mod eggs keep their types, so a
  * 1.21.1 type with one spawn egg answers the same item. A type with several spawn eggs (1.21.1 picked the deferred one,
  * else the last constructed) and a null type (1.21.1 answered the last deferred egg, which it keyed by null) fail.
