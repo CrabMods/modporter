@@ -102,4 +102,88 @@ class ForgeLegacyLootCodecAbiBoundaryTest {
             assertTrue(Files.readString(independent).contains("modporterNativeLoot"))
         }
     }
+
+    @Test
+    fun groupedReturnsKeepTheirCommentsAndListView() {
+        val file = modifier("return (loot /* keep this */);")
+        val input = Files.readString(file)
+        val pass = ForgeLootListAbi()
+        assertEquals(1, pass.analyze(root).changeCount)
+        assertEquals(input, Files.readString(file))
+
+        val applied = pass.apply(root)
+        assertEquals(1, applied.changeCount)
+        assertTrue(applied.skipped.isEmpty())
+        val native = "it.unimi.dsi.fastutil.objects.ObjectArrayList<ItemStack>"
+        val expected = input
+            .replace("List<ItemStack> doApply(List<ItemStack> loot,", "$native doApply($native modporterNativeLoot,")
+            .replace("if (loot.isEmpty())", "final List<ItemStack> loot = modporterNativeLoot;\r\n        if (loot.isEmpty())")
+            .replace("((/* same */ loot))", "((/* same */ modporterNativeLoot))")
+            .replace("(loot /* keep this */)", "(modporterNativeLoot /* keep this */)")
+        assertEquals(expected, Files.readString(file))
+        assertEquals(0, pass.apply(root).changeCount)
+        assertEquals(expected, Files.readString(file))
+    }
+
+    @Test
+    fun oneDifferentReturnStillHoldsTheWholeMethod() {
+        for (expression in listOf("new java.util.ArrayList<>(loot)", "(List<ItemStack>) loot", "java.util.Objects.requireNonNull(loot)")) {
+            val file = modifier("return (($expression));")
+            val input = Files.readString(file)
+            val pass = ForgeLootListAbi()
+            val dry = pass.analyze(root)
+            assertEquals(0, dry.changeCount)
+            assertEquals(1, dry.skipped.size)
+            val applied = pass.apply(root)
+            assertEquals(0, applied.changeCount)
+            assertEquals(dry.skipped, applied.skipped)
+            assertEquals(input, Files.readString(file))
+        }
+    }
+
+    @Test
+    fun onlyAssignmentsToTheReturnedListInvalidateTheAlias() {
+        for (target in listOf("loot", "(loot)", "((/* parameter */ loot))")) {
+            val file = modifier("$target = new java.util.ArrayList<>(loot); return (loot);")
+            val input = Files.readString(file)
+            val pass = ForgeLootListAbi()
+            val dry = pass.analyze(root)
+            val applied = pass.apply(root)
+            assertEquals(0, dry.changeCount)
+            assertEquals(0, applied.changeCount)
+            assertEquals(1, dry.skipped.size)
+            assertEquals(dry.skipped, applied.skipped)
+            assertEquals(input, Files.readString(file))
+        }
+
+        val local = modifier("List<ItemStack> view; (view) = (loot); observe(view); return (loot);")
+        val applied = ForgeLootListAbi().apply(root)
+        assertEquals(1, applied.changeCount)
+        assertTrue(applied.skipped.isEmpty())
+        assertTrue(Files.readString(local).contains("(view) = (loot); observe(view); return (modporterNativeLoot);"))
+    }
+
+    private fun modifier(lastReturn: String): Path {
+        val dir = Files.createDirectories(root.resolve("src/main/java/fixture"))
+        val file = dir.resolve("Grouped.java")
+        val source = """
+            package fixture;
+            import java.util.List;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.storage.loot.LootContext;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import net.minecraftforge.common.loot.LootModifier;
+            abstract class Grouped extends LootModifier {
+                Grouped(LootItemCondition[] conditions) { super(conditions); }
+                @Override protected List<ItemStack> doApply(List<ItemStack> loot, LootContext context) {
+                    if (loot.isEmpty()) return ((/* same */ loot));
+                    observe(loot);
+                    $lastReturn
+                }
+                abstract void observe(List<ItemStack> stacks);
+                abstract void observe(it.unimi.dsi.fastutil.objects.ObjectArrayList<ItemStack> stacks);
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        return Files.writeString(file, source)
+    }
 }

@@ -121,21 +121,27 @@ internal class ForgeLootListAbi : Pass {
             val body = method.body.orElse(null) ?: throw Refusal()
             requireShape(!original.isVarArgs && original.annotations.isEmpty() &&
                 body.findAll(VariableDeclarator::class.java).none { it.nameAsString == oldName } &&
-                body.findAll(Parameter::class.java).none { it.nameAsString == oldName } &&
-                body.findAll(AssignExpr::class.java).none { (it.target as? NameExpr)?.nameAsString == oldName })
+                body.findAll(Parameter::class.java).none { it.nameAsString == oldName })
             for (use in body.findAll(NameExpr::class.java).filter { it.nameAsString == oldName }) {
                 var expr: Node = use
                 while (expr.parentNode.orElse(null) is EnclosedExpr) expr = expr.parentNode.get()
                 val scope = expr.parentNode.orElse(null)
-                requireShape(scope !is CastExpr && scope !is InstanceOfExpr &&
+                requireShape(!(scope is AssignExpr && scope.target === expr) &&
+                    scope !is CastExpr && scope !is InstanceOfExpr &&
                     !(scope is MethodCallExpr && scope.nameAsString == "getClass") &&
                     !(scope is MethodReferenceExpr && scope.identifier == "getClass"))
             }
-            val returns = body.findAll(ReturnStmt::class.java).filter {
+            val returnedNames = body.findAll(ReturnStmt::class.java).filter {
                 it.findAncestor(MethodDeclaration::class.java).orElse(null) === method &&
                     it.findAncestor(LambdaExpr::class.java).isEmpty
+            }.map { ret ->
+                // Parentheses do not change identity. Edit the name alone to retain comments and grouping.
+                var value = ret.expression.orElse(null) ?: throw Refusal()
+                while (value is EnclosedExpr) value = value.inner
+                requireShape((value as? NameExpr)?.nameAsString == oldName)
+                value
             }
-            requireShape(returns.isNotEmpty() && returns.all { (it.expression.orElse(null) as? NameExpr)?.nameAsString == oldName })
+            requireShape(returnedNames.isNotEmpty())
             val open = body.begin.orElseThrow()
             val at = offset(open) + 1
             val start = body.statements.firstOrNull()?.begin?.orElse(null)
@@ -149,7 +155,7 @@ internal class ForgeLootListAbi : Pass {
             edits += edit(original.type, native)
             edits += edit(original.name, newName)
             edits += Edit(at, at, "${separator}final $legacy $oldName = $newName;")
-            for (ret in returns) edits += edit(ret.expression.orElseThrow(), newName)
+            for (value in returnedNames) edits += edit(value, newName)
             receipts += Change(file, method.begin.orElseThrow().line, "Keep old List overloads and return the native object unchanged",
                 "doApply($legacy, LootContext)", "doApply($native, LootContext)", Confidence.MEDIUM, "forge-loot-list-abi")
         }
