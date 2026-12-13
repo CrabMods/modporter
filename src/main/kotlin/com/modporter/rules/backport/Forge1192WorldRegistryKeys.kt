@@ -1,5 +1,7 @@
 package com.modporter.rules.backport
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
@@ -21,6 +23,7 @@ import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
@@ -169,6 +172,61 @@ internal object Forge1192WorldRegistryKeys {
             return MethodCallExpr(MethodCallExpr(data, "worldGenSettings"), "dimensions")
         }
 
+        // Registry#getHolderOrThrow returns Holder.Reference<T> on the source,
+        // Holder<T> on the target. Do not cast the result, consult a second
+        // registry or catch a failed lookup. The only type we may widen is a
+        // single-use local that was already converted to Holder<T> at its use.
+        private fun local(method: MethodDeclaration, v: VariableDeclarator): Boolean {
+            val decl = v.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+            val stmt = decl.parentNode.orElse(null) as? ExpressionStmt ?: return false
+            return decl.annotations.isEmpty() && decl.variables.singleOrNull() === v && stmt.parentNode.orElse(null) === method.body.orElse(null)
+        }
+
+        private fun baseSink(method: MethodDeclaration, value: VariableDeclarator, role: String): Boolean {
+            val use = method.findAll(NameExpr::class.java).singleOrNull { it.nameAsString == value.nameAsString }
+                ?: return false
+            if (binding(use) !== value.type) return false
+            return when (val parent = use.parentNode.orElse(null)) {
+                is ReturnStmt -> parent.parentNode.orElse(null) === method.body.orElse(null) &&
+                    parent.expression.orElse(null) === use && exact(method.type, HOLDER, role)
+                is VariableDeclarator -> local(method, parent) && parent.initializer.orElse(null) === use &&
+                    exact(parent.type, HOLDER, role)
+                else -> false
+            }
+        }
+
+        fun holderLocals(fields: List<FieldAccessExpr>): List<ClassOrInterfaceType>? {
+            val reads = fields.mapNotNull { field ->
+                val owner = field.parentNode.orElse(null) as? MethodCallExpr ?: return@mapNotNull null
+                if (!simpleCall(owner, "registryOrThrow", 1)) return@mapNotNull null
+                owner to elements.getValue(field.nameAsString)
+            }
+            if (reads.isEmpty()) return emptyList()
+            val edits = mutableListOf<ClassOrInterfaceType>()
+            for (lookup in unit.findAll(MethodCallExpr::class.java)) {
+                if (lookup.nameAsString != "getHolderOrThrow") continue
+                val method = lookup.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+                val same = reads.filter { it.first.findAncestor(MethodDeclaration::class.java).orElse(null) === method }
+                if (same.isEmpty() || same.any { exact(resultType(lookup), HOLDER, it.second) }) continue
+                if (!simpleCall(lookup, "getHolderOrThrow", 1)) return null
+                val receiver = lookup.scope.orElse(null) as? NameExpr ?: return null
+                val registry = binding(receiver)?.parentNode?.orElse(null) as? VariableDeclarator ?: return null
+                val role = same.singleOrNull { it.first === registry.initializer.orElse(null) }?.second ?: return null
+                val key = lookup.arguments.single() as? NameExpr ?: return null
+                val value = lookup.parentNode.orElse(null) as? VariableDeclarator ?: return null
+                val type = value.type as? ClassOrInterfaceType ?: return null
+                if (!local(method, registry) || !exact(registry.type, TARGET, role) ||
+                    method.findAll(NameExpr::class.java).count { it.nameAsString == registry.nameAsString } != 1 ||
+                    !exact(binding(key), KEY, role) || !local(method, value) || value.initializer.orElse(null) !== lookup ||
+                    type.nameAsString != "Reference" || !exact(type.scope.orElse(null), HOLDER) ||
+                    !exact(type.typeArguments.orElse(null)?.singleOrNull(), role) ||
+                    type.tokenRange.orElseThrow().toString() != "Holder.Reference<${role.substringAfterLast('.')}>" ||
+                    !baseSink(method, value, role)) return null
+                edits += type
+            }
+            return edits
+        }
+
         fun prove(field: FieldAccessExpr): Boolean {
             val role = elements[field.nameAsString] ?: return false
             val call = field.parentNode.orElse(null) as? MethodCallExpr ?: return false
@@ -217,7 +275,18 @@ internal object Forge1192WorldRegistryKeys {
         if (other != null) return hold("Other registry consumers share this world-key unit; keep the file intact", other, true)
         for (field in fields) if (!scope.prove(field))
             return hold("World key requires its exact typed create or native registry lookup context", field)
+        val holders = scope.holderLocals(fields)
+            ?: return hold("World holder result requires a closed native lookup and a proven base Holder consumer")
         LexicalPreservingPrinter.setup(unit)
+        val localChanges = holders.map { type ->
+            val line = type.begin.orElseThrow().line
+            val old = type.toString()
+            val base = ClassOrInterfaceType(null, "Holder")
+            base.setTypeArguments(type.typeArguments.orElseThrow().single().clone())
+            if (!type.replace(base)) return hold("Detached holder type")
+            Change(file, line, "Keep the native holder lookup at its existing Holder consumer type",
+                old, base.toString(), Confidence.HIGH, ID)
+        }
         val changes = fields.map { field ->
             val call = field.parentNode.orElseThrow() as MethodCallExpr
             if (field.nameAsString == "LEVEL_STEM" && call.nameAsString == "registryOrThrow") {
@@ -241,7 +310,16 @@ internal object Forge1192WorldRegistryKeys {
             if (scope.imported(TARGET) || changes.none { it.ruleId == ID && it.before.startsWith("Registries.") })
                 old.remove() else old.setName(TARGET)
         }
-        return Plan(LexicalPreservingPrinter.print(unit), changes)
+        val output = LexicalPreservingPrinter.print(unit)
+        if (localChanges.isNotEmpty()) {
+            // A local declarator and its containing statement can retain
+            // different lexical type tokens. Check the actual printed tree.
+            val parsed = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
+                .parse(output)
+            if (!parsed.isSuccessful || parsed.result.orElse(null) != unit)
+                return hold("Could not preserve the exact world holder declaration")
+        }
+        return Plan(output, changes + localChanges)
     }
 
     // Mixins and local overrides can independently change either dispatch

@@ -159,4 +159,102 @@ class Forge1192WorldRegistryKeysTest {
         assertEquals(input[keyFile], keyFile.readText())
         assertContains(liveFile.readText(), "world.getServer().$native")
     }
+
+    private val holders = """
+        package example;
+        import net.minecraft.core.Holder;
+        import net.minecraft.core.Registry;
+        import net.minecraft.core.RegistryAccess;
+        import net.minecraft.core.registries.Registries;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.world.level.biome.Biome;
+        class KeyPair {
+            static Holder<Biome> select(RegistryAccess view, ResourceKey<Biome> key) {
+                Registry<Biome> registry = view.registryOrThrow(Registries.BIOME);
+                // Keep Holder.Reference<Biome> in this note and the lookup itself untouched.
+                final Holder.Reference<Biome> entry = registry.getHolderOrThrow(key);
+                return entry;
+            }
+        }
+    """.trimIndent()
+
+    private fun convertHolder(code: String) {
+        val input = mapOf(keyFile to code)
+        put(input)
+        val dry = Forge1192RegistryOwners.analyze(root)
+        input.unchanged()
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(listOf(id, id), dry.changes.map { it.ruleId })
+        val change = dry.changes.single { it.before.startsWith("Holder.Reference<") }
+        assertEquals(change.before.replace(".Reference", ""), change.after)
+        assertEquals(dry, Forge1192RegistryOwners.apply(root))
+        val expected = code.replace("import $registry;\n", "")
+            .replace("Registries.BIOME", "Registry.BIOME_REGISTRY")
+            .replace("Registries.DIMENSION_TYPE", "Registry.DIMENSION_TYPE_REGISTRY")
+            .replace("final Holder.Reference<", "final Holder<")
+        assertEquals(expected, keyFile.readText())
+        val again = Forge1192RegistryOwners.apply(root)
+        assertTrue(again.changes.isEmpty() && again.refusals.isEmpty() && again.errors.isEmpty())
+        assertEquals(expected, keyFile.readText())
+    }
+
+    @Test fun nativeLookupReturningABaseHolderKeepsItsEvaluation() = convertHolder(holders)
+
+    @Test fun typedLocalSinkAndDistinctRegistryUseTheSameRule() {
+        val unit = holders.replace("world.level.biome.Biome", "world.level.dimension.DimensionType")
+            .replace("Biome", "DimensionType").replace("BIOME", "DIMENSION_TYPE")
+            .replace("entry", "result").replace(" = registry.", " =\n            registry.")
+            .replace("return result;", "Holder<DimensionType> main = result; return main;")
+        convertHolder(unit)
+    }
+
+    @Test fun noWideningAcrossConcreteOrEscapingUses() {
+        for (body in listOf(
+            "entry.key(); return entry;",
+            "return entry.isBound() ? entry : null;",
+            "return consume(entry);",
+            "Object value = entry; return entry;",
+            "Holder.Reference<Biome> alias = entry; return alias;",
+            "var alias = entry; return alias;",
+            "Holder<Biome> alias; alias = entry; return alias;",
+            "java.util.function.Supplier<Holder.Reference<Biome>> later = () -> { return entry; }; return later.get();",
+            "if (key != null) { return entry; } return null;",
+            "Holder<Biome> saved = null, other = entry; return other;",
+            "return (Holder<Biome>)entry;",
+            "return null;",
+        )) hold(keyFile, holders.replace("return entry;", body))
+        hold(keyFile, holders.replace("static Holder<Biome>", "static Holder.Reference<Biome>"))
+        hold(keyFile, holders.replace("final Holder.Reference<Biome>", "var"))
+        hold(keyFile, holders.replace("final Holder.Reference<Biome>", "Holder.Reference<Biome>")
+            .replace("return entry;", "entry = null; return entry;"))
+    }
+
+    @Test fun rejectUnprovenOwnersSignaturesOrBindingsWithoutPartialEdits() {
+        for (unit in listOf(
+            holders.replace("registry.getHolderOrThrow(key)", "registry.getHolderOrThrow(other())"),
+            holders.replace("registry.getHolderOrThrow(key)", "other.getHolderOrThrow(key)"),
+            holders.replace("registry.getHolderOrThrow(key)", "registry.<Biome>getHolderOrThrow(key)"),
+            holders.replace("return entry;", "consume(registry); return entry;"),
+            holders.replace("ResourceKey<Biome> key", "ResourceKey<?> key"),
+            holders.replace("ResourceKey<Biome> key", "ResourceKey<Biome>... key"),
+            holders.replace("net.minecraft.core.Holder", "other.Holder"),
+            holders.replace("final Holder.Reference", "final Holder./*retain*/Reference"),
+            holders.replace("final Holder.Reference", "final Holder. @Kind Reference"),
+            holders.replace("entry = registry", "second = null, entry = registry"),
+            holders.replace("registry = view", "a = null, registry = view"),
+            holders.replace("class KeyPair", "class KeyPair<Holder>"),
+            holders.replace("final Holder.Reference<Biome>", "final Holder.Reference<?>"),
+            holders.replace("final Holder.Reference", "final Reference"),
+            holders.replace("return entry;", "boolean b = key instanceof Object entry; return entry;"),
+        )) hold(keyFile, unit)
+    }
+
+    @Test fun alreadyBaseTypedAndDirectNativeConsumptionNeedNoAdditionalChange() {
+        val base = holders.replace("final Holder.Reference", "final Holder")
+        put(mapOf(keyFile to base))
+        val applied = Forge1192RegistryOwners.apply(root)
+        assertEquals(listOf(id), applied.changes.map { it.ruleId })
+        assertTrue(applied.refusals.isEmpty() && applied.errors.isEmpty())
+        assertContains(keyFile.readText(), "final Holder<Biome> entry = registry.getHolderOrThrow(key);")
+    }
 }
