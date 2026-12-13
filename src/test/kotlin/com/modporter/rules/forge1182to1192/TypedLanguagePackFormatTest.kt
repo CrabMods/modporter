@@ -54,6 +54,8 @@ class TypedLanguagePackFormatTest {
         assertEquals(if (expected == null) 1 else 0, actual.skipped.size, input)
         val ids = if (expected != null && expected != input) listOf(rule) else emptyList()
         assertEquals(ids, actual.changes.map { it.ruleId })
+        assertEquals(setOf(rule), pass.registeredRuleIds)
+        assertEquals(ids, actual.acceptedMatches)
         assertEquals(expected ?: input, Files.readString(metadata))
     }
 
@@ -117,5 +119,18 @@ class TypedLanguagePackFormatTest {
             check(dir, old, null)
             check(dir, target, null)
         }
+    }
+
+    @Test
+    fun `known rule without metadata has no observed match`(@TempDir root: Path) {
+        language(root)
+        val preview = pass.analyze(root)
+        assertEquals(preview, pass.apply(root))
+        assertEquals(setOf(rule), pass.registeredRuleIds)
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.skipped.isEmpty())
+        assertTrue(preview.changes.isEmpty())
+        assertTrue(preview.acceptedMatches.isEmpty())
+        assertFalse(Files.exists(root.resolve(resources).resolve("pack.mcmeta")))
     }
 }

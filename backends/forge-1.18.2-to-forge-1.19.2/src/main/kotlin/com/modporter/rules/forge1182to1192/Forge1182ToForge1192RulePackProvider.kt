@@ -624,7 +624,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
 }
 
 /**
- * Change just the integer token of a plain, language-only resource pack.
+ * Change only the format integer tokens of a plain, language-only resource pack.
  * Do not infer support for a project's other source sets, feature payloads,
  * richer descriptions, filters, data packs, generated resources or side effects.
  */
@@ -639,6 +639,8 @@ private class PlainLanguagePackMetadata @JvmOverloads constructor(
     internal fun forOutput(files: ProjectCopy.PortOutput) = also { it.output = files }
 
     override val name = "Forge plain language-pack metadata"
+    private val rule = "forge-plain-language-pack-format"
+    override val registeredRuleIds = setOf(rule)
     override val order = 1
 
     private val ws = """[ \t\r\n]*"""
@@ -720,7 +722,7 @@ private class PlainLanguagePackMetadata @JvmOverloads constructor(
         val after = split ?: before.replaceRange(requireNotNull(token).range, target.toString())
         if (apply) output.writeString(metadata, after)
         return PassResult(name, listOf(Change(metadata, 1, "Update plain language-pack format",
-            before, after, Confidence.HIGH, "forge-plain-language-pack-format")))
+            before, after, Confidence.HIGH, rule)), acceptedMatches = listOf(rule))
     }
 
     // Only the description can contain Unicode escapes in the matched grammar.
