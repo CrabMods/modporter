@@ -5440,7 +5440,10 @@ class RealModBenchmarkTest {
         val evidenceCache = RuntimeLogEvidenceCache(projectDir, inputSourceDir)
         val verifiedVanillaSounds by lazy { LegacyVanillaSoundOmissions.verifiedEvents(lines) }
         val refmapProofs by lazy {
-            LegacyUpstreamRefmapEvidence.verifiedConfigs(lines, listOfNotNull(projectDir, inputSourceDir))
+            val title = logFile.fileName.toString()
+            val server = if (title.endsWith("-runClient.log"))
+                logFile.resolveSibling(title.removeSuffix("-runClient.log") + "-runServer.log") else null
+            LegacyUpstreamRefmapEvidence.verifiedConfigs(lines, listOfNotNull(projectDir, inputSourceDir), server)
         }
         var clientShutdownStarted = false
         lines.forEachIndexed { index, line ->

@@ -8,6 +8,21 @@ import kotlin.test.assertTrue
 
 class LegacyCuriosRefmapEvidenceTest {
     @Test
+    fun `menu evidence needs complete server proof and all non deferred client mixins`() {
+        val proof = LegacyUpstreamRefmapEvidence
+        val entry = LegacyUpstreamRefmapEvidence.Config("sample", setOf("Entity", "World", "Client", "Packet"),
+            4, false, setOf("Entity", "World"))
+        val observed = listOf("Client", "Entity")
+        val deferred = setOf("World", "Packet")
+        assertTrue(proof.titleApplications(entry, observed, deferred, true))
+        assertFalse(proof.titleApplications(entry, observed, deferred, false))
+        assertFalse(proof.titleApplications(entry, observed, setOf("Packet"), true))
+        assertFalse(proof.titleApplications(entry, observed + "Other", deferred, true))
+        assertFalse(proof.titleApplications(entry, listOf("Entity"), deferred, true))
+        assertFalse(proof.titleApplications(entry, listOf("Client"), deferred, true))
+    }
+
+    @Test
     fun `all common applications require exact declared classes on the running side`() {
         val proof = LegacyUpstreamRefmapEvidence
         val group = LegacyUpstreamRefmapEvidence.Config("example.mixin", setOf("First", "Second", "Client"),
