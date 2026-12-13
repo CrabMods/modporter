@@ -37,6 +37,7 @@ net.minecraft.client.renderer.entity.ArmorStandRenderer	net.minecraft.client.ren
 net.minecraft.client.renderer.entity.ArmorStandRenderer$1	net.minecraft.client.renderer.entity.RenderArmorStand$1
 net.minecraft.client.renderer.entity.RenderItem	net.minecraft.client.renderer.RenderItem
 net.minecraft.client.renderer.entity.RendererLivingEntity	net.minecraft.client.renderer.entity.RenderLivingBase
+net.minecraft.client.renderer.texture.IIconCreator	net.minecraft.client.renderer.texture.ITextureMapPopulator
 net.minecraft.client.renderer.tileentity.RenderEnderCrystal	net.minecraft.client.renderer.entity.RenderEnderCrystal
 net.minecraft.client.renderer.tileentity.RenderItemFrame	net.minecraft.client.renderer.entity.RenderItemFrame
 net.minecraft.client.renderer.tileentity.RenderWitherSkull	net.minecraft.client.renderer.entity.RenderWitherSkull

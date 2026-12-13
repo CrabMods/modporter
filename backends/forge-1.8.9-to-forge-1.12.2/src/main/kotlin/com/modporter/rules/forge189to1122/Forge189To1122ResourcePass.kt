@@ -93,10 +93,10 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                 if (apply) pruneEmptyDirectories(assetsDir)
             }
 
-            // 4. Existing Forge AT config class-move updates
-            val metaInf = root.resolve("META-INF")
-            if (Files.isDirectory(metaInf)) {
-                Files.list(metaInf).use { list ->
+            // 4. Existing Forge AT config class-move updates (both root-level and META-INF *_at.cfg)
+            val atDirs = listOf(root, root.resolve("META-INF")).filter { Files.isDirectory(it) }
+            for (atDir in atDirs) {
+                Files.list(atDir).use { list ->
                     list.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith("_at.cfg") }.forEach { atFile ->
                         val before = Files.readString(atFile)
                         val after = rewriteAtFile(before, moves)
@@ -217,7 +217,21 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                 val parts = line.split(Regex("\\s+"), limit = 3)
                 if (parts.size >= 2) {
                     val mapped = moves[parts[1]] ?: parts[1]
-                    if (mapped != parts[1]) line.replaceFirst(parts[1], mapped) else line
+                    var out = if (mapped != parts[1]) line.replaceFirst(parts[1], mapped) else line
+                    if (parts.size == 3) {
+                        val remappedRest = Regex("""L([^;]+);""").replace(parts[2]) { m ->
+                            val binary = m.groupValues[1].replace('/', '.')
+                            val movedBinary = moves[binary] ?: binary
+                            "L" + movedBinary.replace('.', '/') + ";"
+                        }
+                        if (remappedRest != parts[2]) {
+                            val idx = out.indexOf(parts[2])
+                            if (idx >= 0) {
+                                out = out.substring(0, idx) + remappedRest + out.substring(idx + parts[2].length)
+                            }
+                        }
+                    }
+                    out
                 } else line
             }
         }

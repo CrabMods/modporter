@@ -1,0 +1,128 @@
+package $C;
+
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.EnumActionResult;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
+import net.minecraftforge.event.entity.player.ArrowNockEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.fml.common.eventhandler.Event;
+
+public final class LegacyPlayerInteract {
+    public enum Action {
+        RIGHT_CLICK_AIR,
+        RIGHT_CLICK_BLOCK,
+        LEFT_CLICK_BLOCK
+    }
+
+    private LegacyPlayerInteract() {}
+
+    public static Action getAction(PlayerInteractEvent event) {
+        if (event instanceof PlayerInteractEvent.LeftClickBlock) {
+            return Action.LEFT_CLICK_BLOCK;
+        }
+        if (event instanceof PlayerInteractEvent.RightClickBlock) {
+            return Action.RIGHT_CLICK_BLOCK;
+        }
+        return Action.RIGHT_CLICK_AIR;
+    }
+
+    public static Vec3d getLocalPos(PlayerInteractEvent event) {
+        if (event instanceof PlayerInteractEvent.RightClickBlock) {
+            return ((PlayerInteractEvent.RightClickBlock) event).getHitVec();
+        }
+        if (event instanceof PlayerInteractEvent.LeftClickBlock) {
+            return ((PlayerInteractEvent.LeftClickBlock) event).getHitVec();
+        }
+        return null;
+    }
+
+    public static Event.Result getUseBlock(PlayerInteractEvent event) {
+        if (event instanceof PlayerInteractEvent.RightClickBlock) {
+            return ((PlayerInteractEvent.RightClickBlock) event).getUseBlock();
+        }
+        if (event instanceof PlayerInteractEvent.LeftClickBlock) {
+            return ((PlayerInteractEvent.LeftClickBlock) event).getUseBlock();
+        }
+        return Event.Result.DEFAULT;
+    }
+
+    public static Event.Result setUseBlock(PlayerInteractEvent event, Event.Result result) {
+        if (event instanceof PlayerInteractEvent.RightClickBlock) {
+            ((PlayerInteractEvent.RightClickBlock) event).setUseBlock(result);
+        } else if (event instanceof PlayerInteractEvent.LeftClickBlock) {
+            ((PlayerInteractEvent.LeftClickBlock) event).setUseBlock(result);
+        }
+        return result;
+    }
+
+    public static Event.Result getUseItem(PlayerInteractEvent event) {
+        if (event instanceof PlayerInteractEvent.RightClickBlock) {
+            return ((PlayerInteractEvent.RightClickBlock) event).getUseItem();
+        }
+        if (event instanceof PlayerInteractEvent.LeftClickBlock) {
+            return ((PlayerInteractEvent.LeftClickBlock) event).getUseItem();
+        }
+        return Event.Result.DEFAULT;
+    }
+
+    public static Event.Result setUseItem(PlayerInteractEvent event, Event.Result result) {
+        if (event instanceof PlayerInteractEvent.RightClickBlock) {
+            ((PlayerInteractEvent.RightClickBlock) event).setUseItem(result);
+        } else if (event instanceof PlayerInteractEvent.LeftClickBlock) {
+            ((PlayerInteractEvent.LeftClickBlock) event).setUseItem(result);
+        }
+        return result;
+    }
+
+    public static PlayerInteractEvent create(
+        EntityPlayer player,
+        Action action,
+        BlockPos pos,
+        EnumFacing face,
+        World world,
+        Vec3d localPos
+    ) {
+        if (action == Action.LEFT_CLICK_BLOCK) {
+            return new PlayerInteractEvent.LeftClickBlock(player, pos != null ? pos : BlockPos.ORIGIN, face, localPos);
+        }
+        if (action == Action.RIGHT_CLICK_BLOCK) {
+            return new PlayerInteractEvent.RightClickBlock(player, EnumHand.MAIN_HAND, pos != null ? pos : BlockPos.ORIGIN, face, localPos);
+        }
+        return new PlayerInteractEvent.RightClickItem(player, EnumHand.MAIN_HAND);
+    }
+
+    public static ItemStack getArrowNockResult(ArrowNockEvent event) {
+        if (event == null) {
+            return ItemStack.EMPTY;
+        }
+        ActionResult<ItemStack> action = event.getAction();
+        return action != null
+            ? LegacyItemStacks.nonNull(action.getResult())
+            : LegacyItemStacks.nonNull(event.getBow());
+    }
+
+    public static ItemStack setArrowNockResult(ArrowNockEvent event, ItemStack stack) {
+        ItemStack nonNull = LegacyItemStacks.nonNull(stack);
+        if (event != null) {
+            event.setAction(new ActionResult<ItemStack>(EnumActionResult.SUCCESS, nonNull));
+        }
+        return nonNull;
+    }
+
+    public static void setArrowNockCanceled(ArrowNockEvent event, boolean canceled) {
+        if (event == null) {
+            return;
+        }
+        if (event.isCancelable()) {
+            event.setCanceled(canceled);
+        } else if (canceled && event.getAction() == null) {
+            event.setAction(new ActionResult<ItemStack>(EnumActionResult.SUCCESS, LegacyItemStacks.nonNull(event.getBow())));
+        }
+    }
+}

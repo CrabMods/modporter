@@ -6,11 +6,14 @@ import java.util.UUID;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.ai.EntityAISit;
+import net.minecraft.entity.monster.EntityWitherSkeleton;
 import net.minecraft.entity.passive.EntityTameable;
+import net.minecraft.entity.projectile.EntityArrow;
 import net.minecraft.entity.projectile.EntityTippedArrow;
 import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.pathfinding.PathNavigate;
 import net.minecraft.pathfinding.PathNavigateGround;
+import net.minecraft.util.EnumHand;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
 
@@ -68,6 +71,42 @@ public final class LegacyEntities {
         }
     }
 
+    public static EntityEquipmentSlot armorSlot(int armorIndex) {
+        return equipmentSlot(armorIndex + 1);
+    }
+
+    public static int equipmentSlotIndex(EntityEquipmentSlot slot) {
+        if (slot == null) {
+            return 0;
+        }
+        switch (slot) {
+            case FEET: return 1;
+            case LEGS: return 2;
+            case CHEST: return 3;
+            case HEAD: return 4;
+            default: return 0;
+        }
+    }
+
+    public static boolean isEating(Entity entity) {
+        return entity instanceof EntityLivingBase && ((EntityLivingBase) entity).isHandActive();
+    }
+
+    public static void setEating(Entity entity, boolean eating) {
+        if (entity instanceof EntityLivingBase) {
+            EntityLivingBase living = (EntityLivingBase) entity;
+            if (eating) {
+                living.setActiveHand(EnumHand.MAIN_HAND);
+            } else {
+                living.resetActiveHand();
+            }
+        }
+    }
+
+    public static int getSkeletonType(Entity entity) {
+        return entity instanceof EntityWitherSkeleton ? 1 : 0;
+    }
+
     public static EntityAISit aiSit(EntityTameable entity) {
         if (entity == null) {
             return null;
@@ -113,5 +152,21 @@ public final class LegacyEntities {
         double d3 = (double) MathHelper.sqrt(d0 * d0 + d2 * d2);
         arrow.shoot(d0, d1 + d3 * 0.20000000298023224D, d2, velocity, inaccuracy);
         return arrow;
+    }
+
+    public static void initArrow(EntityArrow arrow, EntityLivingBase shooter, float velocity) {
+        if (arrow != null && shooter != null) {
+            arrow.shoot(shooter, shooter.rotationPitch, shooter.rotationYaw, 0.0F, velocity, 1.0F);
+        }
+    }
+
+    public static void initAimedArrow(EntityArrow arrow, EntityLivingBase shooter, EntityLivingBase target, float velocity, float inaccuracy) {
+        if (arrow != null && shooter != null && target != null) {
+            double d0 = target.posX - shooter.posX;
+            double d1 = target.getEntityBoundingBox().minY + (double) (target.height / 3.0F) - arrow.posY;
+            double d2 = target.posZ - shooter.posZ;
+            double d3 = (double) MathHelper.sqrt(d0 * d0 + d2 * d2);
+            arrow.shoot(d0, d1 + d3 * 0.20000000298023224D, d2, velocity, inaccuracy);
+        }
     }
 }

@@ -210,7 +210,9 @@ class Forge189To1122TypedApiPassTest {
                 import net.minecraft.client.renderer.block.model.BakedQuad;
                 import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
                 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+                import net.minecraft.client.renderer.texture.IIconCreator;
                 import net.minecraft.client.renderer.texture.TextureManager;
+                import net.minecraft.client.renderer.texture.TextureMap;
                 import net.minecraft.client.renderer.vertex.VertexFormat;
                 import net.minecraft.client.resources.model.IBakedModel;
                 import net.minecraft.creativetab.CreativeTabs;
@@ -232,6 +234,7 @@ class Forge189To1122TypedApiPassTest {
                 import net.minecraft.launchwrapper.IClassTransformer;
                 import net.minecraft.potion.Potion;
                 import net.minecraft.potion.PotionEffect;
+                import net.minecraft.stats.AchievementList;
                 import net.minecraft.util.EnumFacing;
                 import net.minecraft.util.ResourceLocation;
                 import net.minecraft.util.text.ITextComponent;
@@ -241,11 +244,15 @@ class Forge189To1122TypedApiPassTest {
                 import net.minecraftforge.client.model.IModelPart;
                 import net.minecraftforge.client.model.IModelState;
                 import net.minecraftforge.client.model.IPerspectiveAwareModel;
+                import net.minecraftforge.client.model.IRetexturableModel;
                 import net.minecraftforge.client.model.ISmartItemModel;
                 import net.minecraftforge.client.model.pipeline.UnpackedBakedQuad;
                 import net.minecraftforge.common.ForgeHooks;
+                import net.minecraftforge.event.entity.player.PlayerUseItemEvent;
                 import net.minecraftforge.oredict.ShapedOreRecipe;
+                import net.minecraftforge.fml.common.event.FMLMissingMappingsEvent;
                 import net.minecraftforge.fml.common.registry.EntityRegistry;
+                import net.minecraftforge.fml.common.registry.GameRegistry;
                 import net.minecraftforge.fml.relauncher.Side;
                 import net.minecraftforge.fml.relauncher.SideOnly;
 
@@ -356,7 +363,7 @@ class Forge189To1122TypedApiPassTest {
                         @Override public IModelState getDefaultState() { return null; }
                     }
 
-                    public static void checkHelpers(Entity e, GuiScreen scr, TextureManager tm, ItemStack st, IModelState ms) {
+                    public static void checkHelpers(Entity e, GuiScreen scr, TextureManager tm, ItemStack st, IModelState ms, IModel model, EntityPlayer ep, PlayerUseItemEvent.Start useEv, FMLMissingMappingsEvent mmEv) {
                         boolean boss = e instanceof IBossDisplayData;
                         tm.mapTextureObjects.clear();
                         scr.drawGradientRect(0, 0, 1, 1, 0, 0);
@@ -364,6 +371,16 @@ class Forge189To1122TypedApiPassTest {
                         ms.apply(Optional.<IModelPart>absent());
                         IPerspectiveAwareModel.MapWrapper.handlePerspective(null, null, null);
                         new UnpackedBakedQuad.Builder(null).build();
+                        if (model instanceof IRetexturableModel) {
+                            ((IRetexturableModel) model).retexture(null);
+                        }
+                        useEv.duration -= 5;
+                        useEv.item.getItem();
+                        ep.triggerAchievement(AchievementList.overkill);
+                        if (mmEv.get().isEmpty() && mmEv.get().get(0).type == GameRegistry.Type.ITEM) {}
+                        IIconCreator iconCreator = new IIconCreator() {
+                            @Override public void registerSprites(TextureMap tmIn) {}
+                        };
                         EntityRegistry.registerModEntity(SampleMob.class, "sample_mob", 0, null, 64, 3, true);
                     }
                 }
@@ -428,6 +445,14 @@ class Forge189To1122TypedApiPassTest {
             assertTrue("getItemStackDisplayName__modporter189" in sample)
             assertTrue("LegacyModels.buildQuad(" in sample)
             assertTrue("LegacyEntities.aiSit(this)" in sample)
+            assertTrue("ITextureMapPopulator" in sample)
+            assertTrue("LivingEntityUseItemEvent.Start" in sample)
+            assertTrue("setDuration(useEv.getDuration() - (5))" in sample)
+            assertTrue("useEv.getItem()" in sample)
+            assertTrue("LegacyAchievementList.overkill" in sample)
+            assertTrue("LegacyMissingMappingsEvent" in sample)
+            assertTrue("LegacyGameRegistry.Type.ITEM" in sample)
+            assertFalse("IRetexturableModel" in sample)
 
             val transformer = Files.readString(pkg.resolve("TestTransformer.java"))
             assertTrue("\"bmg\"" in transformer)
@@ -464,6 +489,629 @@ class Forge189To1122TypedApiPassTest {
                     assertFalse("unreflect" in txt, "unreflect found in $f")
                 }
             }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migrates tier3 pass2 interact, inventory, combat, model, arrow and dispenser apis without reflection`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-tier3-pass2")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("Pass2Sample.java"), """
+                package com.example.mod;
+                import net.minecraft.block.Block;
+                import net.minecraft.block.BlockDispenser;
+                import net.minecraft.client.model.ModelBiped;
+                import net.minecraft.dispenser.IBlockSource;
+                import net.minecraft.enchantment.Enchantment;
+                import net.minecraft.enchantment.EnchantmentData;
+                import net.minecraft.entity.Entity;
+                import net.minecraft.entity.EntityLivingBase;
+                import net.minecraft.entity.player.EntityPlayer;
+                import net.minecraft.entity.player.InventoryPlayer;
+                import net.minecraft.entity.projectile.EntityArrow;
+                import net.minecraft.init.Items;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemArmor;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.stats.StatList;
+                import net.minecraft.util.BlockPos;
+                import net.minecraft.util.EnumFacing;
+                import net.minecraft.util.Vec3;
+                import net.minecraft.world.World;
+                import net.minecraftforge.common.util.EnumHelper;
+                import net.minecraftforge.event.entity.living.LivingAttackEvent;
+                import net.minecraftforge.event.entity.living.LivingHurtEvent;
+                import net.minecraftforge.event.entity.player.ArrowNockEvent;
+                import net.minecraftforge.event.entity.player.EntityInteractEvent;
+                import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+                import net.minecraftforge.fml.common.eventhandler.Event;
+
+                public class Pass2Sample extends InventoryPlayer {
+                    public Pass2Sample(EntityPlayer player, InventoryPlayer other) {
+                        super(player);
+                        this.mainInventory = new ItemStack[other.mainInventory.length];
+                        ItemArmor.ArmorMaterial mat = EnumHelper.addArmorMaterial("test", "", 25, new int[]{3, 7, 5, 3}, 15);
+                    }
+
+                    @Override
+                    public boolean hasItem(Item item) {
+                        return super.hasItem(item);
+                    }
+
+                    @Override
+                    public boolean consumeInventoryItem(Item item) {
+                        return super.consumeInventoryItem(item);
+                    }
+
+                    @Override
+                    public void setCurrentItem(Item item, int meta, boolean match, boolean creative) {
+                        super.setCurrentItem(item, meta, match, creative);
+                    }
+
+                    @Override
+                    public float getStrVsBlock(Block block) {
+                        return super.getStrVsBlock(block);
+                    }
+
+                    public boolean interactMatches(PlayerInteractEvent event, PlayerInteractEvent.Action action) {
+                        return event.action == PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK || event.action == action;
+                    }
+
+                    public void testApis(
+                        EntityPlayer player,
+                        EntityLivingBase living,
+                        Entity target,
+                        World world,
+                        BlockPos pos,
+                        EnumFacing face,
+                        Vec3 localPos,
+                        PlayerInteractEvent interact,
+                        ArrowNockEvent nock,
+                        LivingHurtEvent hurt,
+                        LivingAttackEvent attack,
+                        ModelBiped model,
+                        EntityArrow arrow,
+                        IBlockSource dispenser,
+                        ItemStack stack,
+                        Enchantment ench
+                    ) {
+                        PlayerInteractEvent copy = new PlayerInteractEvent(player, interact.action, pos, face, interact.world, interact.localPos);
+                        copy.useItem = interact.useItem;
+                        copy.useBlock = Event.Result.DENY;
+                        EntityInteractEvent entEv = new EntityInteractEvent(player, target);
+                        ItemStack held = player.getCurrentEquippedItem();
+                        player.destroyCurrentEquippedItem();
+                        boolean using = player.isUsingItem();
+                        ItemStack inUse = player.getItemInUse();
+                        int dur = player.getItemInUseDuration();
+                        player.clearItemInUse();
+                        ItemStack slot3 = living.getEquipmentInSlot(3);
+                        boolean hit = target.interactFirst(player);
+                        ItemStack used = stack.useItemRightClick(world, player);
+                        Object attrs = stack.getAttributeModifiers();
+                        ItemStack book = Items.enchanted_book.getEnchantedItemStack(new EnchantmentData(ench, 1));
+                        Enchantment byId = Enchantment.getEnchantmentById(1);
+                        nock.result = held;
+                        ItemStack nockRes = nock.result;
+                        nock.setCanceled(true);
+                        hurt.ammount = attack.ammount + 1.0F;
+                        model.heldItemLeft = 1;
+                        model.heldItemRight = model.heldItemLeft;
+                        arrow.canBePickedUp = 1;
+                        int pu = arrow.canBePickedUp;
+                        world.markBlockForUpdate(pos);
+                        EnumFacing dFace = BlockDispenser.getFacing(dispenser.getBlockMetadata());
+                        player.addStat(StatList.damageDealtStat, 1);
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val srcCp = realSourceClasspath()
+            if (srcCp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", srcCp)
+            val gradleRes = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(gradleRes.errors.isEmpty(), gradleRes.errors.toString())
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("Pass2Sample.java"))
+            assertTrue("LegacyInventory.resizeMain(this, other.mainInventory.size())" in ported, ported)
+            assertTrue("EnumHelper.addArmorMaterial(\"test\", \"\", 25, new int[] { 3, 7, 5, 3 }, 15, net.minecraft.init.SoundEvents.ITEM_ARMOR_EQUIP_GENERIC, 0.0F)" in ported || "SoundEvents.ITEM_ARMOR_EQUIP_GENERIC" in ported, ported)
+            assertTrue("LegacyInventory.hasItem(this, item)" in ported, ported)
+            assertTrue("LegacyInventory.consumeInventoryItem(this, item)" in ported, ported)
+            assertTrue("LegacyInventory.setCurrentItem(this, item, meta, match, creative)" in ported, ported)
+            assertTrue("public float getDestroySpeed(" in ported && "super.getDestroySpeed(block.getDefaultState())" in ported, ported)
+            assertTrue("LegacyPlayerInteract.Action" in ported, ported)
+            assertTrue("LegacyPlayerInteract.getAction(event) == LegacyPlayerInteract.Action.RIGHT_CLICK_BLOCK" in ported || "LegacyPlayerInteract.Action.RIGHT_CLICK_BLOCK" in ported, ported)
+            assertTrue("LegacyPlayerInteract.create(player, LegacyPlayerInteract.getAction(interact), pos, face, interact.getWorld(), LegacyPlayerInteract.getLocalPos(interact))" in ported || "LegacyPlayerInteract.create(" in ported, ported)
+            assertTrue("LegacyPlayerInteract.setUseItem(copy, com.modporter1122.LegacyPlayerInteract.getUseItem(interact))" in ported, ported)
+            assertTrue("LegacyPlayerInteract.setUseBlock(copy, Event.Result.DENY)" in ported, ported)
+            assertTrue("new PlayerInteractEvent.EntityInteract(player, net.minecraft.util.EnumHand.MAIN_HAND, target)" in ported || "PlayerInteractEvent.EntityInteract" in ported, ported)
+            assertTrue("player.getHeldItemMainhand()" in ported, ported)
+            assertTrue("player.setHeldItem(net.minecraft.util.EnumHand.MAIN_HAND, net.minecraft.item.ItemStack.EMPTY)" in ported, ported)
+            assertTrue("player.isHandActive()" in ported, ported)
+            assertTrue("player.getActiveItemStack()" in ported, ported)
+            assertTrue("player.getItemInUseMaxCount()" in ported, ported)
+            assertTrue("player.resetActiveHand()" in ported, ported)
+            assertTrue("living.getItemStackFromSlot(" in ported && "LegacyEntities.equipmentSlot(3)" in ported, ported)
+            assertTrue("target.processInitialInteract(player, net.minecraft.util.EnumHand.MAIN_HAND)" in ported, ported)
+            assertTrue("stack.useItemRightClick(world, player, net.minecraft.util.EnumHand.MAIN_HAND).getResult()" in ported, ported)
+            assertTrue("stack.getAttributeModifiers(net.minecraft.inventory.EntityEquipmentSlot.MAINHAND)" in ported, ported)
+            assertTrue("ItemEnchantedBook.getEnchantedItemStack(" in ported, ported)
+            assertTrue("Enchantment.getEnchantmentByID(1)" in ported, ported)
+            assertTrue("LegacyPlayerInteract.setArrowNockResult(nock, held)" in ported, ported)
+            assertTrue("LegacyPlayerInteract.getArrowNockResult(nock)" in ported, ported)
+            assertTrue("LegacyPlayerInteract.setArrowNockCanceled(nock, true)" in ported, ported)
+            assertTrue("hurt.setAmount(attack.getAmount() + 1.0F)" in ported, ported)
+            assertTrue("model.leftArmPose = " in ported && "LegacyModels.armPoseFromLegacy(1)" in ported, ported)
+            assertTrue("model.rightArmPose = " in ported && "LegacyModels.armPoseFromLegacy(com.modporter1122.LegacyModels.legacyFromArmPose(model.leftArmPose))" in ported, ported)
+            assertTrue("arrow.pickupStatus = net.minecraft.entity.projectile.EntityArrow.PickupStatus.getByOrdinal(1)" in ported, ported)
+            assertTrue("arrow.pickupStatus.ordinal()" in ported, ported)
+            assertTrue("LegacyWorlds.markBlockForUpdate(world, pos)" in ported, ported)
+            assertTrue("EnumFacing.getFront((com.modporter1122.LegacyWorlds.getBlockMetadata(dispenser)) & 7)" in ported, ported)
+            assertTrue("StatList.DAMAGE_DEALT" in ported, ported)
+
+            val compatDir = dir.resolve("src/main/java/com/modporter1122")
+            assertTrue(Files.isRegularFile(compatDir.resolve("LegacyPlayerInteract.java")))
+            assertTrue(Files.isRegularFile(compatDir.resolve("LegacyWorlds.java")))
+            Files.walk(compatDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { f ->
+                    val txt = Files.readString(f)
+                    assertFalse("java.lang.reflect" in txt, "Reflection found in $f")
+                    assertFalse("Class.forName" in txt, "Class.forName found in $f")
+                }
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migrates tier3 phase4 blocks, items, armor, commands, enchants, arrows, models and root ATs without reflection`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-tier3-phase4")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val resDir = dir.resolve("src/main/resources")
+            Files.createDirectories(resDir)
+            Files.writeString(resDir.resolve("custom_at.cfg"),
+                "public net.minecraft.entity.projectile.EntityArrow field_145791_d # xTile\n" +
+                "public net.minecraft.entity.projectile.EntityArrow field_145789_f # zTile\n" +
+                "public net.minecraft.stats.AchievementList field_75999_a # removedClass\n" +
+                "public net.minecraft.client.renderer.block.model.ModelBakery func_177578_a(Lnet/minecraft/client/renderer/block/model/ModelBlock;Lnet/minecraft/client/renderer/block/model/ModelRotation;Z)Lnet/minecraft/client/renderer/block/model/IBakedModel;\n")
+
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("Phase4Sample.java"), """
+                package com.example.mod;
+                import com.google.common.collect.HashMultimap;
+                import com.google.common.collect.Multimap;
+                import java.io.IOException;
+                import java.util.Collections;
+                import java.util.List;
+                import net.minecraft.block.Block;
+                import net.minecraft.block.material.Material;
+                import net.minecraft.block.state.IBlockState;
+                import net.minecraft.client.model.ModelBiped;
+                import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
+                import net.minecraft.client.renderer.block.model.ModelBlock;
+                import net.minecraft.client.renderer.entity.RenderItem;
+                import net.minecraft.client.renderer.entity.RenderPlayer;
+                import net.minecraft.client.renderer.entity.layers.LayerArmorBase;
+                import net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer;
+                import net.minecraft.client.renderer.vertex.VertexFormat;
+                import net.minecraft.client.resources.model.IBakedModel;
+                import net.minecraft.command.CommandBase;
+                import net.minecraft.command.CommandException;
+                import net.minecraft.command.ICommandSender;
+                import net.minecraft.command.PlayerNotFoundException;
+                import net.minecraft.creativetab.CreativeTabs;
+                import net.minecraft.enchantment.Enchantment;
+                import net.minecraft.enchantment.EnumEnchantmentType;
+                import net.minecraft.entity.Entity;
+                import net.minecraft.entity.EntityLivingBase;
+                import net.minecraft.entity.monster.EntitySkeleton;
+                import net.minecraft.entity.player.EntityPlayer;
+                import net.minecraft.entity.player.EntityPlayerMP;
+                import net.minecraft.entity.projectile.EntityArrow;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemArmor;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.nbt.NBTTagCompound;
+                import net.minecraft.server.management.ItemInWorldManager;
+                import net.minecraft.tileentity.TileEntity;
+                import net.minecraft.util.AxisAlignedBB;
+                import net.minecraft.util.BlockPos;
+                import net.minecraft.util.EnumFacing;
+                import net.minecraft.util.MovingObjectPosition;
+                import net.minecraft.util.ResourceLocation;
+                import net.minecraft.world.World;
+                import net.minecraftforge.client.ForgeHooksClient;
+                import net.minecraftforge.client.model.IFlexibleBakedModel;
+                import net.minecraftforge.client.model.IModel;
+                import net.minecraftforge.client.model.ModelLoader;
+                import net.minecraftforge.client.model.animation.Animation;
+
+                public class Phase4Sample {
+                    public static class MyTile extends TileEntity {
+                        @Override
+                        public void writeToNBT(NBTTagCompound tag) {
+                            super.writeToNBT(tag);
+                        }
+                        @Override
+                        public net.minecraft.network.Packet getDescriptionPacket() {
+                            return null;
+                        }
+                    }
+
+                    public static class MyTesr extends TileEntitySpecialRenderer<MyTile> {
+                        @Override
+                        public void renderTileEntityAt(MyTile te, double x, double y, double z, float pt, int dmg) {}
+                    }
+
+                    public static class MyBlock extends Block {
+                        public MyBlock() { super(Material.wood); }
+                        @Override
+                        public int getRenderType() { return 3; }
+                        @Override
+                        public boolean isOpaqueCube() { return false; }
+                        @Override
+                        public boolean isFullCube() { return false; }
+                        @Override
+                        public void getSubBlocks(Item item, CreativeTabs tab, List<ItemStack> list) {}
+                        @Override
+                        public AxisAlignedBB getSelectedBoundingBox(World w, BlockPos p) { return getCollisionBoundingBox(w, p, null); }
+                        @Override
+                        public AxisAlignedBB getCollisionBoundingBox(World w, BlockPos p, IBlockState s) { return super.getCollisionBoundingBox(w, p, s); }
+                    }
+
+                    public static class MyCommand extends CommandBase {
+                        @Override
+                        public String getCommandName() { return "test"; }
+                        @Override
+                        public String getCommandUsage(ICommandSender s) { return "/test"; }
+                        @Override
+                        public boolean canCommandSenderUseCommand(ICommandSender s) { return true; }
+                        @Override
+                        public List<String> addTabCompletionOptions(ICommandSender s, String[] a, BlockPos p) { return Collections.emptyList(); }
+                        @Override
+                        public void processCommand(ICommandSender s, String[] a) throws CommandException {
+                            if (a.length == 0) throw new PlayerNotFoundException();
+                            EntityPlayerMP p = getPlayer(s, a[0]);
+                        }
+                    }
+
+                    public static class MyEnch extends Enchantment {
+                        public MyEnch() {
+                            super(90, new ResourceLocation("example:test"), 5, EnumEnchantmentType.ALL);
+                            addToBookList(this);
+                        }
+                    }
+
+                    public static class MyArrow extends EntityArrow {
+                        public MyArrow(World w, EntityLivingBase e, float f) { super(w, e, f); }
+                        public MyArrow(World w, EntityLivingBase a, EntityLivingBase b, float f, float g) { super(w, a, b, f, g); }
+                    }
+
+                    public static class MyArmor extends ItemArmor {
+                        public MyArmor(ArmorMaterial m) { super(m, 1, 0); }
+                        @Override
+                        public Multimap getAttributeModifiers(ItemStack s) { return HashMultimap.create(); }
+                        @Override
+                        public boolean canHarvestBlock(Block b) { return false; }
+                        @Override
+                        public String getArmorTexture(ItemStack s, Entity e, int slot, String type) { return "a"; }
+                        @Override
+                        public ModelBiped getArmorModel(EntityLivingBase e, ItemStack s, int slot) { return null; }
+                        @Override
+                        public boolean onItemUseFirst(ItemStack s, EntityPlayer p, World w, BlockPos pos, EnumFacing f, float x, float y, float z) { return true; }
+                        @Override
+                        public boolean doesSneakBypassUse(World w, BlockPos pos, EntityPlayer p) { return true; }
+                    }
+
+                    public void testCalls(
+                        Block block, World world, BlockPos pos, EntityPlayerMP player, EnumFacing face,
+                        MovingObjectPosition mop, Item item, ItemStack stack, Item.ToolMaterial mat,
+                        ModelLoader loader, ResourceLocation loc, IBakedModel baked, VertexFormat fmt,
+                        RenderItem renderItem, LayerArmorBase armorLayer, EntitySkeleton skeleton,
+                        ItemInWorldManager imgr
+                    ) throws IOException {
+                        if (mop.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK && !block.isAir(world, pos)) {
+                            ItemStack pick = block.getPickBlock(mop, world, pos, player);
+                        }
+                        int rt = block.getRenderType();
+                        boolean sameMat = mat == Item.ToolMaterial.EMERALD;
+                        boolean eq = stack.getIsItemStackEqual(stack);
+                        boolean ok1 = item.onItemUseFirst(stack, player, world, pos, face, 0, 0, 0);
+                        boolean ok2 = item.doesSneakBypassUse(world, pos, player);
+                        boolean ok3 = item.isValidArmor(stack, 0, player);
+                        boolean ok4 = stack.onItemUse(player, world, pos, face, 0, 0, 0);
+                        boolean eat = player.isEating();
+                        player.setEating(false);
+                        int skType = skeleton.getSkeletonType();
+                        boolean moved = player.playerNetServerHandler.hasMoved;
+                        boolean act = imgr.activateBlockOrUseItem(player, world, stack, pos, face, 0, 0, 0);
+                        ModelLoader.addVariantName(item, "a", "b");
+                        IModel mod = loader.getModel(loc);
+                        IBakedModel wrapped = new IFlexibleBakedModel.Wrapper(baked, fmt);
+                        Animation.INSTANCE.loadVanillaAnimation(loc);
+                        ModelBlock mb = new ModelBlock(null, Collections.emptyList(), Collections.emptyMap(), false, false, ItemCameraTransforms.DEFAULT);
+                        renderItem.renderItemModelForEntity(stack, player, ItemCameraTransforms.TransformType.FIRST_PERSON);
+                        ModelBiped am = ForgeHooksClient.getArmorModel(player, stack, 1, (ModelBiped) armorLayer.getArmorModel(1));
+                        Object tp = ItemCameraTransforms.DEFAULT.thirdPerson.scale;
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val srcCp = realSourceClasspath()
+            if (srcCp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", srcCp)
+            val gradleRes = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(gradleRes.errors.isEmpty(), gradleRes.errors.toString())
+            val resPassRes = Forge189To1122ResourcePass().apply(dir)
+            assertTrue(resPassRes.errors.isEmpty(), resPassRes.errors.toString())
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("Phase4Sample.java"))
+            assertTrue("public net.minecraft.nbt.NBTTagCompound writeToNBT(" in ported, ported)
+            assertTrue("getUpdatePacket()" in ported, ported)
+            assertTrue("public void render(MyTile a0" in ported, ported)
+            assertTrue("EnumBlockRenderType getRenderType(" in ported, ported)
+            assertTrue("LegacyWorlds.enumRenderType(" in ported, ported)
+            assertTrue("isOpaqueCube(net.minecraft.block.state.IBlockState" in ported, ported)
+            assertTrue("isFullCube(net.minecraft.block.state.IBlockState" in ported, ported)
+            assertTrue("getSubBlocks(net.minecraft.creativetab.CreativeTabs" in ported, ported)
+            assertTrue("getSelectedBoundingBox(net.minecraft.block.state.IBlockState" in ported, ported)
+            assertTrue("LegacyWorlds.localSpaceBox(" in ported && "LegacyWorlds.worldSpaceBox(" in ported, ported)
+            assertTrue("public void execute(" in ported && "checkPermission(" in ported && "getTabCompletions(" in ported, ported)
+            assertTrue("PlayerNotFoundException(\"commands.generic.player.notFound\")" in ported, ported)
+            assertTrue("CommandBase.getPlayer(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance()" in ported, ported)
+            assertTrue("LegacyEnchantments.rarityFromWeight(" in ported && "LegacyEnchantments.register(this" in ported, ported)
+            assertTrue("LegacyEnchantments.addToBookList(this)" in ported, ported)
+            assertTrue("LegacyEntities.initArrow(this" in ported && "LegacyEntities.initAimedArrow(this" in ported, ported)
+            assertTrue("getArrowStack()" in ported, ported)
+            assertTrue("LegacyItemStacks.armorSlotFromIndex(" in ported, ported)
+            assertTrue("getArmorTexture(net.minecraft.item.ItemStack" in ported, ported)
+            assertTrue("getArmorModel(net.minecraft.entity.EntityLivingBase" in ported, ported)
+            assertTrue("RayTraceResult.Type.BLOCK" in ported, ported)
+            assertTrue("block.isAir(world.getBlockState(pos), world, pos)" in ported, ported)
+            assertTrue("block.getPickBlock(world.getBlockState(pos), mop, world, pos, player)" in ported, ported)
+            assertTrue("LegacyWorlds.legacyRenderType(block.getDefaultState().getRenderType())" in ported, ported)
+            assertTrue("Item.ToolMaterial.DIAMOND" in ported, ported)
+            assertTrue("ItemStack.areItemStacksEqual(" in ported, ported)
+            assertTrue("LegacyEntities.isEating(player)" in ported && "LegacyEntities.setEating(player, false)" in ported, ported)
+            assertTrue("LegacyEntities.getSkeletonType(skeleton)" in ported, ported)
+            assertTrue("processRightClickBlock(player, world, stack, net.minecraft.util.EnumHand.MAIN_HAND, pos, face, 0, 0, 0)" in ported, ported)
+            assertTrue("LegacyModels.addVariantName(item, \"a\", \"b\")" in ported, ported)
+            assertTrue("LegacyModels.getModel(loc)" in ported, ported)
+            assertTrue("ModelBlockAnimation.loadVanillaAnimation(" in ported, ported)
+            assertTrue("Collections.<net.minecraft.client.renderer.block.model.ItemOverride>emptyList()" in ported, ported)
+            assertTrue("LegacyModels.renderItemForEntity(" in ported, ported)
+            assertTrue("TransformType.FIRST_PERSON_RIGHT_HAND" in ported, ported)
+            assertTrue("thirdperson_right.scale" in ported, ported)
+            assertTrue("armorLayer.getModelFromSlot(" in ported, ported)
+
+            val mergedAt = Files.readString(resDir.resolve("META-INF/modporter_at.cfg"))
+            assertTrue("field_145791_d" in mergedAt, mergedAt)
+            assertTrue("field_145789_f" in mergedAt, mergedAt)
+            assertTrue("net.minecraft.client.renderer.block.model.ModelBakery" in mergedAt, mergedAt)
+            assertFalse("AchievementList" in mergedAt, mergedAt)
+
+            val compatDir = dir.resolve("src/main/java/com/modporter1122")
+            assertTrue(Files.isRegularFile(compatDir.resolve("LegacyEnchantments.java")))
+            Files.walk(compatDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { f ->
+                    val txt = Files.readString(f)
+                    assertFalse("java.lang.reflect" in txt, "Reflection found in $f")
+                    assertFalse("Class.forName" in txt, "Class.forName found in $f")
+                }
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migrates inventory size recursion arraycopy nonnull returns and enchantment list access`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-phase6")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("ExampleMod.java"), """
+                package com.example.mod;
+                import net.minecraftforge.fml.common.Mod;
+                @Mod(modid = "example", version = "1.0")
+                public class ExampleMod {}
+            """.trimIndent())
+            Files.writeString(pkg.resolve("Phase6Sample.java"), """
+                package com.example.mod;
+                import java.lang.reflect.Field;
+                import net.minecraft.enchantment.Enchantment;
+                import net.minecraft.entity.player.EntityPlayer;
+                import net.minecraft.entity.player.InventoryPlayer;
+                import net.minecraft.item.ItemStack;
+                public class Phase6Sample extends InventoryPlayer {
+                    private ItemStack[] extra = new ItemStack[4];
+                    public Phase6Sample(EntityPlayer player) {
+                        super(player);
+                    }
+                    public void expand() {
+                        ItemStack[] temp = new ItemStack[mainInventory.length + 1];
+                        System.arraycopy(mainInventory, 0, temp, 0, mainInventory.length);
+                    }
+                    @Override
+                    public int getSizeInventory() {
+                        return this.mainInventory.length + this.armorInventory.length;
+                    }
+                    @Override
+                    public ItemStack getStackInSlot(int index) {
+                        if (index >= 100) {
+                            return extra[index - 100];
+                        }
+                        return super.getStackInSlot(index);
+                    }
+                    public static int maxEnchantCount() throws Exception {
+                        Field f = Enchantment.class.getDeclaredFields()[0];
+                        f.setAccessible(true);
+                        return ((Enchantment[]) f.get(null)).length;
+                    }
+                    public static Class<?> unwrapArg(Object arg) {
+                        return com.google.common.primitives.Primitives.unwrap(arg.getClass());
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val srcCp = realSourceClasspath()
+            if (srcCp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", srcCp)
+            val gradleRes = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(gradleRes.errors.isEmpty(), gradleRes.errors.toString())
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("Phase6Sample.java"))
+            assertTrue("return super.getSizeInventory();" in ported, ported)
+            assertTrue("LegacyItemStacks.toArray(mainInventory)" in ported, ported)
+            assertTrue("LegacyItemStacks.nonNull(extra[index - 100])" in ported, ported)
+            assertTrue("return super.getStackInSlot(index);" in ported, ported)
+            assertTrue("LegacyEnchantments.enchantmentsList()" in ported && ".length" in ported, ported)
+            assertTrue("LegacyTypes.unwrapClass(arg.getClass())" in ported, ported)
+
+            val enchCompat = dir.resolve("src/main/java/com/example/mod/modporter1122/LegacyEnchantments.java")
+            assertTrue(Files.isRegularFile(enchCompat))
+            assertTrue("enchantmentsList()" in Files.readString(enchCompat))
+            val typesCompat = dir.resolve("src/main/java/com/example/mod/modporter1122/LegacyTypes.java")
+            assertTrue(Files.isRegularFile(typesCompat))
+            assertTrue("getSuperclass().isEnum()" in Files.readString(typesCompat))
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `promotes init-phase item model and variant registration to ModelRegistryEvent without reflection`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-phase8")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("ClientProxy.java"), """
+                package com.example.mod;
+                import net.minecraft.client.Minecraft;
+                import net.minecraft.client.renderer.ItemMeshDefinition;
+                import net.minecraft.client.renderer.ItemModelMesher;
+                import net.minecraft.client.resources.model.ModelBakery;
+                import net.minecraft.client.resources.model.ModelResourceLocation;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemStack;
+                public class ClientProxy {
+                    public void registerItemRenderers() {
+                        Item item = new Item();
+                        ModelBakery.addVariantName(item, "example:a", "example:b");
+                        ItemModelMesher mesher = Minecraft.getMinecraft().getRenderItem().getItemModelMesher();
+                        mesher.register(item, new ItemMeshDefinition() {
+                            @Override
+                            public ModelResourceLocation getModelLocation(ItemStack stack) {
+                                return new ModelResourceLocation("example:a", "inventory");
+                            }
+                        });
+                    }
+                }
+            """.trimIndent())
+            Files.writeString(pkg.resolve("ExampleMod.java"), """
+                package com.example.mod;
+                import net.minecraftforge.fml.common.Mod;
+                import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+                import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
+                @Mod(modid = "example", version = "1.0")
+                public class ExampleMod {
+                    public static ClientProxy proxy = new ClientProxy();
+                    @Mod.EventHandler
+                    public void preInit(FMLPreInitializationEvent event) {
+                        proxy.toString();
+                    }
+                    @Mod.EventHandler
+                    public void init(FMLInitializationEvent event) {
+                        proxy.registerItemRenderers();
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val srcCp = realSourceClasspath()
+            if (srcCp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", srcCp)
+            val gradleRes = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(gradleRes.errors.isEmpty(), gradleRes.errors.toString())
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+            val fmlRes = Forge189To1122FmlPass().apply(dir)
+            assertTrue(fmlRes.errors.isEmpty(), fmlRes.errors.toString())
+
+            val clientProxy = Files.readString(pkg.resolve("ClientProxy.java"))
+            assertTrue("LegacyModels.itemModelMesher(" in clientProxy, clientProxy)
+            assertTrue("LegacyModels.registerItemMesh(" in clientProxy, clientProxy)
+            assertTrue("LegacyModels.addVariantName(" in clientProxy, clientProxy)
+
+            val modSrc = Files.readString(pkg.resolve("ExampleMod.java"))
+            assertTrue("if (event.getSide().isClient())" in modSrc, modSrc)
+            assertTrue("LegacyModels.onModelRegistry(" in modSrc, modSrc)
+            assertTrue("proxy.registerItemRenderers();" in modSrc, modSrc)
+            val initSection = modSrc.substringAfter("public void init(")
+            assertFalse("proxy.registerItemRenderers();" in initSection, modSrc)
+
+            val modelsCompat = Files.readString(dir.resolve("src/main/java/com/example/mod/modporter1122/LegacyModels.java"))
+            assertTrue("public static final class ModelRegistryHandler" in modelsCompat, modelsCompat)
+            assertTrue("ModelLoader.setCustomMeshDefinition" in modelsCompat, modelsCompat)
         } finally {
             System.clearProperty("modporter.forge189.sourceSdk")
             System.clearProperty("modporter.forge189.targetSdk")

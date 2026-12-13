@@ -1,0 +1,49 @@
+package $C;
+
+import java.util.Collections;
+import java.util.List;
+import net.minecraft.block.Block;
+import net.minecraft.item.Item;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.ModContainer;
+
+public class LegacyMissingMappingsEvent {
+    public enum Action {
+        DEFAULT, IGNORE, WARN, FAIL, REMAP, BLOCKONLY
+    }
+
+    public static class MissingMapping {
+        public final LegacyGameRegistry.Type type;
+        public final String name;
+        public final int id;
+        public final ResourceLocation resourceLocation;
+        private Action action = Action.DEFAULT;
+        private Object target;
+
+        public MissingMapping(LegacyGameRegistry.Type type, ResourceLocation resourceLocation, int id) {
+            this.type = type;
+            this.resourceLocation = resourceLocation;
+            this.name = resourceLocation == null ? "" : resourceLocation.toString();
+            this.id = id;
+        }
+
+        public void ignore() { this.action = Action.IGNORE; }
+        public void warn() { this.action = Action.WARN; }
+        public void fail() { this.action = Action.FAIL; }
+        public void remap(Block target) { this.action = Action.REMAP; this.target = target; }
+        public void remap(Item target) { this.action = Action.REMAP; this.target = target; }
+        public void skipItemBlock() { this.action = Action.BLOCKONLY; }
+        public Action getAction() { return this.action; }
+        public Object getTarget() { return this.target; }
+    }
+
+    public void applyModContainer(ModContainer modContainer) {}
+
+    public List<MissingMapping> get() {
+        return Collections.emptyList();
+    }
+
+    public List<MissingMapping> getAll() {
+        return Collections.emptyList();
+    }
+}

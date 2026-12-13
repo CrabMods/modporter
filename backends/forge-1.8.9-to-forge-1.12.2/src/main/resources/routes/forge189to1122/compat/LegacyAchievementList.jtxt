@@ -1,0 +1,58 @@
+package $C;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.item.ItemStack;
+
+public final class LegacyAchievementList {
+    public static int minDisplayColumn = 0;
+    public static int minDisplayRow = 0;
+    public static int maxDisplayColumn = 0;
+    public static int maxDisplayRow = 0;
+    public static List<LegacyAchievement> achievementList = new ArrayList<LegacyAchievement>();
+
+    private static LegacyAchievement entry(String id, String name, int x, int y, LegacyAchievement parent) {
+        LegacyAchievement a = new LegacyAchievement("achievement." + id, name, x, y, ItemStack.EMPTY, parent);
+        achievementList.add(a);
+        return a;
+    }
+
+    public static LegacyAchievement openInventory = entry("openInventory", "openInventory", 0, 0, null);
+    public static LegacyAchievement mineWood = entry("mineWood", "mineWood", 2, 1, openInventory);
+    public static LegacyAchievement buildWorkBench = entry("buildWorkBench", "buildWorkBench", 4, -1, mineWood);
+    public static LegacyAchievement buildPickaxe = entry("buildPickaxe", "buildPickaxe", 4, 2, buildWorkBench);
+    public static LegacyAchievement buildFurnace = entry("buildFurnace", "buildFurnace", 3, 4, buildPickaxe);
+    public static LegacyAchievement acquireIron = entry("acquireIron", "acquireIron", 1, 4, buildFurnace);
+    public static LegacyAchievement buildHoe = entry("buildHoe", "buildHoe", 2, -3, buildWorkBench);
+    public static LegacyAchievement makeBread = entry("makeBread", "makeBread", -1, -3, buildHoe);
+    public static LegacyAchievement bakeCake = entry("bakeCake", "bakeCake", 0, -5, buildHoe);
+    public static LegacyAchievement buildBetterPickaxe = entry("buildBetterPickaxe", "buildBetterPickaxe", 6, 2, buildPickaxe);
+    public static LegacyAchievement cookFish = entry("cookFish", "cookFish", 2, 6, buildFurnace);
+    public static LegacyAchievement onARail = entry("onARail", "onARail", 2, 3, acquireIron);
+    public static LegacyAchievement buildSword = entry("buildSword", "buildSword", 6, -1, buildWorkBench);
+    public static LegacyAchievement killEnemy = entry("killEnemy", "killEnemy", 8, -1, buildSword);
+    public static LegacyAchievement killCow = entry("killCow", "killCow", 7, -3, buildSword);
+    public static LegacyAchievement flyPig = entry("flyPig", "flyPig", 9, -3, killCow);
+    public static LegacyAchievement snipeSkeleton = entry("snipeSkeleton", "snipeSkeleton", 7, 0, killEnemy);
+    public static LegacyAchievement diamonds = entry("diamonds", "diamonds", -1, 5, acquireIron);
+    public static LegacyAchievement diamondsToYou = entry("diamondsToYou", "diamondsToYou", -1, 2, diamonds);
+    public static LegacyAchievement portal = entry("portal", "portal", -1, 7, diamonds);
+    public static LegacyAchievement ghast = entry("ghast", "ghast", -4, 8, portal);
+    public static LegacyAchievement blazeRod = entry("blazeRod", "blazeRod", 0, 9, portal);
+    public static LegacyAchievement potion = entry("potion", "potion", 2, 8, blazeRod);
+    public static LegacyAchievement theEnd = entry("theEnd", "theEnd", 3, 10, blazeRod);
+    public static LegacyAchievement theEnd2 = entry("theEnd2", "theEnd2", 4, 13, theEnd);
+    public static LegacyAchievement enchantments = entry("enchantments", "enchantments", -4, 4, diamonds);
+    public static LegacyAchievement overkill = entry("overkill", "overkill", -4, 1, enchantments);
+    public static LegacyAchievement bookcase = entry("bookcase", "bookcase", -3, 6, enchantments);
+    public static LegacyAchievement breedCow = entry("breedCow", "breedCow", 7, -5, killCow);
+    public static LegacyAchievement spawnWither = entry("spawnWither", "spawnWither", 7, 12, theEnd2);
+    public static LegacyAchievement killWither = entry("killWither", "killWither", 7, 10, spawnWither);
+    public static LegacyAchievement fullBeacon = entry("fullBeacon", "fullBeacon", 7, 8, killWither);
+    public static LegacyAchievement exploreAllBiomes = entry("exploreAllBiomes", "exploreAllBiomes", 4, 8, theEnd);
+    public static LegacyAchievement overpowered = entry("overpowered", "overpowered", 6, 4, buildBetterPickaxe);
+
+    private LegacyAchievementList() {}
+
+    public static void init() {}
+}

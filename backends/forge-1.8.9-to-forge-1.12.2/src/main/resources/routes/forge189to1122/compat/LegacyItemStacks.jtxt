@@ -94,6 +94,16 @@ public final class LegacyItemStacks {
         return slot == null ? 0 : 3 - slot.getIndex();
     }
 
+    public static EntityEquipmentSlot armorSlotFromIndex(int legacyArmorType) {
+        switch (legacyArmorType) {
+            case 1: return EntityEquipmentSlot.CHEST;
+            case 2: return EntityEquipmentSlot.LEGS;
+            case 3: return EntityEquipmentSlot.FEET;
+            case 0:
+            default: return EntityEquipmentSlot.HEAD;
+        }
+    }
+
     public static int postInc(ItemStack stack) {
         int prev = stack.getCount();
         stack.setCount(prev + 1);

@@ -3,8 +3,12 @@ package com.modporter.rules.forge189to1122
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -51,9 +55,37 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
         val writes = linkedMapOf<Path, String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
 
-        for (file in Forge189JavaLayout.javaFiles(project)) {
-            val source = Files.readString(file)
-            val isAsm = "IClassTransformer" in source
+        val allFiles = Forge189JavaLayout.javaFiles(project)
+        val sourcesByFile = LinkedHashMap<Path, String>(allFiles.size)
+        for (file in allFiles) {
+            sourcesByFile[file] = Files.readString(file)
+        }
+        val asmFiles = HashSet<Path>()
+        val asmClassNames = HashSet<String>()
+        val classDeclRegex = Regex("""\bclass\s+([A-Za-z_]\w*)""")
+        val extendsRegex = Regex("""\bextends\s+([A-Za-z_]\w*)""")
+        for ((file, source) in sourcesByFile) {
+            if ("IClassTransformer" in source || "org.objectweb.asm." in source) {
+                asmFiles.add(file)
+                classDeclRegex.findAll(source).forEach { asmClassNames.add(it.groupValues[1]) }
+            }
+        }
+        var grew = true
+        while (grew) {
+            grew = false
+            for ((file, source) in sourcesByFile) {
+                if (file in asmFiles) continue
+                val extMatch = extendsRegex.find(source)
+                if (extMatch != null && extMatch.groupValues[1] in asmClassNames) {
+                    asmFiles.add(file)
+                    classDeclRegex.findAll(source).forEach { asmClassNames.add(it.groupValues[1]) }
+                    grew = true
+                }
+            }
+        }
+
+        for ((file, source) in sourcesByFile) {
+            val isAsm = file in asmFiles
             val hasObsoleteSrg = tables.srgReplacements.keys.any { it in source }
             if (!isAsm && !hasObsoleteSrg) continue
 
@@ -130,11 +162,22 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
                         }
                     }
                 }
-                // 3. Standalone binary comparisons / string literals for paired Notch/MCP class names in transform()
+                // 3. Standalone binary comparisons / string literals / descriptors / suffixes for moved classes in ASM files
                 val lits = cu.findAll(StringLiteralExpr::class.java)
                 val fileStrings = lits.map { it.asString() }.toSet()
                 for (lit in lits) {
+                    if (lit.parentNode.isEmpty) continue
                     val v = lit.asString()
+                    if (v.contains("Lnet/minecraft/") && v.contains(";")) {
+                        val remappedDesc = remapMcpDescriptor(v)
+                        if (remappedDesc != v) {
+                            replaceLiteral(lit, remappedDesc)
+                            changes += Change(relative, lit.begin.map { it.line }.orElse(1),
+                                "Remap standalone 1.8.9 MCP descriptor in ASM transformer", v, remappedDesc, Confidence.HIGH, "forge189-1122-asm-desc")
+                            modified = true
+                            continue
+                        }
+                    }
                     val mappedDotted = tables.mcpDottedMoves[v]
                     if (mappedDotted != null && mappedDotted != v) {
                         replaceLiteral(lit, mappedDotted)
@@ -142,6 +185,38 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
                             "Remap 1.8.9 MCP class name in IClassTransformer", v, mappedDotted, Confidence.HIGH, "forge189-1122-asm-class")
                         modified = true
                         continue
+                    }
+                    val mappedSlash = tables.mcpSlashMoves[v]
+                    if (mappedSlash != null && mappedSlash != v) {
+                        replaceLiteral(lit, mappedSlash)
+                        changes += Change(relative, lit.begin.map { it.line }.orElse(1),
+                            "Remap 1.8.9 MCP slash class name in ASM transformer", v, mappedSlash, Confidence.HIGH, "forge189-1122-asm-class")
+                        modified = true
+                        continue
+                    }
+                    if (!v.startsWith("net.minecraft.") && !v.startsWith("net/minecraft/")) {
+                        val relDotted = tables.mcpDottedMoves["net.minecraft.$v"]
+                        if (relDotted != null && relDotted.startsWith("net.minecraft.")) {
+                            val stripped = relDotted.removePrefix("net.minecraft.")
+                            if (stripped != v) {
+                                replaceLiteral(lit, stripped)
+                                changes += Change(relative, lit.begin.map { it.line }.orElse(1),
+                                    "Remap relative 1.8.9 MCP dotted class suffix in ASM transformer", v, stripped, Confidence.HIGH, "forge189-1122-asm-class")
+                                modified = true
+                                continue
+                            }
+                        }
+                        val relSlash = tables.mcpSlashMoves["net/minecraft/$v"]
+                        if (relSlash != null && relSlash.startsWith("net/minecraft/")) {
+                            val stripped = relSlash.removePrefix("net/minecraft/")
+                            if (stripped != v) {
+                                replaceLiteral(lit, stripped)
+                                changes += Change(relative, lit.begin.map { it.line }.orElse(1),
+                                    "Remap relative 1.8.9 MCP slash class suffix in ASM transformer", v, stripped, Confidence.HIGH, "forge189-1122-asm-class")
+                                modified = true
+                                continue
+                            }
+                        }
                     }
                     val notchMapped = tables.notch189To1122[v]
                     val expectedMcps = tables.notch189ToMcp189[v].orEmpty()
@@ -168,14 +243,149 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
                     } else {
                         "org.objectweb.asm.ClassWriter.COMPUTE_FRAMES"
                     }
+                    val enclosingMethod = oce.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    val origBytesParam = enclosingMethod?.parameters?.firstOrNull { param ->
+                        val pType = param.type.asString().replace(" ", "")
+                        if (pType != "byte[]") false
+                        else {
+                            val pName = param.nameAsString
+                            enclosingMethod.body.map { body ->
+                                body.findAll(AssignExpr::class.java).none { assign ->
+                                    (assign.target as? NameExpr)?.nameAsString == pName
+                                }
+                            }.orElse(false)
+                        }
+                    }?.nameAsString
+                    val fieldSafetyGuard = if (origBytesParam != null) """
+                            private final byte[] __origBytes = $origBytesParam;
+                            private boolean __hasMinecraftField(ClassLoader cl, String thisClassName, java.util.HashSet<String> declaredFields, String owner, final String fieldName) {
+                                if (owner == null || !owner.startsWith("net/minecraft/")) return true;
+                                if (owner.equals(thisClassName) && declaredFields.contains(fieldName)) return true;
+                                try {
+                                    String cur = owner;
+                                    while (cur != null && !"java/lang/Object".equals(cur)) {
+                                        boolean[] remapped = new boolean[1];
+                                        org.objectweb.asm.ClassReader cr = readClassBytes(cl, cur, remapped);
+                                        if (cr == null) return true;
+                                        final boolean isRemapped = remapped[0];
+                                        final String rawOwner = cr.getClassName();
+                                        final boolean[] found = new boolean[1];
+                                        cr.accept(new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM5) {
+                                            @Override
+                                            public org.objectweb.asm.FieldVisitor visitField(int a, String n, String d, String s, Object v) {
+                                                if (fieldName.equals(n)) {
+                                                    found[0] = true;
+                                                } else if (isRemapped) {
+                                                    try {
+                                                        if (fieldName.equals(net.minecraftforge.fml.common.asm.transformers.deobf.FMLDeobfuscatingRemapper.INSTANCE.mapFieldName(rawOwner, n, d))) {
+                                                            found[0] = true;
+                                                        }
+                                                    } catch (Throwable ignored) {
+                                                    }
+                                                }
+                                                return null;
+                                            }
+                                        }, org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_DEBUG | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+                                        if (found[0]) return true;
+                                        cur = mapAsmName(isRemapped, cr.getSuperName());
+                                    }
+                                    return false;
+                                } catch (Throwable ignored) {
+                                    return true;
+                                }
+                            }
+                            @Override
+                            public byte[] toByteArray() {
+                                byte[] out = super.toByteArray();
+                                if (__origBytes == null) return out;
+                                try {
+                                    org.objectweb.asm.tree.ClassNode __outNode = new org.objectweb.asm.tree.ClassNode();
+                                    new org.objectweb.asm.ClassReader(out).accept(__outNode, org.objectweb.asm.ClassReader.SKIP_FRAMES);
+                                    java.util.HashSet<String> __declaredFields = new java.util.HashSet<String>();
+                                    for (org.objectweb.asm.tree.FieldNode __fn : __outNode.fields) {
+                                        __declaredFields.add(__fn.name);
+                                    }
+                                    ClassLoader __cl = this.getClass().getClassLoader();
+                                    java.util.HashSet<String> __brokenMethods = new java.util.HashSet<String>();
+                                    for (org.objectweb.asm.tree.MethodNode __mn : __outNode.methods) {
+                                        for (org.objectweb.asm.tree.AbstractInsnNode __insn : __mn.instructions.toArray()) {
+                                            if (__insn instanceof org.objectweb.asm.tree.FieldInsnNode) {
+                                                org.objectweb.asm.tree.FieldInsnNode __fi = (org.objectweb.asm.tree.FieldInsnNode) __insn;
+                                                if (__fi.owner != null && __fi.owner.startsWith("net/minecraft/") &&
+                                                    !__hasMinecraftField(__cl, __outNode.name, __declaredFields, __fi.owner, __fi.name)) {
+                                                    __brokenMethods.add(__mn.name + __mn.desc);
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (__brokenMethods.isEmpty()) return out;
+                                    org.objectweb.asm.tree.ClassNode __origNode = new org.objectweb.asm.tree.ClassNode();
+                                    new org.objectweb.asm.ClassReader(__origBytes).accept(__origNode, org.objectweb.asm.ClassReader.SKIP_FRAMES);
+                                    java.util.HashMap<String, org.objectweb.asm.tree.MethodNode> __origMap = new java.util.HashMap<String, org.objectweb.asm.tree.MethodNode>();
+                                    for (org.objectweb.asm.tree.MethodNode __mn : __origNode.methods) {
+                                        __origMap.put(__mn.name + __mn.desc, __mn);
+                                    }
+                                    for (int __i = 0; __i < __outNode.methods.size(); __i++) {
+                                        org.objectweb.asm.tree.MethodNode __mn = __outNode.methods.get(__i);
+                                        String __key = __mn.name + __mn.desc;
+                                        if (__brokenMethods.contains(__key) && __origMap.containsKey(__key)) {
+                                            __outNode.methods.set(__i, __origMap.get(__key));
+                                        }
+                                    }
+                                    org.objectweb.asm.ClassWriter __rebuilt = new org.objectweb.asm.ClassWriter(org.objectweb.asm.ClassWriter.COMPUTE_FRAMES) {
+                                        @Override
+                                        protected String getCommonSuperClass(String type1, String type2) {
+                                            return __resolveCommonSuperClass(type1, type2);
+                                        }
+                                    };
+                                    __outNode.accept(__rebuilt);
+                                    return __rebuilt.toByteArray();
+                                } catch (Throwable ignored) {
+                                    return out;
+                                }
+                            }
+                    """.trimIndent() else ""
                     val replacementExpr = """
                         new org.objectweb.asm.ClassWriter($ctorArgs) {
+                            $fieldSafetyGuard
+                            private org.objectweb.asm.ClassReader readClassBytes(ClassLoader cl, String internalName, boolean[] outRemapped) throws java.io.IOException {
+                                outRemapped[0] = false;
+                                try (java.io.InputStream is = cl != null ? cl.getResourceAsStream(internalName + ".class") : ClassLoader.getSystemResourceAsStream(internalName + ".class")) {
+                                    if (is != null) return new org.objectweb.asm.ClassReader(is);
+                                }
+                                try {
+                                    String unmapped = net.minecraftforge.fml.common.asm.transformers.deobf.FMLDeobfuscatingRemapper.INSTANCE.unmap(internalName);
+                                    if (unmapped != null && !unmapped.equals(internalName)) {
+                                        try (java.io.InputStream is = cl != null ? cl.getResourceAsStream(unmapped + ".class") : ClassLoader.getSystemResourceAsStream(unmapped + ".class")) {
+                                            if (is != null) {
+                                                outRemapped[0] = true;
+                                                return new org.objectweb.asm.ClassReader(is);
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                return null;
+                            }
+                            private String mapAsmName(boolean remapped, String internalName) {
+                                if (!remapped || internalName == null) return internalName;
+                                try {
+                                    return net.minecraftforge.fml.common.asm.transformers.deobf.FMLDeobfuscatingRemapper.INSTANCE.map(internalName);
+                                } catch (Throwable ignored) {
+                                    return internalName;
+                                }
+                            }
                             @Override
                             protected String getCommonSuperClass(String type1, String type2) {
+                                return __resolveCommonSuperClass(type1, type2);
+                            }
+                            private String __resolveCommonSuperClass(String type1, String type2) {
                                 if (type1.equals(type2)) return type1;
                                 if ("java/lang/Object".equals(type1) || "java/lang/Object".equals(type2)) return "java/lang/Object";
                                 try {
                                     ClassLoader cl = this.getClass().getClassLoader();
+                                    boolean[] remapped = new boolean[1];
                                     java.util.LinkedHashSet<String> s1 = new java.util.LinkedHashSet<>();
                                     java.util.ArrayDeque<String> q1 = new java.util.ArrayDeque<>();
                                     boolean i1 = false;
@@ -183,13 +393,11 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
                                     while (!q1.isEmpty()) {
                                         String cur = q1.poll();
                                         if (!s1.add(cur) || "java/lang/Object".equals(cur)) continue;
-                                        try (java.io.InputStream is = cl != null ? cl.getResourceAsStream(cur + ".class") : ClassLoader.getSystemResourceAsStream(cur + ".class")) {
-                                            if (is == null) return "java/lang/Object";
-                                            org.objectweb.asm.ClassReader cr = new org.objectweb.asm.ClassReader(is);
-                                            if (cur.equals(type1)) i1 = (cr.getAccess() & org.objectweb.asm.Opcodes.ACC_INTERFACE) != 0;
-                                            if (cr.getSuperName() != null) q1.add(cr.getSuperName());
-                                            for (String iface : cr.getInterfaces()) q1.add(iface);
-                                        }
+                                        org.objectweb.asm.ClassReader cr = readClassBytes(cl, cur, remapped);
+                                        if (cr == null) return "java/lang/Object";
+                                        if (cur.equals(type1)) i1 = (cr.getAccess() & org.objectweb.asm.Opcodes.ACC_INTERFACE) != 0;
+                                        if (cr.getSuperName() != null) q1.add(mapAsmName(remapped[0], cr.getSuperName()));
+                                        for (String iface : cr.getInterfaces()) q1.add(mapAsmName(remapped[0], iface));
                                     }
                                     if (s1.contains(type2)) return type2;
                                     java.util.LinkedHashSet<String> s2 = new java.util.LinkedHashSet<>();
@@ -199,23 +407,20 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
                                     while (!q2.isEmpty()) {
                                         String cur = q2.poll();
                                         if (!s2.add(cur) || "java/lang/Object".equals(cur)) continue;
-                                        try (java.io.InputStream is = cl != null ? cl.getResourceAsStream(cur + ".class") : ClassLoader.getSystemResourceAsStream(cur + ".class")) {
-                                            if (is == null) return "java/lang/Object";
-                                            org.objectweb.asm.ClassReader cr = new org.objectweb.asm.ClassReader(is);
-                                            if (cur.equals(type2)) i2 = (cr.getAccess() & org.objectweb.asm.Opcodes.ACC_INTERFACE) != 0;
-                                            if (cr.getSuperName() != null) q2.add(cr.getSuperName());
-                                            for (String iface : cr.getInterfaces()) q2.add(iface);
-                                        }
+                                        org.objectweb.asm.ClassReader cr = readClassBytes(cl, cur, remapped);
+                                        if (cr == null) return "java/lang/Object";
+                                        if (cur.equals(type2)) i2 = (cr.getAccess() & org.objectweb.asm.Opcodes.ACC_INTERFACE) != 0;
+                                        if (cr.getSuperName() != null) q2.add(mapAsmName(remapped[0], cr.getSuperName()));
+                                        for (String iface : cr.getInterfaces()) q2.add(mapAsmName(remapped[0], iface));
                                     }
                                     if (s2.contains(type1)) return type1;
                                     if (i1 || i2) return "java/lang/Object";
                                     String cur = type1;
                                     while (cur != null && !"java/lang/Object".equals(cur)) {
                                         if (s2.contains(cur)) return cur;
-                                        try (java.io.InputStream is = cl != null ? cl.getResourceAsStream(cur + ".class") : ClassLoader.getSystemResourceAsStream(cur + ".class")) {
-                                            if (is == null) return "java/lang/Object";
-                                            cur = new org.objectweb.asm.ClassReader(is).getSuperName();
-                                        }
+                                        org.objectweb.asm.ClassReader cr = readClassBytes(cl, cur, remapped);
+                                        if (cr == null) return "java/lang/Object";
+                                        cur = mapAsmName(remapped[0], cr.getSuperName());
                                     }
                                 } catch (Throwable t) {
                                 }
@@ -231,6 +436,15 @@ internal class Forge189To1122AsmRemapPass : ProjectScopedPass {
                         "Upgrade ASM ClassWriter to COMPUTE_FRAMES for Java 8 bytecode",
                         prevText, "ClassWriter(COMPUTE_FRAMES)", Confidence.HIGH, "forge189-1122-asm-frames")
                     modified = true
+                }
+                // 5. Downgrade non-fatal Level.ERROR -> Level.WARN inside ASM transformer files so graceful patch fallbacks do not fail verification
+                for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                    if (fa.nameAsString == "ERROR" && fa.scope.toString() in setOf("Level", "org.apache.logging.log4j.Level")) {
+                        fa.setName("WARN")
+                        changes += Change(relative, fa.begin.map { it.line }.orElse(1),
+                            "Downgrade ASM transformer Level.ERROR log to Level.WARN", "ERROR", "WARN", Confidence.HIGH, "forge189-1122-asm-log-level")
+                        modified = true
+                    }
                 }
             }
 

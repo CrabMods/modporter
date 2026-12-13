@@ -1,0 +1,71 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.dispenser.IBlockSource;
+import net.minecraft.util.EnumBlockRenderType;
+import net.minecraft.util.math.AxisAlignedBB;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.IBlockAccess;
+import net.minecraft.world.World;
+
+public final class LegacyWorlds {
+    private LegacyWorlds() {}
+
+    public static void markBlockForUpdate(World world, BlockPos pos) {
+        if (world == null || pos == null) {
+            return;
+        }
+        IBlockState state = world.getBlockState(pos);
+        world.notifyBlockUpdate(pos, state, state, 3);
+    }
+
+    public static int getBlockMetadata(IBlockSource source) {
+        if (source == null) {
+            return 0;
+        }
+        IBlockState state = source.getBlockState();
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    public static IBlockState orBlockState(IBlockState state, IBlockAccess world, BlockPos pos) {
+        return state != null ? state : (world != null && pos != null ? world.getBlockState(pos) : null);
+    }
+
+    public static AxisAlignedBB worldSpaceBox(AxisAlignedBB bb, BlockPos pos) {
+        if (bb == null || bb == Block.NULL_AABB) {
+            return null;
+        }
+        return pos == null ? bb : bb.offset(pos);
+    }
+
+    public static AxisAlignedBB localSpaceBox(AxisAlignedBB bb, BlockPos pos) {
+        if (bb == null) {
+            return Block.NULL_AABB;
+        }
+        return pos == null ? bb : bb.offset(-pos.getX(), -pos.getY(), -pos.getZ());
+    }
+
+    public static int legacyRenderType(EnumBlockRenderType type) {
+        if (type == null) {
+            return 3;
+        }
+        switch (type) {
+            case INVISIBLE: return -1;
+            case LIQUID: return 1;
+            case ENTITYBLOCK_ANIMATED: return 2;
+            case MODEL:
+            default: return 3;
+        }
+    }
+
+    public static EnumBlockRenderType enumRenderType(int legacyType) {
+        switch (legacyType) {
+            case -1: return EnumBlockRenderType.INVISIBLE;
+            case 1: return EnumBlockRenderType.LIQUID;
+            case 2: return EnumBlockRenderType.ENTITYBLOCK_ANIMATED;
+            case 3:
+            default: return EnumBlockRenderType.MODEL;
+        }
+    }
+}

@@ -1,18 +1,34 @@
 package $C;
 
 import com.google.common.base.Optional;
+import java.io.IOException;
 import java.util.Collections;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.ModelBiped;
+import net.minecraft.client.renderer.ItemMeshDefinition;
+import net.minecraft.client.renderer.ItemModelMesher;
+import net.minecraft.client.renderer.RenderItem;
 import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
 import net.minecraft.client.renderer.block.model.ItemOverride;
 import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.client.renderer.block.model.ModelBakery;
+import net.minecraft.client.renderer.block.model.ModelResourceLocation;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
+import net.minecraftforge.client.event.ModelRegistryEvent;
+import net.minecraftforge.client.model.IModel;
+import net.minecraftforge.client.model.ModelLoader;
+import net.minecraftforge.client.model.ModelLoaderRegistry;
 import net.minecraftforge.client.model.pipeline.UnpackedBakedQuad;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.model.IModelPart;
 import net.minecraftforge.common.model.IModelState;
 import net.minecraftforge.common.model.TRSRTransformation;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 
 public final class LegacyModels {
     public interface SmartItemHandler {
@@ -45,5 +61,121 @@ public final class LegacyModels {
             builder.setTexture(mc.getTextureMapBlocks().getMissingSprite());
         }
         return builder.build();
+    }
+
+    public static ModelBiped.ArmPose armPoseFromLegacy(int heldItem) {
+        switch (heldItem) {
+            case 1:
+                return ModelBiped.ArmPose.ITEM;
+            case 3:
+                return ModelBiped.ArmPose.BLOCK;
+            case 4:
+                return ModelBiped.ArmPose.BOW_AND_ARROW;
+            default:
+                return ModelBiped.ArmPose.EMPTY;
+        }
+    }
+
+    public static int legacyFromArmPose(ModelBiped.ArmPose pose) {
+        if (pose == null) {
+            return 0;
+        }
+        switch (pose) {
+            case ITEM:
+                return 1;
+            case BLOCK:
+                return 3;
+            case BOW_AND_ARROW:
+                return 4;
+            default:
+                return 0;
+        }
+    }
+
+    public static void addVariantName(Item item, String... names) {
+        if (item == null || names == null || names.length == 0) {
+            return;
+        }
+        ResourceLocation[] locs = new ResourceLocation[names.length];
+        for (int i = 0; i < names.length; i++) {
+            locs[i] = new ResourceLocation(names[i]);
+        }
+        ModelBakery.registerItemVariants(item, locs);
+    }
+
+    public static IModel getModel(ResourceLocation location) throws IOException {
+        try {
+            return ModelLoaderRegistry.getModel(location);
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException(e);
+        }
+    }
+
+    public static void renderItemForEntity(
+        RenderItem renderItem,
+        ItemStack stack,
+        EntityLivingBase entity,
+        ItemCameraTransforms.TransformType transform
+    ) {
+        if (renderItem == null || LegacyItemStacks.isEmpty(stack)) {
+            return;
+        }
+        if (entity == null) {
+            renderItem.renderItem(stack, transform);
+        } else {
+            renderItem.renderItem(stack, entity, transform, false);
+        }
+    }
+
+    public static final class ModelRegistryHandler {
+        private final Runnable task;
+        private boolean ran;
+
+        public ModelRegistryHandler(Runnable task) {
+            this.task = task;
+        }
+
+        @SubscribeEvent
+        public void onRegisterModels(ModelRegistryEvent event) {
+            if (!ran) {
+                ran = true;
+                task.run();
+            }
+        }
+    }
+
+    public static void onModelRegistry(final Runnable task) {
+        if (task == null) {
+            return;
+        }
+        MinecraftForge.EVENT_BUS.register(new ModelRegistryHandler(task));
+    }
+
+    public static ItemModelMesher itemModelMesher(RenderItem renderItem) {
+        return renderItem != null ? renderItem.getItemModelMesher() : null;
+    }
+
+    public static void registerItemMesh(ItemModelMesher mesher, Item item, ItemMeshDefinition mesh) {
+        if (item == null || mesh == null) {
+            return;
+        }
+        if (mesher != null) {
+            mesher.register(item, mesh);
+        } else {
+            ModelLoader.setCustomMeshDefinition(item, mesh);
+        }
+    }
+
+    public static void registerItemModel(ItemModelMesher mesher, Item item, int meta, ModelResourceLocation location) {
+        if (item == null || location == null) {
+            return;
+        }
+        if (mesher != null) {
+            mesher.register(item, meta, location);
+        } else {
+            ModelLoader.setCustomModelResourceLocation(item, meta, location);
+        }
     }
 }

@@ -1,9 +1,11 @@
 LegacyAchievement
+LegacyAchievementList
 LegacyAchievementPage
 LegacyBiomeDictionary
 LegacyChestGenHooks
 LegacyCrashReports
 LegacyDataWatcher
+LegacyEnchantments
 LegacyEntities
 LegacyEntityProperties
 LegacyExtendedEntityProperties
@@ -13,7 +15,11 @@ LegacyInventory
 LegacyItemColors
 LegacyItemStacks
 LegacyLanguageRegistry
+LegacyMissingMappingsEvent
 LegacyModels
+LegacyPlayerInteract
 LegacyPotions
 LegacySounds
+LegacyTypes
 LegacyWeightedRandomChestContent
+LegacyWorlds

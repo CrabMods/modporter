@@ -54,10 +54,14 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
                 "ForgeGradle:2.x", "ForgeGradle:3.+", Confidence.HIGH, "forge189-1122-gradle-sdk")
         }
 
-        // Update build.properties / gradle.properties MC & Forge versions if referenced
-        for (propName in listOf("build.properties", "gradle.properties")) {
-            val propFile = project.resolve(propName)
-            if (!Files.isRegularFile(propFile)) continue
+        // Update any root *.properties files (build.properties, gradle.properties, mod.properties, etc.)
+        val propFiles = Files.list(project).use { stream ->
+            stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".properties") }
+                .sorted()
+                .toList()
+        }
+        for (propFile in propFiles) {
+            val propName = propFile.fileName.toString()
             val propBefore = Files.readString(propFile)
             val propAfter = rewriteProperties(propBefore)
             if (propAfter != propBefore) {
@@ -109,6 +113,22 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
             Regex("""(?m)^[ \t]*plugins\s*\{[^}]*net\.minecraftforge\.gradle\.forge[^}]*\}[ \t]*\r?\n?"""),
             ""
         )
+        val maskedForIde = SourceMask.mask(text)
+        if (Regex("""(?m)^\s*idea\s*\{""").containsMatchIn(maskedForIde) && "plugin: 'idea'" !in text && "plugin: \"idea\"" !in text) {
+            text = text.replace("apply plugin: 'net.minecraftforge.gradle'", "apply plugin: 'net.minecraftforge.gradle'${nl}apply plugin: 'idea'")
+        }
+        if (Regex("""(?m)^\s*eclipse\s*\{""").containsMatchIn(maskedForIde) && "plugin: 'eclipse'" !in text && "plugin: \"eclipse\"" !in text) {
+            text = text.replace("apply plugin: 'net.minecraftforge.gradle'", "apply plugin: 'net.minecraftforge.gradle'${nl}apply plugin: 'eclipse'")
+        }
+        if (Regex("""\bsourceJar\b""").containsMatchIn(maskedForIde) && !Regex("""\btask\s+sourceJar\b""").containsMatchIn(maskedForIde)) {
+            val sourceJarTask = "task sourceJar(type: Jar) {${nl}    classifier = 'sources'${nl}    from sourceSets.main.allSource${nl}}${nl}"
+            val artifactsMatch = Regex("""(?m)^\s*artifacts\s*\{""").find(text)
+            text = if (artifactsMatch != null) {
+                text.substring(0, artifactsMatch.range.first) + sourceJarTask + text.substring(artifactsMatch.range.first)
+            } else {
+                text.replace("apply plugin: 'net.minecraftforge.gradle'", "apply plugin: 'net.minecraftforge.gradle'${nl}$sourceJarTask")
+            }
+        }
 
         // 3. Rewrite minecraft { ... } block: keep mappings/runs cleanly, remove FG2-only version/runDir/replace/replaceIn
         val replaceRules = mutableListOf<Pair<String, String>>()
@@ -128,10 +148,15 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         // 5. Fix FG2 project.minecraft.version references in processResources / archivesBaseName / etc.
         text = text.replace(Regex("""\bproject\.minecraft\.version\b"""), "'1.12.2'")
         text = text.replace(Regex("""\bminecraft\.version\b"""), "'1.12.2'")
+        text = text.replace(Regex("""from\s*\(\s*(['"])build/classes/main\1\s*\)"""), "from(sourceSets.main.output)")
         text = text.replace("1.8.9", "1.12.2")
         text = text.replace(Regex("""11\.15\.1\.\d+"""), TARGET_FORGE_VERSION)
 
         // 6. Java 1.8 source/target compatibility & UTF-8 encoding
+        text = text.replace(
+            Regex("""((?:sourceCompatibility|targetCompatibility)(?:\s*=\s*(?:sourceCompatibility|targetCompatibility))*\s*=\s*)(?:['"]?1\.[67]['"]?|JavaVersion\.VERSION_1_[67])"""),
+            "${'$'}1'1.8'"
+        )
         if ("sourceCompatibility" !in text) {
             text = text.replace(
                 "apply plugin: 'net.minecraftforge.gradle'",
@@ -145,6 +170,26 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         // 7. Token replacements from legacy FG2 minecraft.replace/replaceIn
         if (replaceRules.isNotEmpty()) {
             text += buildReplaceTaskBlock(replaceRules, replaceInFiles, nl)
+        }
+
+        // 7.5 Compile bundled API stubs (`src/api/java` or `api` sourceSet) against Forge/compile libs for `main` without shipping them in jar
+        val maskedForApi = SourceMask.mask(text)
+        val hasApiBlock = Regex("""(?m)^\s*api\s*\{""").containsMatchIn(maskedForApi)
+        val hasDefaultApiDir = project != null && Files.isDirectory(project.resolve("src/api/java"))
+        if ((hasApiBlock || hasDefaultApiDir) && "sourceSets.api.output" !in text) {
+            val apiSrcLine = if (hasApiBlock) "" else "${nl}        java { srcDir 'src/api/java' }"
+            text += """
+                |
+                |sourceSets {
+                |    api {$apiSrcLine
+                |        compileClasspath += configurations.compile + (configurations.findByName('minecraft') ?: files())
+                |    }
+                |    main {
+                |        compileClasspath += sourceSets.api.output
+                |    }
+                |}
+                |compileJava.dependsOn(compileApiJava)
+            """.trimMargin().replace("\n", nl) + nl
         }
 
         // 8. Reobfuscate jar in FG3
@@ -204,27 +249,30 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
             |
             |def modporterReplacedSrc = file("${'$'}buildDir/modporter-replaced-src")
             |task modporterPrepareReplacedSources {
-            |    def origSrc = sourceSets.main.java.srcDirs.collect { fileTree(it) }.sum()
+            |    def origSrc = sourceSets.main.java
             |    inputs.files origSrc
             |    outputs.dir modporterReplacedSrc
             |    doLast {
             |        delete modporterReplacedSrc
-            |        sourceSets.main.java.srcDirs.each { root ->
-            |            copy {
-            |                from root
-            |                into modporterReplacedSrc
-            |                exclude {
-            |                    !it.isDirectory() && ($excludeCheck)
-            |                }
+            |        copy {
+            |            from(sourceSets.main.java)
+            |            into modporterReplacedSrc
+            |            exclude {
+            |                !it.isDirectory() && ($excludeCheck)
             |            }
-            |            fileTree(root).matching { include '**/*.java' }.each { f ->
+            |        }
+            |        sourceSets.main.java.each { f ->
+            |            if (f.name.endsWith('.java')) {
             |                if ($copyCheck) {
-            |                    def rel = root.toPath().relativize(f.toPath()).toString()
-            |                    def out = new File(modporterReplacedSrc, rel)
-            |                    out.parentFile.mkdirs()
-            |                    def content = f.getText('UTF-8')
+            |                    def root = sourceSets.main.java.srcDirs.find { f.toPath().startsWith(it.toPath()) }
+            |                    if (root != null) {
+            |                        def rel = root.toPath().relativize(f.toPath()).toString()
+            |                        def out = new File(modporterReplacedSrc, rel)
+            |                        out.parentFile.mkdirs()
+            |                        def content = f.getText('UTF-8')
             |$replacements
-            |                    out.setText(content, 'UTF-8')
+            |                        out.setText(content, 'UTF-8')
+            |                    }
             |                }
             |            }
             |        }
@@ -240,7 +288,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
     private fun rewriteProperties(props: String): String =
         props
             .replace(Regex("""(?m)^([ \t]*(?:mc_version|mcversion|minecraft_version|minecraftVersion)[ \t]*[=:][ \t]*)1\.8\.9([ \t]*\r?$)"""), "${'$'}11.12.2${'$'}2")
-            .replace(Regex("""(?m)^([ \t]*(?:forge_version|forgeVersion)[ \t]*[=:][ \t]*)[\d.]+([ \t]*\r?$)"""), "${'$'}1$TARGET_FORGE_VERSION${'$'}2")
+            .replace(Regex("""(?m)^([ \t]*(?:forge_version|forgeversion|forgeVersion)[ \t]*[=:][ \t]*)[\d.]+([ \t]*\r?$)"""), "${'$'}1$TARGET_FORGE_VERSION${'$'}2")
 
     private fun synthesizeFlatBuild(project: Path): String {
         val javaDirs = Forge189JavaLayout.sourceRoots(project, includeTests = false, resources = false)

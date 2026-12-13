@@ -1207,3 +1207,569 @@ public boolean isEmpty() {
     }
     return true;
 }
+
+# ---- Achievements, Model Retexturing, UseItem Event & Legacy MissingMappings -------------------------------
+
+== type net.minecraft.stats.AchievementList
+$C.LegacyAchievementList
+
+== call net.minecraft.entity.player.EntityPlayer#triggerAchievement(net.minecraft.stats.StatBase)
+$r.addStat($0)
+
+== type net.minecraftforge.client.model.IRetexturableModel
+net.minecraftforge.client.model.IModel
+
+== type net.minecraftforge.event.entity.player.PlayerUseItemEvent
+net.minecraftforge.event.entity.living.LivingEntityUseItemEvent
+
+== type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Start
+net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Start
+
+== type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Tick
+net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Tick
+
+== type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Stop
+net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Stop
+
+== type net.minecraftforge.event.entity.player.PlayerUseItemEvent$Finish
+net.minecraftforge.event.entity.living.LivingEntityUseItemEvent$Finish
+
+== get net.minecraftforge.event.entity.player.PlayerUseItemEvent#item
+$r.getItem()
+
+== get net.minecraftforge.event.entity.player.PlayerUseItemEvent#duration
+$r.getDuration()
+
+== set net.minecraftforge.event.entity.player.PlayerUseItemEvent#duration
+$r.setDuration($v)
+
+== get net.minecraftforge.event.entity.player.PlayerUseItemEvent#entityPlayer
+($r.getEntityLiving() instanceof net.minecraft.entity.player.EntityPlayer ? (net.minecraft.entity.player.EntityPlayer) $r.getEntityLiving() : null)
+
+== get net.minecraftforge.event.entity.player.PlayerUseItemEvent$Finish#result
+$r.getResultStack()
+
+== set net.minecraftforge.event.entity.player.PlayerUseItemEvent$Finish#result
+$r.setResultStack($v)
+
+== type net.minecraftforge.fml.common.event.FMLMissingMappingsEvent
+$C.LegacyMissingMappingsEvent
+
+== type net.minecraftforge.fml.common.event.FMLMissingMappingsEvent$MissingMapping
+$C.LegacyMissingMappingsEvent$MissingMapping
+
+== type net.minecraftforge.fml.common.event.FMLMissingMappingsEvent$Action
+$C.LegacyMissingMappingsEvent$Action
+
+== type net.minecraftforge.fml.common.registry.GameRegistry$Type
+$C.LegacyGameRegistry$Type
+
+== get net.minecraftforge.fml.common.registry.GameRegistry$Type#BLOCK
+$C.LegacyGameRegistry.Type.BLOCK
+
+== get net.minecraftforge.fml.common.registry.GameRegistry$Type#ITEM
+$C.LegacyGameRegistry.Type.ITEM
+
+# ---- Player / Living / Entity Held Item, Use Item & Interaction ----------------------------------------------
+
+== call net.minecraft.entity.player.EntityPlayer#getCurrentEquippedItem()
+$r.getHeldItemMainhand()
+
+== call net.minecraft.entity.player.EntityPlayer#destroyCurrentEquippedItem()
+$r.setHeldItem(net.minecraft.util.EnumHand.MAIN_HAND, net.minecraft.item.ItemStack.EMPTY)
+
+== call net.minecraft.entity.player.EntityPlayer#getHeldItem()
+$r.getHeldItemMainhand()
+
+== call net.minecraft.entity.EntityLivingBase#getHeldItem()
+$r.getHeldItemMainhand()
+
+== call net.minecraft.entity.player.EntityPlayer#isUsingItem()
+$r.isHandActive()
+
+== call net.minecraft.entity.player.EntityPlayer#getItemInUse()
+$r.getActiveItemStack()
+
+== call net.minecraft.entity.player.EntityPlayer#getItemInUseDuration()
+$r.getItemInUseMaxCount()
+
+== call net.minecraft.entity.player.EntityPlayer#clearItemInUse()
+$r.resetActiveHand()
+
+== call net.minecraft.entity.player.EntityPlayer#stopUsingItem()
+$r.stopActiveHand()
+
+== call net.minecraft.entity.EntityLivingBase#getEquipmentInSlot(int)
+$r.getItemStackFromSlot($C.LegacyEntities.equipmentSlot($0))
+
+== call net.minecraft.entity.EntityLivingBase#getCurrentArmor(int)
+$r.getItemStackFromSlot($C.LegacyEntities.armorSlot($0))
+
+== call net.minecraft.entity.Entity#interactFirst(net.minecraft.entity.player.EntityPlayer)
+$r.processInitialInteract($0, net.minecraft.util.EnumHand.MAIN_HAND)
+
+# ---- InventoryPlayer, ItemStack & Enchantments -------------------------------------------------------------
+
+== call net.minecraft.entity.player.InventoryPlayer#setCurrentItem(net.minecraft.item.Item,int,boolean,boolean)
+$C.LegacyInventory.setCurrentItem($r, $0, $1, $2, $3)
+
+== override net.minecraft.entity.player.InventoryPlayer#consumeInventoryItem(net.minecraft.item.Item) retain
+# Retained method; InventoryPlayer removed consumeInventoryItem
+
+== call net.minecraft.entity.player.InventoryPlayer#consumeInventoryItem(net.minecraft.item.Item)
+$C.LegacyInventory.consumeInventoryItem($r, $0)
+
+== override net.minecraft.entity.player.InventoryPlayer#hasItem(net.minecraft.item.Item) retain
+# Retained method; InventoryPlayer removed hasItem
+
+== call net.minecraft.entity.player.InventoryPlayer#hasItem(net.minecraft.item.Item)
+$C.LegacyInventory.hasItem($r, $0)
+
+== override net.minecraft.entity.player.InventoryPlayer#getStrVsBlock(net.minecraft.block.Block) retain
+@Override
+public float getDestroySpeed(net.minecraft.block.state.IBlockState a0) {
+    return $self(a0.getBlock());
+}
+
+== call net.minecraft.entity.player.InventoryPlayer#getStrVsBlock(net.minecraft.block.Block) super
+super.getDestroySpeed($0.getDefaultState())
+
+== call net.minecraft.entity.player.InventoryPlayer#getStrVsBlock(net.minecraft.block.Block) nonsuper
+$r.getDestroySpeed($0.getDefaultState())
+
+== call net.minecraft.item.ItemStack#getStrVsBlock(net.minecraft.block.Block)
+$r.getDestroySpeed($0.getDefaultState())
+
+== call net.minecraft.item.ItemStack#getAttributeModifiers()
+$r.getAttributeModifiers(net.minecraft.inventory.EntityEquipmentSlot.MAINHAND)
+
+== call net.minecraft.item.ItemStack#useItemRightClick(net.minecraft.world.World,net.minecraft.entity.player.EntityPlayer)
+$r.useItemRightClick($0, $1, net.minecraft.util.EnumHand.MAIN_HAND).getResult()
+
+== call net.minecraft.item.ItemEnchantedBook#getEnchantedItemStack(net.minecraft.enchantment.EnchantmentData)
+net.minecraft.item.ItemEnchantedBook.getEnchantedItemStack($0)
+
+== call net.minecraft.item.ItemEnchantedBook#addEnchantment(net.minecraft.item.ItemStack,net.minecraft.enchantment.EnchantmentData)
+net.minecraft.item.ItemEnchantedBook.addEnchantment($0, $1)
+
+== call net.minecraft.item.ItemEnchantedBook#getEnchantments(net.minecraft.item.ItemStack)
+net.minecraft.item.ItemEnchantedBook.getEnchantments($0)
+
+== call net.minecraft.enchantment.Enchantment#getEnchantmentById(int)
+net.minecraft.enchantment.Enchantment.getEnchantmentByID($0)
+
+# ---- PlayerInteractEvent, EntityInteractEvent, ArrowNockEvent & Living Damage Events ----------------------
+
+== type net.minecraftforge.event.entity.player.PlayerInteractEvent$Action
+$C.LegacyPlayerInteract$Action
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#action
+$C.LegacyPlayerInteract.getAction($r)
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#localPos
+$C.LegacyPlayerInteract.getLocalPos($r)
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#useBlock
+$C.LegacyPlayerInteract.getUseBlock($r)
+
+== set net.minecraftforge.event.entity.player.PlayerInteractEvent#useBlock
+$C.LegacyPlayerInteract.setUseBlock($r, $v)
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#useItem
+$C.LegacyPlayerInteract.getUseItem($r)
+
+== set net.minecraftforge.event.entity.player.PlayerInteractEvent#useItem
+$C.LegacyPlayerInteract.setUseItem($r, $v)
+
+== new net.minecraftforge.event.entity.player.PlayerInteractEvent(net.minecraft.entity.player.EntityPlayer,net.minecraftforge.event.entity.player.PlayerInteractEvent$Action,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,net.minecraft.world.World)
+$C.LegacyPlayerInteract.create($0, $1, $2, $3, $4, null)
+
+== new net.minecraftforge.event.entity.player.PlayerInteractEvent(net.minecraft.entity.player.EntityPlayer,net.minecraftforge.event.entity.player.PlayerInteractEvent$Action,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,net.minecraft.world.World,net.minecraft.util.Vec3)
+$C.LegacyPlayerInteract.create($0, $1, $2, $3, $4, $5)
+
+== new net.minecraftforge.event.entity.player.EntityInteractEvent(net.minecraft.entity.player.EntityPlayer,net.minecraft.entity.Entity)
+new net.minecraftforge.event.entity.player.PlayerInteractEvent.EntityInteract($0, net.minecraft.util.EnumHand.MAIN_HAND, $1)
+
+== get net.minecraftforge.event.entity.player.ArrowNockEvent#result
+$C.LegacyPlayerInteract.getArrowNockResult($r)
+
+== set net.minecraftforge.event.entity.player.ArrowNockEvent#result
+$C.LegacyPlayerInteract.setArrowNockResult($r, $v)
+
+== call net.minecraftforge.event.entity.player.ArrowNockEvent#setCanceled(boolean)
+$C.LegacyPlayerInteract.setArrowNockCanceled($r, $0)
+
+== get net.minecraftforge.event.entity.living.LivingHurtEvent#ammount
+$r.getAmount()
+
+== set net.minecraftforge.event.entity.living.LivingHurtEvent#ammount
+$r.setAmount($v)
+
+== get net.minecraftforge.event.entity.living.LivingAttackEvent#ammount
+$r.getAmount()
+
+# ---- ModelBiped, EntityArrow, EnumHelper, World, Dispenser & StatList --------------------------------------
+
+== get net.minecraft.client.model.ModelBiped#heldItemLeft
+$C.LegacyModels.legacyFromArmPose($r.leftArmPose)
+
+== set net.minecraft.client.model.ModelBiped#heldItemLeft
+$r.leftArmPose = $C.LegacyModels.armPoseFromLegacy($v)
+
+== get net.minecraft.client.model.ModelBiped#heldItemRight
+$C.LegacyModels.legacyFromArmPose($r.rightArmPose)
+
+== set net.minecraft.client.model.ModelBiped#heldItemRight
+$r.rightArmPose = $C.LegacyModels.armPoseFromLegacy($v)
+
+== get net.minecraft.entity.projectile.EntityArrow#canBePickedUp
+$r.pickupStatus.ordinal()
+
+== set net.minecraft.entity.projectile.EntityArrow#canBePickedUp
+$r.pickupStatus = net.minecraft.entity.projectile.EntityArrow.PickupStatus.getByOrdinal($v)
+
+== call net.minecraftforge.common.util.EnumHelper#addArmorMaterial(java.lang.String,java.lang.String,int,int[],int)
+net.minecraftforge.common.util.EnumHelper.addArmorMaterial($0, $1, $2, $3, $4, net.minecraft.init.SoundEvents.ITEM_ARMOR_EQUIP_GENERIC, 0.0F)
+
+== call net.minecraft.world.World#markBlockForUpdate(net.minecraft.util.BlockPos)
+$C.LegacyWorlds.markBlockForUpdate($r, $0)
+
+== call net.minecraft.dispenser.IBlockSource#getBlockMetadata()
+$C.LegacyWorlds.getBlockMetadata($r)
+
+== call net.minecraft.block.BlockDispenser#getFacing(int)
+net.minecraft.util.EnumFacing.getFront(($0) & 7)
+
+== get net.minecraft.stats.StatList#generalStats
+net.minecraft.stats.StatList.BASIC_STATS
+
+== get net.minecraft.stats.StatList#itemStats
+net.minecraft.stats.StatList.USE_ITEM_STATS
+
+== get net.minecraft.stats.StatList#objectMineStats
+net.minecraft.stats.StatList.MINE_BLOCK_STATS
+
+== get net.minecraft.stats.StatList#minutesPlayedStat
+net.minecraft.stats.StatList.PLAY_ONE_MINUTE
+
+== get net.minecraft.stats.StatList#timeSinceDeathStat
+net.minecraft.stats.StatList.TIME_SINCE_DEATH
+
+== get net.minecraft.stats.StatList#distanceWalkedStat
+net.minecraft.stats.StatList.WALK_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceCrouchedStat
+net.minecraft.stats.StatList.CROUCH_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceSprintedStat
+net.minecraft.stats.StatList.SPRINT_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceClimbedStat
+net.minecraft.stats.StatList.CLIMB_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceFlownStat
+net.minecraft.stats.StatList.FLY_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceDoveStat
+net.minecraft.stats.StatList.DIVE_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceByMinecartStat
+net.minecraft.stats.StatList.MINECART_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceByBoatStat
+net.minecraft.stats.StatList.BOAT_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceByPigStat
+net.minecraft.stats.StatList.PIG_ONE_CM
+
+== get net.minecraft.stats.StatList#distanceByHorseStat
+net.minecraft.stats.StatList.HORSE_ONE_CM
+
+== get net.minecraft.stats.StatList#damageDealtStat
+net.minecraft.stats.StatList.DAMAGE_DEALT
+
+== get net.minecraft.stats.StatList#damageTakenStat
+net.minecraft.stats.StatList.DAMAGE_TAKEN
+
+== get net.minecraft.stats.StatList#deathsStat
+net.minecraft.stats.StatList.DEATHS
+
+== get net.minecraft.stats.StatList#mobKillsStat
+net.minecraft.stats.StatList.MOB_KILLS
+
+== get net.minecraft.stats.StatList#fishCaughtStat
+net.minecraft.stats.StatList.FISH_CAUGHT
+
+== get net.minecraft.stats.StatList#timesTalkedToVillagerStat
+net.minecraft.stats.StatList.TALKED_TO_VILLAGER
+
+== get net.minecraft.stats.StatList#timesTradedWithVillagerStat
+net.minecraft.stats.StatList.TRADED_WITH_VILLAGER
+
+# ---- RayTraceResult, CameraTransforms, RenderItem, LayerArmorBase, ModelLoader & ModelBlock -----------------
+
+== type net.minecraft.util.MovingObjectPosition$MovingObjectType
+net.minecraft.util.math.RayTraceResult$Type
+
+== get net.minecraft.client.renderer.block.model.ItemCameraTransforms$TransformType#FIRST_PERSON
+net.minecraft.client.renderer.block.model.ItemCameraTransforms.TransformType.FIRST_PERSON_RIGHT_HAND
+
+== get net.minecraft.client.renderer.block.model.ItemCameraTransforms#thirdPerson
+$r.thirdperson_right
+
+== get net.minecraft.client.renderer.block.model.ItemCameraTransforms#firstPerson
+$r.firstperson_right
+
+== call net.minecraft.client.renderer.entity.RenderItem#renderItemModelForEntity(net.minecraft.item.ItemStack,net.minecraft.entity.EntityLivingBase,net.minecraft.client.renderer.block.model.ItemCameraTransforms$TransformType)
+$C.LegacyModels.renderItemForEntity($r, $0, $1, $2)
+
+== call net.minecraft.client.renderer.entity.layers.LayerArmorBase#getArmorModel(int)
+$r.getModelFromSlot($C.LegacyEntities.equipmentSlot($0))
+
+== call net.minecraftforge.client.ForgeHooksClient#getArmorModel(net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack,int,net.minecraft.client.model.ModelBiped)
+net.minecraftforge.client.ForgeHooksClient.getArmorModel($0, $1, $C.LegacyEntities.equipmentSlot($2), $3)
+
+== call net.minecraft.client.resources.model.ModelBakery#addVariantName(net.minecraft.item.Item,java.lang.String[]) forward-tail
+$C.LegacyModels.addVariantName($0)
+
+== call net.minecraftforge.client.model.ModelLoader#getModel(net.minecraft.util.ResourceLocation)
+$C.LegacyModels.getModel($0)
+
+== new net.minecraftforge.client.model.IFlexibleBakedModel$Wrapper(net.minecraft.client.resources.model.IBakedModel,net.minecraft.client.renderer.vertex.VertexFormat)
+($0)
+
+== call net.minecraftforge.client.model.animation.Animation#loadVanillaAnimation(net.minecraft.util.ResourceLocation)
+net.minecraftforge.client.model.animation.ModelBlockAnimation.loadVanillaAnimation(net.minecraft.client.Minecraft.getMinecraft().getResourceManager(), $0)
+
+== new net.minecraft.client.renderer.block.model.ModelBlock(net.minecraft.util.ResourceLocation,java.util.List,java.util.Map,boolean,boolean,net.minecraft.client.renderer.block.model.ItemCameraTransforms)
+new net.minecraft.client.renderer.block.model.ModelBlock($0, $1, $2, $3, $4, $5, java.util.Collections.<net.minecraft.client.renderer.block.model.ItemOverride>emptyList())
+
+# ---- Block, TileEntity & TESR ------------------------------------------------------------------------------
+
+== call net.minecraft.block.Block#isAir(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos)
+$r.isAir($0.getBlockState($1), $0, $1)
+
+== call net.minecraft.block.Block#getPickBlock(net.minecraft.util.MovingObjectPosition,net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.entity.player.EntityPlayer)
+$r.getPickBlock($1.getBlockState($2), $0, $1, $2, $3)
+
+== call net.minecraft.block.Block#getPickBlock(net.minecraft.util.MovingObjectPosition,net.minecraft.world.World,net.minecraft.util.BlockPos)
+$r.getPickBlock($1.getBlockState($2), $0, $1, $2, null)
+
+== call net.minecraft.block.Block#getRenderType()
+$C.LegacyWorlds.legacyRenderType($r.getDefaultState().getRenderType())
+
+== override net.minecraft.block.Block#getRenderType() retain
+@Override
+public net.minecraft.util.EnumBlockRenderType getRenderType(net.minecraft.block.state.IBlockState a0) {
+    return $C.LegacyWorlds.enumRenderType($self());
+}
+
+== override net.minecraft.block.Block#isOpaqueCube() retain
+@Override
+public boolean isOpaqueCube(net.minecraft.block.state.IBlockState a0) {
+    return $self();
+}
+
+== override net.minecraft.block.Block#isFullCube() retain
+@Override
+public boolean isFullCube(net.minecraft.block.state.IBlockState a0) {
+    return $self();
+}
+
+== override net.minecraft.block.Block#getSubBlocks(net.minecraft.item.Item,net.minecraft.creativetab.CreativeTabs,java.util.List) retain
+@Override
+public void getSubBlocks(net.minecraft.creativetab.CreativeTabs a0, net.minecraft.util.NonNullList<net.minecraft.item.ItemStack> a1) {
+    $self(net.minecraft.item.Item.getItemFromBlock(this), a0, a1);
+}
+
+== override net.minecraft.block.Block#getSelectedBoundingBox(net.minecraft.world.World,net.minecraft.util.BlockPos) retain
+@Override
+public net.minecraft.util.math.AxisAlignedBB getSelectedBoundingBox(net.minecraft.block.state.IBlockState a0, net.minecraft.world.World a1, net.minecraft.util.math.BlockPos a2) {
+    return $self(a1, a2);
+}
+
+== override net.minecraft.block.Block#getCollisionBoundingBox(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.block.state.IBlockState) retain
+@Override
+public net.minecraft.util.math.AxisAlignedBB getCollisionBoundingBox(net.minecraft.block.state.IBlockState a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2) {
+    return a1 instanceof net.minecraft.world.World ? $C.LegacyWorlds.localSpaceBox($self((net.minecraft.world.World) a1, a2, a0), a2) : super.getCollisionBoundingBox(a0, a1, a2);
+}
+
+== call net.minecraft.block.Block#getCollisionBoundingBox(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.block.state.IBlockState) super
+$C.LegacyWorlds.worldSpaceBox(super.getCollisionBoundingBox($C.LegacyWorlds.orBlockState($2, $0, $1), $0, $1), $1)
+
+== call net.minecraft.block.Block#getCollisionBoundingBox(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.block.state.IBlockState) nonsuper
+$C.LegacyWorlds.worldSpaceBox($r.getCollisionBoundingBox($C.LegacyWorlds.orBlockState($2, $0, $1), $0, $1), $1)
+
+== override net.minecraft.tileentity.TileEntity#writeToNBT(net.minecraft.nbt.NBTTagCompound) rename
+@Override
+public net.minecraft.nbt.NBTTagCompound writeToNBT(net.minecraft.nbt.NBTTagCompound a0) {
+    $self(a0);
+    return a0;
+}
+
+== override net.minecraft.tileentity.TileEntity#getDescriptionPacket() retain
+@Override
+public net.minecraft.network.play.server.SPacketUpdateTileEntity getUpdatePacket() {
+    net.minecraft.network.Packet<?> p = $self();
+    return p instanceof net.minecraft.network.play.server.SPacketUpdateTileEntity ? (net.minecraft.network.play.server.SPacketUpdateTileEntity) p : null;
+}
+
+== override net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer#renderTileEntityAt(net.minecraft.tileentity.TileEntity,double,double,double,float,int) retain
+@Override
+public void render($T0 a0, double a1, double a2, double a3, float a4, int a5, float a6) {
+    $self(a0, a1, a2, a3, a4, a5);
+}
+
+# ---- Item, ItemStack, ItemArmor, ToolMaterial & Enchantment ------------------------------------------------
+
+== get net.minecraft.item.Item$ToolMaterial#EMERALD
+net.minecraft.item.Item.ToolMaterial.DIAMOND
+
+== call net.minecraft.item.Item#onItemUseFirst(net.minecraft.item.ItemStack,net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,float,float,float)
+($r.onItemUseFirst($1, $2, $3, $4, $5, $6, $7, net.minecraft.util.EnumHand.MAIN_HAND) == net.minecraft.util.EnumActionResult.SUCCESS)
+
+== override net.minecraft.item.Item#onItemUseFirst(net.minecraft.item.ItemStack,net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,float,float,float) retain
+@Override
+public net.minecraft.util.EnumActionResult onItemUseFirst(net.minecraft.entity.player.EntityPlayer a0, net.minecraft.world.World a1, net.minecraft.util.math.BlockPos a2, net.minecraft.util.EnumFacing a3, float a4, float a5, float a6, net.minecraft.util.EnumHand a7) {
+    return $self(a0.getHeldItem(a7), a0, a1, a2, a3, a4, a5, a6) ? net.minecraft.util.EnumActionResult.SUCCESS : net.minecraft.util.EnumActionResult.PASS;
+}
+
+== call net.minecraft.item.Item#doesSneakBypassUse(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.entity.player.EntityPlayer)
+$r.doesSneakBypassUse(($2 != null ? $2.getHeldItemMainhand() : net.minecraft.item.ItemStack.EMPTY), $0, $1, $2)
+
+== override net.minecraft.item.Item#doesSneakBypassUse(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.entity.player.EntityPlayer) retain
+@Override
+public boolean doesSneakBypassUse(net.minecraft.item.ItemStack a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2, net.minecraft.entity.player.EntityPlayer a3) {
+    return a1 instanceof net.minecraft.world.World && $self((net.minecraft.world.World) a1, a2, a3);
+}
+
+== call net.minecraft.item.ItemStack#onItemUse(net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,float,float,float)
+($r.onItemUse($0, $1, $2, net.minecraft.util.EnumHand.MAIN_HAND, $3, $4, $5, $6) == net.minecraft.util.EnumActionResult.SUCCESS)
+
+== call net.minecraft.item.ItemStack#getIsItemStackEqual(net.minecraft.item.ItemStack)
+net.minecraft.item.ItemStack.areItemStacksEqual($r, $0)
+
+== call net.minecraft.item.Item#isValidArmor(net.minecraft.item.ItemStack,int,net.minecraft.entity.Entity)
+$r.isValidArmor($0, $C.LegacyItemStacks.armorSlotFromIndex($1), $2)
+
+== new net.minecraft.item.ItemArmor(net.minecraft.item.ItemArmor$ArmorMaterial,int,int) super
+super($0, $1, $C.LegacyItemStacks.armorSlotFromIndex($2));
+
+== new net.minecraft.item.ItemArmor(net.minecraft.item.ItemArmor$ArmorMaterial,int,int)
+new net.minecraft.item.ItemArmor($0, $1, $C.LegacyItemStacks.armorSlotFromIndex($2))
+
+== override net.minecraft.item.Item#getAttributeModifiers(net.minecraft.item.ItemStack) retain
+@Override
+public com.google.common.collect.Multimap<java.lang.String, net.minecraft.entity.ai.attributes.AttributeModifier> getAttributeModifiers(net.minecraft.inventory.EntityEquipmentSlot a0, net.minecraft.item.ItemStack a1) {
+    return a0 == net.minecraft.inventory.EntityEquipmentSlot.MAINHAND ? $self(a1) : super.getAttributeModifiers(a0, a1);
+}
+
+== override net.minecraft.item.Item#canHarvestBlock(net.minecraft.block.Block) retain
+@Override
+public boolean canHarvestBlock(net.minecraft.block.state.IBlockState a0) {
+    return $self(a0.getBlock());
+}
+
+== override net.minecraft.item.Item#getArmorTexture(net.minecraft.item.ItemStack,net.minecraft.entity.Entity,int,java.lang.String) retain
+@Override
+public java.lang.String getArmorTexture(net.minecraft.item.ItemStack a0, net.minecraft.entity.Entity a1, net.minecraft.inventory.EntityEquipmentSlot a2, java.lang.String a3) {
+    return $self(a0, a1, a2 == net.minecraft.inventory.EntityEquipmentSlot.LEGS ? 2 : 1, a3);
+}
+
+== override net.minecraft.item.Item#getArmorModel(net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack,int) retain
+@Override
+public net.minecraft.client.model.ModelBiped getArmorModel(net.minecraft.entity.EntityLivingBase a0, net.minecraft.item.ItemStack a1, net.minecraft.inventory.EntityEquipmentSlot a2, net.minecraft.client.model.ModelBiped a3) {
+    return $self(a0, a1, $C.LegacyEntities.equipmentSlotIndex(a2));
+}
+
+== override net.minecraft.item.Item#getArmorModel(net.minecraft.entity.EntityLivingBase,net.minecraft.item.ItemStack,int,net.minecraft.client.model.ModelBiped) retain
+@Override
+public net.minecraft.client.model.ModelBiped getArmorModel(net.minecraft.entity.EntityLivingBase a0, net.minecraft.item.ItemStack a1, net.minecraft.inventory.EntityEquipmentSlot a2, net.minecraft.client.model.ModelBiped a3) {
+    return $self(a0, a1, $C.LegacyEntities.equipmentSlotIndex(a2), a3);
+}
+
+== new net.minecraft.enchantment.Enchantment(int,net.minecraft.util.ResourceLocation,int,net.minecraft.enchantment.EnumEnchantmentType) super
+super($C.LegacyEnchantments.rarityFromWeight($2), $3, $C.LegacyEnchantments.slotsForType($3));
+$C.LegacyEnchantments.register(this, $1);
+
+== call net.minecraft.enchantment.Enchantment#addToBookList(net.minecraft.enchantment.Enchantment)
+$C.LegacyEnchantments.addToBookList($0)
+
+# ---- EntityArrow, Entity, Skeleton, Server Interaction & Commands ------------------------------------------
+
+== new net.minecraft.entity.projectile.EntityArrow(net.minecraft.world.World,net.minecraft.entity.EntityLivingBase,float) super
+super($0, $1);
+$C.LegacyEntities.initArrow(this, $1, $2);
+
+== new net.minecraft.entity.projectile.EntityArrow(net.minecraft.world.World,net.minecraft.entity.EntityLivingBase,net.minecraft.entity.EntityLivingBase,float,float) super
+super($0, $1);
+$C.LegacyEntities.initAimedArrow(this, $1, $2, $3, $4);
+
+== implements net.minecraft.entity.projectile.EntityArrow
+@Override
+protected net.minecraft.item.ItemStack getArrowStack() {
+    return new net.minecraft.item.ItemStack(net.minecraft.init.Items.ARROW);
+}
+
+== call net.minecraft.entity.Entity#isEating()
+$C.LegacyEntities.isEating($r)
+
+== call net.minecraft.entity.Entity#setEating(boolean)
+$C.LegacyEntities.setEating($r, $0)
+
+== call net.minecraft.entity.monster.EntitySkeleton#getSkeletonType()
+$C.LegacyEntities.getSkeletonType($r)
+
+== get net.minecraft.network.NetHandlerPlayServer#hasMoved
+($r != null)
+
+== call net.minecraft.server.management.ItemInWorldManager#activateBlockOrUseItem(net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,net.minecraft.item.ItemStack,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,float,float,float)
+($r.processRightClickBlock($0, $1, $2, net.minecraft.util.EnumHand.MAIN_HAND, $3, $4, $5, $6, $7) == net.minecraft.util.EnumActionResult.SUCCESS)
+
+== override net.minecraft.command.ICommand#processCommand(net.minecraft.command.ICommandSender,java.lang.String[]) retain
+@Override
+public void execute(net.minecraft.server.MinecraftServer a0, net.minecraft.command.ICommandSender a1, java.lang.String[] a2) throws net.minecraft.command.CommandException {
+    $self(a1, a2);
+}
+
+== override net.minecraft.command.ICommand#canCommandSenderUseCommand(net.minecraft.command.ICommandSender) retain
+@Override
+public boolean checkPermission(net.minecraft.server.MinecraftServer a0, net.minecraft.command.ICommandSender a1) {
+    return $self(a1);
+}
+
+== override net.minecraft.command.ICommand#addTabCompletionOptions(net.minecraft.command.ICommandSender,java.lang.String[],net.minecraft.util.BlockPos) retain
+@Override
+public java.util.List<java.lang.String> getTabCompletions(net.minecraft.server.MinecraftServer a0, net.minecraft.command.ICommandSender a1, java.lang.String[] a2, net.minecraft.util.math.BlockPos a3) {
+    return $self(a1, a2, a3);
+}
+
+== call net.minecraft.command.CommandBase#getPlayer(net.minecraft.command.ICommandSender,java.lang.String)
+net.minecraft.command.CommandBase.getPlayer(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance(), $0, $1)
+
+== call net.minecraft.command.CommandBase#getEntity(net.minecraft.command.ICommandSender,java.lang.String)
+net.minecraft.command.CommandBase.getEntity(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance(), $0, $1)
+
+== call net.minecraft.command.CommandBase#getPlayerName(net.minecraft.command.ICommandSender,java.lang.String)
+net.minecraft.command.CommandBase.getPlayerName(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance(), $0, $1)
+
+== call net.minecraft.command.CommandBase#getEntityName(net.minecraft.command.ICommandSender,java.lang.String)
+net.minecraft.command.CommandBase.getEntityName(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance(), $0, $1)
+
+== new net.minecraft.command.PlayerNotFoundException()
+new net.minecraft.command.PlayerNotFoundException("commands.generic.player.notFound")
+
+== get net.minecraft.enchantment.Enchantment#enchantmentsList
+$C.LegacyEnchantments.enchantmentsList()
+
+== call net.minecraft.client.renderer.entity.RenderItem#getItemModelMesher()
+$C.LegacyModels.itemModelMesher($r)
+
+== call net.minecraft.client.renderer.ItemModelMesher#register(net.minecraft.item.Item,int,net.minecraft.client.renderer.block.model.ModelResourceLocation)
+$C.LegacyModels.registerItemModel($r, $0, $1, $2)
+
+== call net.minecraft.client.renderer.ItemModelMesher#register(net.minecraft.item.Item,net.minecraft.client.renderer.ItemMeshDefinition)
+$C.LegacyModels.registerItemMesh($r, $0, $1)

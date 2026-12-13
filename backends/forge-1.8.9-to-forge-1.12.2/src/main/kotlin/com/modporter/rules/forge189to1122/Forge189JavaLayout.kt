@@ -50,9 +50,11 @@ internal object Forge189JavaLayout {
             if (isResourceStmt != resources) continue
             val isTest = ".test." in member.value || scope.any { "test" in it.split('.') }
             if (isTest && !includeTests) continue
-            val args = statement.groupValues[2].trim()
-            val replaced = method == "setSrcDirs" || args.startsWith("=")
-            val values = args.removePrefix("=").trim().removeSurrounding("(", ")").trim().removeSurrounding("[", "]")
+            val rawArgs = statement.groupValues[2].trim()
+                .replace(Regex("""\s+(?:\.?\s*(?:include|exclude)\b.*)$"""), "")
+                .trim()
+            val replaced = method == "setSrcDirs" || rawArgs.startsWith("=")
+            val values = rawArgs.removePrefix("=").trim().removeSurrounding("(", ")").trim().removeSurrounding("[", "]")
             val paths = sourceNames(values) ?: continue
             val target = if (isTest) test else configured
             if (replaced) target.clear()

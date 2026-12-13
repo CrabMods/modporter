@@ -23,6 +23,8 @@ class Forge189To1122ResourcePassTest {
             Files.writeString(res.resolve("mcmod.info"), """[{"modid":"example","mcversion":"1.8.9"}]""")
             Files.writeString(res.resolve("pack.mcmeta"), """{"pack":{"pack_format":1,"description":"test"}}""")
             Files.writeString(res.resolve("META-INF/example_at.cfg"), "public net.minecraft.util.BlockPos field_12345_a\n")
+            Files.writeString(res.resolve("legacy_top_at.cfg"),
+                "public net.minecraft.client.resources.model.ModelBakery func_177578_a(Lnet/minecraft/client/renderer/block/model/ModelBlock;Lnet/minecraft/client/resources/model/ModelRotation;Z)Lnet/minecraft/client/resources/model/IBakedModel; # bakeModel\n")
 
             val result = Forge189To1122ResourcePass().apply(dir)
             assertTrue(result.errors.isEmpty(), result.errors.toString())
@@ -38,6 +40,10 @@ class Forge189To1122ResourcePassTest {
             assertTrue("\"mcversion\":\"1.12.2\"" in Files.readString(res.resolve("mcmod.info")))
             assertTrue("\"pack_format\":3" in Files.readString(res.resolve("pack.mcmeta")))
             assertTrue("net.minecraft.util.math.BlockPos" in Files.readString(res.resolve("META-INF/example_at.cfg")))
+            val topAt = Files.readString(res.resolve("legacy_top_at.cfg"))
+            assertTrue("net.minecraft.client.renderer.block.model.ModelBakery" in topAt, topAt)
+            assertTrue("Lnet/minecraft/client/renderer/block/model/ModelRotation;" in topAt, topAt)
+            assertTrue("Lnet/minecraft/client/renderer/block/model/IBakedModel;" in topAt, topAt)
             assertFalse("en_US.lang" in res.resolve("assets/example/lang").toFile().list()!!.toList())
         } finally {
             dir.toFile().deleteRecursively()

@@ -18,6 +18,10 @@ import net.minecraftforge.oredict.ShapedOreRecipe;
 import net.minecraftforge.oredict.ShapelessOreRecipe;
 
 public final class LegacyGameRegistry {
+    public enum Type {
+        BLOCK, ITEM
+    }
+
     private static int recipeCounter = 0;
 
     private LegacyGameRegistry() {}

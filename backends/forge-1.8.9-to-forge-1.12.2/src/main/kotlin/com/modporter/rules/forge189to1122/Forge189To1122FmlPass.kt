@@ -6,9 +6,11 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MemberValuePair
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -40,9 +42,43 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
         val writes = linkedMapOf<Path, String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
 
-        for (file in Forge189JavaLayout.javaFiles(project)) {
+        val allFiles = Forge189JavaLayout.javaFiles(project)
+        val modelMarkers = listOf(
+            "LegacyModels.addVariantName(",
+            "LegacyModels.registerItemMesh(",
+            "LegacyModels.registerItemModel(",
+            "ModelBakery.registerItemVariants(",
+            "LegacyModels.itemModelMesher("
+        )
+        var legacyModelsFqn: String? = null
+        val modelRegMethods = HashSet<String>()
+        for (file in allFiles) {
+            val text = Files.readString(file)
+            if (file.fileName.toString() == "LegacyModels.java") {
+                val pkg = Regex("""(?m)^\s*package\s+([\w.]+)\s*;""").find(text)?.groupValues?.get(1)
+                if (pkg != null && pkg.endsWith(".modporter1122")) {
+                    legacyModelsFqn = "$pkg.LegacyModels"
+                }
+                continue
+            }
+            if (modelMarkers.none { it in text }) continue
+            val cu = parser.parse(text).result.orElse(null) ?: continue
+            for (m in cu.findAll(MethodDeclaration::class.java)) {
+                val isEventHandler = m.annotations.any {
+                    it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler")
+                }
+                if (isEventHandler) continue
+                val body = m.body.orElse(null) ?: continue
+                val bodyText = body.toString()
+                if (modelMarkers.any { it in bodyText }) {
+                    modelRegMethods.add(m.nameAsString)
+                }
+            }
+        }
+
+        for (file in allFiles) {
             val source = Files.readString(file)
-            if ("@Mod" !in source && "@SubscribeEvent" !in source) continue
+            if ("@Mod" !in source && "@SubscribeEvent" !in source && "EventHandler" !in source) continue
             val parsed = parser.parse(source)
             val cu = parsed.result.orElse(null) ?: continue
             val rightShift = cu.findAll(BinaryExpr::class.java).any {
@@ -66,9 +102,20 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                 }
             }
 
-            // 2. Non-void @SubscribeEvent handlers fail FML validation; keep original method and delegate via void wrapper
+            // 2. Strip obsolete @Mod.EventHandler from FMLMissingMappingsEvent bridges (LegacyMissingMappingsEvent)
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
                 for (method in cls.methods.toList()) {
+                    val handlerAnn = method.annotations.firstOrNull {
+                        it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler")
+                    }
+                    if (handlerAnn != null && method.parameters.size == 1 &&
+                        method.getParameter(0).type.asString().endsWith("LegacyMissingMappingsEvent")) {
+                        handlerAnn.remove()
+                        changes += Change(relative, method.begin.map { it.line }.orElse(1),
+                            "Remove obsolete @Mod.EventHandler on LegacyMissingMappingsEvent handler",
+                            handlerAnn.toString(), "", Confidence.HIGH, "forge189-1122-legacy-missing-mappings")
+                        modified = true
+                    }
                     val subAnn = method.annotations.firstOrNull {
                         it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent")
                     } ?: continue
@@ -92,6 +139,58 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                         "Wrap non-void @SubscribeEvent method in void bridge", method.declarationAsString, wrapper.declarationAsString,
                         Confidence.HIGH, "forge189-1122-subscribe-void")
                     modified = true
+                }
+
+                // 3. Promote 0-arg init-phase item model/variant registration calls into preInit ModelRegistryEvent listener
+                val hasModAnnotation = cls.annotations.any {
+                    it.nameAsString == "Mod" || it.nameAsString == "net.minecraftforge.fml.common.Mod"
+                }
+                if (hasModAnnotation && legacyModelsFqn != null && modelRegMethods.isNotEmpty()) {
+                    fun eventHandlerFor(suffix: String): MethodDeclaration? = cls.methods.firstOrNull { m ->
+                        val hasEh = m.annotations.any { it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler") }
+                        hasEh && m.parameters.size == 1 && m.getParameter(0).type.asString().endsWith(suffix) && m.body.isPresent
+                    }
+                    val preInitMethod = eventHandlerFor("FMLPreInitializationEvent")
+                    val initMethod = eventHandlerFor("FMLInitializationEvent")
+                    if (preInitMethod != null && initMethod != null) {
+                        val preBody = preInitMethod.body.get()
+                        val initBody = initMethod.body.get()
+                        if ("onModelRegistry(" !in preBody.toString()) {
+                            val preParam = preInitMethod.getParameter(0).nameAsString
+                            val initLocals = HashSet<String>()
+                            initLocals.add(initMethod.getParameter(0).nameAsString)
+                            initBody.findAll(VariableDeclarator::class.java).forEach { initLocals.add(it.nameAsString) }
+                            for (stmt in initBody.statements.toList()) {
+                                val exprStmt = stmt as? ExpressionStmt ?: continue
+                                val call = exprStmt.expression as? MethodCallExpr ?: continue
+                                if (call.nameAsString !in modelRegMethods || !call.arguments.isEmpty()) continue
+                                val scopeRoot = call.scope.orElse(null)?.let { s ->
+                                    generateSequence(s) { (it as? FieldAccessExpr)?.scope }.lastOrNull()
+                                }
+                                if (scopeRoot is NameExpr && scopeRoot.nameAsString in initLocals) continue
+                                val callText = call.toString()
+                                val lineNum = call.begin.map { it.line }.orElse(1)
+                                stmt.remove()
+                                val hookStmt = StaticJavaParser.parseStatement(
+                                    """
+                                    if ($preParam.getSide().isClient()) {
+                                        $legacyModelsFqn.onModelRegistry(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                $callText;
+                                            }
+                                        });
+                                    }
+                                    """.trimIndent()
+                                )
+                                preBody.addStatement(hookStmt)
+                                changes += Change(relative, lineNum,
+                                    "Promote init-phase item model/variant registration into ModelRegistryEvent",
+                                    callText, hookStmt.toString(), Confidence.HIGH, "forge189-1122-model-registry-event")
+                                modified = true
+                            }
+                        }
+                    }
                 }
             }
 

@@ -95,4 +95,63 @@ class Forge189To1122GradleBuildPassTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun `handles spaced srcDir include clauses, upgrades java 1_6_1_7 compatibility, and rewrites properties and classes output`() {
+        val dir = createTempDirectory("fg189-custom-layout")
+        try {
+            Files.createDirectories(dir.resolve("custom mod src/minecraft/mods/ex"))
+            Files.createDirectories(dir.resolve("custom mod src/minecraft/assets/ex"))
+            Files.createDirectories(dir.resolve("src/api/java/example"))
+            Files.writeString(dir.resolve("custom mod src/minecraft/mods/ex/Sample.java"), "package mods.ex; public class Sample {}")
+            Files.writeString(dir.resolve("src/api/java/example/ApiStub.java"), "package example; public class ApiStub {}")
+            Files.writeString(dir.resolve("mod.properties"), "mcversion=1.8.9\nforgeversion=11.15.1.1764\n")
+            Files.writeString(dir.resolve("build.gradle"), """
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                sourceCompatibility = 1.6
+                targetCompatibility = 1.7
+                sourceSets {
+                    main {
+                        resources {
+                            srcDir 'custom mod src/minecraft' include('assets/**', '*.info')
+                        }
+                        java {
+                            srcDir 'custom mod src/minecraft' include('mods/**')
+                        }
+                    }
+                }
+                task extraJar(type: Jar) {
+                    from('build/classes/main')
+                }
+                artifacts {
+                    archives sourceJar
+                }
+                idea { module { inheritOutputDirs = true } }
+            """.trimIndent())
+
+            val javaRoots = Forge189JavaLayout.sourceRoots(dir, includeTests = false, resources = false)
+            val resRoots = Forge189JavaLayout.sourceRoots(dir, includeTests = false, resources = true)
+            assertTrue("custom mod src/minecraft" in javaRoots, javaRoots.toString())
+            assertTrue("custom mod src/minecraft" in resRoots, resRoots.toString())
+
+            val result = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(result.errors.isEmpty(), result.errors.toString())
+
+            val buildAfter = Files.readString(dir.resolve("build.gradle"))
+            assertTrue("apply plugin: 'idea'" in buildAfter, buildAfter)
+            assertTrue("task sourceJar(type: Jar)" in buildAfter, buildAfter)
+            assertTrue("sourceCompatibility = '1.8'" in buildAfter, buildAfter)
+            assertTrue("targetCompatibility = '1.8'" in buildAfter, buildAfter)
+            assertTrue("from(sourceSets.main.output)" in buildAfter, buildAfter)
+            assertFalse("build/classes/main" in buildAfter, buildAfter)
+            assertTrue("sourceSets.api.output" in buildAfter, buildAfter)
+            assertTrue("compileJava.dependsOn(compileApiJava)" in buildAfter, buildAfter)
+
+            val propsAfter = Files.readString(dir.resolve("mod.properties"))
+            assertTrue("mcversion=1.12.2" in propsAfter, propsAfter)
+            assertTrue("forgeversion=14.23.5.2860" in propsAfter, propsAfter)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

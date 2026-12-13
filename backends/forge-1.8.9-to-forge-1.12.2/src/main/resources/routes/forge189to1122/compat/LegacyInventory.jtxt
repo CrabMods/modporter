@@ -5,6 +5,7 @@ package $C;
 
 import java.util.Arrays;
 import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.NonNullList;
 
@@ -52,5 +53,83 @@ public final class LegacyInventory {
             list.set(i, LegacyItemStacks.nonNull(src.get(i)));
         }
         return list;
+    }
+
+    public static NonNullList<ItemStack> setMain(InventoryPlayer inv, NonNullList<ItemStack> src) {
+        if (src == null) {
+            return resizeMain(inv, 0);
+        }
+        NonNullList<ItemStack> list = resizeMain(inv, src.size());
+        for (int i = 0; i < src.size(); i++) {
+            list.set(i, LegacyItemStacks.nonNull(src.get(i)));
+        }
+        return list;
+    }
+
+    public static boolean hasItem(InventoryPlayer inv, Item item) {
+        if (inv == null || item == null) {
+            return false;
+        }
+        for (ItemStack stack : inv.mainInventory) {
+            if (!LegacyItemStacks.isEmpty(stack) && stack.getItem() == item) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean consumeInventoryItem(InventoryPlayer inv, Item item) {
+        if (inv == null || item == null) {
+            return false;
+        }
+        for (int i = 0; i < inv.mainInventory.size(); i++) {
+            ItemStack stack = inv.mainInventory.get(i);
+            if (!LegacyItemStacks.isEmpty(stack) && stack.getItem() == item) {
+                stack.shrink(1);
+                if (stack.isEmpty()) {
+                    inv.mainInventory.set(i, ItemStack.EMPTY);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void setCurrentItem(InventoryPlayer inv, Item item, int meta, boolean matchMeta, boolean isCreative) {
+        if (inv == null || item == null || inv.mainInventory.isEmpty()) {
+            return;
+        }
+        int found = -1;
+        for (int i = 0; i < inv.mainInventory.size(); i++) {
+            ItemStack stack = inv.mainInventory.get(i);
+            if (!LegacyItemStacks.isEmpty(stack) && stack.getItem() == item && (!matchMeta || stack.getMetadata() == meta)) {
+                found = i;
+                break;
+            }
+        }
+        int hotbarSize = Math.min(InventoryPlayer.getHotbarSize(), inv.mainInventory.size());
+        if (hotbarSize <= 0) {
+            return;
+        }
+        if (found >= 0 && found < hotbarSize) {
+            inv.currentItem = found;
+            return;
+        }
+        int targetHotbar = Math.max(0, Math.min(inv.currentItem, hotbarSize - 1));
+        for (int i = 0; i < hotbarSize; i++) {
+            if (LegacyItemStacks.isEmpty(inv.mainInventory.get(i))) {
+                targetHotbar = i;
+                break;
+            }
+        }
+        if (found >= hotbarSize) {
+            ItemStack prev = inv.mainInventory.get(targetHotbar);
+            inv.mainInventory.set(targetHotbar, inv.mainInventory.get(found));
+            inv.mainInventory.set(found, prev);
+            inv.currentItem = targetHotbar;
+        } else if (isCreative) {
+            inv.mainInventory.set(targetHotbar, new ItemStack(item, 1, matchMeta ? Math.max(0, meta) : 0));
+            inv.currentItem = targetHotbar;
+        }
     }
 }

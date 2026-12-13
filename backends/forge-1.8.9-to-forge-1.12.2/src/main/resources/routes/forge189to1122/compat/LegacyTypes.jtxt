@@ -1,0 +1,15 @@
+package $C;
+
+import com.google.common.primitives.Primitives;
+
+public final class LegacyTypes {
+    private LegacyTypes() {}
+
+    @SuppressWarnings("unchecked")
+    public static <T> Class<T> unwrapClass(Class<T> type) {
+        if (type != null && !type.isEnum() && type.getSuperclass() != null && type.getSuperclass().isEnum()) {
+            return (Class<T>) type.getSuperclass();
+        }
+        return Primitives.unwrap(type);
+    }
+}

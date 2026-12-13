@@ -143,7 +143,8 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
         val atFile = resourceRoot.resolve("META-INF/modporter_at.cfg")
         val atRel = project.relativize(atFile).toString().replace('\\', '/')
         val buildFile = project.resolve("build.gradle")
-        val preExistingAtEntries = collectExistingAtEntries(resourceRoot.resolve("META-INF"), atFile)
+        val targetIndex = Forge189SdkIndex.of(targetSdk)
+        val preExistingAtEntries = collectExistingAtEntries(resourceRoot, atFile, targetIndex)
         val allAtEntries = (result.atEntries + preExistingAtEntries).toSortedSet()
 
         val changes = result.edits.map {
@@ -178,17 +179,24 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
         return PassResult(name, if (apply && result.errors.isNotEmpty()) emptyList() else changes, result.errors)
     }
 
-    private fun collectExistingAtEntries(metaInfDir: Path, modporterAtFile: Path): Set<String> {
-        if (!Files.isDirectory(metaInfDir)) return emptySet()
+    private fun collectExistingAtEntries(resourceRoot: Path, modporterAtFile: Path, targetIndex: Forge189SdkIndex): Set<String> {
         val entries = LinkedHashSet<String>()
-        Files.list(metaInfDir).use { stream ->
-            stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith("_at.cfg") && it != modporterAtFile }
-                .forEach { file ->
-                    Files.readString(file).lineSequence()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() && !it.startsWith("#") }
-                        .forEach { entries += it }
-                }
+        val dirs = listOf(resourceRoot, resourceRoot.resolve("META-INF")).filter { Files.isDirectory(it) }
+        for (dir in dirs) {
+            Files.list(dir).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith("_at.cfg") && it != modporterAtFile }
+                    .forEach { file ->
+                        Files.readString(file).lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() && !it.startsWith("#") }
+                            .forEach { entry ->
+                                val parts = entry.split(Regex("\\s+"))
+                                if (parts.size >= 2 && targetIndex.has(parts[1])) {
+                                    entries += entry
+                                }
+                            }
+                    }
+            }
         }
         return entries
     }
@@ -206,16 +214,14 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
                 changed = true
             }
         }
+        val resInclude = Regex("""(resources\s*\{[^}]*\binclude\s*\()""")
+        val m = resInclude.find(text)
+        if (m != null && "META-INF" !in text.substring(m.range.first, (m.range.last + 200).coerceAtMost(text.length))) {
+            text = text.replaceRange(m.range, m.groupValues[1] + "'META-INF/**', ")
+            changed = true
+        }
         if ("FMLAT" !in text) {
-            if ("jar {" in text && "manifest {" in text) {
-                text = text.replace(Regex("""(jar\s*\{[\s\S]*?manifest\s*\{\s*attributes(?:\s*\(\s*\[|\s+))""")) {
-                    it.groupValues[1] + "'FMLAT': 'modporter_at.cfg', "
-                }
-            } else if ("jar {" in text) {
-                text = text.replace(Regex("""(jar\s*\{)"""), "$1${nl}    manifest { attributes 'FMLAT': 'modporter_at.cfg' }")
-            } else {
-                text += "${nl}jar { manifest { attributes 'FMLAT': 'modporter_at.cfg' } }${nl}"
-            }
+            text += "${nl}jar { manifest { attributes 'FMLAT': 'modporter_at.cfg' } }${nl}"
             changed = true
         } else {
             val updatedFmlAt = text.replace(
