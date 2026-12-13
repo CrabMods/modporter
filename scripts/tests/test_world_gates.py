@@ -127,6 +127,29 @@ class WorldGatesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing block use"):
             self.check(self.transcript())
 
+    def test_secondary_use_placement_must_be_confirmed(self):
+        item = "create:clipboard"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item)
+        self.samples = {"BLOCK/" + item: block}
+        with self.assertRaisesRegex(ValueError, "Missing sneak placement"):
+            self.check(self.transcript())
+        block["sneakPlacement"] = True
+        self.assertTrue(self.check(self.transcript())["passed"])
+
+    def test_in_place_placement_requires_original_and_result_and_native_use(self):
+        item = "create:cart_assembler"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        valid = dict(clientLoaded=True, placed=item, convertedFrom="minecraft:rail", conversionInput="USE_BLOCK")
+        self.samples = {"BLOCK/" + item: valid}
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(placed="minecraft:rail"), dict(convertedFrom=item), dict(conversionInput="USE_AIR")):
+            self.samples["BLOCK/" + item] = dict(valid, **changes)
+            with self.assertRaisesRegex(ValueError, "Missing in-place block use"):
+                self.check(self.transcript())
+
     def test_link_item_must_connect_both_ends_with_the_declared_result(self):
         item = "create:belt_connector"
         self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])

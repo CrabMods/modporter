@@ -11,6 +11,10 @@
     "create:package": "create:cardboard_package_12x10"
   },
   "blockUseSummons": ["create:package"],
+  "sneakPlacements": ["create:clipboard"],
+  "inPlacePlacements": {
+    "create:cart_assembler": {"input": "minecraft:rail", "result": "create:cart_assembler"}
+  },
   "linkPlacements": {
     "create:belt_connector": {
       "anchor": "create:shaft",

@@ -212,6 +212,13 @@ abstract class ModPorterContentGate {
             LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
             return true;
         }
+        if (current.subject().kind() == Kind.BLOCK && current.networkId() == -4) {
+            Live live = current;
+            if (!blockId(mc.level.getBlockState(live.pos()).getBlock()).equals(live.placed())
+                    || mc.player.getMainHandItem().getItem() != live.subject().item()) return false;
+            pending = server.submit(() -> convertInPlace(live));
+            return false;
+        }
         if (current.subject().kind() == Kind.BLOCK && current.networkId() == -3) {
             Live live = current;
             var link = linkPlacement(live.subject());
@@ -540,6 +547,20 @@ abstract class ModPorterContentGate {
     }
 
     private Live placeBlock(ServerPlayer player, ServerLevel level, Subject subject, BlockPos pos) {
+        var conversion = inPlacePlacement(subject);
+        if (conversion != null) {
+            String input = conversion.get("input").getAsString();
+            var state = configuredBlock(input, new com.google.gson.JsonObject());
+            if (holdingTicks || state.isAir() || !level.getBlockState(pos).isAir()
+                    || input.equals(conversion.get("result").getAsString())
+                    || state.getBlock() == ((BlockItem) subject.item()).getBlock()
+                    || state.getBlock().asItem() == subject.item())
+                throw new IllegalStateException("Invalid starting block for " + subject.id());
+            level.setBlock(pos.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            if (!level.setBlock(pos, state, Block.UPDATE_ALL) || !level.getBlockState(pos).is(state.getBlock()))
+                throw new IllegalStateException("Cannot establish starting block for " + subject.id());
+            return new Live(subject, -4, null, pos, input, server.getTickCount());
+        }
         var link = linkPlacement(subject);
         if (link != null) {
             String anchorId = link.get("anchor").getAsString();
@@ -559,7 +580,17 @@ abstract class ModPorterContentGate {
             for (Entity entity : level.getAllEntities()) beforeActivation.add(entity.getUUID());
         }
         String placed;
-        if (supportLayout(subject.id()) != null) {
+        if (usesSneakPlacement(subject)) {
+            boolean previous = player.isShiftKeyDown();
+            try {
+                player.setShiftKeyDown(true);
+                if (!player.isShiftKeyDown()) throw new IllegalStateException("Could not enable secondary use");
+                placed = place(player, level, pos, (BlockItem) subject.item());
+            } finally {
+                player.setShiftKeyDown(previous);
+            }
+            if (player.isShiftKeyDown() != previous) throw new IllegalStateException("Secondary use not restored");
+        } else if (supportLayout(subject.id()) != null) {
             prepareSupports(level, pos, subject);
             if (!useOn(player, level, pos.below(), Direction.UP, pos, (BlockItem) subject.item()))
                 throw new IllegalStateException("Item did not place a block on its support: " + subject.id());
@@ -568,6 +599,35 @@ abstract class ModPorterContentGate {
             placed = place(player, level, pos, (BlockItem) subject.item());
         }
         return new Live(subject, -1, null, pos, placed, server.getTickCount());
+    }
+
+    private boolean usesSneakPlacement(Subject subject) {
+        return policy.has("sneakPlacements") && policy.getAsJsonArray("sneakPlacements")
+            .contains(new com.google.gson.JsonPrimitive(subject.id()));
+    }
+
+    private com.google.gson.JsonObject inPlacePlacement(Subject subject) {
+        var conversions = policy.getAsJsonObject("inPlacePlacements");
+        return conversions == null ? null : conversions.getAsJsonObject(subject.id());
+    }
+
+    private Live convertInPlace(Live live) {
+        var level = server.overworld();
+        var player = player();
+        var pos = live.pos();
+        var subject = live.subject();
+        if (!blockId(level.getBlockState(pos).getBlock()).equals(live.placed())
+                || player.getMainHandItem().getItem() != subject.item())
+            throw new IllegalStateException("Starting block or held item changed for " + subject.id());
+        var point = Vec3.atCenterOf(pos).add(0, 0.5, 0);
+        player.lookAt(EntityAnchorArgument.Anchor.EYES, point);
+        var hit = new BlockHitResult(point, Direction.UP, pos, false);
+        var use = player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+        var result = level.getBlockState(pos).getBlock();
+        if (!use.consumesAction() || !blockId(result).equals(inPlacePlacement(subject).get("result").getAsString())
+                || (result != ((BlockItem) subject.item()).getBlock() && result.asItem() != subject.item()))
+            throw new IllegalStateException("Native in-place conversion failed for " + subject.id());
+        return new Live(subject, -1, null, pos, blockId(result), server.getTickCount());
     }
 
     private com.google.gson.JsonObject linkPlacement(Subject subject) {
@@ -952,6 +1012,11 @@ abstract class ModPorterContentGate {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("clientLoaded", true);
         if (subject.kind() == Kind.BLOCK) {
+            if (usesSneakPlacement(subject)) result.put("sneakPlacement", true);
+            if (inPlacePlacement(subject) != null) {
+                result.put("convertedFrom", inPlacePlacement(subject).get("input").getAsString());
+                result.put("conversionInput", "USE_BLOCK");
+            }
             if (linkPlacement(subject) != null) {
                 if (!anchorsPresent(level, live.pos(), live.placed())) throw new IllegalStateException("Lost link segments");
                 result.put("linkedAnchors", 2);

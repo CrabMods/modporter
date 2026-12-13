@@ -194,6 +194,18 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
     for item in coverage["inventory"]["BLOCK"]:
         effect = policy.get("consumedPlacements", {}).get(item)
         observed = coverage["observations"][f"BLOCK/{item}"]
+        if item in policy.get("sneakPlacements", []):
+            require(observed.get("sneakPlacement") is True, f"Missing sneak placement for {item}")
+        else:
+            require("sneakPlacement" not in observed, f"Unapproved sneak placement for {item}")
+        conversion = policy.get("inPlacePlacements", {}).get(item)
+        if conversion is not None:
+            require(conversion["input"] != conversion["result"] and observed.get("convertedFrom") == conversion["input"]
+                    and observed.get("placed") == conversion["result"] and observed.get("conversionInput") == "USE_BLOCK",
+                    f"Missing in-place block use for {item}")
+        else:
+            require("convertedFrom" not in observed and "conversionInput" not in observed,
+                    f"Unapproved in-place placement for {item}")
         link = policy.get("linkPlacements", {}).get(item)
         if link is not None:
             require(observed.get("placed") == link["result"] and observed.get("linkedAnchors") == 2,
