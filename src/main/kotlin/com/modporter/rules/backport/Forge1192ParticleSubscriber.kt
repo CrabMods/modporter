@@ -134,6 +134,20 @@ internal object Forge1192ParticleSubscriber {
 
     /** Require an imported public constant on the matching @Mod class,
      * not just an annotation containing a familiar key or mod ID. */
+    // AutomaticEventSubscriber registers the annotated class itself, not
+    // the file's top-level class. For a member class, prove both the owner
+    // and its enclosing scope before resolving any event or table names.
+    private fun Entry.subscriberSite(): Entry {
+        val declarations = unit.findAll(TypeDeclaration::class.java)
+        if (declarations.size == 1) return this
+        require(declarations.size == 2 && type.annotations.isEmpty())
+        require(!type.isAbstract && type.extendedTypes.isEmpty() && type.implementedTypes.isEmpty())
+        val member = requireNotNull(type.members.singleOrNull() as? ClassOrInterfaceDeclaration)
+        require(member.isStatic && member.members.singleOrNull() is MethodDeclaration)
+        require('$' !in type.nameAsString && '$' !in member.nameAsString && type.nameAsString != member.nameAsString)
+        return copy(type = member)
+    }
+
     private fun subscriber(site: Entry, support: (String) -> Entry): Subscription {
         val (file, unit, owner) = site
         val qualified = owner.annotations.singleOrNull()?.nameAsString == "Mod.EventBusSubscriber"
@@ -141,7 +155,6 @@ internal object Forge1192ParticleSubscriber {
         unit.bind(if (qualified) annotations - SUBSCRIBER + MOD else annotations)
         require(owner.isPublic && !owner.isInterface && !owner.isAbstract && owner.typeParameters.isEmpty())
         require(owner.extendedTypes.isEmpty() && owner.implementedTypes.isEmpty())
-        require(unit.findAll(TypeDeclaration::class.java).size == 1)
         require(unit.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent })
         val annotation = requireNotNull(owner.annotations.singleOrNull() as? NormalAnnotationExpr)
         require(annotation.nameAsString == qualifier && annotation.pairs.size == 3)
@@ -350,22 +363,34 @@ internal object Forge1192ParticleSubscriber {
         val out: String
         val residual: List<String>
         try {
-            val site = entry(file)
+            val shell = entry(file)
+            val site = shell.subscriberSite()
+            val member = site !== shell
             val supports = mutableMapOf<String, Entry>()
-            fun resolve(name: String): Entry = supports.getOrPut(name) {
-                val fqn = site.unit.exact(name)
+            fun resolve(name: String, table: Boolean): Entry = supports.getOrPut(name) {
+                // Only the registry table may be package-local. The mod id
+                // owner still needs a single explicit non-static import.
+                val fqn = if (member && table && site.unit.imports.none { it.name.identifier == name })
+                    site.unit.packageDeclaration.get().nameAsString + "." + name
+                else site.unit.exact(name)
                 val path = main.resolve(fqn.replace('.', '/') + ".java")
                 require(path in graph && path != file && name !in reserved)
                 entry(path)
             }
-            val binding = subscriber(site, ::resolve)
+            val binding = subscriber(site) { resolve(it, table = false) }
+            fun registry(name: String): Entry = resolve(name, table = true)
             val source = graph.getValue(file)
-            val calls = registrations(site, binding.automatic, true, ::resolve)
-            val held = binding.manual?.let { registrations(site, it, false, ::resolve) }.orEmpty()
+            val calls = registrations(site, binding.automatic, true, ::registry)
+            val held = binding.manual?.let { registrations(site, it, false, ::registry) }.orEmpty()
             require(site.unit.findAll(MethodCallExpr::class.java).count { it.nameAsString == MODERN } ==
                 calls.size + held.size)
             planned = edits(site, source, calls)
-            val supportNames = supports.keys + site.type.nameAsString
+            // A second declaration with the member's binary name is not
+            // independently loadable, even when its simple name differs.
+            val owners = if (member) setOf(shell.type.nameAsString,
+                shell.type.nameAsString + '$' + site.type.nameAsString) else emptySet()
+            if (member) require(site.type.nameAsString !in supports && owners.none { it in supports })
+            val supportNames = supports.keys + site.type.nameAsString + owners
             val needles = supportNames + setOf(EVENT_NAME, MODERN, "register", "post", "ParticleEngine",
                 "onRegisterParticleProviders", binding.automatic.nameAsString, "\\u") + listOfNotNull(binding.manual?.nameAsString)
             require(Forge1192NativeOwnerCensus.conflict(root, sdk) == null)
@@ -381,7 +406,8 @@ internal object Forge1192ParticleSubscriber {
                     entry(target)
                 }
                 require(unit.findAll(TypeDeclaration::class.java).none { type ->
-                    if (type.nameAsString !in supportNames || type === site.type || supports.values.any { it.type === type })
+                    if (type.nameAsString !in supportNames || type === site.type || type === shell.type ||
+                        supports.values.any { it.type === type })
                         false
                     else {
                         // An explicitly imported table can have a namesake

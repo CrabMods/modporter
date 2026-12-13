@@ -108,6 +108,84 @@ class Forge1192ParticleSubscriberTest {
         assertEquals(0, pass.apply(root).changeCount)
     }
 
+    private val memberHook = hook
+        .replace("@EventBusSubscriber(", "public final class ClientHooks {\n@EventBusSubscriber(")
+        .replace("public final class ClientHooks {\n    @SubscribeEvent",
+            "public static final class Sprites {\n    @SubscribeEvent") + "\n}"
+
+    @Test fun bindsTheAnnotatedMemberRatherThanTheEnclosingClass() {
+        val p = project(memberHook)
+        val dry = pass.analyze(root)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(2, dry.changeCount)
+        assertEquals(memberHook, p.readText())
+        assertEquals(dry, pass.apply(root))
+        assertEquals(memberHook.replace(".registerSpriteSet(", ".register(")
+            .replace("ObservedProvider::new", cast + "ObservedProvider::new")
+            .replace("set -> new", cast + "set -> new"), p.readText())
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
+    @Test fun resolvesOnlyTheMembersTableByPackage() {
+        val body = memberHook.replace("import smoke.Catalog;\n", "")
+            .replace("import net.minecraftforge.fml.common.Mod.EventBusSubscriber;",
+                "import net.minecraftforge.fml.common.Mod;")
+            .replace("EventBusSubscriber", "Mod.EventBusSubscriber")
+            .replace("Sprites", "Providers").replace("palettes", "registerProviders")
+        val types = table.replace("package smoke;", "package smoke.client;\nimport smoke.Host;")
+        val setup = host.replace("package smoke;", "package smoke;\nimport smoke.client.Catalog;")
+        val p = write("main/java/smoke/client/ClientHooks.java", body)
+        val q = write("main/java/smoke/client/Catalog.java", types)
+        val h = write("main/java/smoke/Host.java", setup.replace("smoke.client.Catalog;", "smoke.client.*;"))
+        val wild = pass.analyze(root)
+        assertTrue(wild.errors.isNotEmpty() && wild.changes.isEmpty(), wild.toString())
+        assertEquals(wild, pass.apply(root))
+        assertEquals(body, p.readText())
+        h.writeText(setup)
+        val dry = pass.analyze(root)
+        assertTrue(dry.errors.isEmpty(), dry.toString())
+        assertEquals(2, dry.changeCount)
+        assertEquals(body, p.readText())
+        assertEquals(dry, pass.apply(root))
+        assertEquals(2, p.readText().split(cast).size - 1)
+        assertEquals(types, q.readText())
+        assertEquals(setup, h.readText())
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
+    @Test fun requiresAClosedMemberAndEnclosingScope() {
+        for (body in listOf(
+            memberHook.replace("static final class Sprites", "final class Sprites"),
+            memberHook.replace("class Sprites {", "class Sprites<T> {"),
+            memberHook.replace("class Sprites {", "class Sprites extends Another {"),
+            memberHook.replace("class Sprites {", "class Sprites { static void extra() {}"),
+            memberHook.replace("class ClientHooks {", "class ClientHooks extends Parent {"),
+            memberHook.replace("class ClientHooks {", "class ClientHooks { static Object Catalog;"),
+            memberHook.replace("class ClientHooks {", "class ClientHooks { static Object net;"),
+            memberHook.replace("class ClientHooks {", "class ClientHooks { static class Extra {}"),
+            memberHook.replace("class ClientHooks {", "class ClientHooks { static { setup(); }"),
+            memberHook.replace("public final class ClientHooks", "@Deprecated public final class ClientHooks"),
+            memberHook.replace("Bus.MOD", "Bus.FORGE"),
+            memberHook.replace("import smoke.Catalog;", "import smoke.*;"),
+            memberHook.replace("import smoke.Catalog;", "import other.Catalog;"),
+            memberHook.replace("import smoke.Catalog;", ""),
+        )) holds(body)
+    }
+
+    @Test fun aConflictingBinaryNameCannotBeAnIndependentSubscriber() {
+        val clashing = "package smoke.client; class ClientHooks\$Sprites {}"
+        write("test/java/smoke/client/Clash.java", clashing)
+        holds(memberHook)
+    }
+
+    @Test fun aMemberDispatchOrAnUnrelatedPostIsNotAnAutomaticBinding() {
+        val peer = write("test/java/smoke/client/Other.java",
+            "package smoke.client; class Other { void run() { ClientHooks.Sprites.palettes(event); } }")
+        holds(memberHook)
+        peer.writeText("package smoke.client; class Other { void run() { bus.post(event); } }")
+        holds(memberHook)
+    }
+
     @Test fun doesNotInferAnAutomaticProducerFromParameterTypeOrNames() {
         for (body in listOf(
             hook.replace("Dist.CLIENT", "Dist.DEDICATED_SERVER"),
