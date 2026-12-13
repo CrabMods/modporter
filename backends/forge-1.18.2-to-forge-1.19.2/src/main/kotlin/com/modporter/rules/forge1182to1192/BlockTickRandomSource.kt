@@ -32,6 +32,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -48,6 +49,14 @@ internal fun positiveJavaIntBound(expr: Expression): Boolean {
 
 /** Migrates specific vanilla Random producers without adapting arbitrary Random instances. */
 internal class BlockTickRandomSource : Pass {
+    private var output: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput): BlockTickRandomSource {
+        output = files
+        return this
+    }
+
     override val name = "Forge native API RandomSource"
     override val order = 11
 
@@ -395,7 +404,8 @@ internal class BlockTickRandomSource : Pass {
                     val updated = edits.sortedByDescending { it.first }.fold(source) { content, (start, end) ->
                         content.replaceRange(start, end, target)
                     }
-                    Files.writeString(file, updated)
+                    val sink = output
+                    if (sink == null) Files.writeString(file, updated) else sink.writeString(file, updated)
                 }
             }
         }

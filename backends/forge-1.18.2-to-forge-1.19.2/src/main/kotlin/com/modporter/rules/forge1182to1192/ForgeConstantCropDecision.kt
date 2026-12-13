@@ -17,12 +17,21 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Preserve the native source of entropy at specifically verified CropBlock callback slots. */
 internal class ForgeNativeCropRandom : Pass {
+    private var output: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput): ForgeNativeCropRandom {
+        output = files
+        return this
+    }
+
     override val name = "Forge native crop callback entropy"
     override val order = 11
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -134,7 +143,8 @@ internal class ForgeNativeCropRandom : Pass {
                     var after = before
                     for ((span, replacement) in edits.sortedByDescending { it.first.first })
                         after = after.replaceRange(span.first, span.last + 1, replacement)
-                    Files.writeString(file, after)
+                    val sink = output
+                    if (sink == null) Files.writeString(file, after) else sink.writeString(file, after)
                 }
             }
         }
