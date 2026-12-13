@@ -1755,6 +1755,11 @@ class RealModBenchmarkTest {
         assertTrue(harness.readText().contains("InteractionKeyMappingTriggered"))
         assertTrue(harness.readText().contains("abstract class ModPorterContentGate"))
         assertTrue(harness.readText().contains("abstract class ModPorterDimensionGate"))
+        assertTrue(harness.readText().contains("event.getScreen() instanceof TitleScreen && Minecraft.getInstance().getOverlay() == null"))
+        val title = RuntimeLogPolicy.clientStart(true).readyChecks.single { it.label.startsWith("title screen rendered") }
+        assertTrue(title.patterns.none { it.containsMatchIn("Sound engine started") })
+        assertTrue(title.patterns.single().containsMatchIn("[ModPorterBenchmark] TITLE_RENDERED"))
+        assertTrue(RuntimeLogPolicy.clientWorld(true, 60L).readyChecks.none { it.label == title.label })
         // only a mod with no registered items may finish without a tab of its own
         assertTrue(harness.readText().contains(".anyMatch(key -> key.getNamespace().equals(modId));"))
         assertTrue(harness.readText().contains("tabContainsNamespace(tab, modId)"))
@@ -2874,6 +2879,15 @@ class RealModBenchmarkTest {
                 dataGeneration.check.passedOrNotRun && artifactPublish.passedOrNotRun &&
                 runServer.passedOrNotRun && runGameTestServer.passedOrNotRun && options.runClient) {
                 stageClientRuntime(projectDir = modDir)
+                // Observe the actual title screen. Audio may start before resource
+                // loading and client-side class preparation have finished.
+                val titlePackage = benchmarkHarnessPackage(modDir)
+                val harness = modDir.resolve("src/main/java/${titlePackage.replace('.', '/')}")
+                    .resolve(StrictSpawnValidationContract.GENERIC_HARNESS_FILE)
+                val titleSource = LegacyDimensionVisits.clientSource(clientWorldHarnessSource(titlePackage))
+                require(!harness.exists() || harness.readText() == titleSource) { "Existing client harness differs: $harness" }
+                harness.parent.createDirectories()
+                if (!harness.exists()) harness.writeText(titleSource)
                 runClient = runRuntimeGradleTask(
                     outputDir,
                     reportsDir,
@@ -7922,7 +7936,8 @@ class RealModBenchmarkTest {
 
             fun clientStart(failOnWarnings: Boolean): RuntimeLogPolicy =
                 RuntimeLogPolicy(
-                    readyChecks = clientStartChecks,
+                    readyChecks = clientStartChecks + RuntimeMarkerCheck("title screen rendered without loading overlay",
+                        listOf(Regex("""\[ModPorterBenchmark] TITLE_RENDERED\b"""))),
                     terminateAfterReady = true,
                     requireZeroExit = false,
                     failOnWarnings = failOnWarnings
@@ -8079,6 +8094,7 @@ class RealModBenchmarkTest {
                 private static boolean attempted;
                 private static int ticks;
                 private static int titleTicks;
+                private static boolean titleRendered;
                 private static int confirmTicks;
                 private static String lastWaitingScreen = "";
                 private static BrowseState browseState = BrowseState.WAITING_FOR_WORLD;
@@ -8114,9 +8130,22 @@ class RealModBenchmarkTest {
                 }
 
                 @SubscribeEvent
+                public static void onTitleRendered(net.neoforged.neoforge.client.event.ScreenEvent.Render.Post event) {
+                    if (!titleRendered && System.getProperty("modporter.benchmark.clientWorld", "").isBlank()
+                            && event.getScreen() instanceof TitleScreen && Minecraft.getInstance().getOverlay() == null) {
+                        titleRendered = true;
+                        System.out.println("[ModPorterBenchmark] TITLE_RENDERED");
+                    }
+                }
+
+                @SubscribeEvent
                 public static void onClientTick(ClientTickEvent.Post event) {
                     String world = System.getProperty("modporter.benchmark.clientWorld");
                     if (world == null || world.isBlank()) {
+                        Minecraft client = Minecraft.getInstance();
+                        if (!titleRendered && client.screen != null && client.getOverlay() == null) {
+                            dismissInitialScreen(client.screen);
+                        }
                         return;
                     }
 

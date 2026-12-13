@@ -468,6 +468,11 @@
         assertTrue(harness.readText().contains("InteractionKeyMappingTriggered"))
         assertTrue(harness.readText().contains("abstract class ModPorterContentGate"))
         assertTrue(harness.readText().contains("abstract class ModPorterDimensionGate"))
+        assertTrue(harness.readText().contains("event.getScreen() instanceof TitleScreen && Minecraft.getInstance().getOverlay() == null"))
+        val title = RuntimeLogPolicy.clientStart(true).readyChecks.single { it.label.startsWith("title screen rendered") }
+        assertTrue(title.patterns.none { it.containsMatchIn("Sound engine started") })
+        assertTrue(title.patterns.single().containsMatchIn("[ModPorterBenchmark] TITLE_RENDERED"))
+        assertTrue(RuntimeLogPolicy.clientWorld(true, 60L).readyChecks.none { it.label == title.label })
         // only a mod with no registered items may finish without a tab of its own
         assertTrue(harness.readText().contains(".anyMatch(key -> key.getNamespace().equals(modId));"))
         assertTrue(harness.readText().contains("tabContainsNamespace(tab, modId)"))
