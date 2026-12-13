@@ -520,7 +520,7 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
         val masked = com.modporter.platforms.SourceMask.mask(unit.toString())
         val names = (MODEL_TYPES + PENDING_TYPES.keys + BAKER_TYPES.keys + GEOMETRY_TYPES + QUAD_TYPES +
                 listOf(MODIFY, DISPATCHER, SHAPER, GEOMETRY_EVENT, ITEM_TRANSFORM, ITEM_TRANSFORMS)).map { it.substringAfterLast('.') } +
-            listOf("ModelData", "ModelProperty", "getModels", "getBlockModel", "renderSingleBlock", "tesselateBlock", "renderModel", "getModel", "getItemModel", "renderBatched",
+            listOf("ModelData", "ModelProperty", "getModels", "getBlockModel", "renderSingleBlock", "tesselateBlock", "renderModel", "getModel", "getMissingModel", "getItemModel", "renderBatched",
                 "renderBreakingTexture", "BLOCK_ATLAS", "identity", "renderQuadList", "translucentCullBlockSheet", "RegisterAdditional", "getParticleIcon", "getBlockRenderer",
                 "getItemRenderer", "renderModelLists", "getTransform", "enableCaching", "clearCache", "getModelRenderer", "solidBlockSheet",
                 "SimpleBakedModel", "PartialItemModelRenderer", "getFoilBufferDirect")
@@ -877,6 +877,12 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
                     }
                 }
                 // 1.21.1 ModelManager#getModel(location) and ItemModelShaper#getItemModel(item | stack) of Minecraft's model manager.
+                "getMissingModel" -> if (call.arguments.isEmpty() && consumerOwner(call) == MODEL_MANAGER) {
+                    require(modelManagerChain(call.scope.orElse(null))) { "Missing-model identity needs Minecraft's model manager: $call" }
+                    used = true; registry = true; registryUnit = registryUnit ?: unit
+                    viewSites += unit to call.toString()
+                    unitActions += { call.setScope(StaticJavaParser.parseExpression("$pkg.LegacyBakedModels")); call.setName("missing") }
+                }
                 "getModel" -> if (call.arguments.size == 1 && consumerOwner(call) == MODEL_MANAGER) {
                     require(modelManagerChain(call.scope.orElse(null))) { "1.21.1 $MODEL_MANAGER#getModel on a held model manager has no legacy model transport: $call" }
                     used = true; registry = true; registryUnit = registryUnit ?: unit
@@ -1177,6 +1183,22 @@ class Neo2612BakedModels(private val project: Path, private val units: List<Comp
 
     /** Minecraft's model manager: `Minecraft.getInstance().getModelManager()` or the one its item renderer's or block renderer's shaper holds. */
     private fun modelManagerChain(scope: Node?): Boolean {
+        // A local bound to the singleton is safe if its only uses are these two queries.
+        // Keep its initializer in place. The missing-model sentinel must come from the
+        // same registry as the lookup, including identity comparisons.
+        if (scope is com.github.javaparser.ast.expr.NameExpr) {
+            val declaration = local(scope) ?: return false
+            val init = declaration.initializer.orElse(null) as? MethodCallExpr ?: return false
+            if (!modelManagerChain(init)) return false
+            val block = declaration.findAncestor(com.github.javaparser.ast.stmt.BlockStmt::class.java).orElse(null) ?: return false
+            return block.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)
+                .filter { it.nameAsString == declaration.nameAsString }.all { read ->
+                    val use = read.parentNode.orElse(null) as? MethodCallExpr
+                    use != null && use.scope.orElse(null) === read && local(read) === declaration &&
+                        (use.nameAsString == "getModel" && use.arguments.size == 1 ||
+                            use.nameAsString == "getMissingModel" && use.arguments.isEmpty())
+                }
+        }
         val call = scope as? MethodCallExpr ?: return false
         if (call.nameAsString != "getModelManager" || call.arguments.isNotEmpty()) return false
         val owner = call.scope.orElse(null)

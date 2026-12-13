@@ -174,6 +174,34 @@ class Neo2612ItemColorContractsTest {
         return call.arguments.drop(1).map { proof.reason(it) }
     }
 
+    @Test fun `streamed map of deferred concrete items keeps its registration order and excludes AIR`() {
+        val colors = """
+            package example;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.level.ItemLike;
+            import net.neoforged.neoforge.registries.DeferredItem;
+            import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+            public class Colors {
+                public static class Painted extends Item {}
+                static java.util.Map<String, DeferredItem<Painted>> all;
+                static int color(ItemStack stack, int layer) { return 1; }
+                public static void items(RegisterColorHandlersEvent.Item event) {
+                    event.register(Colors::color, all.values().stream().map(item -> item.get()).toArray(ItemLike[]::new));
+                }
+            }
+        """
+        val root = project("map-colors", true, mapOf("Colors.java" to colors))
+        val result = run(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val output = root.resolve("src/main/java/example/Colors.java").readText()
+        assertTrue("registerColor(Colors::color, all.values().stream().map(item -> item.get()).toArray(ItemLike[]::new))" in output, output)
+        for ((i, invalid) in listOf(colors.replace("DeferredItem<Painted>", "DeferredItem<Item>"),
+            colors.replace("item -> item.get()", "item -> new Item()")).withIndex()) {
+            assertTrue(airReasons(project("map-bad-$i", true, mapOf("Colors.java" to invalid))).single() != null)
+        }
+    }
+
     @Test fun `item colours register only items proven not to resolve to air`() {
         fun colors(items: String) = itemColors.replace("ITEM);", "$items);")
         val root = project("air", true, mapOf("Registration.java" to registration, "Colors.java" to colors("ITEM, Registration.PHIAL.get(), Registration.GRASS.get()")))

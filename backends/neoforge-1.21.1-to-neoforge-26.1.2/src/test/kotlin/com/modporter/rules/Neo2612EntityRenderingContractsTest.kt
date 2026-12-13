@@ -140,6 +140,7 @@ class Neo2612EntityRenderingContractsTest {
             package net.minecraft.client.renderer.entity;
             public class EntityRenderDispatcher {
                 public net.minecraft.client.Camera camera;
+                public <T extends net.minecraft.world.entity.Entity> EntityRenderer<? super T> getRenderer(T entity) { return null; }
                 public org.joml.Quaternionf cameraOrientation() { return null; }
                 public <E extends net.minecraft.world.entity.Entity> void render(E entity, double x, double y, double z, float yaw, float partialTick,
                     com.mojang.blaze3d.vertex.PoseStack pose, net.minecraft.client.renderer.MultiBufferSource buffers, int light) {}
@@ -214,6 +215,9 @@ class Neo2612EntityRenderingContractsTest {
             private static final ResourceLocation TEXTURE = ResourceLocation.fromNamespaceAndPath("example", "textures/orb.png");
             private final OrbModel<Orb> model = null;
             public OrbRenderer(EntityRendererProvider.Context context) { super(context); }
+            static boolean active(net.minecraft.client.renderer.entity.EntityRenderDispatcher dispatcher, Orb orb) {
+                return dispatcher.getRenderer(orb) instanceof OrbRenderer renderer && renderer.model != null;
+            }
             @Override
             public void render(Orb orb, float yaw, float partialTicks, PoseStack pose, MultiBufferSource buffers, int light) {
                 pose.pushPose();
@@ -407,6 +411,7 @@ class Neo2612EntityRenderingContractsTest {
         assertTrue(modelOut.contains("$pkg.LegacyModelParts.copyFrom(this.body, other);"), modelOut)
         val rendererOut = root.resolve("src/main/java/example/OrbRenderer.java").readText()
         assertTrue(rendererOut.contains("extends LegacyEntityRenderer<Orb>"), rendererOut)
+        assertTrue(rendererOut.contains("dispatcher.getRenderer(orb) instanceof OrbRenderer renderer"), rendererOut)
         assertTrue(rendererOut.contains("pose.mulPose($pkg.LegacyEntityRenderer.cameraOrientation());"), rendererOut)
         assertTrue(rendererOut.contains("this.entityRenderDispatcher.camera.yRot()"), rendererOut)
         assertTrue(rendererOut.contains("RenderTypes.entityCutout(TEXTURE)"), rendererOut)

@@ -1447,6 +1447,16 @@ class Neo2612EntityRendering(private val project: Path, units: List<CompilationU
                 }
                 "getRenderer" -> {
                     if (call.arguments.size == 1 && !claimed(call) && owner(call, setOf(DISPATCHER)) == DISPATCHER) {
+                        // A direct project renderer still extends the native EntityRenderer
+                        // through LegacyEntityRenderer. The pattern tests that very instance,
+                        // without assuming any vanilla renderer implements our bridge.
+                        val test = call.parentNode.orElse(null) as? InstanceOfExpr
+                        if (test != null && test.expression === call) {
+                            val target = runCatching { test.type.resolve().asReferenceType().qualifiedName }.getOrNull()
+                            val declaration = target?.let { declarations[it] }
+                            val parent = declaration?.extendedTypes?.singleOrNull()
+                            if (parent != null && runCatching { parent.resolve().asReferenceType().qualifiedName }.getOrNull() == ENTITY_RENDERER) continue
+                        }
                         throw IllegalArgumentException("A 26.1.2 dispatcher renderer is not a legacy entity renderer: $call")
                     }
                     if (call.arguments.size == 1 && !claimed(call)) requireProjectRenderer(call)
