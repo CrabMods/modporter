@@ -8,19 +8,25 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
 class NativeAnimationCallerTest {
-    private fun verify(root: Path, statement: String, held: Boolean) {
+    private fun verify(root: Path, statement: String, held: Boolean, base: String = "Block") {
+        val ctor = if (base == "FlowerBlock") {
+            "protected Lamp(net.minecraft.world.effect.MobEffect effect, int ticks, BlockBehaviour.Properties settings) " +
+                "{ super(effect, ticks, settings); }"
+        } else {
+            "protected Lamp(BlockBehaviour.Properties settings) { super(settings); }"
+        }
         val source = """
             package sample;
 
             import java.util.Random;
             import net.minecraft.core.BlockPos;
             import net.minecraft.world.level.Level;
-            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.$base;
             import net.minecraft.world.level.block.state.BlockState;
             import net.minecraft.world.level.block.state.BlockBehaviour;
 
-            public abstract class Lamp extends Block {
-                protected Lamp(BlockBehaviour.Properties settings) { super(settings); }
+            public abstract class Lamp extends $base {
+                $ctor
 
                 @Override
                 public void animateTick(BlockState state, Level world, BlockPos pos, Random rng) {
@@ -69,5 +75,37 @@ class NativeAnimationCallerTest {
 
     @Test fun noCallerStillAllowsTheOverride(@TempDir root: Path) {
         verify(root, "", false)
+    }
+
+    @Test fun baseEntityBlockDirectSeedKeepsDeclaration(@TempDir root: Path) {
+        verify(root, "this.animateTick(at, level, spot, new Random(83L));", true, "BaseEntityBlock")
+    }
+
+    @Test fun baseEntityBlockDirectDefaultKeepsDeclaration(@TempDir root: Path) {
+        verify(root, "this.animateTick(at, level, spot, new Random());", true, "BaseEntityBlock")
+    }
+
+    @Test fun baseEntityBlockOtherReceiverStillMigrates(@TempDir root: Path) {
+        verify(root, "other.animateTick(at, level, spot, new Random(83L));", false, "BaseEntityBlock")
+    }
+
+    @Test fun baseEntityBlockNoCallerStillMigrates(@TempDir root: Path) {
+        verify(root, "", false, "BaseEntityBlock")
+    }
+
+    @Test fun flowerBlockDirectSeedKeepsDeclaration(@TempDir root: Path) {
+        verify(root, "this.animateTick(at, level, spot, new Random(83L));", true, "FlowerBlock")
+    }
+
+    @Test fun flowerBlockDirectDefaultKeepsDeclaration(@TempDir root: Path) {
+        verify(root, "this.animateTick(at, level, spot, new Random());", true, "FlowerBlock")
+    }
+
+    @Test fun flowerBlockOtherReceiverStillMigrates(@TempDir root: Path) {
+        verify(root, "other.animateTick(at, level, spot, new Random(83L));", false, "FlowerBlock")
+    }
+
+    @Test fun flowerBlockNoCallerStillMigrates(@TempDir root: Path) {
+        verify(root, "", false, "FlowerBlock")
     }
 }
