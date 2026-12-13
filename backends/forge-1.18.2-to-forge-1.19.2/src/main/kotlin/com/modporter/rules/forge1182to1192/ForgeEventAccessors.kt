@@ -434,3 +434,16 @@ internal class TypedBlockPlaceDryReceipt {
     @Synchronized fun matches(project: Path, path: Path, text: String): Boolean =
         verified[key(project)]?.get(key(path)) == TypedDictionaryProof.textSha(text)
 }
+
+/** Keep multiplicity when a migration needs proof of one declared owner, not just presence. */
+@JvmSynthetic
+internal fun sourceDeclaredOwnersWithCounts(
+    project: Path, sourceRoot: Path, counts: MutableMap<String, Int>
+): Set<String>? = inspectSourceOwners(project, sourceRoot, null) { unit ->
+    val namespace = unit.packageDeclaration.orElse(null)?.nameAsString
+    for (type in unit.types) {
+        val name = if (namespace == null) type.nameAsString else "$namespace.${type.nameAsString}"
+        val key = name.javaLookupKey()
+        counts[key] = (counts[key] ?: 0) + 1
+    }
+}

@@ -173,6 +173,38 @@ internal class BlockTickRandomSource : Pass {
         return true
     }
 
+    // A direct superclass can supply its own member type before a single-type
+    // import. Require an unambiguous same-package parent and its actual declaration.
+    private fun inheritsPeerLevel(
+        unit: CompilationUnit, method: MethodDeclaration, file: Path, parser: JavaParser, counts: Map<String, Int>
+    ): Boolean {
+        val child = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (child.parentNode.orElse(null) !== unit || child.isInterface || child.implementedTypes.isNotEmpty()) return false
+        val parent = child.extendedTypes.singleOrNull() ?: return false
+        if (parent.scope.isPresent || parent.typeArguments.isPresent) return false
+        val simple = parent.nameAsString
+        val namespace = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        val qualified = "$namespace.$simple"
+        if (qualified.javaLookupKey() != qualified || counts[qualified] != 1) return false
+        for (imported in unit.imports) {
+            if (imported.isAsterisk || imported.name.identifier.javaLookupKey() == simple) return false
+        }
+        for (type in unit.types) if (type.nameAsString.javaLookupKey() == simple) return false
+        for (parameter in child.typeParameters) if (parameter.nameAsString.javaLookupKey() == simple) return false
+
+        val sibling = file.resolveSibling("$simple.java")
+        if (sibling.parent != file.parent || !Files.isRegularFile(sibling, NOFOLLOW_LINKS)) return false
+        val parsed = parser.parse(Files.readString(sibling))
+        if (!parsed.isSuccessful) return false
+        val peer = parsed.result.orElseThrow()
+        if (peer.packageDeclaration.orElse(null)?.nameAsString != namespace) return false
+        val direct = peer.getClassByName(simple).orElse(null) ?: return false
+        for (member in direct.members) {
+            if (member is ClassOrInterfaceDeclaration && member.isPublic && member.nameAsString == "Level") return true
+        }
+        return false
+    }
+
     private fun migrate(project: Path, apply: Boolean): PassResult {
         val ancestors = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = ancestors.last()
@@ -198,6 +230,7 @@ internal class BlockTickRandomSource : Pass {
                 }
         }
         skipped += injectionSites
+        val ownerCounts = mutableMapOf<String, Int>()
         var ownersRead = false
         var sourceOwners: Set<String>? = null
         Files.walk(java).use { files ->
@@ -363,7 +396,7 @@ internal class BlockTickRandomSource : Pass {
                         if (level) {
                             // An exact import can name an authored type in either source root.
                             if (!ownersRead) {
-                                val declared = sourceDeclaredOwners(project, java)
+                                val declared = sourceDeclaredOwnersWithCounts(project, java, ownerCounts)
                                 if (declared != null) {
                                     val normalized = mutableSetOf<String>()
                                     for (owner in declared) normalized.add(owner.javaLookupKey())
@@ -373,6 +406,7 @@ internal class BlockTickRandomSource : Pass {
                             }
                             val owners = sourceOwners
                             if (owners != null && sourceOwnsQualifiedType(owners, nativeProducers.getValue("Level"))) continue
+                            if (!grouped && owners != null && inheritsPeerLevel(unit, method, file, parser, ownerCounts)) continue
                             // Retain the original direct form when unrelated inputs make the
                             // inventory unavailable, but never admit a new grouped form on it.
                             if (grouped && (owners == null || !canGroupLevel(unit, source, owners, init))) continue

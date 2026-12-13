@@ -102,6 +102,56 @@ class NativeLevelGroupingTest {
         verify(root, sample("(level).getRandom()"), true)
     }
 
+    private fun inheritedScenario(
+        root: Path, nested: String, migrate: Boolean, separateBase: Boolean = false, duplicateRoot: String? = null
+    ) {
+        val peer = root.resolve("src/main/java/sample/Plot.java")
+        Files.createDirectories(peer.parent)
+        val parent = "package sample; public class Plot { public static class $nested { " +
+            "public java.util.Random getRandom() { return new java.util.Random(); } } }"
+        Files.writeString(peer, parent)
+        var source = sample("level.getRandom()").replace("class Whorl {", "class Whorl extends Plot {")
+        if (separateBase) {
+            val other = root.resolve("src/main/java/garden/Plot.java")
+            Files.createDirectories(other.parent)
+            Files.writeString(other, "package garden; public class Plot {}")
+            source = source.replace("package sample;", "package sample; import garden.Plot;")
+        }
+        if (duplicateRoot != null) {
+            // Deliberately invalid input only tests what an owner census can prove.
+            val duplicate = root.resolve(duplicateRoot).resolve("sample/Other.java")
+            Files.createDirectories(duplicate.parent)
+            Files.writeString(duplicate, "package sample; class Plot {}")
+        }
+        verify(root, source, migrate)
+        assertEquals(parent, Files.readString(peer))
+    }
+
+    @Test fun inheritedMemberLevelWinsOverTheImport(@TempDir root: Path) {
+        inheritedScenario(root, "Level", false)
+    }
+
+    @Test fun differentMemberNameLeavesTheStockOwner(@TempDir root: Path) {
+        inheritedScenario(root, "Bud", true)
+    }
+
+    @Test fun differentParentImportIsNotThePeer(@TempDir root: Path) {
+        inheritedScenario(root, "Level", true, separateBase = true)
+    }
+
+    @Test fun twoParentDeclarationsDoNotEstablishAUniquePeer(@TempDir root: Path) {
+        inheritedScenario(root, "Level", true, duplicateRoot = "src/main/java")
+    }
+
+    @Test fun generatedCopyAlsoBreaksUniqueness(@TempDir root: Path) {
+        inheritedScenario(root, "Level", true, duplicateRoot = "src/generated/java")
+    }
+
+    @Test fun unknownAncestorAloneDoesNotSuppressTheDirectForm(@TempDir root: Path) {
+        val source = sample("level.getRandom()").replace("class Whorl {", "class Whorl extends UnresolvedParent {")
+        verify(root, source, true)
+    }
+
     @Test fun aCastDoesNotProveProducerOwnership(@TempDir root: Path) {
         verify(root, sample("((Level) level).getRandom()").replace("Level level", "Object level"), false)
     }
