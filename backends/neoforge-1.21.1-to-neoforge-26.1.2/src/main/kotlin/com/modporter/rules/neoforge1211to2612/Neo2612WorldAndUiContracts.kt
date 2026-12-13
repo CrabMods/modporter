@@ -140,9 +140,9 @@ internal object Neo2612WorldAndUiContracts {
         "guiOverlay"
     )
 
-    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
+    fun plan(project: Path, unit: CompilationUnit, types: TypeSolver, componentReloads: Neo2612ComponentReloads): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
-        reloadListeners(project, unit, types, actions)
+        reloadListeners(project, unit, types, actions, componentReloads)
         chatEvents(unit, types, actions)
         clientTooltipComponents(unit, actions)
         fluidTypes(unit, actions)
@@ -334,7 +334,7 @@ internal object Neo2612WorldAndUiContracts {
     )
 
     private fun reloadListeners(project: Path, unit: CompilationUnit, types: TypeSolver,
-                                actions: MutableList<Pair<Node, () -> Unit>>) {
+                                actions: MutableList<Pair<Node, () -> Unit>>, componentReloads: Neo2612ComponentReloads) {
         val modId = Neo2612ModMetadata.supportOwner(project) ?: "modporter"
         val replacedEventTypes = mutableSetOf<String>()
         val extraEventTypeEdits = mutableListOf<Pair<ClassOrInterfaceType, (ClassOrInterfaceType) -> com.github.javaparser.ast.type.Type>>()
@@ -368,6 +368,17 @@ internal object Neo2612WorldAndUiContracts {
             val hasSingleImport = unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == spec.source }
             fun idExpr(slug: String) = "net.minecraft.resources.Identifier.fromNamespaceAndPath(\"$modId\", \"$slug\")"
             calls.zip(slugs).forEach { (call, slug) ->
+                if (spec.source == ADD_SERVER_RELOAD_SOURCE && calls.size == 1 && orderedTopLevel.size == 1 &&
+                    componentReloads.match(call.getArgument(0), parameter.nameAsString, types)) {
+                    val helper = componentReloads.register(project, modId)
+                    actions += call to {
+                        call.setScope(StaticJavaParser.parseExpression(helper))
+                        call.setName("register")
+                        call.arguments.addFirst(StaticJavaParser.parseExpression(idExpr(slug)))
+                        call.arguments.addFirst(NameExpr(parameter.nameAsString))
+                    }
+                    return@forEach
+                }
                 val lambda = call.getArgument(0) as? com.github.javaparser.ast.expr.LambdaExpr
                 actions += call to {
                     if (lambda != null && lambda.parameters.size == 6) {

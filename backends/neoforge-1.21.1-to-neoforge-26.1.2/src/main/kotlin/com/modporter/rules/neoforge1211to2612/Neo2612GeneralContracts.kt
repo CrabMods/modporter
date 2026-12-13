@@ -26,6 +26,7 @@ class Neo2612GeneralContracts {
     private val states = Neo2612StateValues()
     private val entities = Neo2612EntityData()
     private val reloadListeners = Neo2612JsonReloadListeners()
+    private val componentReloads = Neo2612ComponentReloads()
     private val handSlots = Neo2612HandSlots()
     private val jeiTooltips = Neo2612JeiTooltips()
     private val randomPatches = Neo2612RandomPatches()
@@ -68,7 +69,7 @@ class Neo2612GeneralContracts {
             entities.plan(project, unit, types) + Neo2612VillagerProfessions.plan(unit, types) + Neo2612HolderLookups.plan(unit, types) + Neo2612ContainerUsers.plan(unit) +
             reloadListeners.plan(project, unit, types) + handSlots.plan(project, unit, types) + jeiTooltips.plan(project, unit, types) + randomPatches.plan(project, unit, types) + Neo2612BlockTagRenames.plan(unit, types) + propertyCopies.plan(project, unit, types) +
             weights + lootAndWorldgen.plan(project, unit, types)
-        val planned = shared + Neo2612WorldAndUiContracts.plan(project, unit, types) +
+        val planned = shared + Neo2612WorldAndUiContracts.plan(project, unit, types, componentReloads) +
             serverAndDatagen.plan(project, unit, types, reprints, replaced) + batchA26ClientAndCompat.plan(project, unit, types, reprints, inventoryRenderCall) +
             Neo2612ExternalCreateInterop.plan(unit, types, projectDeclaredTypes)
         return planned.withIndex().sortedWith(compareByDescending<IndexedValue<Pair<Node, () -> Unit>>> { depth(it.value.first) }
@@ -77,7 +78,8 @@ class Neo2612GeneralContracts {
 
     fun generated(project: Path): Map<Path, String> = payloads.generated(project) + nbt.generated(project) + catnipNbt.generated(project) + levelData.generated(project) +
         gson.generated(project) + states.generated(project) + entities.generated(project) + reloadListeners.generated(project) + handSlots.generated(project) + jeiTooltips.generated(project) + randomPatches.generated(project) + propertyCopies.generated(project) +
-        weightedRandom.generated(project) + lootAndWorldgen.generated(project) + serverAndDatagen.generated(project) + batchA26ClientAndCompat.generated(project)
+        weightedRandom.generated(project) + lootAndWorldgen.generated(project) + serverAndDatagen.generated(project) +
+        componentReloads.generated(project) + batchA26ClientAndCompat.generated(project)
 
     private fun depth(node: Node): Int {
         var depth = 0
