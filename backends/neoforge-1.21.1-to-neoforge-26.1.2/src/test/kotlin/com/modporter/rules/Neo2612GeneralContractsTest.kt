@@ -459,6 +459,48 @@ class Neo2612GeneralContractsTest {
         assertFalse(output.contains("import net.minecraft.world.entity.animal.WaterAnimal;"), output)
     }
 
+    @Test fun `native input and clipboard injections keep their cancellable actions and handle snapshots`() {
+        val (source, api) = fixture()
+        val input = put(source, "src/main/java/example/InputHooks.java", """
+            package example;
+            import com.mojang.blaze3d.platform.InputConstants;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            @Mixin(InputConstants.class) class InputHooks {
+                @Inject(method = "isKeyDown", at = @At("HEAD"), cancellable = true)
+                static void poll(long pointer, int key, CallbackInfoReturnable<Boolean> ci) {
+                    if (pointer != 0) ci.setReturnValue(false);
+                }
+                @Inject(method = "other", at = @At("HEAD")) static void untouched(long pointer, CallbackInfo ci) {}
+            }
+        """)
+        val audio = put(source, "src/main/java/example/AudioHooks.java", """
+            package example;
+            import com.mojang.blaze3d.audio.Listener;
+            import org.lwjgl.openal.AL10;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            @Mixin(Listener.class) class AudioHooks {
+                @Redirect(method = "setGain", at = @At(value = "INVOKE", target = "Lorg/lwjgl/openal/AL10;alListenerf(IF)V"))
+                private void gain(int key, float value) {
+                    boolean quiet = Demo.enabled();
+                    AL10.alListenerf(key, quiet ? 0.0f : value);
+                    if (quiet) { Demo.observed++; }
+                }
+            }
+        """)
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val text = input.readText()
+        assertTrue("poll(com.mojang.blaze3d.platform.Window modporterWindow," in text, text)
+        assertTrue("long pointer = modporterWindow.handle();" in text && "ci.setReturnValue(false)" in text, text)
+        assertTrue("untouched(long pointer," in text, text)
+        val gain = audio.readText()
+        assertTrue("method = \"reset\"" in gain && "CallbackInfo modporterCallback" in gain, gain)
+        assertTrue(gain.indexOf("if (quiet)") in 0 until gain.indexOf("AL10.alListenerf(AL10.AL_GAIN, 0.0F);"), gain)
+        assertTrue("Demo.observed++" in gain, gain)
+    }
+
     @Test fun `window redirect forwards the backend and keeps the original custom branch guarded`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/WindowHooks.java", """

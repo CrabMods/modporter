@@ -680,6 +680,26 @@ abstract class ModPorterContentGate {
             }
             level.setBlock(support, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
         }
+        // Multi-block wall decorations and hanging fixtures can require support behind
+        // every part at once. Keep both planes inside the snapshotted work area. Only
+        // the native item interaction may place the target or any of its other parts.
+        for (Direction face : List.of(Direction.NORTH, Direction.DOWN)) {
+            resetArea(level, true);
+            BlockPos support = pos.relative(face.getOpposite());
+            int height = face == Direction.NORTH ? 2 : 0;
+            int depth = face == Direction.DOWN ? 1 : 0;
+            for (BlockPos cell : BlockPos.betweenClosed(
+                    support.offset(-2, 0, -depth), support.offset(2, height, depth))) {
+                level.setBlock(cell, Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            }
+            if (useOn(player, level, support, face, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+            if (face == Direction.NORTH) {
+                // A wall fixture may place its upper half first. Leave space for
+                // its lower half while retaining the wall behind both positions.
+                level.setBlock(below, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
+                if (useOn(player, level, support, face, pos, item)) return blockId(level.getBlockState(pos).getBlock());
+            }
+        }
         throw new IllegalStateException("No verified placement of " + BuiltInRegistries.ITEM.getKey(item)
             + " at " + pos + " player=" + player.position() + " expectedOrigin=" + center);
     }
