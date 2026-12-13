@@ -1059,4 +1059,96 @@ class Forge1192EntityLevelAccessTest {
         peer.writeText("package aux; @Mixin(Object.class) class Other { @Inject(method = \"getLevel()V\") void call() {} }")
         heldNested(a, body, b, c, peer)
     }
+
+    private val clockHost = """
+        package example;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.server.level.ServerPlayer;
+        import net.minecraft.world.level.block.entity.BlockEntity;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraft.world.level.block.state.BlockState;
+        class Clock extends BlockEntity {
+            Clock(BlockEntityType<?> kind, BlockPos pos, BlockState state) { super(kind, pos, state); }
+            static long sample(ServerPlayer visitor) {
+                return visitor.level().getGameTime();
+            }
+        }
+    """.trimIndent()
+
+    @Test fun directBlockHostKeepsAStaticParameterAndItsWorldDescriptor() {
+        val peer = witnessedPeer()
+        val witness = peer.readText()
+        val file = source("Clock", clockHost)
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(1, dry.changes.size)
+        assertEquals(clockHost, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(clockHost.replace("visitor.level()", "(($entity) visitor).getLevel()"), file.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+        assertEquals(witness, peer.readText())
+    }
+
+    @Test fun directBlockHostDoesNotGrantGeneralLexicalPermission() {
+        val peer = witnessedPeer()
+        val file = source("Clock", clockHost)
+        for (bad in listOf(
+            clockHost.replace("static long", "long"),
+            clockHost.replace("static long", "@Deprecated static long"),
+            clockHost.replace("static long", "static <T> long"),
+            clockHost.replace("ServerPlayer visitor", "ServerPlayer visitor, int extra"),
+            clockHost.replace("ServerPlayer visitor", "ServerPlayer input")
+                .replace("return visitor", "ServerPlayer visitor = input; return visitor"),
+            clockHost.replace("return visitor", "return this"),
+            clockHost.replace("visitor.level()", "((ServerPlayer) visitor).level()"),
+            clockHost.replace("class Clock", "@Deprecated class Clock"),
+            clockHost.replace("class Clock", "class Clock<K>"),
+            clockHost.replace("extends BlockEntity", "extends Sibling"),
+            clockHost.replace("extends BlockEntity", "extends BlockEntity implements View"),
+            clockHost.replace("entity.BlockEntity;", "entity.*;"),
+            clockHost.replace("level.ServerPlayer;", "level.*;"),
+            clockHost.replace("core.BlockPos;", "core.BlockPos; import java.util.*;"),
+            clockHost.replace("core.BlockPos;", "core.BlockPos; import static java.lang.Math.abs;"),
+            clockHost.replace("entity.BlockEntity;", "other.BlockEntity;"),
+            clockHost.replace("static long", "static class ServerPlayer {} static long"),
+            clockHost.replace("static long", "static class net {} static long"),
+        )) {
+            file.writeText(bad)
+            heldNested(file, peer)
+        }
+    }
+
+    @Test fun blockScopeRequiresEveryInheritedOwnerAndHoldsTheWholeGraph() {
+        val parent = "net.minecraftforge.common.capabilities"
+        val peer = witnessedPeer("package $parent; interface Regional {}", parent)
+        val file = source("Clock", clockHost)
+        val other = source("Reader", plainParameter)
+        val clean = pass.analyze(dir)
+        assertTrue(clean.errors.isEmpty() && clean.refusals.isEmpty(), clean.toString())
+        assertEquals(2, clean.changes.size)
+        for (owner in listOf("CapabilityProvider", "ICapabilityProviderImpl",
+            "ICapabilitySerializable", "ICapabilityProvider")) {
+            peer.writeText("package $parent; class $owner { static class ServerPlayer {} }")
+            heldNested(file, other, peer)
+        }
+        peer.writeText("package $parent; class Other extends Local { Object getLevel() { return null; } }")
+        heldNested(file, other, peer)
+    }
+
+    @Test fun directBlockHostDoesNotChangeANeighboringWorldContract() {
+        val peer = witnessedPeer()
+        val file = source("Clock", clockHost)
+        val view = source("WorldView", exposed)
+        val impl = source("Container", container)
+        val witness = peer.readText()
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(1, dry.changes.size)
+        assertEquals(clockHost, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(clockHost.replace("visitor.level()", "(($entity) visitor).getLevel()"), file.readText())
+        assertEquals(exposed, view.readText())
+        assertEquals(container, impl.readText())
+        assertEquals(witness, peer.readText())
+    }
 }

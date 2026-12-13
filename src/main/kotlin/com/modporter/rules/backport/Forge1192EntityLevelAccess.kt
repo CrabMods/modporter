@@ -566,6 +566,37 @@ internal object Forge1192EntityLevelAccess : Pass {
      * prove a type or a method binding. Accept a bare name with an explicit
      * declaration in this exact callable, or unqualified this in a direct
      * native subclass. No event chain, cast, inferred var or mixin here. */
+    // This is a lexical host, never an Entity receiver. The stock
+    // BlockEntity superclass + interface closure has no member type
+    // named ServerPlayer or net on either API. Don't extend lexicalParents:
+    // a direct static parameter says nothing about other scopes or calls.
+    private const val BLOCK_ENTITY = "net.minecraft.world.level.block.entity.BlockEntity"
+    private val blockScopes = setOf(
+        BLOCK_ENTITY, "java.lang.Object",
+        "net.minecraftforge.common.extensions.IForgeBlockEntity",
+        "net.minecraftforge.common.capabilities.CapabilityProvider",
+        "net.minecraftforge.common.capabilities.ICapabilityProviderImpl",
+        "net.minecraftforge.common.capabilities.ICapabilityProvider",
+        "net.minecraftforge.common.capabilities.ICapabilitySerializable",
+        "net.minecraftforge.common.util.INBTSerializable",
+    )
+
+    private fun staticBlockParameter(
+        receiver: Expression, call: MethodCallExpr, unit: CompilationUnit, shadows: Set<String>,
+    ): Boolean {
+        if (receiver !is NameExpr || hasMixin(unit) || unit.imports.any { it.isStatic || it.isAsterisk }) return false
+        if ("BlockEntity" in shadows || !singleType(unit, BLOCK_ENTITY) || !singleType(unit, SERVER_PLAYER)) return false
+        val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (host.isInterface || host.typeParameters.isNotEmpty() || host.implementedTypes.isNotEmpty() ||
+            host.annotations.isNotEmpty() || host.extendedTypes.singleOrNull()?.asString() != "BlockEntity") return false
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return false
+        if (method.parentNode.orElse(null) !== host || !method.isStatic || method.typeParameters.isNotEmpty() ||
+            method.annotations.isNotEmpty() || method.receiverParameter.isPresent || !method.body.isPresent) return false
+        val param = method.parameters.singleOrNull() ?: return false
+        return param.nameAsString == receiver.nameAsString && param.type.asString() == "ServerPlayer" &&
+            param.annotations.isEmpty() && !param.isVarArgs && lexicalType(param.nameAsString, call) === param.type
+    }
+
     private fun simpleNestedReceiver(
         receiver: Expression, call: MethodCallExpr, unit: CompilationUnit, owner: String,
     ): Boolean {
@@ -712,6 +743,7 @@ internal object Forge1192EntityLevelAccess : Pass {
         val dispatchRoots = linkedSetOf<String>()
         var openNativeFamily = false
         var checkLiquidHierarchy = false
+        var checkBlockScopes = false
         var checkHelperTypes = false
         val handlerObjects = linkedSetOf<String>()
         candidate@ for ((path, before) in sources) {
@@ -729,6 +761,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             val roots = linkedSetOf<String>()
             var broad = false
             var liquidScope = false
+            var blockScope = false
             val mixin = hasMixin(unit)
             val closedHelper = mixin && closedHelperMixin(unit, shadows)
             val handler = if (mixin && !closedHelper) closedHeadReceiver(unit, shadows) else null
@@ -748,19 +781,22 @@ internal object Forge1192EntityLevelAccess : Pass {
                 // Lexical ambiguity is local to this unit: discard its full
                 // edit plan. Dispatch ambiguity still rejects the entire graph.
                 val liquid = owner == PLAYER && directLiquidPlayer(receiver, call, unit, shadows)
+                val block = nested != null && owner == SERVER_PLAYER &&
+                    staticBlockParameter(receiver, call, unit, shadows)
                 val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
-                if ((mixin && !ownCall) || (!liquid && !clearAncestors(call, unit, shadows))) {
+                if ((mixin && !ownCall) || (!liquid && !block && !clearAncestors(call, unit, shadows))) {
                     refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
                         "World access inside a mixin requires its own remapping proof"
                         else "An inherited type may shadow the native world-access owner")
                     continue@candidate
                 }
-                if (nested != null && !simpleNestedReceiver(receiver, call, unit, owner)) {
+                if (nested != null && !block && !simpleNestedReceiver(receiver, call, unit, owner)) {
                     refusals += RuleRefusal(ID, path, at.begin.line,
                         "Nested world access requires a direct native Entity or ServerPlayer binding")
                     continue@candidate
                 }
                 liquidScope = liquidScope || liquid
+                blockScope = blockScope || block
                 val offset = (starts.getOrNull(at.begin.line - 1) ?: return fail(at.begin.line)) + at.begin.column - 1
                 if (offset !in 0..before.length - 5 || before.substring(offset, offset + 5) != "level") return fail(at.begin.line)
                 // A call on this can only dispatch to the declaring class or
@@ -805,11 +841,13 @@ internal object Forge1192EntityLevelAccess : Pass {
             dispatchRoots += roots
             openNativeFamily = openNativeFamily || broad
             checkLiquidHierarchy = checkLiquidHierarchy || liquidScope
+            checkBlockScopes = checkBlockScopes || blockScope
             checkHelperTypes = checkHelperTypes || closedHelper
             if (handler != null) handlerObjects += handler.packageObject
         }
         if (pending.isNotEmpty()) {
             val checkedParents = (if (checkLiquidHierarchy) lexicalParents + liquidHierarchy else lexicalParents) +
+                (if (checkBlockScopes) blockScopes else emptySet()) +
                 (if (checkHelperTypes) helperTypes else emptySet()) +
                 (if (handlerObjects.isNotEmpty()) handlerTypes + handlerObjects else emptySet())
             val conflict = if (graph == null || graph.filterKeys { it.startsWith(main) } != sources)
