@@ -368,6 +368,8 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                         runCatching { subtype.resolve().allAncestors.any { it.qualifiedName == qn } }.getOrDefault(true)
                 }
                 val nonCraftingPolicy = neverCrafts(type, inputDesc, subtypes) || hasNoGridPlacement(type, subtypes)
+                val slots = if (nonCraftingPolicy || subtypes.isNotEmpty() || type !is ClassOrInterfaceDeclaration ||
+                    type.extendedTypes.isNotEmpty()) null else orderedSlots(type)
                 plan += {
                     // The 26.1.2 recipe manager exempts special recipes from crafting-grid placement.
                     // Origin-proven non-grid recipes retain their own station lookup without grid placement.
@@ -377,7 +379,8 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                         val placement = StaticJavaParser.parseMethodDeclaration(
                             "@Override public net.minecraft.world.item.crafting.PlacementInfo placementInfo() { " +
                                 "return net.minecraft.world.item.crafting.PlacementInfo.createFromOptionals(" +
-                                "this.getIngredients().stream().map(modporterIng -> modporterIng.isCustom() && modporterIng.isEmpty() " +
+                                (slots ?: "this.getIngredients().stream()") +
+                                ".map(modporterIng -> modporterIng.isCustom() && modporterIng.isEmpty() " +
                                 "? java.util.Optional.<net.minecraft.world.item.crafting.Ingredient>empty() " +
                                 ": java.util.Optional.of(modporterIng)).toList()); }"
                         )
@@ -391,6 +394,53 @@ class Neo2612SpecialRecipeContracts(private val project: Path, private val units
                 used = true
             }
         }
+    }
+
+    /** Some workstation recipes store a fixed array on their station instead of
+     * overriding Recipe#getIngredients. Only a complete, ordered match of every
+     * slot proves that the same array describes placement. Never hide it as special. */
+    private fun orderedSlots(type: ClassOrInterfaceDeclaration): String? {
+        if (type.getMethodsByName("getIngredients").isNotEmpty()) return null
+        val matches = type.getMethodsByName("matches").singleOrNull { it.parameters.size == 2 } ?: return null
+        val statements = matches.body.orElse(null)?.statements ?: return null
+        val loop = statements.firstOrNull() as? com.github.javaparser.ast.stmt.ForStmt ?: return null
+        if (statements.size != 2 || statements.last().toString() != "return true;" || !loop.body.isBlockStmt) return null
+        val start = loop.initialization.singleOrNull() as? com.github.javaparser.ast.expr.VariableDeclarationExpr ?: return null
+        val index = start.variables.singleOrNull() ?: return null
+        if (index.typeAsString != "int" || index.initializer.orElse(null)?.toString() != "0") return null
+        val cursor = index.nameAsString
+        val limit = loop.compare.orElse(null) as? com.github.javaparser.ast.expr.BinaryExpr ?: return null
+        if (limit.operator != com.github.javaparser.ast.expr.BinaryExpr.Operator.LESS || limit.left.toString() != cursor ||
+            loop.update.singleOrNull()?.toString() !in setOf("$cursor++", "++$cursor")) return null
+        val size = limit.right.toString().toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val body = loop.body.asBlockStmt().statements
+        if (body.size != 3) return null
+        fun local(i: Int) = (body[i] as? com.github.javaparser.ast.stmt.ExpressionStmt)?.expression
+            ?.let { it as? com.github.javaparser.ast.expr.VariableDeclarationExpr }?.variables?.singleOrNull()
+        val slot = local(0) ?: return null
+        val stack = local(1) ?: return null
+        val read = slot.initializer.orElse(null) as? com.github.javaparser.ast.expr.ArrayAccessExpr ?: return null
+        if (read.index.toString() != cursor ||
+            stack.initializer.orElse(null)?.toString() != "${matches.getParameter(0).nameAsString}.getItem($cursor)") return null
+        val guard = body[2] as? com.github.javaparser.ast.stmt.IfStmt ?: return null
+        if (guard.elseStmt.isPresent || guard.condition.toString() != "!${slot.nameAsString}.test(${stack.nameAsString})") return null
+        val reject = guard.thenStmt.let { if (it.isBlockStmt) it.asBlockStmt().statements.singleOrNull() else it }
+        if (reject?.toString() != "return false;") return null
+        val access = read.name as? FieldAccessExpr ?: return null
+        val field = runCatching { access.resolve().asField() }.getOrNull() ?: return null
+        if (!field.isStatic || field.type.describe() != "net.minecraft.world.item.crafting.Ingredient[]") return null
+        val owner = field.declaringType().qualifiedName
+        val declaration = units.asSequence().flatMap { it.findAll(ClassOrInterfaceDeclaration::class.java).asSequence() }
+            .singleOrNull { it.fullyQualifiedName.orElse(null) == owner }?.getFieldByName(field.name)?.orElse(null) ?: return null
+        if (!declaration.isStatic || !declaration.isFinal || access.scope.toString() !in setOf(owner, owner.substringAfterLast('.'))) return null
+        val init = declaration.variables.singleOrNull()?.initializer?.orElse(null)
+        val elements = when (init) {
+            is com.github.javaparser.ast.expr.ArrayCreationExpr -> init.initializer.orElse(null)
+            is com.github.javaparser.ast.expr.ArrayInitializerExpr -> init
+            else -> null
+        } ?: return null
+        if (elements.values.size != size || elements.values.any { it.isNullLiteralExpr }) return null
+        return "java.util.Arrays.stream($owner.${field.name})"
     }
 
     fun plan(unit: CompilationUnit): List<() -> Unit> = actions[unit].orEmpty()

@@ -279,6 +279,50 @@ class Neo2612SpecialRecipeContractsTest {
         assertTrue(run(subRoot, subApi).errors.any { "consumes a registry context" in it })
     }
 
+    @Test fun `workstation placement follows every proven static ingredient slot without hiding the recipe`() {
+        for (all in listOf(true, false)) {
+            val recipe = """
+                package example;
+                import net.minecraft.core.HolderLookup;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.item.crafting.*;
+                class PlainRecipe implements Recipe<Input> {
+                    public boolean matches(Input in, net.minecraft.world.level.Level level) {
+                        for (int i = 0; i < ${if (all) 2 else 1}; i++) {
+                            Ingredient part = Station.SLOTS[i];
+                            ItemStack stack = in.getItem(i);
+                            if (!part.test(stack)) { return false; }
+                        }
+                        return true;
+                    }
+                    public ItemStack assemble(Input in, HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                    public ItemStack getResultItem(HolderLookup.Provider registries) { return ItemStack.EMPTY; }
+                    public boolean canCraftInDimensions(int width, int height) { return width * height >= 2; }
+                    public RecipeSerializer<?> getSerializer() { return null; }
+                    public RecipeType<?> getType() { return null; }
+                }
+            """.trimIndent()
+            val (root, api) = fixture("slots-$all", recipeText = recipe)
+            put(api, "net/minecraft/world/item/crafting/Ingredient.java", """
+                package net.minecraft.world.item.crafting;
+                public class Ingredient { public boolean test(net.minecraft.world.item.ItemStack s) { return false; } }
+            """)
+            put(root, "src/main/java/example/Station.java", """
+                package example;
+                import net.minecraft.world.item.crafting.Ingredient;
+                class Station {
+                    static final Ingredient[] SLOTS = new Ingredient[]{new Ingredient(), new Ingredient()};
+                }
+            """)
+            val result = run(root, api)
+            assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+            val output = root.resolve("src/main/java/example/SampleRecipe.java").readText()
+            assertEquals(all, "java.util.Arrays.stream(example.Station.SLOTS)" in output, output)
+            assertFalse("boolean isSpecial()" in output, output)
+            assertTrue("if (!part.test(stack))" in output, output)
+        }
+    }
+
     @Test fun `plain non-special recipe generates ingredient-backed placementInfo instead of NOT_PLACEABLE`() {
         val plain = """
             package example;
