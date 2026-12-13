@@ -36,7 +36,8 @@ object Neo2612Rules {
         val tagProviders = Neo2612TagProviderContracts()
         val targetRuntime = { project: Path -> Neo2612TargetRuntime.resolve(project, options.offline || !options.resolveDeps) }
         val targetGeckoLibPinned = dependencyEvidence.selectsUpstream(Neo2612GeckoLibControllers.MODULE, Neo2612GeckoLibControllers.TARGET)
-        return listOf(Neo1211SyntaxGate(), Neo2612BenchmarkScaffoldingPass(), symbols, Neo2612BuildPass(context, options.portCandidates, { symbols.loaderVersion }, { symbols.modules }, carried),
+        return listOf(Neo1211SyntaxGate(), Neo2612BenchmarkScaffoldingPass(), symbols,
+            Neo2612BuildPass(context, options.portCandidates, { symbols.loaderVersion }, { symbols.modules }, carried, { symbols.javaRoots }),
             // Same order as the build pass and after it: the coremod proofs need only the resolved 1.21.1 closure.
             Neo2612CoremodPass(coremods, { symbols.modules }, { symbols.artifacts }),
             Neo2612ApiTypesPass(context, { symbols.parserConfiguration() }, { requireNotNull(symbols.solver) }, visuals, tags = tagProviders,

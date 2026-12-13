@@ -36,7 +36,9 @@ class Neo2612BuildPass(
     /** Module identities of the resolved 1.21.1 artifacts: the evidence for dependencies without a 26.1.2 build. */
     private val sourceModules: () -> List<ResolvedSourceModule> = { emptyList() },
     /** Receives the carried data generator outputs for the provenance record. */
-    private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs()
+    private val carriedOutputs: Neo2612CarriedOutputs = Neo2612CarriedOutputs(),
+    /** Source roots proven by the selected loader's actual compileJava inputs. */
+    private val sourceJavaRoots: () -> List<Path> = { emptyList() }
 ) : ProjectScopedPass {
     private val dependencies = Neo2612Dependencies(context.target.coordinate, candidates)
     private val neoGradle = Json { ignoreUnknownKeys = false }.decodeFromString<NeoGradleProfile>(
@@ -209,6 +211,21 @@ class Neo2612BuildPass(
                 dependencyPlanCarried = dependencyPlan.carried
             }
             notes += dependencyPlan.notes
+            // A shared Java project may also be compiled on its own as a compileOnly
+            // dependency of the loader. Keep that task and the full dependency graph.
+            // Only roots already admitted by the source classpath pass are eligible.
+            val base = root.toAbsolutePath().normalize()
+            val loader = GradleModLayout.modModule(root).toAbsolutePath().normalize()
+            if (loader != base && loader.startsWith(base)) {
+                val loaderName = base.relativize(loader).joinToString("/")
+                for (tree in sourceJavaRoots().map { it.toAbsolutePath().normalize() }.distinct()) {
+                    if (!tree.startsWith(base) || tree.startsWith(loader) || !tree.endsWith("src/main/java")) continue
+                    val shared = tree.parent.parent.parent
+                    if (shared == base || !shared.startsWith(base)) continue
+                    val file = root.resolve(base.relativize(shared)).resolve("build.gradle")
+                    edit(file) { before -> sharedModDev(before, loaderName, requireNotNull(profile.loaderVersion)) }
+                }
+            }
             // Gradle 9 build logic, exact source platform literals and Java release parameters in every build file.
             val logic = Neo2612BuildLogic(requireNotNull(profile.buildPlugin), requireNotNull(profile.buildPluginVersion))
             val buildFiles = logic.files(root)
@@ -537,6 +554,33 @@ class Neo2612BuildPass(
         result = result.replace(Regex("""["']-Werror["']\s*,\s*"""), "")
         result = result.replace(Regex("""\s*,\s*["']-Werror["']"""), "")
         return result
+    }
+
+    internal fun sharedModDev(source: String, loader: String, target: String): String {
+        val marker = "// modporter-shared-compile-inputs-v1"
+        if (marker in source) return source
+        val plugins = SourceMask.mask(source, literals = false)
+        if (!Regex("""\bid\s*\(?\s*["']net\.neoforged\.moddev["']""").containsMatchIn(plugins)) return source
+        val config = blocks(source, listOf("neoForge")).singleOrNull() ?: return source
+        val masked = SourceMask.mask(source)
+        val assignment = Regex("""(?m)^[ \t]*neoFormVersion\s*=\s*\w+[ \t]*;?[ \t]*$""")
+            .findAll(masked).singleOrNull { it.range.first in config } ?: return source
+        require(loader.matches(Regex("""[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"""))) { "Unsupported loader module path: $loader" }
+        val line = source.substring(assignment.range)
+        var migrated = source.replaceRange(assignment.range, line.takeWhile { it.isWhitespace() } + "version = '$target'")
+        for (part in blocks(migrated, listOf("neoForge", "parchment")).asReversed()) {
+            migrated = migrated.removeRange(part)
+        }
+        // Keep sourceSets untouched: consumers may expose the one original source
+        // directory as an outgoing variant. Only javac needs the generated helpers.
+        return migrated.trimEnd() + "\n\n" + """
+            $marker
+            tasks.named('compileJava', org.gradle.api.tasks.compile.JavaCompile) {
+                source(rootProject.fileTree('$loader/src/main/java') {
+                    include 'com/modporter/generated/**/*.java'
+                })
+            }
+        """.trimIndent() + "\n"
     }
 
     private fun blocks(source: String, path: List<String>): List<IntRange> {

@@ -17,6 +17,41 @@ class Neo2612BuildLogicTest {
     private fun context() = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent() + "\n") }
 
+    @Test fun `only compiled shared Java projects use target game classes and generated helpers`() {
+        val root = temp.resolve("joined").createDirectories()
+        put(root, "settings.gradle", "include 'shared', 'loader', 'unrelated'")
+        put(root, "build.gradle", "plugins { id 'java' }")
+        put(root, "loader/build.gradle", "plugins { id 'net.neoforged.moddev' }")
+        put(root, "loader/src/main/java/mod/Main.java", "package mod; class Main {}")
+        put(root, "loader/src/main/resources/META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"example\"")
+        val script = """
+            plugins { id 'net.neoforged.moddev' }
+            neoForge {
+                neoFormVersion = neo_form_version
+                parchment { mappingsVersion = pinned }
+                accessTransformers.from(file('access.cfg'))
+            }
+            artifacts { commonJava sourceSets.main.java.sourceDirectories.singleFile }
+        """
+        val shared = put(root, "shared/build.gradle", script)
+        val unrelated = put(root, "unrelated/build.gradle", script)
+        val java = root.resolve("shared/src/main/java")
+        put(java, "lib/Shared.java", "package lib; class Shared {}")
+        val pass = Neo2612BuildPass(context(), sourceJavaRoots = { listOf(java) })
+        val result = pass.apply(root)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        val target = shared.readText()
+        assertContains(target, "version = '${context().target.loaderVersion}'")
+        assertContains(target, "source(rootProject.fileTree('loader/src/main/java')")
+        assertContains(target, "include 'com/modporter/generated/**/*.java'")
+        assertContains(target, "accessTransformers.from(file('access.cfg'))")
+        assertContains(target, "commonJava sourceSets.main.java.sourceDirectories.singleFile")
+        assertFalse("parchment {" in target)
+        assertContains(unrelated.readText(), "neoFormVersion = neo_form_version")
+        assertFalse("modporter-shared-compile-inputs" in unrelated.readText())
+        assertEquals(0, pass.apply(root).changeCount)
+    }
+
     @Test fun `shared loader convention selects the target Java release only for the toolchain`() {
         val root = temp.resolve("convention").createDirectories()
         put(root, "build.gradle", "plugins { id 'java' }")
