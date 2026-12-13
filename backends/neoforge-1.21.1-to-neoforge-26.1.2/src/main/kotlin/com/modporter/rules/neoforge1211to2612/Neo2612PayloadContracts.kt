@@ -24,9 +24,34 @@ import java.nio.file.Path
  */
 internal class Neo2612PayloadContracts {
     private val users = mutableSetOf<Path>()
+    private val itemListUsers = mutableSetOf<Path>()
 
     fun plan(project: Path, unit: CompilationUnit, types: TypeSolver): List<Pair<Node, () -> Unit>> {
         val actions = mutableListOf<Pair<Node, () -> Unit>>()
+        // 1.21.1 ItemStack.java:176-178. The optional list codec has a different
+        // empty-stack contract. Retain the strict element codec and NonNullList factory.
+        fun listRead(node: Expression, field: com.github.javaparser.resolution.declarations.ResolvedValueDeclaration?) {
+            if (field == null || !field.isField) return
+            val member = field.asField()
+            if (!member.isStatic || member.declaringType().qualifiedName != ITEM_STACK) return
+            val target = helper(project).substringBeforeLast('.') + ".LegacyItemStackCodecs.LIST_STREAM_CODEC"
+            itemListUsers.add(project)
+            actions += node to { node.replace(StaticJavaParser.parseExpression(target)) }
+        }
+        for (access in unit.findAll(FieldAccessExpr::class.java)) {
+            if (access.nameAsString == "LIST_STREAM_CODEC")
+                listRead(access, runCatching { Neo2612Resolution.field(access, types) }.getOrNull())
+        }
+        val staticFields = unit.imports.filter { it.isStatic &&
+            (it.nameAsString == "$ITEM_STACK.LIST_STREAM_CODEC" || it.isAsterisk && it.nameAsString == ITEM_STACK) }
+        if (staticFields.isNotEmpty()) {
+            for (access in unit.findAll(NameExpr::class.java)) {
+                if (access.nameAsString == "LIST_STREAM_CODEC") listRead(access, runCatching { access.resolve() }.getOrNull())
+            }
+            staticFields.filterNot { it.isAsterisk }.forEach { imported ->
+                actions += imported to { imported.remove() }
+            }
+        }
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString !in BIDIRECTIONAL || call.arguments.size != 3) continue
             val resolved = try { Neo2612Resolution.method(call, types) } catch (failure: RuntimeException) {
@@ -58,7 +83,28 @@ internal class Neo2612PayloadContracts {
     }
 
     fun generated(project: Path): Map<Path, String> {
-        if (project !in users) return emptyMap()
+        val output = linkedMapOf<Path, String>()
+        if (project in itemListUsers) {
+            val pkg = helper(project).substringBeforeLast('.')
+            output[project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyItemStackCodecs.java")] = """
+                // SPDX-License-Identifier: Apache-2.0
+                package $pkg;
+
+                import java.util.List;
+                import net.minecraft.core.NonNullList;
+                import net.minecraft.network.RegistryFriendlyByteBuf;
+                import net.minecraft.network.codec.ByteBufCodecs;
+                import net.minecraft.network.codec.StreamCodec;
+                import net.minecraft.world.item.ItemStack;
+
+                public final class LegacyItemStackCodecs {
+                    private LegacyItemStackCodecs() {}
+                    public static final StreamCodec<RegistryFriendlyByteBuf, List<ItemStack>> LIST_STREAM_CODEC =
+                        ItemStack.STREAM_CODEC.apply(ByteBufCodecs.collection(NonNullList::createWithCapacity));
+                }
+            """.trimIndent() + "\n"
+        }
+        if (project !in users) return output
         val qualified = helper(project)
         val source = buildString {
             appendLine("// SPDX-License-Identifier: Apache-2.0")
@@ -90,10 +136,12 @@ internal class Neo2612PayloadContracts {
             }
             appendLine("}")
         }
-        return mapOf(project.resolve("src/main/java/${qualified.replace('.', '/')}.java") to source)
+        output[project.resolve("src/main/java/${qualified.replace('.', '/')}.java")] = source
+        return output
     }
 
     companion object {
+        private const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
         private const val DISTRIBUTOR = "net.neoforged.neoforge.network.PacketDistributor"
 
         // An older intermediate port may have inferred the direction from a package name.

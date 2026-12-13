@@ -221,6 +221,46 @@ class Neo2612GeneralContractsTest {
         Neo2612ApiTypesPass(context, { config }, { solver }).apply(source)
     }
 
+    @Test fun `strict stack lists keep element and collection semantics and item arguments unwrap only the holder`() {
+        val (source, api) = fixture()
+        put(api, "net/minecraft/world/item/Item.java", "package net.minecraft.world.item; public class Item {}")
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack {
+                public static final net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf, java.util.List<ItemStack>> LIST_STREAM_CODEC = null;
+                public static final net.minecraft.network.codec.StreamCodec<net.minecraft.network.RegistryFriendlyByteBuf, java.util.List<ItemStack>> OPTIONAL_LIST_STREAM_CODEC = null;
+                public Item getItem() { return null; }
+            }
+        """.trimIndent())
+        put(api, "net/minecraft/commands/arguments/item/ItemInput.java", """
+            package net.minecraft.commands.arguments.item;
+            public class ItemInput { public net.minecraft.world.item.Item getItem() { return null; } }
+        """.trimIndent())
+        val file = put(source, "src/main/java/example/Stacks.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.commands.arguments.item.ItemInput;
+            import static net.minecraft.world.item.ItemStack.LIST_STREAM_CODEC;
+            class Stacks {
+                static class Local { static Object LIST_STREAM_CODEC; }
+                static ItemInput input() { return null; }
+                Object[] use(ItemStack stack) {
+                    return new Object[]{ ItemStack.LIST_STREAM_CODEC, LIST_STREAM_CODEC, Local.LIST_STREAM_CODEC,
+                        ItemStack.OPTIONAL_LIST_STREAM_CODEC, input().getItem(), stack.getItem() };
+                }
+            }
+        """.trimIndent())
+        val result = pass(source, api)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val text = file.readText()
+        assertEquals(2, text.split("LegacyItemStackCodecs.LIST_STREAM_CODEC").size - 1, text)
+        assertTrue("input().item().value()" in text && "stack.getItem()" in text, text)
+        assertTrue("Local.LIST_STREAM_CODEC" in text && "ItemStack.OPTIONAL_LIST_STREAM_CODEC" in text, text)
+        assertFalse("import static net.minecraft.world.item.ItemStack.LIST_STREAM_CODEC" in text, text)
+        val generated = source.resolve("src/main/java/com/modporter/generated/example/v2612/network/LegacyItemStackCodecs.java").readText()
+        assertTrue("ItemStack.STREAM_CODEC.apply(ByteBufCodecs.collection(NonNullList::createWithCapacity))" in generated)
+    }
+
     @Test fun `registry lookups follow the target names and keep the value-returning overloads`() {
         val (source, api) = fixture()
         val file = put(source, "src/main/java/example/Lookups.java", """

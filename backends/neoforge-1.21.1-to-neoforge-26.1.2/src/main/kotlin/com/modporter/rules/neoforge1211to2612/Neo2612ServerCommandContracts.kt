@@ -92,9 +92,19 @@ internal class Neo2612ServerCommandContracts(
         for (call in unit.findAll(MethodCallExpr::class.java)) {
             val name = call.nameAsString
             if (name !in NAMES || call === claimedNeighbor) continue
+            if (name == "getItem" && (call.arguments.isNotEmpty() || !call.scope.isPresent)) continue
             val resolved = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: continue
             val owner = resolved.declaringType()
             when (name) {
+                // ItemInput is now a record. The old accessor returned the held item,
+                // with no stack construction or component patch application.
+                "getItem" -> if (owner.qualifiedName == "net.minecraft.commands.arguments.item.ItemInput" &&
+                    !resolved.isStatic && resolved.numberOfParams == 0 && resolved.returnType.describe() == "net.minecraft.world.item.Item") {
+                    actions += call to {
+                        val access = call.clone().setName("item")
+                        call.replace(MethodCallExpr(access, "value"))
+                    }
+                }
                 "teleportTo" -> { teleport(project, call, resolved, owner, types, actions); playerTeleportNote(project, unit, call, resolved, owner, types) }
                 "getLevel", "getPosition", "sendSystemMessage" -> commandBlockMember(project, call, resolved, owner, actions)
                 "fromJson", "fromJsonLenient", "toJson" -> componentJson(project, call, resolved, owner, actions)
@@ -765,7 +775,7 @@ internal class Neo2612ServerCommandContracts(
         private val RELATIVE_TELEPORT_PARAMETERS = listOf("net.minecraft.server.level.ServerLevel", "double", "double", "double", "java.util.Set", "float", "float")
         private val INTERACTION = listOf(LEVEL, "net.minecraft.world.entity.player.Player", "net.minecraft.world.InteractionHand")
         private val NAMES = setOf("teleportTo", "getLevel", "getPosition", "sendSystemMessage", "fromJson", "fromJsonLenient", "toJson",
-            "setBlockState", "neighborChanged", "saveWithId", "getResult")
+            "setBlockState", "neighborChanged", "saveWithId", "getResult", "getItem")
 
         /** Names of 26.1.2 platform members narrower than public: only calls with these names can need a widening. */
         private class Narrowed(val owner: String, val descriptor: String, val access: String)
