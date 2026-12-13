@@ -226,18 +226,100 @@ class Forge1192OriginalSourceShapesTest {
         assertFalse(dir.resolve(qualified).readText().contains("import "))
     }
 
-    @Test fun `unrelated registry imports and uncertain qualification are not rewritten`() {
+    private fun registryHold(file: String, line: Int, reason: String, vararg related: String) {
+        val before = snapshot(file, *related)
+        val dry = Forge1192RegistryOwners.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), dry.toString())
+        val refusal = dry.refusals.single()
+        assertEquals("forge1192-registry-owner", refusal.ruleId)
+        assertEquals(dir.resolve(file), refusal.file)
+        assertEquals(line, refusal.line)
+        assertContains(refusal.reason, reason)
+        assertEquals(before, snapshot(file, *related))
+        assertEquals(dry, Forge1192RegistryOwners.apply(dir))
+        assertEquals(before, snapshot(file, *related))
+    }
+
+    @Test fun `unrelated owners and shadowed or unsupported fields are not rewritten`() {
         val java = "src/main/java/example/Unproved.java"
         for (bad in listOf(
             "package example; import unrelated.BuiltInRegistries; class Unproved { Object a = BuiltInRegistries.ITEM; }",
-            "package example; class Unproved { Object a = net.minecraft.core.registries.BuiltInRegistries.BLOCK; }",
-            "package example; class Unproved extends Other { Object a = net.minecraft.core.registries.BuiltInRegistries.ITEM; }",
             "package example; class Unproved { void method(Object net) { var a = net.minecraft.core.registries.BuiltInRegistries.FLUID; } }",
-            "package example; enum Unproved { A; Object a = net.minecraft.core.registries.BuiltInRegistries.FLUID; }",
-            "package example; class Unproved { Object o = new Other() { Object a = net.minecraft.core.registries.BuiltInRegistries.FLUID; }; }",
+            "package example; class Unproved { Object a = net.minecraft.core.registries.BuiltInRegistries.CREATIVE_MODE_TAB; }",
         )) {
             put(java, bad)
             rejected(Forge1192RegistryOwners, java)
         }
+    }
+
+    @Test fun `an inherited or anonymous receiver requires a scope proof`() {
+        val java = "src/main/java/example/Unproved.java"
+        for (bad in listOf(
+            "package example; class Unproved extends Other { Object a = net.minecraft.core.registries.BuiltInRegistries.ITEM; }",
+            "package example; enum Unproved { A; Object a = net.minecraft.core.registries.BuiltInRegistries.FLUID; }",
+            "package example; class Unproved { Object o = new Other() { Object a = net.minecraft.core.registries.BuiltInRegistries.FLUID; }; }",
+        )) {
+            put(java, bad)
+            registryHold(java, 1, "inherited member or anonymous receiver")
+        }
+    }
+
+    @Test fun `unshadowed qualified BLOCK has an exact counterpart`() {
+        val java = "src/main/java/example/Unproved.java"
+        put(java, "package example; class Unproved { Object a = net.minecraft.core.registries.BuiltInRegistries.BLOCK; }")
+        val dry = Forge1192RegistryOwners.analyze(dir)
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals("forge1192-registry-owner", dry.changes.single().ruleId)
+        assertEquals(com.modporter.core.pipeline.Confidence.HIGH, dry.changes.single().confidence)
+        applied(Forge1192RegistryOwners, 1, java)
+        assertEquals("package example; class Unproved { Object a = net.minecraft.core.Registry.BLOCK; }",
+            dir.resolve(java).readText())
+    }
+
+    @Test fun `a type on demand may hide the root of a dotted registry expression`() {
+        val ready = "src/main/java/a/Ready.java"
+        val local = "src/main/java/b/Names.java"
+        val use = "src/main/java/c/Read.java"
+        put(ready, "package a; class Ready { Object v = net.minecraft.core.registries.BuiltInRegistries.ITEM; }")
+        for (field in listOf("BLOCK", "FLUID")) {
+            put(local, """
+                package b;
+                public class Names {
+                    public static class net {
+                        public static class minecraft {
+                            public static class core {
+                                public static class registries {
+                                    public static class BuiltInRegistries { public static final int $field = 17; }
+                                }
+                                public static class Registry { public static final int $field = 29; }
+                            }
+                        }
+                    }
+                }
+            """.trimIndent())
+            put(use, """
+                package c;
+                import b.Names.*;
+                class Read { int v = net.minecraft.core.registries.BuiltInRegistries.$field; }
+            """.trimIndent())
+            registryHold(use, 3, "Unproved registry expression binding", ready, local)
+        }
+    }
+
+    @Test fun `an explicit single type import does not require a dotted package root`() {
+        val java = "src/main/java/example/Read.java"
+        put(java, """
+            package example;
+            import java.util.*;
+            import net.minecraft.core.registries.BuiltInRegistries;
+            class Read { Object v = BuiltInRegistries.BLOCK; }
+        """.trimIndent())
+        applied(Forge1192RegistryOwners, 1, java)
+        assertEquals("""
+            package example;
+            import java.util.*;
+            import net.minecraft.core.Registry;
+            class Read { Object v = Registry.BLOCK; }
+        """.trimIndent(), dir.resolve(java).readText())
     }
 }

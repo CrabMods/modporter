@@ -250,9 +250,11 @@ internal object Forge1192RegistryOwners : Pass {
                 val blocked = setOf(oldSimple, newSimple) + if (qualifiedAccesses) setOf("net") else emptySet()
                 val line = oldAccesses.first().begin.map { it.line }.orElse(1)
                 if ("\\u" in initial ||
+                    // Even a non-static wildcard can import a nested type named net.
+                    // A dotted expression alone does not prove a package root.
                     unit.imports.any {
                         it.isStatic && (it.isAsterisk || it.name.identifier in blocked) ||
-                            qualifiedAccesses && it.name.identifier == "net"
+                            qualifiedAccesses && (it.isAsterisk || it.name.identifier == "net")
                     } ||
                     unit.findAll(TypeParameter::class.java).any { it.nameAsString in blocked } ||
                     unit.findAll(TypePatternExpr::class.java).any { it.nameAsString in blocked })
