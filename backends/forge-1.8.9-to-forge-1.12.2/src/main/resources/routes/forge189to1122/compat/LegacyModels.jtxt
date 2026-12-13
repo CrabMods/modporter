@@ -3,11 +3,14 @@ package $C;
 import com.google.common.base.Optional;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.List;
+import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.ModelBiped;
 import net.minecraft.client.renderer.ItemMeshDefinition;
 import net.minecraft.client.renderer.ItemModelMesher;
 import net.minecraft.client.renderer.RenderItem;
+import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
 import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
 import net.minecraft.client.renderer.block.model.ItemOverride;
@@ -17,6 +20,7 @@ import net.minecraft.client.renderer.block.model.ModelResourceLocation;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumFacing;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.world.World;
 import net.minecraftforge.client.event.ModelRegistryEvent;
@@ -33,6 +37,10 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 public final class LegacyModels {
     public interface SmartItemHandler {
         IBakedModel handleItemState(ItemStack stack);
+    }
+
+    public interface SmartBlockModel extends IBakedModel {
+        IBakedModel handleBlockState(IBlockState state);
     }
 
     private LegacyModels() {}
@@ -177,5 +185,17 @@ public final class LegacyModels {
         } else {
             ModelLoader.setCustomModelResourceLocation(item, meta, location);
         }
+    }
+
+    public static List<BakedQuad> getFaceQuads(IBakedModel model, EnumFacing face) {
+        return model != null ? model.getQuads(null, face, 0L) : Collections.<BakedQuad>emptyList();
+    }
+
+    public static List<BakedQuad> getGeneralQuads(IBakedModel model) {
+        return model != null ? model.getQuads(null, null, 0L) : Collections.<BakedQuad>emptyList();
+    }
+
+    public static BakedQuad bakedQuad(int[] vertexData, int tintIndex, EnumFacing face) {
+        return new BakedQuad(vertexData, tintIndex, face, Minecraft.getMinecraft().getTextureMapBlocks().getMissingSprite());
     }
 }

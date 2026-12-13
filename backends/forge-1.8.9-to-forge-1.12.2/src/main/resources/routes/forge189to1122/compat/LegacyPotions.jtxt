@@ -101,4 +101,12 @@ public final class LegacyPotions {
         }
         return false;
     }
+
+    public static Potion[] potionTypes() {
+        Potion[] result = new Potion[256];
+        for (int i = 0; i < result.length; i++) {
+            result[i] = Potion.getPotionById(i);
+        }
+        return result;
+    }
 }

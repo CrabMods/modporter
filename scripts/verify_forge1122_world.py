@@ -15,8 +15,13 @@ def sha(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream,"sha256").hexdigest()
 
-def validate(key, sample, native_client):
+def validate(key, sample, native_client, sneak_placed=None):
     require(isinstance(sample, dict), "Missing placement object")
+    sneak_set = set(sneak_placed or ())
+    if key in sneak_set:
+        require(sample.get("sneaking") is True, "Expected sneak placement for " + key)
+    else:
+        require("sneaking" not in sample, "Unexpected sneak placement without manifest binding: " + key)
     require(sample["item"] == key and sample["expected"] == sample["placed"] != "minecraft:air",
             "Wrong registered block for " + key)
     require(re.fullmatch("[a-z0-9_.-]+:[a-z0-9_./-]+",sample["placed"]) is not None, "Bad registered id")
@@ -38,7 +43,7 @@ def validate(key, sample, native_client):
                 sample["actorKind"] == "ForgeFakePlayer" and sample["dispatch"] == "PlayerInteractionManager.processRightClickBlock"
                 and sample["result"] == "SUCCESS" and sample["consumed"] is True, "Invalid server-only control")
 
-def _server(path, namespace, pin, session, allow_empty_blocks=False):
+def _server(path, namespace, pin, session, allow_empty_blocks=False, sneak_placed=None):
     content = Path(path).read_text(encoding="utf-8-sig",errors="strict")
     require("[ModPorterContent]" not in content and not ALARM.search(content), "Server claimed client evidence or logged an error")
     checks = {}
@@ -62,13 +67,15 @@ def _server(path, namespace, pin, session, allow_empty_blocks=False):
             key, encoded = data.split(" ",1)
             require(inventory is not None and key in inventory["BLOCK"] and key not in checks, "Unregistered or repeated block")
             sample=json.loads(encoded)
-            validate(key,sample,False)
+            validate(key,sample,False,sneak_placed=sneak_placed)
             if actor is None:
                 actor=sample["actor"]
             require(sample["actor"]==actor, "Server actor changed")
             checks[key]=sample
         elif op == "RESTORED":
             require(inventory is not None and list(checks)==inventory["BLOCK"] and data==f"{session} {len(checks)}", "Missing placed item or cleanup")
+            require({k for k, s in checks.items() if s.get("sneaking") is True} == set(sneak_placed or ()),
+                    "Expected sneak-placed blocks mismatch")
             restored=True
         else:
             raise ValueError("Unknown server event")
@@ -76,7 +83,7 @@ def _server(path, namespace, pin, session, allow_empty_blocks=False):
     return dict(schema="modporter.forge1122.server-placement.v1",namespace=namespace,artifact=pin,session=session,
                 inventory=inventory,observations=checks,serverRestored=True,client="NOT_RUN")
 
-def verify_server(root,candidate,probe,namespace,session,allow_empty_blocks=False):
+def verify_server(root,candidate,probe,namespace,session,allow_empty_blocks=False,sneak_placed=None):
     root=Path(root)
     require(re.fullmatch("[0-9a-f]{32}", session) and (root/".modporter-disposable").read_text().splitlines()==[session], "Unbound disposable run")
     pin = sha(candidate)
@@ -88,7 +95,7 @@ def verify_server(root,candidate,probe,namespace,session,allow_empty_blocks=Fals
             and result["probeSha256"]==sha(probe) and result["session"]==session, "Failed or foreign launch")
     logs=[root/"console.log",root/"logs/latest.log"]
     require(not logs[0].samefile(logs[1]) and [sha(p) for p in logs]==result["logs"],"Logs changed or duplicated")
-    one,two=(_server(p,namespace,pin,session,allow_empty_blocks=allow_empty_blocks) for p in logs)
+    one,two=(_server(p,namespace,pin,session,allow_empty_blocks=allow_empty_blocks,sneak_placed=sneak_placed) for p in logs)
     require(one==two, "Server logs disagree")
     return one
 
@@ -114,6 +121,9 @@ def check_plan(root, process, namespace, role, session, allow_empty=None, allow_
         settings["allowEmpty"] = "true"
     if role == "dedicated" and allow_empty_blocks:
         settings["allowEmptyBlocks"] = "true"
+    sneak_placed = inputs_meta.get("sneakPlacedBlocks") or []
+    if sneak_placed:
+        settings["sneakPlacedBlocks"] = ",".join(sneak_placed)
     if role == "integrated":
         canceled_drops = inputs_meta.get("canceledDrops") or []
         if canceled_drops:
@@ -166,6 +176,11 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
             all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected_self_despawning)
             and expected_self_despawning==sorted(set(expected_self_despawning)),
             "Bad expectedSelfDespawningMobs inventory")
+    expected_sneak=manifest.get("expectedSneakPlacedBlocks",[])
+    require(isinstance(expected_sneak,list) and
+            all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected_sneak)
+            and expected_sneak==sorted(set(expected_sneak)) and set(expected_sneak)<=set(expected),
+            "Bad expectedSneakPlacedBlocks inventory")
     require(not manifest.get("sourceDropTrials"), "No original replacement adapter for this probe")
     logs=[root/"console.log",root/"logs/latest.log"]
     require(not logs[0].samefile(logs[1]) and [sha(p) for p in logs]==process["logs"],"Logs changed or duplicated")
@@ -182,7 +197,7 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
     for key,sample in world["observations"].items():
         name=key.split("/",1)[1]
         if key.startswith("BLOCK/"):
-            validate(name,sample,True)
+            validate(name,sample,True,sneak_placed=expected_sneak)
             require(sample["actor"]==world["player"],"Foreign placement player")
             expected_inputs[key]=["USE_BLOCK"]
         elif key.startswith("ITEM/"):
@@ -200,6 +215,13 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
             require(type(sample["networkId"]) is int and sample["networkId"]>=0 and sample["serverTicks"]>=10,"No tracked living entity")
             if sample.get("selfDespawned") is True:
                 require(name in expected_self_despawning, "Unbound self-despawning mob")
+    if expected_sneak:
+        observed_sneak = {
+            k.split("/", 1)[1] for k, s in world["observations"].items()
+            if k.startswith("BLOCK/") and s.get("sneaking") is True
+        }
+        require(observed_sneak == set(expected_sneak),
+                f"Expected sneak-placed blocks mismatch: {sorted(observed_sneak ^ set(expected_sneak))}")
     trace=None
     preview_count=min(36,len([s for s in expected if s not in set(expected_self_clearing)]))
     for path in logs:
@@ -244,10 +266,13 @@ def verify_pair(root, candidate, probe, namespace, session, manifest, server_roo
     require(server_session != session, "A session cannot be reused across roles")
     record = json.loads((server_root / "process.json").read_bytes())
     check_plan(server_root, record, namespace, "dedicated", server_session)
+    server_inputs = json.loads((server_root / "inputs.json").read_bytes())
+    expected_sneak = manifest.get("expectedSneakPlacedBlocks", [])
+    require((server_inputs.get("sneakPlacedBlocks") or []) == expected_sneak, "Cross-role sneakPlacedBlocks mismatch")
     allow_empty_blocks = bool(manifest.get("allowEmptyContent")) or (
-        bool(manifest.get("expectedRegisteredItemIds")) and bool(json.loads((server_root / "inputs.json").read_bytes()).get("allowEmptyBlocks"))
+        bool(manifest.get("expectedRegisteredItemIds")) and bool(server_inputs.get("allowEmptyBlocks"))
     )
-    dedicated = verify_server(server_root, candidate, server_probe, namespace, server_session, allow_empty_blocks=allow_empty_blocks)
+    dedicated = verify_server(server_root, candidate, server_probe, namespace, server_session, allow_empty_blocks=allow_empty_blocks, sneak_placed=expected_sneak)
     integrated = verify_client(root, candidate, probe, namespace, session, manifest)
     world = integrated["checks"]["worldContent"]
     require(dedicated["inventory"] == world["inventory"] and
@@ -256,6 +281,8 @@ def verify_pair(root, candidate, probe, namespace, session, manifest, server_roo
         same = world["observations"]["BLOCK/" + name]
         require(all(same[field] == observation[field] for field in ("item", "expected", "placed")),
                 "Placement registry changed across client and dedicated tests")
+        require(same.get("sneaking", False) == observation.get("sneaking", False),
+                "Sneak placement state changed across client and dedicated tests")
     return dict(schema="modporter.forge1122.content-pair.v1", namespace=namespace, artifact=sha(candidate),
                 dedicated=dedicated, integrated=integrated)
 
@@ -287,8 +314,10 @@ def main():
     else:
         process = json.loads((args.root / "process.json").read_bytes())
         check_plan(args.root, process, args.namespace, "dedicated", args.session)
+        sneak_placed = json.loads((args.root / "inputs.json").read_bytes()).get("sneakPlacedBlocks") or []
         result=verify_server(args.root,args.candidate,args.probe,args.namespace,args.session,
-                             allow_empty_blocks=args.allow_empty_blocks or args.allow_empty)
+                             allow_empty_blocks=args.allow_empty_blocks or args.allow_empty,
+                             sneak_placed=sneak_placed)
     with args.output.open("x",encoding="utf-8") as output:
         json.dump(result,output,indent=2,sort_keys=True)
         output.write("\n")

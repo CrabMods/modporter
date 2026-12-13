@@ -19,6 +19,7 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayAccessExpr
 import com.github.javaparser.ast.expr.ArrayCreationExpr
+import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.CastExpr
@@ -36,6 +37,7 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
@@ -43,8 +45,14 @@ import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.SwitchEntry
+import com.github.javaparser.ast.type.ArrayType
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.PrimitiveType
+import com.github.javaparser.ast.type.Type
+import com.github.javaparser.ast.type.WildcardType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.resolution.declarations.ResolvedMethodLikeDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
@@ -150,6 +158,7 @@ internal class Forge189TypedEngine(
         units.forEach { collectTypes(it) }
         resolveAncestry()
         planSdkReturnClashes()
+        planRenamedOverrides()
         units.forEach { analyze(it) }
         planMissingImplementations()
         planGuiFactories()
@@ -179,10 +188,6 @@ internal class Forge189TypedEngine(
     private fun rel(file: Path) = project.relativize(file).toString().replace('\\', '/')
 
     private fun compatPackage(): String {
-        val packages = target.packages().filter { pkg ->
-            pkg.endsWith(".modporter1122") && target.has("$pkg.LegacyItemStacks")
-        }
-        if (packages.size == 1) return packages.single()
         val mods = units.mapNotNull { unit ->
             unit.cu.findAll(AnnotationExpr::class.java).firstOrNull {
                 it.nameAsString == "Mod" || it.nameAsString == "net.minecraftforge.fml.common.Mod"
@@ -337,9 +342,12 @@ internal class Forge189TypedEngine(
     private fun planType(unit: Unit, type: ClassOrInterfaceType) {
         val parent = type.parentNode.orElse(null)
         if (parent is ClassOrInterfaceType && parent.scope.orElse(null) === type) return
-        val resolved = runCatching { type.resolve() }.getOrNull() ?: return
-        if (!resolved.isReferenceType) return
-        val name = binaryName(resolved.asReferenceType().typeDeclaration.orElse(null) ?: return)
+        val name = runCatching { type.resolve() }.getOrNull()
+            ?.takeIf { it.isReferenceType }
+            ?.let { it.asReferenceType().typeDeclaration.orElse(null) }
+            ?.let { binaryName(it) }
+            ?: binaryOf(type.nameWithScope)
+            ?: return
         if (!source.has(name)) return
         val mapped = mapType(name)
         if (mapped == name) return
@@ -379,10 +387,9 @@ internal class Forge189TypedEngine(
             }
         }
         for ((binary, mapped) in mappedImports) {
-            if ('$' in binary) continue
             val canonicalName = canonical(mapped)
             val newSimple = canonicalName.substringAfterLast('.')
-            val oldSimple = binary.substringAfterLast('.')
+            val oldSimple = binary.substringAfterLast('$').substringAfterLast('.')
             val clash = newSimple in declared && "$ownPackage.$newSimple" != canonicalName ||
                 provided[newSimple].orEmpty().any { it != canonicalName }
             if (!clash) unit.simpleUsable += canonicalName
@@ -627,7 +634,15 @@ internal class Forge189TypedEngine(
     // ---- calls ----------------------------------------------------------------------------------------------
 
     private fun planCall(unit: Unit, call: MethodCallExpr) {
-        val method = runCatching { call.resolve() }.getOrElse { unresolvedError(unit, call, it); return }
+        val method = runCatching { call.resolve() }.getOrElse {
+            if (call.nameAsString == "registerBlock" && call.arguments.size >= 3 &&
+                isGameRegistryCall(unit, call) && tryPlanRegisterBlock(unit, call)) {
+                return
+            }
+            if (tryPlanFallbackCall(unit, call)) return
+            unresolvedError(unit, call, it)
+            return
+        }
         val owner = runCatching { binaryName(method.declaringType()) }.getOrNull() ?: return
         val params = runCatching { paramDesc(method) }.getOrNull() ?: return
         val scope = call.scope.orElse(null)
@@ -656,39 +671,58 @@ internal class Forge189TypedEngine(
             return
         }
 
-        // Zero-reflection rewrite for GameRegistry.registerBlock(block, CustomItemBlock.class, name) with ClassExpr
+        // Zero-reflection rewrite for GameRegistry.registerBlock(block, CustomItemBlock.class|null, name[, extraArgs...])
         if (owner == "net.minecraftforge.fml.common.registry.GameRegistry" && method.name == "registerBlock" &&
-            call.arguments.size == 3 && call.arguments[1] is ClassExpr) {
-            val itemCls = call.arguments[1] as ClassExpr
-            val itemType = runCatching { itemCls.type.resolve().asReferenceType().typeDeclaration.get() }.getOrNull()
-            val itemBinary = itemType?.let { binaryName(it) }
-            val hasBlockCtor = itemType != null && (itemType.constructors.any {
-                it.numberOfParams == 1 && runCatching { binaryName(it.getParam(0).type.asReferenceType().typeDeclaration.get()) }.getOrNull() == "net.minecraft.block.Block"
-            })
-            if (hasBlockCtor && itemBinary != null) {
-                markCompatUsed("LegacyGameRegistry")
-                unit.exprPlans += Plan(call, depth(call)) {
-                    val b = call.arguments[0].clone()
-                    val n = call.arguments[2].clone()
-                    call.replace(StaticJavaParser.parseExpression<Expression>(
-                        "$compat.LegacyGameRegistry.registerBlock($b, new ${canonical(itemBinary)}($b), $n)"))
+            tryPlanRegisterBlock(unit, call)) {
+            return
+        }
+
+        // 1.8.9 -> 1.12.2 4+-arg fml.relauncher findMethod(Class, Object, String[], Class...) -> findMethod(Class, String, String, Class...)
+        if (owner.startsWith("net.minecraftforge.fml.relauncher.") && method.name == "findMethod" &&
+            call.arguments.size >= 3 && params.startsWith("(Ljava/lang/Class;Ljava/lang/Object;[Ljava/lang/String;")) {
+            val arr = call.arguments[2] as? ArrayCreationExpr
+            val entries = arr?.initializer?.orElse(null)?.values?.toList().orEmpty()
+            if (entries.size in 1..2) {
+                val (mcpExpr, srgExpr) = if (entries.size == 1) {
+                    entries[0].clone() to NullLiteralExpr()
+                } else {
+                    val e0 = entries[0]
+                    val e1 = entries[1]
+                    if (e0 is StringLiteralExpr && e0.asString().startsWith("func_")) {
+                        e1.clone() to e0.clone()
+                    } else {
+                        e0.clone() to e1.clone()
+                    }
                 }
-                edits += Edit(unit.file, line(call), "forge189-1122-register-block-ctor", call.toString(), "new $itemBinary")
+                unit.exprPlans += Plan(call, depth(call)) {
+                    val newArgs = NodeList<Expression>()
+                    newArgs.add(call.arguments[0].clone())
+                    newArgs.add(mcpExpr)
+                    newArgs.add(srgExpr)
+                    call.arguments.drop(3).forEach { newArgs.add(it.clone()) }
+                    call.setArguments(newArgs)
+                }
+                edits += Edit(unit.file, line(call), "forge189-1122-relauncher-findmethod", call.toString(), "findMethod(cls, mcp, srg, ...)")
                 return
             }
         }
 
-        // Check concrete SDK receiver type first (handles Enum.name() and subclass overrides of inherited SDK methods).
-        if (scope != null && scope !is SuperExpr && !method.isStatic) {
-            val recvOwner = runCatching {
-                binaryName(scope.calculateResolvedType().asReferenceType().typeDeclaration.get())
-            }.getOrNull()
+        // Check concrete SDK receiver type first (handles Enum.name(), subclass overrides, and split class hierarchies like EntityFX->Particle).
+        if (!method.isStatic) {
+            val recvOwner = if (scope != null && scope !is SuperExpr && scope !is ThisExpr) {
+                runCatching { binaryName(scope.calculateResolvedType().asReferenceType().typeDeclaration.get()) }.getOrNull()
+                    ?.let { if (source.has(it)) it else modTypes[it]?.sdkAncestors?.firstOrNull() }
+            } else {
+                call.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { decl ->
+                    runCatching { binaryName(decl.resolve()) }.getOrNull()?.let { modTypes[it]?.sdkAncestors?.firstOrNull() }
+                }
+            }
             if (recvOwner != null && recvOwner != owner && source.has(recvOwner)) {
-                val recvRule = rules.call("$recvOwner#${method.name}$params", false)
+                val recvRule = rules.call("$recvOwner#${method.name}$params", scope is SuperExpr)
                     ?: source.ancestors(recvOwner)
                         .takeWhile { it != owner }
                         .firstNotNullOfOrNull { up ->
-                            rules.call("$up#${method.name}$params", false)
+                            rules.call("$up#${method.name}$params", scope is SuperExpr)
                         }
                 if (recvRule != null) {
                     planTemplate(unit, call, recvRule, scope, call.arguments.toList(), null, recvOwner, false)
@@ -696,13 +730,6 @@ internal class Forge189TypedEngine(
                 }
             }
         }
-
-        val key = "$owner#${method.name}$params".let { exact ->
-            if (rules.call(exact, scope is SuperExpr) != null || !source.has(owner)) exact
-            else source.ancestors(owner).filter { up -> source.declaredMethods(up).any { it.name == method.name && it.params == params } }
-                .map { "$it#${method.name}$params" }.firstOrNull { rules.call(it, scope is SuperExpr) != null } ?: exact
-        }
-        val rule = rules.call(key, scope is SuperExpr)
 
         if (!source.has(owner)) {
             val clashed = clashedMethods[owner to "${method.name}$params"]
@@ -728,9 +755,29 @@ internal class Forge189TypedEngine(
             return
         }
 
+        val ret = runCatching { desc(method.returnType) }.getOrNull()
+        planSdkCall(unit, call, owner, method.name, params, ret, method.isStatic, scope)
+    }
+
+    private fun planSdkCall(
+        unit: Unit,
+        call: MethodCallExpr,
+        owner: String,
+        methodName: String,
+        params: String,
+        ret: String?,
+        isStatic: Boolean,
+        scope: Expression?
+    ) {
+        val key = "$owner#$methodName$params".let { exact ->
+            if (rules.call(exact, scope is SuperExpr) != null) exact
+            else source.ancestors(owner).filter { up -> source.declaredMethods(up).any { it.name == methodName && it.params == params } }
+                .map { "$it#$methodName$params" }.firstOrNull { rules.call(it, scope is SuperExpr) != null } ?: exact
+        }
+        val rule = rules.call(key, scope is SuperExpr)
         if (rule != null) {
             planTemplate(
-                unit, call, rule, scope, call.arguments.toList(), null, owner, method.isStatic,
+                unit, call, rule, scope, call.arguments.toList(), null, owner, isStatic,
                 unwrapFirstStringCast = (key == "net.minecraft.entity.Entity#playSound(Ljava/lang/String;FF)")
             )
             return
@@ -739,7 +786,7 @@ internal class Forge189TypedEngine(
         val mappedOwner = mapType(owner)
         if (isCompat(mappedOwner)) return
 
-        target.visibleMethod(mappedOwner, method.name, mapDesc(params))?.let { found ->
+        target.visibleMethod(mappedOwner, methodName, mapDesc(params))?.let { found ->
             if (!isAccessibleFrom(unit, call, found.owner, found.isPublic, found.isProtected, scope)) {
                 val srg = renames.hiddenMethod("${found.owner}#${found.name}${found.desc}")
                 if (srg != null) {
@@ -750,21 +797,21 @@ internal class Forge189TypedEngine(
             return
         }
 
-        val renamed = renames.method(key) ?: source.ancestors(owner).firstNotNullOfOrNull { renames.method("$it#${method.name}$params") }
+        val renamed = renames.method(key) ?: source.ancestors(owner).firstNotNullOfOrNull { renames.method("$it#$methodName$params") }
         if (renamed != null && target.visibleMethod(mappedOwner, renamed, mapDesc(params)) != null) {
             unit.exprPlans += Plan(call, depth(call)) { call.setName(renamed) }
-            edits += Edit(unit.file, line(call), "forge189-1122-srg-rename", method.name, renamed)
+            edits += Edit(unit.file, line(call), "forge189-1122-srg-rename", methodName, renamed)
             return
         }
 
         // Hidden method on target -> static Access Transformer
-        val targetMethodName = renamed ?: method.name
+        val targetMethodName = renamed ?: methodName
         val hiddenTarget = target.findMethod(mappedOwner, targetMethodName, mapDesc(params))
         if (hiddenTarget != null) {
             val srg = renames.hiddenMethod("${hiddenTarget.owner}#${hiddenTarget.name}${hiddenTarget.desc}")
             if (srg != null) {
                 atEntries += "public ${hiddenTarget.owner} $srg${hiddenTarget.desc} # ${hiddenTarget.name}"
-                if (hiddenTarget.name != method.name) {
+                if (hiddenTarget.name != methodName) {
                     unit.exprPlans += Plan(call, depth(call)) { call.setName(hiddenTarget.name) }
                 }
                 edits += Edit(unit.file, line(call), "forge189-1122-at-method", key, "${hiddenTarget.owner}#${hiddenTarget.name}")
@@ -772,13 +819,270 @@ internal class Forge189TypedEngine(
             }
         }
 
-        val ret = runCatching { desc(method.returnType) }.getOrNull()
         if (ret != null) {
-            derived.call(owner, mappedOwner, method.name, params, ret, method.isStatic, renamed)?.let { derivedRule ->
-                planTemplate(unit, call, derivedRule, scope, call.arguments.toList(), null, owner, method.isStatic)
+            derived.call(owner, mappedOwner, methodName, params, ret, isStatic, renamed)?.let { derivedRule ->
+                planTemplate(unit, call, derivedRule, scope, call.arguments.toList(), null, owner, isStatic)
                 return
             }
         }
+    }
+
+    private fun tryPlanFallbackCall(unit: Unit, call: MethodCallExpr): Boolean {
+        val scope = call.scope.orElse(null)
+        val recvBinary = if (scope != null && scope !is SuperExpr && scope !is ThisExpr) {
+            inferExprBinaryType(unit, scope)
+        } else {
+            call.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { decl ->
+                val raw = runCatching { binaryName(decl.resolve()) }.getOrNull()
+                if (scope is SuperExpr) raw?.let { modTypes[it]?.sdkAncestors?.firstOrNull() } else raw
+            }
+        } ?: return false
+        val sdkRecv = if (source.has(recvBinary)) recvBinary else modTypes[recvBinary]?.sdkAncestors?.firstOrNull() ?: return false
+        val argTypes = call.arguments.map { inferExprDesc(unit, it) }
+        val matches = LinkedHashMap<String, Forge189SdkIndex.Member>()
+        for (up in source.ancestors(sdkRecv)) {
+            for (m in source.declaredMethods(up)) {
+                if (m.name == call.nameAsString && m.isVisible && !matches.containsKey(m.params) &&
+                    matchesFallbackArgs(m.params, argTypes)) {
+                    matches[m.params] = m
+                }
+            }
+        }
+        val hit = matches.values.singleOrNull() ?: return false
+        if (!hit.isStatic && recvBinary != hit.owner && source.has(recvBinary)) {
+            val recvRule = rules.call("$recvBinary#${hit.name}${hit.params}", scope is SuperExpr)
+                ?: source.ancestors(recvBinary)
+                    .takeWhile { it != hit.owner }
+                    .firstNotNullOfOrNull { up -> rules.call("$up#${hit.name}${hit.params}", scope is SuperExpr) }
+            if (recvRule != null) {
+                planTemplate(unit, call, recvRule, scope, call.arguments.toList(), null, recvBinary, false)
+                return true
+            }
+        }
+        planSdkCall(unit, call, hit.owner, hit.name, hit.params, hit.desc.substringAfter(')'), hit.isStatic, scope)
+        return true
+    }
+
+    private fun inferExprBinaryType(unit: Unit, expr: Expression): String? {
+        val d = inferExprDesc(unit, expr) ?: return null
+        return if (d.startsWith("L") && d.endsWith(";")) d.substring(1, d.length - 1).replace('/', '.') else null
+    }
+
+    private fun inferExprDesc(unit: Unit, expr: Expression, depth: Int = 0): String? {
+        if (depth > 4) return null
+        val resolved = runCatching { expr.calculateResolvedType() }.getOrNull()
+        if (resolved != null) {
+            when {
+                resolved.isPrimitive -> return Forge189ApiRules.descriptor(resolved.asPrimitive().describe())
+                resolved.isVoid -> return "V"
+                resolved.isArray -> return desc(resolved)
+                resolved.isReferenceType -> {
+                    val b = runCatching { binaryName(resolved.asReferenceType().typeDeclaration.get()) }.getOrNull()
+                    if (b != null) return "L${b.replace('.', '/')};"
+                }
+                resolved.isTypeVariable -> {
+                    val bound = resolved.asTypeParameter().bounds.firstOrNull()?.type
+                    if (bound != null && bound.isReferenceType) {
+                        val b = runCatching { binaryName(bound.asReferenceType().typeDeclaration.get()) }.getOrNull()
+                        if (b != null) return "L${b.replace('.', '/')};"
+                    }
+                }
+            }
+        }
+        return when (expr) {
+            is ThisExpr -> expr.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { decl ->
+                runCatching { binaryName(decl.resolve()) }.getOrNull()?.let { "L${it.replace('.', '/')};" }
+            }
+            is NameExpr -> findLocalOrFieldAstType(expr, expr.nameAsString)?.let { (t, site) ->
+                resolveAstTypeToDesc(unit, t, site)
+            }
+            is FieldAccessExpr -> {
+                val recv = inferExprBinaryType(unit, expr.scope) ?: return null
+                source.findField(recv, expr.nameAsString)?.desc?.let { return it }
+                val mod = modTypes[recv] ?: return null
+                val candidates = listOf(mod.name) + mod.modAncestors
+                for (clsName in candidates) {
+                    val cls = modTypes[clsName]?.decl ?: continue
+                    for (f in cls.fields) {
+                        if (f.variables.any { it.nameAsString == expr.nameAsString }) {
+                            return resolveAstTypeToDesc(unit, f.commonType, cls)
+                        }
+                    }
+                }
+                null
+            }
+            is MethodCallExpr -> {
+                val s = expr.scope.orElse(null)
+                val recv = if (s != null && s !is SuperExpr && s !is ThisExpr) {
+                    inferExprBinaryType(unit, s)
+                } else {
+                    expr.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { decl ->
+                        val raw = runCatching { binaryName(decl.resolve()) }.getOrNull()
+                        if (s is SuperExpr) raw?.let { modTypes[it]?.sdkAncestors?.firstOrNull() } else raw
+                    }
+                } ?: return null
+                val sdkRecv = if (source.has(recv)) recv else modTypes[recv]?.sdkAncestors?.firstOrNull() ?: return null
+                val arity = expr.arguments.size
+                val rets = source.ancestors(sdkRecv).flatMap { source.declaredMethods(it) }
+                    .filter { it.name == expr.nameAsString && Forge189DerivedRules.split(it.params).size == arity }
+                    .map { it.desc.substringAfter(')') }
+                    .distinct()
+                rets.singleOrNull()
+            }
+            else -> null
+        }
+    }
+
+    private fun findLocalOrFieldAstType(site: Node, name: String): Pair<Type, Node>? {
+        site.findAncestor(MethodDeclaration::class.java).orElse(null)?.let { m ->
+            m.parameters.firstOrNull { it.nameAsString == name }?.let { return it.type to m }
+            m.findAll(VariableDeclarator::class.java).firstOrNull { it.nameAsString == name && it.parentNode.orElse(null) is VariableDeclarationExpr }
+                ?.let { return it.type to m }
+        }
+        site.findAncestor(ConstructorDeclaration::class.java).orElse(null)?.let { c ->
+            c.parameters.firstOrNull { it.nameAsString == name }?.let { return it.type to c }
+            c.findAll(VariableDeclarator::class.java).firstOrNull { it.nameAsString == name && it.parentNode.orElse(null) is VariableDeclarationExpr }
+                ?.let { return it.type to c }
+        }
+        val decl = site.findAncestor(TypeDeclaration::class.java).orElse(null) ?: return null
+        val declName = runCatching { binaryName(decl.resolve()) }.getOrNull()
+        val searchDecls = if (declName != null && declName in modTypes) {
+            listOf(decl) + modTypes[declName]!!.modAncestors.mapNotNull { modTypes[it]?.decl }
+        } else listOf(decl)
+        for (d in searchDecls) {
+            for (f in d.fields) {
+                if (f.variables.any { it.nameAsString == name }) return f.commonType to d
+            }
+        }
+        return null
+    }
+
+    private fun resolveAstTypeToDesc(unit: Unit, astType: Type, site: Node): String? = when (astType) {
+        is PrimitiveType -> Forge189ApiRules.descriptor(astType.asString())
+        is ArrayType -> resolveAstTypeToDesc(unit, astType.componentType, site)?.let { "[$it" }
+        is ClassOrInterfaceType -> {
+            val simple = astType.nameAsString
+            val cls = site as? ClassOrInterfaceDeclaration ?: site.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+            val clsName = cls?.let { runCatching { binaryName(it.resolve()) }.getOrNull() }
+            val clsChain = if (clsName != null && clsName in modTypes) {
+                listOf(cls) + modTypes[clsName]!!.modAncestors.mapNotNull { modTypes[it]?.decl as? ClassOrInterfaceDeclaration }
+            } else listOfNotNull(cls)
+            val tpBound = clsChain.firstNotNullOfOrNull { c ->
+                c.typeParameters.firstOrNull { it.nameAsString == simple }?.typeBound?.firstOrNull()
+            }
+            if (tpBound != null) {
+                resolveAstTypeToDesc(unit, tpBound, site)
+            } else {
+                val resolved = runCatching { astType.resolve() }.getOrNull()
+                if (resolved != null && resolved.isReferenceType) {
+                    runCatching { binaryName(resolved.asReferenceType().typeDeclaration.get()) }.getOrNull()
+                        ?.let { "L${it.replace('.', '/')};" }
+                } else null
+            }
+        }
+        else -> null
+    }
+
+    private fun matchesFallbackArgs(params: String, argTypes: List<String?>): Boolean {
+        val formal = Forge189DerivedRules.split(params)
+        if (formal.size != argTypes.size) return false
+        val widen = mapOf(
+            "B" to setOf("B", "S", "I", "J", "F", "D"),
+            "S" to setOf("S", "I", "J", "F", "D"),
+            "C" to setOf("C", "I", "J", "F", "D"),
+            "I" to setOf("I", "J", "F", "D"),
+            "J" to setOf("J", "F", "D"),
+            "F" to setOf("F", "D"),
+            "D" to setOf("D"),
+            "Z" to setOf("Z")
+        )
+        for (i in formal.indices) {
+            val f = formal[i]
+            val a = argTypes[i] ?: continue
+            if (f == a) continue
+            if (a in widen) {
+                if (a !in widen || f !in widen.getValue(a)) return false
+                continue
+            }
+            if (f.startsWith("L") && f.endsWith(";") && a.startsWith("L") && a.endsWith(";")) {
+                val fName = f.substring(1, f.length - 1).replace('/', '.')
+                val aName = a.substring(1, a.length - 1).replace('/', '.')
+                if (fName == "java.lang.Object") continue
+                val sub = source.isSubtype(aName, fName) ||
+                    modTypes[aName]?.let { fName in it.sdkAncestors || fName in it.modAncestors } == true
+                if (!sub) return false
+                continue
+            }
+            return false
+        }
+        return true
+    }
+
+    private fun isGameRegistryCall(unit: Unit, call: MethodCallExpr): Boolean {
+        val s = call.scope.orElse(null)?.toString()
+        return when (s) {
+            "net.minecraftforge.fml.common.registry.GameRegistry" -> true
+            "GameRegistry" -> unit.cu.imports.any {
+                !it.isStatic && (it.nameAsString == "net.minecraftforge.fml.common.registry.GameRegistry" ||
+                    (it.isAsterisk && it.nameAsString == "net.minecraftforge.fml.common.registry"))
+            }
+            null -> unit.cu.imports.any {
+                it.isStatic && (it.nameAsString == "net.minecraftforge.fml.common.registry.GameRegistry.${call.nameAsString}" ||
+                    (it.isAsterisk && it.nameAsString == "net.minecraftforge.fml.common.registry.GameRegistry"))
+            }
+            else -> false
+        }
+    }
+
+    private fun tryPlanRegisterBlock(unit: Unit, call: MethodCallExpr): Boolean {
+        if (call.arguments.size < 3) return false
+        val arg1 = call.arguments[1]
+        if (call.arguments.size == 3 && arg1 is NullLiteralExpr) {
+            markCompatUsed("LegacyGameRegistry")
+            unit.exprPlans += Plan(call, depth(call)) {
+                val b = call.arguments[0].clone()
+                val n = call.arguments[2].clone()
+                call.replace(StaticJavaParser.parseExpression<Expression>(
+                    "$compat.LegacyGameRegistry.registerBlock($b, (net.minecraft.item.ItemBlock) null, $n)"))
+            }
+            edits += Edit(unit.file, line(call), "forge189-1122-register-block-null", call.toString(), "null ItemBlock")
+            return true
+        }
+        if (arg1 is ClassExpr) {
+            val itemType = runCatching { arg1.type.resolve().asReferenceType().typeDeclaration.get() }.getOrNull()
+            val itemBinary = itemType?.let { binaryName(it) }
+            val extraArgs = if (call.arguments.size == 3) {
+                emptyList()
+            } else if (call.arguments.size == 4 && call.arguments[3] is ArrayCreationExpr) {
+                val arr = call.arguments[3] as ArrayCreationExpr
+                val elem = arr.elementType.asString()
+                if ((elem == "Object" || elem == "java.lang.Object") && arr.initializer.isPresent) {
+                    arr.initializer.get().values.toList()
+                } else listOf(arr)
+            } else {
+                call.arguments.drop(3)
+            }
+            val hasMatchingCtor = itemType != null && itemType.constructors.any { ctor ->
+                val isBlockParam0 = ctor.numberOfParams >= 1 && runCatching {
+                    binaryName(ctor.getParam(0).type.asReferenceType().typeDeclaration.get())
+                }.getOrNull()?.let { it == "net.minecraft.block.Block" || source.isSubtype(it, "net.minecraft.block.Block") } == true
+                isBlockParam0 && (ctor.numberOfParams == 1 + extraArgs.size ||
+                    (extraArgs.size >= ctor.numberOfParams - 1 && ctor.numberOfParams >= 1 && ctor.getParam(ctor.numberOfParams - 1).isVariadic))
+            }
+            if (hasMatchingCtor && itemBinary != null) {
+                markCompatUsed("LegacyGameRegistry")
+                unit.exprPlans += Plan(call, depth(call)) {
+                    val b = call.arguments[0].clone()
+                    val n = call.arguments[2].clone()
+                    val extra = if (extraArgs.isEmpty()) "" else ", " + extraArgs.joinToString(", ") { it.clone().toString() }
+                    call.replace(StaticJavaParser.parseExpression<Expression>(
+                        "$compat.LegacyGameRegistry.registerBlock($b, new ${canonical(itemBinary)}($b$extra), $n)"))
+                }
+                edits += Edit(unit.file, line(call), "forge189-1122-register-block-ctor", call.toString(), "new $itemBinary")
+                return true
+            }
+        }
+        return false
     }
 
     // ---- fields & writes ------------------------------------------------------------------------------------
@@ -799,11 +1103,34 @@ internal class Forge189TypedEngine(
         }
         if (!source.has(owner)) return
 
-        val key = "$owner#$name".let { exact ->
-            if (rules.get(exact) != null || rules.set(exact) != null) exact
-            else source.ancestors(owner).firstOrNull { up ->
-                source.declaredFields(up).any { it.name == name } && (rules.get("$up#$name") != null || rules.set("$up#$name") != null)
-            }?.let { "$it#$name" } ?: exact
+        val recvOwner = if (!static) {
+            if (scope != null && scope !is SuperExpr && scope !is ThisExpr) {
+                runCatching { binaryName(scope.calculateResolvedType().asReferenceType().typeDeclaration.get()) }.getOrNull()
+                    ?.let { if (source.has(it)) it else modTypes[it]?.sdkAncestors?.firstOrNull() }
+            } else {
+                expr.findAncestor(TypeDeclaration::class.java).orElse(null)?.let { decl ->
+                    runCatching { binaryName(decl.resolve()) }.getOrNull()?.let { modTypes[it]?.sdkAncestors?.firstOrNull() }
+                }
+            }
+        } else null
+
+        val key = run {
+            val recvRuleKey = if (recvOwner != null && recvOwner != owner && source.has(recvOwner)) {
+                if (rules.get("$recvOwner#$name") != null || rules.set("$recvOwner#$name") != null) {
+                    "$recvOwner#$name"
+                } else {
+                    source.ancestors(recvOwner)
+                        .takeWhile { it != owner }
+                        .firstOrNull { up -> rules.get("$up#$name") != null || rules.set("$up#$name") != null }
+                        ?.let { "$it#$name" }
+                }
+            } else null
+            recvRuleKey ?: "$owner#$name".let { exact ->
+                if (rules.get(exact) != null || rules.set(exact) != null) exact
+                else source.ancestors(owner).firstOrNull { up ->
+                    source.declaredFields(up).any { it.name == name } && (rules.get("$up#$name") != null || rules.set("$up#$name") != null)
+                }?.let { "$it#$name" } ?: exact
+            }
         }
         val parent = expr.parentNode.orElse(null)
         val write = parent is AssignExpr && parent.target === expr ||
@@ -841,6 +1168,12 @@ internal class Forge189TypedEngine(
 
         val rule = if (write) rules.set(key) else rules.get(key)
         if (rule != null) {
+            if (!write && value.isEnumConstant && parent is SwitchEntry) {
+                val constName = rule.body.trim().substringAfterLast('.')
+                unit.exprPlans += Plan(expr, depth(expr)) { expr.replace(NameExpr(constName)) }
+                edits += Edit(unit.file, line(expr), "forge189-1122-switch-enum", expr.toString(), constName)
+                return
+            }
             if (write) planWrite(unit, expr, parent!!, rule, scope, owner, static, key)
             else planTemplate(unit, expr, rule, scope, emptyList(), null, owner, static)
             return
@@ -856,12 +1189,32 @@ internal class Forge189TypedEngine(
             }
             if (write && found.isFinal && source.findField(owner, name)?.isFinal == false) {
                 planHidden(unit, expr, write, owner, name, key)
+                return
+            }
+            if (recvOwner != null && recvOwner != owner && source.has(recvOwner)) {
+                val mappedRecv = mapType(recvOwner)
+                if (mappedRecv != mappedOwner) {
+                    target.visibleField(mappedRecv, name)?.let { recvFound ->
+                        if (!isAccessibleFrom(unit, expr, recvFound.owner, recvFound.isPublic, recvFound.isProtected, scope) ||
+                            (write && recvFound.isFinal && source.findField(recvOwner, name)?.isFinal == false)) {
+                            planHidden(unit, expr, write, recvOwner, name, "$recvOwner#$name")
+                            return
+                        }
+                    }
+                }
             }
             return
         }
 
         val renamed = renames.field(key) ?: source.ancestors(owner).firstNotNullOfOrNull { renames.field("$it#$name") }
-        if (renamed != null && target.visibleField(mappedOwner, renamed) != null) {
+        val renamedFound = renamed?.let { target.visibleField(mappedOwner, it) }
+        if (renamed != null && renamedFound != null) {
+            val inaccessible = !isAccessibleFrom(unit, expr, renamedFound.owner, renamedFound.isPublic, renamedFound.isProtected, scope)
+            val newlyFinal = write && renamedFound.isFinal && source.findField(owner, name)?.isFinal == false
+            if (inaccessible || newlyFinal) {
+                planHidden(unit, expr, write, owner, name, key)
+                return
+            }
             unit.exprPlans += Plan(expr, depth(expr)) {
                 when (expr) {
                     is FieldAccessExpr -> expr.setName(renamed)
@@ -928,10 +1281,24 @@ internal class Forge189TypedEngine(
     // ---- constructors ---------------------------------------------------------------------------------------
 
     private fun planNew(unit: Unit, expr: ObjectCreationExpr) {
-        val ctor = runCatching { expr.resolve() }.getOrNull() ?: return
-        val owner = runCatching { binaryName(ctor.declaringType()) }.getOrNull() ?: return
+        val resolved = runCatching { expr.resolve() }.getOrNull()
+        val (owner, params) = if (resolved != null) {
+            val own = runCatching { binaryName(resolved.declaringType()) }.getOrNull() ?: return
+            val prm = runCatching { paramDesc(resolved) }.getOrNull() ?: return
+            own to prm
+        } else {
+            val own = runCatching { binaryName(expr.type.resolve().asReferenceType().typeDeclaration.get()) }.getOrNull() ?: return
+            if (!source.has(own)) return
+            val argTypes = expr.arguments.map { inferExprDesc(unit, it) }
+            val candidates = source.declaredMethods(own).filter { m ->
+                m.name == "<init>" && m.isVisible && matchesFallbackArgs(m.params, argTypes)
+            }
+            val matched = candidates.singleOrNull()
+                ?: candidates.filter { rules.construct("$own${it.params}") != null }.singleOrNull()
+                ?: return
+            own to matched.params
+        }
         if (!source.has(owner)) return
-        val params = runCatching { paramDesc(ctor) }.getOrNull() ?: return
         val key = "$owner$params"
         rules.construct(key)?.let { rule ->
             planTemplate(unit, expr, rule, null, expr.arguments.toList(), null, owner, true)
@@ -1056,6 +1423,54 @@ internal class Forge189TypedEngine(
         }
     }
 
+    private fun planRenamedOverrides() {
+        for (modType in modTypes.values) {
+            val decl = modType.decl as? ClassOrInterfaceDeclaration ?: continue
+            if (decl.isInterface || modType.sdkAncestors.isEmpty()) continue
+            for (method in decl.methods) {
+                if (method.isStatic || method.isPrivate) continue
+                val resolved = runCatching { method.resolve() }.getOrNull() ?: continue
+                val params = runCatching { paramDesc(resolved) }.getOrNull() ?: continue
+                val retDesc = runCatching { desc(resolved.returnType) }.getOrNull() ?: continue
+                val mName = method.nameAsString
+                var matchedParams = params
+                val sdkOwner = modType.sdkAncestors.firstOrNull { up ->
+                    source.declaredMethods(up).any { it.name == mName && it.params == params && !it.isStatic }
+                } ?: run {
+                    var foundUp: String? = null
+                    for (up in modType.sdkAncestors) {
+                        val m = source.declaredMethods(up).firstOrNull {
+                            it.name == mName && !it.isStatic && matchesGenericOverride(params, it.params)
+                        }
+                        if (m != null) {
+                            foundUp = up
+                            matchedParams = m.params
+                            break
+                        }
+                    }
+                    foundUp
+                } ?: continue
+                val key = modType.sdkAncestors.firstNotNullOfOrNull { up ->
+                    "$up#$mName$matchedParams".takeIf { rules.override(it) != null }
+                } ?: "$sdkOwner#$mName$matchedParams"
+                val rule = rules.override(key) ?: continue
+                if (!rule.flag("rename") || rule.body.isBlank()) continue
+                var text = expand(rule.body.trim()).replace("\$C", "modporter.compat").replace("\$self", "x")
+                text = text.replace(Regex("""[$]T\d+"""), "java.lang.Object")
+                val parsed = runCatching { StaticJavaParser.parseBodyDeclaration(text) as? MethodDeclaration }.getOrNull() ?: continue
+                val bridgeRet = Forge189ApiRules.descriptor(parsed.typeAsString.substringBefore('<'))
+                if (bridgeRet == mapDesc(retDesc)) continue
+                val renamed = "${mName}__modporter189"
+                clashedMethods.putIfAbsent(modType.name to "$mName$params", renamed)
+                for (sub in modTypes.values) {
+                    if (modType.name in sub.modAncestors) {
+                        clashedMethods.putIfAbsent(sub.name to "$mName$params", renamed)
+                    }
+                }
+            }
+        }
+    }
+
     private fun planMissingImplementations() {
         if (rules.implementations.isEmpty()) return
         for (modType in modTypes.values) {
@@ -1154,6 +1569,27 @@ internal class Forge189TypedEngine(
                     (it as? MethodDeclaration)?.nameAsString ?: it.toString().take(30)
                 })
             }
+
+            if ("net.minecraft.block.Block" in modType.sdkAncestors) {
+                val callsSetBounds = cls.findAll(MethodCallExpr::class.java).any {
+                    it.nameAsString == "setBlockBounds" && it.arguments.size == 6
+                }
+                val hasBoundsOverride = modHierarchyDeclared.any { sig ->
+                    sig.startsWith("getBoundingBox(") || sig.startsWith("setBlockBoundsBasedOnState(")
+                }
+                if (callsSetBounds && !hasBoundsOverride) {
+                    markCompatUsed("LegacyWorlds")
+                    val stubSrc = "@Override\npublic net.minecraft.util.math.AxisAlignedBB getBoundingBox(net.minecraft.block.state.IBlockState a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2) {\n    return $compat.LegacyWorlds.getBlockBounds(this);\n}"
+                    val stubMethod = StaticJavaParser.parseBodyDeclaration(stubSrc) as MethodDeclaration
+                    modType.added += "getBoundingBox(Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/world/IBlockAccess;Lnet/minecraft/util/math/BlockPos;)"
+                    modType.unit.declPlans += {
+                        if (cls.methods.none { it.nameAsString == "getBoundingBox" && it.parameters.size == 3 }) {
+                            cls.addMember(stubMethod.clone())
+                        }
+                    }
+                    edits += Edit(modType.unit.file, line(cls), "forge189-1122-block-bounds-bridge", "setBlockBounds", "getBoundingBox")
+                }
+            }
         }
     }
 
@@ -1242,12 +1678,9 @@ internal class Forge189TypedEngine(
             }
         }
 
-        val key = "$sdkOwner#$name$matchedParams".let { exact ->
-            if (rules.override(exact) != null) exact
-            else sdkAncestors.firstNotNullOfOrNull { up ->
-                "$up#$name$matchedParams".takeIf { rules.override(it) != null }
-            } ?: exact
-        }
+        val key = sdkAncestors.firstNotNullOfOrNull { up ->
+            "$up#$name$matchedParams".takeIf { rules.override(it) != null }
+        } ?: "$sdkOwner#$name$matchedParams"
 
         // Ensure null/casted-null returns from ItemStack-returning overrides return ItemStack.EMPTY, and wrap nullable returns with nonNull
         val retDesc = runCatching { desc(resolved.returnType) }.getOrNull()
@@ -1323,6 +1756,22 @@ internal class Forge189TypedEngine(
         val renamed = renames.method(key)
         val targetRenamedMethod = renamed?.let { target.visibleMethod(mappedOwner, it, mapDesc(params)) }
         if (renamed != null && targetRenamedMethod != null) {
+            val targetSrg = renames.hiddenMethod("${targetRenamedMethod.owner}#${targetRenamedMethod.name}${targetRenamedMethod.desc}")
+            if (name.startsWith("func_") || targetSrg == name) {
+                modType?.added?.add("$renamed${targetRenamedMethod.params}")
+                unit.declPlans += {
+                    method.setName(renamed)
+                    if (targetRenamedMethod.isPublic && !method.isPublic) {
+                        method.modifiers.removeIf { it.keyword == Modifier.Keyword.PRIVATE || it.keyword == Modifier.Keyword.PROTECTED }
+                        method.addModifier(Modifier.Keyword.PUBLIC)
+                    } else if (targetRenamedMethod.isProtected && method.isPrivate) {
+                        method.modifiers.removeIf { it.keyword == Modifier.Keyword.PRIVATE }
+                        method.addModifier(Modifier.Keyword.PROTECTED)
+                    }
+                }
+                edits += Edit(unit.file, line(method), "forge189-1122-srg-override-rename", name, renamed)
+                return
+            }
             val targetParams = Forge189DerivedRules.split(targetRenamedMethod.params)
             modType?.added?.add("$renamed${targetRenamedMethod.params}")
             val vis = when {
@@ -1491,10 +1940,60 @@ internal class Forge189TypedEngine(
                         else -> require(false) { "Expected varargs call or constructor" }
                     }
                 }
-                node.replace(replacement)
-                edits += Edit(unit.file, line(node), "forge189-1122-${rule.kind}", before, replacement.toString().take(200))
+                val parent = node.parentNode.orElse(null)
+                val inStmtPos = parent is ExpressionStmt ||
+                    (parent is ForStmt && (parent.initialization.any { it === node } || parent.update.any { it === node }))
+                val finalReplacement = if (inStmtPos && !isStatementExpression(replacement)) {
+                    val unwrapped = unwrapStatementExpression(replacement)
+                    if (isStatementExpression(unwrapped)) {
+                        unwrapped.clone()
+                    } else {
+                        MethodCallExpr(
+                            StaticJavaParser.parseExpression("java.util.Objects"),
+                            "equals",
+                            NodeList(replacement.clone(), NullLiteralExpr())
+                        )
+                    }
+                } else replacement
+                node.replace(finalReplacement)
+                edits += Edit(unit.file, line(node), "forge189-1122-${rule.kind}", before, finalReplacement.toString().take(200))
             } catch (e: IllegalArgumentException) {
                 errors += "${where(unit, node)}: ${e.message}"
+            }
+        }
+    }
+
+    private fun isStatementExpression(expr: Expression): Boolean = when (expr) {
+        is MethodCallExpr, is ObjectCreationExpr, is AssignExpr -> true
+        is UnaryExpr -> expr.operator in setOf(
+            UnaryExpr.Operator.PREFIX_INCREMENT,
+            UnaryExpr.Operator.PREFIX_DECREMENT,
+            UnaryExpr.Operator.POSTFIX_INCREMENT,
+            UnaryExpr.Operator.POSTFIX_DECREMENT
+        )
+        else -> false
+    }
+
+    private fun isSideEffectFreeExpr(expr: Expression): Boolean =
+        expr.findAll(Expression::class.java).none { isStatementExpression(it) }
+
+    private fun unwrapStatementExpression(expr: Expression): Expression {
+        var cur = expr
+        while (true) {
+            cur = when {
+                cur is EnclosedExpr -> cur.inner
+                cur is CastExpr -> cur.expression
+                cur is UnaryExpr && cur.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT -> cur.expression
+                cur is BinaryExpr && cur.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS) -> {
+                    val leftUnwrapped = unwrapStatementExpression(cur.left)
+                    val rightUnwrapped = unwrapStatementExpression(cur.right)
+                    when {
+                        isStatementExpression(leftUnwrapped) && isSideEffectFreeExpr(cur.right) -> leftUnwrapped
+                        isStatementExpression(rightUnwrapped) && isSideEffectFreeExpr(cur.left) -> rightUnwrapped
+                        else -> return cur
+                    }
+                }
+                else -> return cur
             }
         }
     }
@@ -1566,7 +2065,8 @@ internal class Forge189TypedEngine(
     }
 
     private fun apply(unit: Unit, before: String): String {
-        val formattedBefore = if (unit.cu.containsData(LexicalPreservingPrinter.NODE_TEXT_DATA)) null else unit.cu.toString()
+        val hasWildcardTypePlan = unit.typePlans.any { (type, _) -> type.findAncestor(WildcardType::class.java).isPresent }
+        val formattedBefore = if (!hasWildcardTypePlan && unit.cu.containsData(LexicalPreservingPrinter.NODE_TEXT_DATA)) null else unit.cu.toString()
         for ((type, mapped) in unit.typePlans.sortedByDescending { depth(it.first) }) {
             val originalName = type.nameWithScope
             val top = canonical(mapped.substringBefore('$'))
@@ -1602,7 +2102,7 @@ internal class Forge189TypedEngine(
             }
         }
         rewriteImports(unit)
-        val lexical = print(unit.cu)
+        val lexical = if (hasWildcardTypePlan) unit.cu.toString() else print(unit.cu)
         if (formattedBefore == lexical) return before
         if (syntaxParser.parse(lexical).isSuccessful) return lexical
         val formatted = unit.cu.toString()
@@ -1682,7 +2182,7 @@ internal class Forge189TypedEngine(
         while (pending.isNotEmpty()) {
             val name = pending.removeFirst()
             if (!done.add(name)) continue
-            if (target.has("$compat.$name")) continue
+            if ("$compat.$name" in modTypes) continue
             val text = compatSources(name)
             if (text == null) {
                 errors += "compatibility class $name has no template"

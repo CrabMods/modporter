@@ -82,6 +82,9 @@ def runtime_inputs(args, role, adapter, jars, before):
                   jars=[str(p) for p in jars], inputs={str(p):value for p,value in before.items()},
                   allowEmpty=bool(getattr(args, "allow_empty", False)),
                   allowEmptyBlocks=bool(getattr(args, "allow_empty_blocks", False)))
+    sneak_placed = sorted(set((getattr(args, "sneak_placed_blocks", None) or ())))
+    if sneak_placed:
+        record["sneakPlacedBlocks"] = sneak_placed
     if role == "integrated":
         import verify_dimension_gate as dimensions
         record["worldContract"] = dimensions.live_contract()
@@ -112,7 +115,10 @@ def recheck(root, role, namespace, candidate, probe, manifest, lock):
         proof["manifestSha256"] = reader.sha(manifest)
     else:
         proof = reader.verify_server(root, candidate, probe, namespace, session,
-                                     allow_empty_blocks=lock.get("allowEmptyBlocks", False) or lock.get("allowEmpty", False))
+                                     allow_empty_blocks=lock.get("allowEmptyBlocks", False) or lock.get("allowEmpty", False),
+                                     sneak_placed=lock.get("sneakPlacedBlocks") or ())
+        if manifest is not None:
+            proof["manifestSha256"] = reader.sha(manifest)
     reader.require(json.loads((root / "checked.json").read_bytes()) == proof, "Stale or modified world evidence")
     print("RECHECKED_NO_LAUNCH", role, session, proof["artifact"])
     return proof
@@ -131,13 +137,15 @@ def run(args):
     reader.require(len({p.name.lower() for p in jars})==len(jars) and all(p.suffix==".jar" for p in jars),
                    "Namespaced, distinct game jar names are required")
     reader.require(len({before[p] for p in jars})==len(jars),"Repeated artifact")
-    if role=="integrated":
+    if args.manifest is not None:
+        manifest = args.manifest.resolve(strict=True)
+        before[manifest] = reader.sha(manifest)
+        manifest_data = json.loads(manifest.read_bytes())
+        args.sneak_placed_blocks = sorted(set(manifest_data.get("expectedSneakPlacedBlocks") or ()))
+    if role == "integrated":
         reader.require(args.manifest is not None, "Supply the pinned independent expected registry manifest")
-        manifest=args.manifest.resolve(strict=True)
-        before[manifest]=reader.sha(manifest)
-        manifest_data=json.loads(manifest.read_bytes())
         if manifest_data.get("allowEmptyContent") is True:
-            args.allow_empty=True
+            args.allow_empty = True
         args.canceled_drops = sorted(set(manifest_data.get("expectedCanceledDrops") or ()))
         args.self_clearing_items = sorted(set(manifest_data.get("expectedSelfClearingItems") or ()))
         args.self_despawning_mobs = sorted(set(manifest_data.get("expectedSelfDespawningMobs") or ()))
@@ -145,7 +153,7 @@ def run(args):
         reader.require(args.eula is not None and b"eula=true" in args.eula.read_bytes().splitlines(),
                        "Provide a file already accepted by the operator for this server version")
         if args.allow_empty:
-            args.allow_empty_blocks=True
+            args.allow_empty_blocks = True
     root=args.root.resolve()
     lock = runtime_inputs(args,role,adapter,jars,before)
     if root.exists():
@@ -175,6 +183,8 @@ def run(args):
         settings["allowEmpty"]="true"
     if role=="dedicated" and args.allow_empty_blocks:
         settings["allowEmptyBlocks"]="true"
+    if getattr(args, "sneak_placed_blocks", None):
+        settings["sneakPlacedBlocks"]=",".join(args.sneak_placed_blocks)
     if role=="integrated" and getattr(args, "canceled_drops", None):
         settings["canceledDrops"]=",".join(args.canceled_drops)
     if role=="integrated" and getattr(args, "self_clearing_items", None):
@@ -208,6 +218,8 @@ def run(args):
     else:
         save = root / ("qa1122-" + session) / "level.dat"
         record["worldSha256"] = reader.sha(save) if save.is_file() else None
+        if manifest is not None:
+            record["manifestSha256"] = before[manifest]
     with (root/"process.json").open("x",encoding="utf-8") as output:
         json.dump(record,output,indent=2)
     reader.check_plan(root,record,args.namespace,role,session)
@@ -219,7 +231,9 @@ def run(args):
         proof=reader.verify_client(root,candidate,probe,args.namespace,session,manifest_data)
         proof["manifestSha256"]=before[manifest]
     else:
-        proof=reader.verify_server(root,candidate,probe,args.namespace,session,allow_empty_blocks=args.allow_empty_blocks)
+        proof=reader.verify_server(root,candidate,probe,args.namespace,session,allow_empty_blocks=args.allow_empty_blocks,sneak_placed=getattr(args, "sneak_placed_blocks", None) or ())
+        if manifest is not None:
+            proof["manifestSha256"]=before[manifest]
     with (root/"checked.json").open("x",encoding="utf-8") as output:
         json.dump(proof,output,indent=2,sort_keys=True)
     print(role,proof["schema"],session,record["artifactSha256"])

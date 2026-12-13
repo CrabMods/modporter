@@ -194,6 +194,38 @@ class PlacementReaderTest(unittest.TestCase):
                 "MOB/example:mob_a", dict(sample, serverTicks=5), self_despawning={"example:mob_a"}
             )
 
+    def test_expected_sneak_placed_block_is_opt_in_and_strict(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected sneak placement"):
+            reader.validate(self.id, dict(self.server, sneaking=True), False)
+        with self.assertRaisesRegex(ValueError, "Unexpected sneak placement"):
+            reader.validate(self.id, dict(self.integrated, sneaking=True), True)
+        with self.assertRaisesRegex(ValueError, "Expected sneak placement"):
+            reader.validate(self.id, self.server, False, sneak_placed=[self.id])
+        with self.assertRaisesRegex(ValueError, "Expected sneak placement"):
+            reader.validate(self.id, self.integrated, True, sneak_placed=[self.id])
+        reader.validate(self.id, dict(self.server, sneaking=True), False, sneak_placed=[self.id])
+        reader.validate(self.id, dict(self.integrated, sneaking=True), True, sneak_placed=[self.id])
+        with self.assertRaisesRegex(ValueError, "Missing native event"):
+            reader.validate(self.id, dict(self.server, sneaking=True, placeEvents=0), False, sneak_placed=[self.id])
+
+        pin = "3" * 64
+        prefix = reader.ACTION
+        rows = [
+            f"{prefix}BEGIN example {pin} {self.session} "
+            + json.dumps(dict(BLOCK=[self.id], ITEM=[], MOB=[])),
+            f"{prefix}PLACED {self.id} " + json.dumps(dict(self.server, sneaking=True)),
+            f"{prefix}RESTORED {self.session} 1",
+            "Stopping server",
+            "Saving worlds",
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "sneak-server.txt"
+            path.write_text("\n".join(rows), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unexpected sneak placement"):
+                reader._server(path, "example", pin, self.session)
+            parsed = reader._server(path, "example", pin, self.session, sneak_placed=[self.id])
+            self.assertTrue(parsed["observations"][self.id]["sneaking"])
+
 
 if __name__ == "__main__":
     unittest.main()

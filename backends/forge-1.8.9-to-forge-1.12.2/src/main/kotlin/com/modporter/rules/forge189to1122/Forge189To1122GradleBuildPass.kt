@@ -72,7 +72,8 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         }
 
         val libs = stageLibraries(project, apply, changes)
-        if (libs.isNotEmpty() && "fileTree" !in after && "libs/" !in after) {
+        val hasLibsFileTree = Regex("""fileTree\s*\([^)]*['"]libs['"]""").containsMatchIn(SourceMask.mask(after))
+        if (libs.isNotEmpty() && !hasLibsFileTree) {
             after += "\ndependencies {\n    compile fileTree(dir: 'libs', include: ['*.jar'])\n}\n"
         }
 

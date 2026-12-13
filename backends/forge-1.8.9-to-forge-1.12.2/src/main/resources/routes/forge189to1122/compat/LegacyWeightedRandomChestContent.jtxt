@@ -1,5 +1,8 @@
 package $C;
 
+import java.util.List;
+import java.util.Random;
+import net.minecraft.inventory.IInventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.WeightedRandom;
@@ -18,5 +21,27 @@ public class LegacyWeightedRandomChestContent extends WeightedRandom.Item {
         this.theItemId = stack == null ? ItemStack.EMPTY : stack;
         this.minStackSize = minimumChance;
         this.maxStackSize = maximumChance;
+    }
+
+    public static void generateChestContents(Random random, List<LegacyWeightedRandomChestContent> list, IInventory inventory, int times) {
+        if (random == null || list == null || list.isEmpty() || inventory == null || times <= 0 || inventory.getSizeInventory() <= 0) {
+            return;
+        }
+        int totalWeight = WeightedRandom.getTotalWeight(list);
+        if (totalWeight <= 0) {
+            return;
+        }
+        for (int i = 0; i < times; ++i) {
+            LegacyWeightedRandomChestContent entry = WeightedRandom.getRandomItem(random, list, totalWeight);
+            if (entry == null) {
+                continue;
+            }
+            ItemStack[] stacks = LegacyChestGenHooks.generateStacks(random, entry.theItemId, entry.minStackSize, entry.maxStackSize);
+            for (ItemStack itemstack : stacks) {
+                if (itemstack != null && !itemstack.isEmpty()) {
+                    inventory.setInventorySlotContents(random.nextInt(inventory.getSizeInventory()), itemstack);
+                }
+            }
+        }
     }
 }

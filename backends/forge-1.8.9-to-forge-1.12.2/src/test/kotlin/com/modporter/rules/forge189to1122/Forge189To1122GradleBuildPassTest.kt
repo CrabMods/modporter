@@ -1,6 +1,15 @@
 package com.modporter.rules.forge189to1122
 
+import com.modporter.platforms.PlatformProfiles
+import com.modporter.registry.SdkPair
+import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationRoutes
 import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.jar.JarOutputStream
+import java.util.zip.ZipEntry
 import kotlin.io.path.createTempDirectory
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -152,6 +161,65 @@ class Forge189To1122GradleBuildPassTest {
             assertTrue("forgeversion=14.23.5.2860" in propsAfter, propsAfter)
         } finally {
             dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `stages targetClasspath libs and appends fileTree even when legacy eclipse libs path exists`() {
+        val dir = createTempDirectory("fg189-stage-libs")
+        val lockDir = createTempDirectory("fg189-sdk-lock")
+        try {
+            fun writeDummyJar(name: String, entry: String): Pair<Path, String> {
+                val path = lockDir.resolve(name)
+                JarOutputStream(Files.newOutputStream(path)).use { out ->
+                    out.putNextEntry(ZipEntry(entry))
+                    out.write(byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()))
+                    out.closeEntry()
+                }
+                val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
+                return path to HexFormat.of().formatHex(digest)
+            }
+            val (_, srcHash) = writeDummyJar("src-sdk.jar", "Src.class")
+            val (_, tgtHash) = writeDummyJar("tgt-sdk.jar", "Tgt.class")
+            val (_, depHash) = writeDummyJar("dep-1.12.2.jar", "Dep.class")
+            val lockFile = lockDir.resolve("sdk.json")
+            Files.writeString(lockFile, """
+                {
+                  "schema": "modporter.sdk-pair.v1",
+                  "route": "forge-1.8.9-to-forge-1.12.2",
+                  "source": { "path": "src-sdk.jar", "sha256": "$srcHash" },
+                  "target": { "path": "tgt-sdk.jar", "sha256": "$tgtHash" },
+                  "sourceClasspath": [],
+                  "targetClasspath": [
+                    { "path": "dep-1.12.2.jar", "sha256": "$depHash" }
+                  ]
+                }
+            """.trimIndent())
+            val route = requireNotNull(MigrationRoutes.get("forge-1.8.9-to-forge-1.12.2"))
+            val context = MigrationContext(
+                route,
+                PlatformProfiles.get(route.source),
+                PlatformProfiles.get(route.target),
+                allowExperimental = true
+            )
+            val sdkPair = SdkPair.resolve(lockFile, context)
+
+            Files.writeString(dir.resolve("build.gradle"), """
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                dependencies {
+                    compile files("eclipse/libs/dep-1.8.9.jar")
+                }
+            """.trimIndent())
+
+            val result = Forge189To1122GradleBuildPass(sdkPair).apply(dir)
+            assertTrue(result.errors.isEmpty(), result.errors.toString())
+
+            val buildAfter = Files.readString(dir.resolve("build.gradle"))
+            assertTrue("compile fileTree(dir: 'libs', include: ['*.jar'])" in buildAfter, buildAfter)
+            assertTrue(Files.isRegularFile(dir.resolve("libs/dep-1.12.2.jar")))
+        } finally {
+            dir.toFile().deleteRecursively()
+            lockDir.toFile().deleteRecursively()
         }
     }
 }

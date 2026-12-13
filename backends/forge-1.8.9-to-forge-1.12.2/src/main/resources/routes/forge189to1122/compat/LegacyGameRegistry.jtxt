@@ -64,6 +64,9 @@ public final class LegacyGameRegistry {
     }
 
     public static Block registerBlock(Block block, Class<? extends ItemBlock> ignoredItemClass, String name) {
+        if (ignoredItemClass == null) {
+            return registerBlock(block, (ItemBlock) null, name);
+        }
         return registerBlock(block, new ItemBlock(block), name);
     }
 
@@ -80,6 +83,19 @@ public final class LegacyGameRegistry {
             ForgeRegistries.ITEMS.register(itemBlock);
         }
         return block;
+    }
+
+    public static void registerTileEntity(Class<? extends net.minecraft.tileentity.TileEntity> tileEntityClass, String id) {
+        if (tileEntityClass == null) {
+            return;
+        }
+        if (net.minecraft.tileentity.TileEntity.getKey(tileEntityClass) == null) {
+            GameRegistry.registerTileEntity(tileEntityClass, qualify(id));
+        }
+    }
+
+    public static void registerTileEntityWithAlternatives(Class<? extends net.minecraft.tileentity.TileEntity> tileEntityClass, String id, String... alternatives) {
+        registerTileEntity(tileEntityClass, id);
     }
 
     public static Block findBlock(String modId, String name) {

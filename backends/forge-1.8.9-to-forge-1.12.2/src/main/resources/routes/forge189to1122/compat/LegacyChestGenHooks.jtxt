@@ -4,8 +4,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
+import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.WeightedRandom;
 import net.minecraft.world.storage.loot.LootEntryItem;
 import net.minecraft.world.storage.loot.LootPool;
 import net.minecraft.world.storage.loot.LootTableList;
@@ -33,6 +36,8 @@ public class LegacyChestGenHooks {
 
     private static final Map<ResourceLocation, List<LegacyWeightedRandomChestContent>> BY_TABLE =
         new HashMap<ResourceLocation, List<LegacyWeightedRandomChestContent>>();
+    private static final Map<String, LegacyChestGenHooks> CATEGORIES =
+        new HashMap<String, LegacyChestGenHooks>();
     private static boolean registered = false;
     private static int entryCounter = 0;
 
@@ -51,6 +56,9 @@ public class LegacyChestGenHooks {
     }
 
     private final ResourceLocation table;
+    private final List<LegacyWeightedRandomChestContent> entries = new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>();
+    private int countMin = 3;
+    private int countMax = 7;
 
     public LegacyChestGenHooks(String category) {
         this.table = tableFor(category);
@@ -75,24 +83,23 @@ public class LegacyChestGenHooks {
         if (item == null || item.theItemId == null || item.theItemId.isEmpty()) {
             return;
         }
-        if (!registered) {
-            MinecraftForge.EVENT_BUS.register(new LootListener());
-            registered = true;
-        }
-        ResourceLocation table = tableFor(category);
-        List<LegacyWeightedRandomChestContent> list = BY_TABLE.get(table);
-        if (list == null) {
-            list = new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>();
-            BY_TABLE.put(table, list);
-        }
-        list.add(item);
+        getInfo(category).addItem(item);
     }
 
-    public static LegacyChestGenHooks getInfo(String category) {
-        return new LegacyChestGenHooks(category);
+    public static synchronized LegacyChestGenHooks getInfo(String category) {
+        LegacyChestGenHooks info = CATEGORIES.get(category);
+        if (info == null) {
+            info = new LegacyChestGenHooks(category);
+            CATEGORIES.put(category, info);
+        }
+        return info;
     }
 
     public void addItem(LegacyWeightedRandomChestContent item) {
+        if (item == null || item.theItemId == null || item.theItemId.isEmpty()) {
+            return;
+        }
+        entries.add(item);
         List<LegacyWeightedRandomChestContent> list = BY_TABLE.get(this.table);
         if (list == null) {
             list = new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>();
@@ -103,6 +110,80 @@ public class LegacyChestGenHooks {
             registered = true;
         }
         list.add(item);
+    }
+
+    public int getMin() { return countMin; }
+    public int getMax() { return countMax; }
+    public void setMin(int value) { countMin = value; }
+    public void setMax(int value) { countMax = value; }
+
+    public List<LegacyWeightedRandomChestContent> getItems(Random rand) {
+        return new ArrayList<LegacyWeightedRandomChestContent>(entries);
+    }
+
+    public int getCount(Random rand) {
+        if (countMin >= countMax || rand == null) {
+            return countMin;
+        }
+        return countMin + rand.nextInt(countMax - countMin + 1);
+    }
+
+    public ItemStack getOneItem(Random rand) {
+        if (rand == null || entries.isEmpty()) {
+            return ItemStack.EMPTY;
+        }
+        int totalWeight = WeightedRandom.getTotalWeight(entries);
+        if (totalWeight <= 0) {
+            return ItemStack.EMPTY;
+        }
+        LegacyWeightedRandomChestContent item = WeightedRandom.getRandomItem(rand, entries, totalWeight);
+        if (item == null) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack[] stacks = generateStacks(rand, item.theItemId, item.minStackSize, item.maxStackSize);
+        return stacks.length > 0 ? stacks[0] : ItemStack.EMPTY;
+    }
+
+    public static List<LegacyWeightedRandomChestContent> getItems(String category, Random rand) {
+        return getInfo(category).getItems(rand);
+    }
+
+    public static int getCount(String category, Random rand) {
+        return getInfo(category).getCount(rand);
+    }
+
+    public static ItemStack getOneItem(String category, Random rand) {
+        return getInfo(category).getOneItem(rand);
+    }
+
+    public static ItemStack[] generateStacks(Random rand, ItemStack source, int min, int max) {
+        if (source == null || source.isEmpty()) {
+            return new ItemStack[0];
+        }
+        int count = (rand == null || min >= max) ? min : (min + rand.nextInt(max - min + 1));
+        if (count <= 0) {
+            return new ItemStack[0];
+        }
+        if (count <= source.getMaxStackSize()) {
+            ItemStack copy = source.copy();
+            copy.setCount(count);
+            return new ItemStack[] { copy };
+        }
+        int maxStack = Math.max(1, source.getMaxStackSize());
+        int full = count / maxStack;
+        int rem = count % maxStack;
+        ItemStack[] out = new ItemStack[full + (rem > 0 ? 1 : 0)];
+        for (int i = 0; i < full; i++) {
+            ItemStack s = source.copy();
+            s.setCount(maxStack);
+            out[i] = s;
+        }
+        if (rem > 0) {
+            ItemStack s = source.copy();
+            s.setCount(rem);
+            out[full] = s;
+        }
+        return out;
     }
 
     public static final class LootListener {

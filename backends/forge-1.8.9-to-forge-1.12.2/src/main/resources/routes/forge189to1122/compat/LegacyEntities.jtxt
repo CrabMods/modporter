@@ -3,22 +3,51 @@ package $C;
 
 import java.util.List;
 import java.util.UUID;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.enchantment.EnchantmentProtection;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.ai.EntityAISit;
+import net.minecraft.entity.monster.EntitySkeleton;
+import net.minecraft.entity.monster.EntitySpider;
 import net.minecraft.entity.monster.EntityWitherSkeleton;
+import net.minecraft.entity.passive.AbstractHorse;
 import net.minecraft.entity.passive.EntityTameable;
 import net.minecraft.entity.projectile.EntityArrow;
 import net.minecraft.entity.projectile.EntityTippedArrow;
+import net.minecraft.inventory.ClickType;
 import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.item.ItemStack;
 import net.minecraft.pathfinding.PathNavigate;
 import net.minecraft.pathfinding.PathNavigateGround;
+import net.minecraft.potion.Potion;
 import net.minecraft.util.EnumHand;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
 
 public final class LegacyEntities {
     public interface BossMarker {}
+
+    public static final class BossStatus {
+        public static float healthScale;
+        public static int statusBarTime;
+        public static String bossName;
+        public static boolean hasColorModifier;
+
+        private BossStatus() {}
+
+        public static void setBossStatus(Object displayData, boolean hasColorModifierIn) {
+            if (displayData instanceof EntityLivingBase) {
+                EntityLivingBase living = (EntityLivingBase) displayData;
+                float max = living.getMaxHealth();
+                healthScale = max > 0.0F ? living.getHealth() / max : 0.0F;
+                bossName = living.getDisplayName().getFormattedText();
+            }
+            statusBarTime = 100;
+            hasColorModifier = hasColorModifierIn;
+        }
+    }
 
     private LegacyEntities() {}
 
@@ -167,6 +196,70 @@ public final class LegacyEntities {
             double d2 = target.posZ - shooter.posZ;
             double d3 = (double) MathHelper.sqrt(d0 * d0 + d2 * d2);
             arrow.shoot(d0, d1 + d3 * 0.20000000298023224D, d2, velocity, inaccuracy);
+        }
+    }
+
+    public static String getOwnerIdString(AbstractHorse horse) {
+        UUID id = horse == null ? null : horse.getOwnerUniqueId();
+        return id == null ? "" : id.toString();
+    }
+
+    public static UUID parseUuidOrNull(String id) {
+        if (id == null || id.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(id.trim());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    public static void setSkeletonType(EntitySkeleton skeleton, int type) {
+    }
+
+    public static int spiderGroupPotionId(EntitySpider.GroupData data) {
+        return data != null && data.effect != null ? Potion.getIdFromPotion(data.effect) : 0;
+    }
+
+    public static double blastDamageReduction(Entity entity, double damage) {
+        return entity instanceof EntityLivingBase ? EnchantmentProtection.getBlastDamageReduction((EntityLivingBase) entity, damage) : damage;
+    }
+
+    public static int respiration(Entity entity) {
+        return entity instanceof EntityLivingBase ? EnchantmentHelper.getRespirationModifier((EntityLivingBase) entity) : 0;
+    }
+
+    public static int armorPosition(ItemStack stack) {
+        return equipmentSlotIndex(EntityLiving.getSlotForItemStack(LegacyItemStacks.nonNull(stack)));
+    }
+
+    public static ClickType clickTypeFromLegacy(int mode) {
+        switch (mode) {
+            case 1: return ClickType.QUICK_MOVE;
+            case 2: return ClickType.SWAP;
+            case 3: return ClickType.CLONE;
+            case 4: return ClickType.THROW;
+            case 5: return ClickType.QUICK_CRAFT;
+            case 6: return ClickType.PICKUP_ALL;
+            case 0:
+            default: return ClickType.PICKUP;
+        }
+    }
+
+    public static int legacyClickMode(ClickType type) {
+        if (type == null) {
+            return 0;
+        }
+        switch (type) {
+            case QUICK_MOVE: return 1;
+            case SWAP: return 2;
+            case CLONE: return 3;
+            case THROW: return 4;
+            case QUICK_CRAFT: return 5;
+            case PICKUP_ALL: return 6;
+            case PICKUP:
+            default: return 0;
         }
     }
 }

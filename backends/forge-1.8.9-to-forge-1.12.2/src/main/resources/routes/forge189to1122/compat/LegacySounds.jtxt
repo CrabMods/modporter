@@ -8,6 +8,7 @@ import net.minecraft.init.SoundEvents;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.SoundCategory;
 import net.minecraft.util.SoundEvent;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
 
 public final class LegacySounds {
@@ -65,6 +66,8 @@ public final class LegacySounds {
         VANILLA.put("game.hostile.swim.splash", SoundEvents.ENTITY_HOSTILE_SPLASH);
         VANILLA.put("game.player.swim", SoundEvents.ENTITY_PLAYER_SWIM);
         VANILLA.put("game.player.swim.splash", SoundEvents.ENTITY_PLAYER_SPLASH);
+        VANILLA.put("mob.slime.big", SoundEvents.ENTITY_SLIME_SQUISH);
+        VANILLA.put("mob.slime.small", SoundEvents.ENTITY_SMALL_SLIME_SQUISH);
     }
 
     private LegacySounds() {}
@@ -120,18 +123,30 @@ public final class LegacySounds {
         }
     }
 
-    public static void playSoundEffect(World world, double x, double y, double z, String name, float volume, float pitch) {
+    public static void playSoundEffect(World world, double x, double y, double z, Object sound, float volume, float pitch) {
         if (world == null) {
             return;
         }
-        world.playSound(null, x, y, z, resolve(name), SoundCategory.NEUTRAL, volume, pitch);
+        SoundEvent se = resolve(sound);
+        if (se != null) {
+            world.playSound(null, x, y, z, se, SoundCategory.NEUTRAL, volume, pitch);
+        }
     }
 
-    public static void playAtEntity(World world, Entity entity, String name, float volume, float pitch) {
+    public static void playAtEntity(World world, Entity entity, Object sound, float volume, float pitch) {
         if (world == null || entity == null) {
             return;
         }
         SoundCategory category = entity instanceof EntityPlayer ? SoundCategory.PLAYERS : SoundCategory.NEUTRAL;
-        world.playSound(null, entity.posX, entity.posY, entity.posZ, resolve(name), category, volume, pitch);
+        SoundEvent se = resolve(sound);
+        if (se != null) {
+            world.playSound(null, entity.posX, entity.posY, entity.posZ, se, category, volume, pitch);
+        }
+    }
+
+    public static void playRecord(World world, BlockPos pos, Object sound) {
+        if (world != null && pos != null) {
+            world.playRecord(pos, sound == null ? null : resolve(sound));
+        }
     }
 }

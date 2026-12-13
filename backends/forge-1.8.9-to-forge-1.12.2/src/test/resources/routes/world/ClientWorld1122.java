@@ -14,6 +14,7 @@ import java.util.UUID;
 import java.util.concurrent.Future;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.inventory.GuiInventory;
 import net.minecraft.client.settings.KeyBinding;
@@ -41,6 +42,7 @@ import net.minecraft.world.WorldSettings;
 import net.minecraft.world.WorldType;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.entity.EntityJoinWorldEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -60,6 +62,7 @@ public final class ClientWorld1122 {
     private final Set<String> canceledDrops = new HashSet<>();
     private final Set<String> selfClearingItems = new HashSet<>();
     private final Set<String> selfDespawningMobs = new HashSet<>();
+    private final Set<String> sneakPlacedBlocks = new HashSet<>();
     private Minecraft game;
     private IntegratedServer server;
     private WorldServer world;
@@ -70,10 +73,12 @@ public final class ClientWorld1122 {
     private File home;
     private Future<?> waiting;
     private String key,kind,id,issued;
-    private Entity sample;
+    private volatile Entity sample;
     private Item item;
-    private int age,step,selected,index,serverTick,frames,entityId,aimId,settled;
-    private boolean flying,spawning,observed,ground,serverReady,dropCanceled,selfClearing,selfDespawning,clientSeen;
+    private int age,step,selected,index,serverTick,frames,aimId,settled;
+    private volatile int entityId;
+    private boolean flying,spawning,observed,ground,serverReady,dropCanceled,selfClearing,selfDespawning,sneakBlock;
+    private volatile boolean clientSeen;
     private double x,y,z;
     private float yaw,pitch;
     private IBlockState synced;
@@ -115,6 +120,11 @@ public final class ClientWorld1122 {
         for (String entry : rawSelfDespawning.split(",")) {
             String trimmed = entry.trim();
             if (!trimmed.isEmpty()) selfDespawningMobs.add(trimmed);
+        }
+        String rawSneakPlaced = System.getProperty("modporter.probe.sneakPlacedBlocks", "");
+        for (String entry : rawSneakPlaced.split(",")) {
+            String trimmed = entry.trim();
+            if (!trimmed.isEmpty()) sneakPlacedBlocks.add(trimmed);
         }
         game = Minecraft.getMinecraft();
         home = new File(System.getProperty("modporter.probe.root")).getCanonicalFile();
@@ -187,11 +197,12 @@ public final class ClientWorld1122 {
         key=queue.get(index);
         String[] pair=key.split("/",2); kind=pair[0]; id=pair[1]; item=live.items.get(id);
         log("CHECK "+kind+" "+id);
-        sample=null; ground=false; placement=null; synced=null; dropCanceled=false; selfClearing=false; selfDespawning=false; clientSeen=false;
+        sample=null; ground=false; placement=null; synced=null; dropCanceled=false; selfClearing=false; selfDespawning=false; sneakBlock=false; clientSeen=false; entityId=-1;
         serverTick=server.getTickCounter();
         if(kind.equals("BLOCK")) {
             equip();
-            placement=new LiveContent.Placement(world,player(),pos,(ItemBlock)item);
+            sneakBlock=sneakPlacedBlocks.contains(id);
+            placement=new LiveContent.Placement(world,player(),pos,(ItemBlock)item,sneakBlock);
             MinecraftForge.EVENT_BUS.register(placement);
             return;
         }
@@ -202,23 +213,40 @@ public final class ClientWorld1122 {
             drop.motionX=drop.motionY=drop.motionZ=0;
             drop.setInfinitePickupDelay();
             sample=drop;
-            boolean spawned = world.spawnEntity(sample);
+            entityId = drop.getEntityId();
+            boolean spawned = world.spawnEntity(drop);
             if (canceledDrops.contains(id)) {
                 require(!spawned, "Expected canceled drop was not canceled: " + id);
                 dropCanceled = true;
                 entityId = -1;
                 return;
             }
-            require(spawned, "Canceled spawn is not a grounded or living observation: " + id);
-            entityId = sample.getEntityId();
+            if (!spawned) {
+                EntityItem replaced = null;
+                for (Entity e : world.loadedEntityList) {
+                    if (e != drop && e instanceof EntityItem && e.isEntityAlive()
+                            && !previous.contains(e.getUniqueID())
+                            && ((EntityItem) e).getItem().getItem() == item
+                            && Math.abs(e.posX - drop.posX) < 1.5D
+                            && Math.abs(e.posZ - drop.posZ) < 1.5D) {
+                        require(replaced == null, "Ambiguous custom drop replacement: " + id);
+                        replaced = (EntityItem) e;
+                    }
+                }
+                require(replaced != null, "Canceled spawn is not a grounded or living observation: " + id);
+                replaced.setInfinitePickupDelay();
+                replaced.motionX = replaced.motionY = replaced.motionZ = 0;
+                sample = replaced;
+                entityId = replaced.getEntityId();
+            }
             return;
         }
         selfDespawning = selfDespawningMobs.contains(id);
         sample=EntityList.createEntityByIDFromName(new ResourceLocation(id),world);
         require(sample instanceof EntityLivingBase && sample.getClass()==live.creatures.get(id).getEntityClass(),"Wrong creature "+id);
         sample.setPosition(pos.getX()+0.5,pos.getY(),pos.getZ()+0.5);
-        require(world.spawnEntity(sample),"Canceled spawn is not a grounded or living observation: "+id);
         entityId=sample.getEntityId();
+        require(world.spawnEntity(sample),"Canceled spawn is not a grounded or living observation: "+id);
     }
     private void groundCheck() {
         if (dropCanceled) return;
@@ -250,6 +278,7 @@ public final class ClientWorld1122 {
             result.put("clientState",synced.toString()); result.put("clientBefore","minecraft:air");
             result.put("actorKind","IntegratedPlayer"); result.put("dispatch","KeyBinding.rightClickMouse");
             result.put("hit",observedHit);
+            if (sneakBlock) result.put("sneaking", true);
             MinecraftForge.EVENT_BUS.unregister(placement);
         } else if (kind.equals("ITEM") && selfClearing) {
             require(player().getHeldItemMainhand().isEmpty(), "Expected self-clearing item remained held: " + id);
@@ -358,6 +387,9 @@ public final class ClientWorld1122 {
             case 8:
                 require(restored(player()) && spawning==world.getGameRules().getBoolean("doMobSpawning"),"Restoration changed after preview");
                 break;
+            case 9:
+                server.initiateShutdown();
+                break;
             default: throw new IllegalStateException("Unknown server operation");
         }
     }
@@ -377,7 +409,9 @@ public final class ClientWorld1122 {
     private boolean visible() {
         if (kind.equals("ITEM") && dropCanceled) return true;
         Entity e = game.world.getEntityByID(entityId);
-        if (e==null || !e.isEntityAlive() || e.getClass()!=sample.getClass()) return false;
+        boolean sameType = e != null && (e.getClass() == sample.getClass()
+                || (kind.equals("ITEM") && e instanceof EntityItem && sample instanceof EntityItem));
+        if (!sameType || !e.isEntityAlive()) return false;
         if (kind.equals("ITEM")) {
             ItemStack stack=((EntityItem)e).getItem();
             return !stack.isEmpty() && stack.getItem()==item && e.onGround;
@@ -412,14 +446,30 @@ public final class ClientWorld1122 {
             c.game.player.getHeldItemMainhand().getItem().getRegistryName()+
             " actor="+c.game.player.getUniqueID()+" target="+(c.issued.endsWith("ENTITY")?c.aimId:"-"));
     }
+    private void dismissScreen() {
+        if (game.player.openContainer != game.player.inventoryContainer) game.player.closeScreen();
+        if (game.currentScreen != null) game.displayGuiScreen(null);
+    }
     private void queueInput(String action) {
         if(game.currentScreen!=null || !held() || game.player.isHandActive()) return;
+        if(kind.equals("BLOCK") && sneakBlock && !game.player.isSneaking()) { settled=0; return; }
         aim(action);
         if(!matches(action)) { settled=0; return; }
-        if(++settled<3) return;
+        if(++settled<(kind.equals("BLOCK") && sneakBlock ? 5 : 3)) return;
         issued=action; observed=false;
         next(6);
         KeyBinding.onTick((action.startsWith("ATTACK")?game.gameSettings.keyBindAttack:game.gameSettings.keyBindUseItem).getKeyCode());
+    }
+    @SubscribeEvent
+    public void onEntityJoin(EntityJoinWorldEvent event) {
+        Entity target = sample;
+        int idNow = entityId;
+        if (game != null && game.world != null && event.getWorld() == game.world
+                && target != null && idNow >= 0
+                && event.getEntity().getEntityId() == idNow
+                && event.getEntity().getClass() == target.getClass()) {
+            clientSeen = true;
+        }
     }
     private boolean previewBound() {
         if (game.playerController.getCurrentGameType()!=GameType.SURVIVAL || game.player.capabilities.isCreativeMode) return false;
@@ -457,11 +507,13 @@ public final class ClientWorld1122 {
                     task(0,2); return;
                 case 2:
                     if(!game.world.isBlockLoaded(pos) || game.player.getDistanceSq(pos)>16 || age<5) return;
+                    dismissScreen();
                     if(index==queue.size()) {task(6,12);return;}
                     inputs.clear();
                     task(1,3); return;
                 case 3:
                     if(kind.equals("BLOCK")) {
+                        if(sneakBlock) KeyBinding.setKeyBindState(game.gameSettings.keyBindSneak.getKeyCode(), true);
                         if(game.world.getBlockState(pos).getBlock()==Blocks.AIR) queueInput("USE_BLOCK");
                     } else if(kind.equals("ITEM") && selfClearing) {
                         if(dropCanceled) task(5,9);
@@ -478,33 +530,37 @@ public final class ClientWorld1122 {
                     if(!ground) task(2,4); else if(selfClearing) task(5,9); else next(5);
                     return;
                 case 5:
+                    dismissScreen();
                     require(visible(),"Lost dropped item before interaction");
                     queueInput(INPUTS[inputs.size()]);return;
                 case 6:
                     if(!observed || age<6) return;
+                    if(sneakBlock) KeyBinding.setKeyBindState(game.gameSettings.keyBindSneak.getKeyCode(), false);
                     issued=null;
+                    game.playerController.resetBlockRemoving();
+                    if(game.player.isHandActive()) game.playerController.onStoppedUsingItem(game.player);
+                    dismissScreen();
                     if(kind.equals("BLOCK")) {
                         task(4,7); return;
                     }
-                    game.playerController.resetBlockRemoving();
-                    if(game.player.isHandActive()) game.playerController.onStoppedUsingItem(game.player);
-                    if(game.player.openContainer!=game.player.inventoryContainer) game.player.closeScreen();
-                    if(game.currentScreen!=null) game.displayGuiScreen(null);
                     require(visible(),"Lost drop during input");
                     if(inputs.size()<INPUTS.length) task(3,5); else task(5,9);
                     return;
                 case 7:
+                    dismissScreen();
                     synced=game.world.getBlockState(pos);
                     if(synced.getBlock()!=((ItemBlock)item).getBlock()) {settled=0;return;}
                     if(++settled>=10) task(5,9);
                     return;
                 case 9:
+                    dismissScreen();
                     if(kind.equals("BLOCK")) require(synced.equals(game.world.getBlockState(pos)),"Late client state divergence");
                     else if(kind.equals("MOB") && selfDespawning) require(seenOnClient(),"Client never observed self-despawning mob");
                     else require(visible(),"Late entity divergence");
                     if(!serverReady) {task(5,9);return;}
                     index++;next(2);return;
                 case 12:
+                    KeyBinding.setKeyBindState(game.gameSettings.keyBindSneak.getKeyCode(), false);
                     if(age>=8 && restored(game.player)) task(7,13);
                     return;
                 case 13:
@@ -521,18 +577,22 @@ public final class ClientWorld1122 {
                     require(restored(game.player),"Late restoration failure");
                     log("RESTORED "+live.namespace+" "+uuid);
                     log("PASS "+live.namespace+" "+index);
-                    game.world.sendQuittingDisconnectingPacket();
-                    game.loadWorld(null);
-                    game.displayGuiScreen(new GuiMainMenu());
+                    game.displayGuiScreen(new GuiIngameMenu());
                     next(18); return;
                 case 18:
+                    if(!game.isGamePaused() || age<8) return;
+                    task(9,19); return;
+                case 19:
                     if(!server.isServerStopped() || age<8) return;
+                    if(game.world!=null) game.loadWorld(null);
+                    game.displayGuiScreen(new GuiMainMenu());
                     System.out.println("MODPORTER1122_INTEGRATED_SERVER_STOPPED "+live.namespace);
                     step=-1;game.shutdown();return;
                 default: throw new IllegalStateException("Unknown client stage");
             }
         } catch(Exception ex) {
             step=-1;
+            if(game != null && game.gameSettings != null) KeyBinding.setKeyBindState(game.gameSettings.keyBindSneak.getKeyCode(), false);
             System.out.println("MODPORTER1122_CLIENT_FAIL "+ex);
             throw new IllegalStateException("Native world checks failed",ex);
         }
