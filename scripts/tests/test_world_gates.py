@@ -115,7 +115,8 @@ class WorldGatesTest(unittest.TestCase):
         self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
         self.inventory = dict(BLOCK=[], ITEM=[item], MOB=[creature])
         mob = dict(self.samples["MOB/aether:sheepuff"], spawnItem=item)
-        self.samples = {"ITEM/" + item: self.samples["ITEM/aether:wand"], "MOB/" + creature: mob}
+        drop = dict(self.samples["ITEM/aether:wand"], dropType=creature, dropStackSynced=True)
+        self.samples = {"ITEM/" + item: drop, "MOB/" + creature: mob}
         with self.assertRaisesRegex(ValueError, "Missing block use"):
             self.check(self.transcript())
         mob.update(spawnInput="USE_BLOCK", spawnStackSynced=False)
@@ -126,6 +127,22 @@ class WorldGatesTest(unittest.TestCase):
         mob["spawnInput"] = "USE_AIR"
         with self.assertRaisesRegex(ValueError, "Missing block use"):
             self.check(self.transcript())
+
+    def test_custom_drop_requires_matching_entity_stack_and_regular_interactions(self):
+        item = "create:cardboard_package_10x12"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[], ITEM=[item], MOB=[])
+        observation = self.samples["ITEM/aether:wand"]
+        self.samples = {"ITEM/" + item: observation}
+        with self.assertRaisesRegex(ValueError, "Missing native drop"):
+            self.check(self.transcript())
+        observation.update(dropType="create:package", dropStackSynced=True)
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(dropType="minecraft:item"), dict(dropStackSynced=False), dict(onGround=False),
+                        dict(held=False), dict(inputs=["USE_BLOCK"])):
+            self.samples["ITEM/" + item] = dict(observation, **changes)
+            with self.assertRaises(ValueError):
+                self.check(self.transcript())
 
     def test_attachment_requires_the_persisted_target_on_the_declared_host(self):
         item = "create:metal_bracket"

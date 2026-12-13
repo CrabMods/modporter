@@ -243,6 +243,14 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
         else:
             require("spawnedUuids" not in observed and "spawnedType" not in observed,
                     f"Unapproved placement substitution for {item}")
+    for item in coverage["inventory"]["ITEM"]:
+        drop_type = policy.get("livingDrops", {}).get(item)
+        observed = coverage["observations"][f"ITEM/{item}"]
+        if drop_type is not None:
+            require(observed.get("dropType") == drop_type and observed.get("dropStackSynced") is True,
+                    f"Missing native drop with synchronized item for {item}")
+        else:
+            require("dropType" not in observed and "dropStackSynced" not in observed, f"Unapproved drop for {item}")
     summons = policy["summonItems"]
     block_summons = set(policy.get("blockUseSummons", []))
     require(block_summons <= set(summons), "Block summons must identify a registered spawning item")

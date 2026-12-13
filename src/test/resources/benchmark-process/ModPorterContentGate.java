@@ -90,6 +90,7 @@ abstract class ModPorterContentGate {
     private int targetNetworkId = -1;
     private record GroundProof(UUID uuid, Item item, int ticks) {}
     private GroundProof groundProof;
+    private Set<UUID> beforeDrop = Set.of();
     private ItemStack primedStack;
     private int aimTicks;
     private boolean restoring;
@@ -213,6 +214,12 @@ abstract class ModPorterContentGate {
             LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
             return true;
         }
+        if (current.subject().kind() == Kind.ITEM && current.networkId() == -7) {
+            Live live = current;
+            if (server.getTickCount() - live.startTick() < 2) return false;
+            pending = server.submit(() -> resolveDrop(live));
+            return false;
+        }
         if (current.subject().kind() == Kind.BLOCK && current.networkId() == -6) {
             Live live = current;
             if (server.getTickCount() - live.startTick() < 4
@@ -325,13 +332,13 @@ abstract class ModPorterContentGate {
             // visible() has already witnessed both the held item and this grounded entity
             // on the client. Seal the same live drop on the server, then remove it before
             // testing actions that can move or destroy nearby item entities.
-            Entity ground = level.getEntity(live.networkId());
-            if (!(ground instanceof ItemEntity drop) || !live.uuid().equals(drop.getUUID()) || !drop.isAlive()
-                    || !drop.onGround() || drop.getItem().getItem() != live.subject().item()
+            Entity drop = level.getEntity(live.networkId());
+            if (drop == null || !live.uuid().equals(drop.getUUID()) || !drop.isAlive()
+                    || !drop.onGround() || !matchesDrop(drop, live.subject())
                     || player.getMainHandItem().getItem() != live.subject().item() || drop.tickCount <= live.startTick()) {
                 throw new IllegalStateException("Missing ground or held stack for " + live.subject().id());
             }
-            groundProof = new GroundProof(drop.getUUID(), drop.getItem().getItem(), drop.tickCount - live.startTick());
+            groundProof = new GroundProof(drop.getUUID(), live.subject().item(), drop.tickCount - live.startTick());
             drop.discard();
         }
         if (player.containerMenu != player.inventoryMenu) player.closeContainer();
@@ -423,8 +430,7 @@ abstract class ModPorterContentGate {
         if (entity == null || !entity.isAlive() || !entity.getUUID().equals(current.uuid())) return false;
         if (subject.kind() == Kind.MOB) return entity.getType() == subject.type() && entity.tickCount >= 2 &&
             (!usesBlockSummon(subject) || hasSummonedItem(subject, entity));
-        return entity instanceof ItemEntity drop && drop.getItem().getItem() == subject.item() &&
-            drop.onGround() && mc.player.getMainHandItem().getItem() == subject.item();
+        return matchesDrop(entity, subject) && entity.onGround() && mc.player.getMainHandItem().getItem() == subject.item();
     }
 
     private ServerPlayer player() {
@@ -558,9 +564,47 @@ abstract class ModPorterContentGate {
         // Keep the drop away from the block being mined and the native entity hit box.
         ItemEntity drop = new ItemEntity(level, pos.getX() - 1.5, pos.getY() + 0.05, pos.getZ() + 0.5, stack.copy());
         drop.setDeltaMovement(0, 0, 0);
+        String replacement = livingDrop(subject);
+        if (replacement != null) {
+            // NeoForge cancels the vanilla spawn and schedules its replacement.
+            // An infinite pickup delay denotes a fake item to some custom drops.
+            drop.setPickUpDelay(100);
+            beforeDrop = new HashSet<>();
+            for (Entity entity : level.getAllEntities()) beforeDrop.add(entity.getUUID());
+            if (!subject.item().hasCustomEntity(stack) || level.addFreshEntity(drop))
+                throw new IllegalStateException("Expected native drop replacement for " + subject.id());
+            return new Live(subject, -7, null, pos, replacement, server.getTickCount());
+        }
         drop.setNeverPickUp();
         if (!level.addFreshEntity(drop)) throw new IllegalStateException("Could not drop " + subject.id());
         return new Live(subject, drop.getId(), drop.getUUID(), pos, "", drop.tickCount);
+    }
+
+    private String livingDrop(Subject subject) {
+        var mapping = policy.getAsJsonObject("livingDrops");
+        return mapping != null && mapping.has(subject.id()) ? mapping.get(subject.id()).getAsString() : null;
+    }
+
+    private boolean matchesDrop(Entity entity, Subject subject) {
+        String expected = livingDrop(subject);
+        if (expected == null) return entity instanceof ItemEntity drop && drop.getItem().getItem() == subject.item();
+        return entity instanceof LivingEntity living
+            && BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString().equals(expected)
+            && ItemStack.matches(living.getMainHandItem(), subject.item().getDefaultInstance());
+    }
+
+    private Live resolveDrop(Live live) {
+        Entity found = null;
+        for (Entity entity : server.overworld().getAllEntities()) {
+            if (beforeDrop.contains(entity.getUUID()) || !entity.isAlive() || !matchesDrop(entity, live.subject())
+                    || entity.distanceToSqr(live.pos().getX() - 1.5, live.pos().getY() + 0.05, live.pos().getZ() + 0.5) > 1)
+                continue;
+            if (found != null) throw new IllegalStateException("Duplicate replacement drop " + live.subject().id());
+            found = entity;
+        }
+        if (found == null) throw new IllegalStateException("No matching replacement drop " + live.subject().id());
+        beforeDrop = Set.of();
+        return new Live(live.subject(), found.getId(), found.getUUID(), live.pos(), live.placed(), found.tickCount);
     }
 
     private Live placeBlock(ServerPlayer player, ServerLevel level, Subject subject, BlockPos pos) {
@@ -1151,6 +1195,10 @@ abstract class ModPorterContentGate {
             }
             result.put("uuid", live.uuid().toString());
             result.put("serverTicks", groundProof.ticks());
+            if (livingDrop(subject) != null) {
+                result.put("dropType", live.placed());
+                result.put("dropStackSynced", true);
+            }
             result.put("onGround", true);
             result.put("held", true);
             result.put("inputs", List.copyOf(dispatched));
