@@ -84,6 +84,7 @@ internal class Neo2612ItemInterfaces(
     private var slotLookups = 0
     private var abilityUsed = false
     private var flight = false
+    private var flightDefaults = false
 
     init {
         equipables()
@@ -116,6 +117,11 @@ internal class Neo2612ItemInterfaces(
             "Legacy item abilities",
             "Source canPerformAction bodies remain, with their stack parameter transported from ItemStack to ItemInstance. The 1.21.1 identity-backed " +
                 "axe, hoe, shovel, pickaxe and sword sets remain, including AXE_DIG, HOE_DIG, SHOVEL_DIG, PICKAXE_DIG and SWORD_DIG; shears keep the native target set."
+        ))
+        if (flightDefaults) add(ReportNote(
+            "Item extension flight",
+            "Keep default item extension predicates virtual. When only the eligibility callback is overridden, " +
+                "the inherited NeoForge 21.1 flight tick returns false. Native items use the target chest glider query."
         ))
         if (flight) add(ReportNote(
             "Legacy chest-slot flight",
@@ -430,7 +436,31 @@ internal class Neo2612ItemInterfaces(
                 "Duplicate source elytra callback in ${owner.nameAsString}: ${method.nameAsString}"
             }
         }
-        val pairs = byOwner.map { (owner, methods) ->
+        val pairs = byOwner.mapNotNull { (owner, methods) ->
+            if (owner.isInterface && ITEM_EXTENSION in ancestry(owner)) {
+                val predicate = methods["canElytraFly"]
+                require(predicate != null && predicate.isDefault && predicate.body.isPresent &&
+                    methods.values.all { it.isDefault && it.body.isPresent }) {
+                    "Item extension flight requires a concrete default eligibility callback: ${owner.nameAsString}"
+                }
+                val missingTick = "elytraFlightTick" !in methods
+                if (missingTick) {
+                    val sources = owner.resolve().allAncestors.filter { type ->
+                        type.typeDeclaration.orElseThrow().declaredMethods.any { it.name == "elytraFlightTick" &&
+                            it.numberOfParams == 3 && it.getParam(0).type.describe() == ITEM_STACK &&
+                            it.getParam(1).type.describe() == LIVING_ENTITY && it.getParam(2).type.describe() == "int" }
+                    }.map { it.qualifiedName }.toSet()
+                    require(sources == setOf(ITEM_EXTENSION)) { "Ambiguous inherited flight tick: $sources" }
+                }
+                helpers += setOf("LegacyElytraItem", "LegacyElytraFlight")
+                addLate(unit(owner)) {
+                    val marker = "$helperPackage.LegacyElytraItem" + if (missingTick) ".InheritedTick" else ""
+                    if (owner.extendedTypes.none { it.toString() == marker }) owner.addExtendedType(marker)
+                }
+                flightDefaults = true
+                flight = true
+                return@mapNotNull null
+            }
             require(methods.keys == setOf("canElytraFly", "elytraFlightTick")) {
                 "Source elytra item needs both 1.21.1 callbacks: ${owner.fullyQualifiedName.orElse(owner.nameAsString)}"
             }
@@ -504,6 +534,46 @@ internal class Neo2612ItemInterfaces(
 
     /** Existing source flight mixins: bind their removed call/descriptor and prove ordering with generated fallbacks. */
     private fun flightCallSites() {
+        for (source in units) {
+            val calls = source.findAll(MethodCallExpr::class.java)
+            for (call in calls) {
+                if (call.nameAsString != "canElytraFly" || call.arguments.size != 1) continue
+                val receiver = call.scope.orElse(null) ?: continue
+                if (runCatching { receiver.calculateResolvedType().describe() }.getOrNull() != ITEM_STACK ||
+                    runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() != ITEM_STACK_EXTENSION) continue
+                helpers += "LegacyGliderQuery"
+                add(source) {
+                    val original = call.scope.orElseThrow()
+                    call.setScope(StaticJavaParser.parseExpression("$helperPackage.LegacyGliderQuery"))
+                    call.arguments.addFirst(original)
+                }
+            }
+            // Preserve the source short circuit and exact last-durability test.
+            for (call in calls) {
+                if (call.nameAsString != "isFlyEnabled" || call.arguments.size != 1) continue
+                val stack = call.getArgument(0) as? NameExpr ?: continue
+                val predicate = call.parentNode.orElse(null) as? BinaryExpr ?: continue
+                if (predicate.operator != BinaryExpr.Operator.AND || predicate.right !== call) continue
+                val test = predicate.left as? InstanceOfExpr ?: continue
+                val item = test.expression as? MethodCallExpr ?: continue
+                val elytra = "net.minecraft.world.item.ElytraItem"
+                if (test.pattern.isPresent || item.nameAsString != "getItem" || !item.arguments.isEmpty() ||
+                    item.scope.orElse(null)?.toString() != stack.nameAsString ||
+                    runCatching { test.type.resolve().describe() }.getOrNull() != elytra ||
+                    runCatching { call.resolve().declaringType().qualifiedName }.getOrNull() != elytra ||
+                    runCatching { stack.calculateResolvedType().describe() }.getOrNull() != ITEM_STACK) continue
+                add(source) {
+                    check(predicate.replace(StaticJavaParser.parseExpression<Expression>(
+                        "$stack.has(net.minecraft.core.component.DataComponents.GLIDER) && " +
+                            "$stack.getDamageValue() < $stack.getMaxDamage() - 1")))
+                }
+                addLate(source) {
+                    if (source.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "ElytraItem" } &&
+                        source.findAll(NameExpr::class.java).none { it.nameAsString == "ElytraItem" })
+                        source.imports.removeIf { it.nameAsString == elytra }
+                }
+            }
+        }
         val oldTargets = units.flatMap { it.findAll(StringLiteralExpr::class.java) }.filter { it.value == OLD_LOCAL_FLIGHT_TARGET }
         for (literal in oldTargets) {
             val method = literal.findAncestor(MethodDeclaration::class.java).orElseThrow()

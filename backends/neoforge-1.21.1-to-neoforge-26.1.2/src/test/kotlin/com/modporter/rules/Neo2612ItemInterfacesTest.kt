@@ -27,6 +27,62 @@ class Neo2612ItemInterfacesTest {
 
     private data class Bound(val project: Path, val units: List<CompilationUnit>)
 
+    @Test fun `an eligibility only item extension keeps its inherited tick and virtual dispatch`() {
+        val adapter = """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.neoforged.neoforge.common.extensions.IItemExtension;
+            public interface Adapter extends IItemExtension {
+                boolean eligible(ItemStack stack, LivingEntity wearer);
+                @Override default boolean canElytraFly(ItemStack stack, LivingEntity wearer) {
+                    return eligible(stack, wearer);
+                }
+            }
+        """.trimIndent()
+        val bound = bind("extension-flight", mapOf("example/Adapter.java" to adapter))
+        val mixins = Neo2612GeneratedMixins()
+        val rule = Neo2612ItemInterfaces(bound.project, bound.units, mixins)
+        val unit = bound.units.single()
+        rule.plan(unit).forEach { it() }
+        rule.lateActions(unit).forEach { it() }
+        val text = LexicalPreservingPrinter.print(unit)
+        assertContains(text, "LegacyElytraItem.InheritedTick")
+        assertContains(text, "return eligible(stack, wearer);")
+        assertTrue(JavaParser().parse(text).isSuccessful)
+        assertEquals(setOf("LegacyElytraItem.java", "LegacyElytraFlight.java"),
+            rule.generated().keys.map { it.name }.toSet())
+        assertTrue(rule.notes().any { it.section == "Item extension flight" })
+
+        val other = """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.entity.LivingEntity;
+            interface Tick extends net.neoforged.neoforge.common.extensions.IItemExtension {
+                @Override default boolean elytraFlightTick(ItemStack s, LivingEntity e, int tick) { return true; }
+            }
+        """.trimIndent()
+        val conflict = bind("overridden", mapOf("example/Tick.java" to other, "example/Adapter.java" to
+            adapter.replace("extends IItemExtension", "extends Tick")))
+        val before = conflict.units.map { it.toString() }
+        assertFailsWith<IllegalArgumentException> { Neo2612ItemInterfaces(conflict.project, conflict.units) }
+        assertEquals(before, conflict.units.map { it.toString() })
+    }
+
+    @Test fun `a class name containing Diving cannot claim an unrelated enchantment overload`() {
+        val source = """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            class DivingTool {
+                int getEnchantmentLevel(ItemStack stack, String name) { return name.length(); }
+            }
+        """.trimIndent()
+        val bound = bind("unrelated", mapOf("example/DivingTool.java" to source))
+        val rule = Neo2612ItemInterfaces(bound.project, bound.units)
+        assertTrue(rule.plan(bound.units.single()).isEmpty())
+        assertTrue(rule.generated().isEmpty())
+    }
+
     private fun bind(name: String, sources: Map<String, String>): Bound {
         val project = temp.resolve(name).createDirectories()
         val api = project.resolve("api").createDirectories()
