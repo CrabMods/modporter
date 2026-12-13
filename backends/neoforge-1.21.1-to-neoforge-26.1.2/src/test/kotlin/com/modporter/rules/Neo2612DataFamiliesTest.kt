@@ -205,6 +205,7 @@ class Neo2612DataFamiliesTest {
                 package net.minecraft.nbt;
                 public class CompoundTag implements Tag {
                     public void putInt(String key, int value) {}
+                    public void remove(String key) {}
                     public int getInt(String key) { return 0; }
                     public boolean contains(String key) { return false; }
                 }
@@ -247,7 +248,7 @@ class Neo2612DataFamiliesTest {
                     public boolean save(CompoundTag tag) { return true; }
                     public void load(CompoundTag tag) {}
                     protected abstract void readAdditionalSaveData(CompoundTag tag);
-                    protected abstract void addAdditionalSaveData(CompoundTag tag);
+                    protected void addAdditionalSaveData(CompoundTag tag) {}
                 }
             """.trimIndent(),
             "net/minecraft/world/entity/EntityType.java" to """
@@ -604,8 +605,13 @@ class Neo2612DataFamiliesTest {
                 void capture(Portal[] portals, int index, CompoundTag out) {
                     portals[index++].addAdditionalSaveData(out);
                 }
+                void captureList(java.util.List<Portal> portals, int index, CompoundTag out) {
+                    portals.get(index++).addAdditionalSaveData(out);
+                }
                 @Override protected void readAdditionalSaveData(CompoundTag compound) { this.life = compound.getInt("Life"); }
                 @Override protected void addAdditionalSaveData(CompoundTag compound) {
+                    super.addAdditionalSaveData(compound);
+                    if (life == 0) compound.remove("Life" + life++);
                     if (life < 0) return;
                     compound.putInt("Life", life);
                 }
@@ -643,6 +649,11 @@ class Neo2612DataFamiliesTest {
             output.contains("CompoundTag compound = $helper.tag(input);"), output)
         assertTrue(output.contains("protected void addAdditionalSaveData(net.minecraft.world.level.storage.ValueOutput output) {") &&
             output.contains("CompoundTag compound = new CompoundTag();") && output.contains("} finally {") && output.contains("output.store(compound);"), output)
+        assertTrue(output.contains("$helper.discard(output, compound, \"Life\" + life++);"), output)
+        assertTrue("$helper.writeParent(compound, output, super::addAdditionalSaveData);" in output, output)
+        assertEquals(1, output.split("life++").size - 1)
+        assertEquals(1, output.split("portals.get(index++)").size - 1)
+        assertTrue("final var modporterEntity" in output && "= portals.get(index++);" in output, output)
         assertTrue(output.contains("type.create(level, net.minecraft.world.entity.EntitySpawnReason.LOAD)"), output)
         assertTrue(output.contains("if ($helper.saveEntity(this, tag)) $helper.loadEntity(created, tag);"), output)
         assertTrue(types.readText().replace(Regex("\\s+"), " ").contains("TYPES.register(\"portal\", modporterEntityTypeId -> EntityType.Builder.<Portal>of().build(" +

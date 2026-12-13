@@ -29,7 +29,7 @@ import java.nio.file.Path
  *   become the 26.1.2 ValueInput/ValueOutput overrides (Entity.java:2119-2121). A reader sees the complete entity compound
  *   (26.1.2 Entity#load passes its input over the entity compound, as 1.21.1 passed the compound); a writer writes a fresh
  *   compound that is stored into the output when it ends. Entity#saveWithoutId wrote the base entity keys before
- *   calling the 1.21.1 writer into the same compound: a writer that reads or removes keys of its compound fails closed.
+ *   calling the 1.21.1 writer into the same compound. Discards reach both layers. Reads still need the base keys.
  *   Super calls run at their position against the compound (a reader passing its own unchanged compound reads the
  *   26.1.2 input directly).
  * - `Entity#save(CompoundTag)` / `#load(CompoundTag)` (1.21.1 Entity.java:1657, :1748) run 26.1.2 `save(ValueOutput)` /
@@ -244,16 +244,26 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         val tag = method.getParameter(0)
         val body = method.body.orElseThrow()
         require(!reassigned(method, tag.nameAsString)) { "Entity data ${method.nameAsString} replaces its compound: ${method.declarationAsString}" }
+        val name = freshName(method, if (write) "output" else "input")
         if (write) {
             for (use in body.findAll(NameExpr::class.java).filter { it.nameAsString == tag.nameAsString }) {
                 val parent = use.parentNode.orElse(null) as? MethodCallExpr ?: continue
+                if (parent.scope.orElse(null) === use && parent.nameAsString == "remove" &&
+                    parent.arguments.size == 1 && parent.parentNode.orElse(null) is ExpressionStmt &&
+                    parent.findAncestor(MethodDeclaration::class.java).orElse(null) === method) {
+                    actions += parent to {
+                        // Preserve the condition and evaluate a computed key only once.
+                        parent.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), "discard",
+                            NodeList(NameExpr(name), use.clone(), parent.getArgument(0).clone())))
+                    }
+                    continue
+                }
                 require(parent.scope.orElse(null) !== use || parent.nameAsString.startsWith("put") || parent.nameAsString == "merge") {
                     "1.21.1 Entity#saveWithoutId wrote the base entity keys into the compound before ${method.nameAsString}; a writer that " +
                         "reads or removes its compound has no exact 26.1.2 transport: $parent"
                 }
             }
         }
-        val name = freshName(method, if (write) "output" else "input")
         val returns = body.findAll(ReturnStmt::class.java).any { statement ->
             statement.findAncestor(LambdaExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true) &&
                 statement.findAncestor(ObjectCreationExpr::class.java).map { !body.isAncestorOf(it) }.orElse(true)
@@ -290,11 +300,14 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
         val method = call.findAncestor(MethodDeclaration::class.java).orElse(null)
         val write = call.nameAsString == "addAdditionalSaveData"
         val own = method != null && dataMethod(method) != null && method.nameAsString == call.nameAsString
-        val capture = if (scope is ArrayAccessExpr && method != null) {
+        val sharedOutput = if (write && own && scope is SuperExpr &&
+            (call.getArgument(0) as? NameExpr)?.nameAsString == method!!.getParameter(0).nameAsString
+        ) freshName(method, "output") else null
+        val capture = if ((scope is ArrayAccessExpr || scope is MethodCallExpr) && method != null) {
             val statement = call.parentNode.orElse(null) as? ExpressionStmt
             val block = statement?.parentNode?.orElse(null) as? BlockStmt
             require(statement != null && block != null && statement.expression === call) {
-                "An indexed entity receiver needs its own expression statement: $call"
+                "An evaluated entity receiver needs its own expression statement: $call"
             }
             val pos = call.begin.orElseThrow()
             Triple(block, statement, freshName(method, "modporterEntity${pos.line}_${pos.column}"))
@@ -304,7 +317,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             null, is ThisExpr -> { require(enclosingClass(call) != null) { "An implicit entity data receiver outside its own class body needs explicit transport: $call" }; ThisExpr() }
             // A receiver named twice (the entity and the bound method reference) must be free of evaluation effects.
             is NameExpr -> scope.clone()
-            is ArrayAccessExpr -> NameExpr(requireNotNull(capture) { "Cannot capture indexed receiver: $call" }.third)
+            is ArrayAccessExpr, is MethodCallExpr -> NameExpr(requireNotNull(capture) { "Cannot capture entity receiver: $call" }.third)
             is FieldAccessExpr -> { require(scope.scope is ThisExpr || scope.scope is NameExpr) { "An entity data receiver with evaluation effects needs explicit transport: $call" }; scope.clone() }
             else -> throw IllegalArgumentException("An entity data receiver with evaluation effects needs explicit transport: $call")
         }
@@ -327,7 +340,7 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             else -> null
         }
         actions += call to {
-            // Evaluate the subscript once, before any compound argument or bound callback.
+            // Evaluate the receiver once, before any compound argument or bound callback.
             val entity: Expression = if (capture != null) {
                 val (block, statement, name) = capture
                 val index = block.statements.indexOfFirst { it === statement }
@@ -346,8 +359,13 @@ internal class Neo2612EntityNbt(private val mixins: Neo2612GeneratedMixins, priv
             }
             val target = if (invoker == null) MethodReferenceExpr(receiver, null, methodName) else
                 MethodReferenceExpr(EnclosedExpr(CastExpr(StaticJavaParser.parseType(invoker), receiver)), null, methodName)
-            call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), if (write) "save" else "load",
-                NodeList(call.getArgument(0), entity, target)))
+            if (sharedOutput != null) {
+                call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), "writeParent",
+                    NodeList(call.getArgument(0), NameExpr(sharedOutput), target)))
+            } else {
+                call.replace(MethodCallExpr(StaticJavaParser.parseExpression(helper.value), if (write) "save" else "load",
+                    NodeList(call.getArgument(0), entity, target)))
+            }
         }
     }
 

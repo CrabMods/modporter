@@ -94,12 +94,30 @@ public final class LegacyEntityNbt {
         return tag;
     }
 
-    /** A 1.21.1 compound writer run against a 26.1.2 entity data writer: its keys are stored into the output. */
+    /** The pending local writes and the base writer's existing keys share one logical compound. */
+    public static void discard(net.minecraft.world.level.storage.ValueOutput output, CompoundTag pending, String key) {
+        pending.remove(key);
+        output.discard(key);
+    }
+
+    public static void writeParent(CompoundTag pending, net.minecraft.world.level.storage.ValueOutput output,
+                                   java.util.function.Consumer<net.minecraft.world.level.storage.ValueOutput> writer) {
+        // Parent writes must see earlier writes and be able to delete them. Later child writes win.
+        output.store(pending);
+        for (String key : java.util.List.copyOf(pending.keySet())) pending.remove(key);
+        writer.accept(output);
+    }
+
+    /** Seed the writer with the caller's keys so removals also survive a direct compound call. */
     public static void save(CompoundTag tag, Entity entity, java.util.function.Consumer<net.minecraft.world.level.storage.ValueOutput> writer) {
         try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(entity.problemPath(), LOGGER)) {
             TagValueOutput output = TagValueOutput.createWithContext(reporter, entity.registryAccess());
+            output.store(tag);
             writer.accept(output);
             CompoundTag written = output.buildResult();
+            for (String key : java.util.List.copyOf(tag.keySet())) {
+                if (!written.contains(key)) tag.remove(key);
+            }
             for (String key : written.keySet()) {
                 tag.put(key, written.get(key));
             }
