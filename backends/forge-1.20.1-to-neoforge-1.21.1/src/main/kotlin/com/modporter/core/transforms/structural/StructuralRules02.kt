@@ -600,9 +600,9 @@ internal fun StructuralRefactorPass.migrateLegacyWorldGenRegionStructureManagerA
             changes.add(Change(
                 file = javaFile,
                 line = 0,
-                description = "Replace obsolete WorldGenRegion structureManager accessor calls with the public level structure manager API",
+                description = "Bind the public structure manager to the original world generation region",
                 before = "((${accessor.simpleName}) receiver).${accessor.methodName}()",
-                after = "receiver.getLevel().structureManager()",
+                after = "region.getLevel().structureManager().forWorldGenRegion(region)",
                 confidence = Confidence.HIGH,
                 ruleId = "struct-worldgenregion-structuremanager-accessor-call"
             ))
@@ -622,7 +622,7 @@ internal fun StructuralRefactorPass.migrateLegacyWorldGenRegionStructureManagerA
             line = 0,
             description = "Remove obsolete WorldGenRegion structureManager accessor mixin after call sites use public API",
             before = "@Accessor(\"structureManager\")",
-            after = "WorldGenRegion#getLevel().structureManager()",
+            after = "region.getLevel().structureManager().forWorldGenRegion(region)",
             confidence = Confidence.HIGH,
             ruleId = "struct-worldgenregion-structuremanager-accessor-remove"
         ))
@@ -658,11 +658,15 @@ internal fun StructuralRefactorPass.rewriteWorldGenRegionStructureManagerAccesso
     accessorSimpleName: String,
     methodName: String
 ): String {
+    if (accessorSimpleName !in source || methodName !in source) return source
+    // The removed 1.20.1 field was constructed with forWorldGenRegion(this).
+    // A bare ServerLevel manager reads a different chunk view during placement.
+    val helper = generateSequence("modporterRegionStructures") { it + "_" }.first { it !in source }
     var result = source
     var cursor = 0
     val castPrefix = Regex("""\(\(\s*${Regex.escape(accessorSimpleName)}\s*\)""")
     while (true) {
-        val match = castPrefix.find(result, cursor) ?: break
+        val match = castPrefix.find(maskJavaCommentsAndLiterals(result), cursor) ?: break
         val receiverStart = match.range.last + 1
         val receiverEnd = findAccessorCastReceiverEnd(result, receiverStart)
         if (receiverEnd < 0) {
@@ -680,12 +684,22 @@ internal fun StructuralRefactorPass.rewriteWorldGenRegionStructureManagerAccesso
             cursor = receiverEnd + 1
             continue
         }
-        val replacement = "${chainableReceiverExpression(receiver)}.getLevel().structureManager()"
+        val replacement = "$helper($receiver)"
         val replaceEnd = receiverEnd + 1 + methodCall.range.last + 1
         result = result.substring(0, match.range.first) + replacement + result.substring(replaceEnd)
         cursor = match.range.first + replacement.length
     }
-    return result
+    if (result == source) return source
+    val parsed = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)).parse(result)
+    require(parsed.isSuccessful && parsed.result.orElseThrow().types.singleOrNull() is ClassOrInterfaceDeclaration) {
+        "Cannot bind the world generation region helper to one enclosing type"
+    }
+    return insertBeforeLastClassBrace(result, """
+        private static net.minecraft.world.level.StructureManager $helper(java.lang.Object receiver) {
+            net.minecraft.server.level.WorldGenRegion region = (net.minecraft.server.level.WorldGenRegion) receiver;
+            return region.getLevel().structureManager().forWorldGenRegion(region);
+        }
+    """.trimIndent().prependIndent("    "))
 }
 
 internal fun StructuralRefactorPass.findAccessorCastReceiverEnd(source: String, receiverStart: Int): Int {

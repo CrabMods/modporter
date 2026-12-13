@@ -38,6 +38,24 @@ internal object LegacyUpstreamRefmapEvidence {
         return config.takeIf { pins.any { it.refmap == map && config in it.configs } }
     }
 
+    internal data class Config(val packageName: String, val active: Set<String>, val count: Int, val hasPlugin: Boolean)
+
+    /** Some jars declare the same client classes in a shared and a loader config.
+     * Mixin applies a class once. Only credit a second declaration when all its
+     * active classes are proven in this exact jar, package and physical side. */
+    internal fun duplicateApplications(
+        config: String, entries: Map<String, Config>, applications: Map<String, List<String>>
+    ): Boolean {
+        val entry = entries[config] ?: return false
+        if (entry.active.isEmpty() || entry.hasPlugin || entry.packageName.isBlank()) return false
+        return entry.active.all { name ->
+            entries.any { (other, candidate) ->
+                other != config && candidate.packageName == entry.packageName && !candidate.hasPlugin &&
+                    name in candidate.active && name in applications[other].orEmpty()
+            }
+        }
+    }
+
     /** An absent map belongs to the exact loaded dependency only if its own config
      * declares the omission and the log confirms how that config was used. */
     fun verifiedConfigs(lines: List<String>, roots: List<Path>): Map<String, String> {
@@ -52,6 +70,7 @@ internal object LegacyUpstreamRefmapEvidence {
                 Files.size(jar) != pin.bytes || LegacyBenchmarkReceiptCache.hash(jar) != pin.sha) continue
             ZipFile(jar.toFile()).use { zip ->
                 if (zip.getEntry(pin.refmap) != null) return@use
+                val entries = mutableMapOf<String, Config>()
                 for (config in pin.configs) {
                     if (roots.any { root -> listOf("src/main/resources", "src/generated/resources").any {
                             Files.exists(root.resolve(it).resolve(config)) || Files.exists(root.resolve(it).resolve(pin.refmap))
@@ -62,12 +81,20 @@ internal object LegacyUpstreamRefmapEvidence {
                     val declared = listOf("mixins", "client", "server").associateWith { name ->
                         json[name]?.jsonArray.orEmpty().map { it.jsonPrimitive.content }
                     }
-                    val active = declared.getValue("mixins") + declared.getValue(side)
+                    val pkg = json["package"]?.jsonPrimitive?.content ?: continue
+                    val active = (declared.getValue("mixins") + declared.getValue(side)).toSet()
+                    entries[config] = Config(pkg, active, declared.values.sumOf { it.size }, "plugin" in json)
+                }
+                fun wasPrepared(config: String, entry: Config) =
+                    lines.any { it.endsWith("[mixin/]: Selecting config $config") } &&
+                        lines.any { it.endsWith("[mixin/]: Preparing $config (${entry.count})") }
+                val prepared = entries.filter { (name, entry) -> wasPrepared(name, entry) }
+                for ((config, entry) in entries) {
                     val detail = when {
-                        applications[config].orEmpty().any { it in active } -> "mixin application recorded"
-                        active.isEmpty() && "plugin" !in json && applications[config].isNullOrEmpty() &&
-                            lines.any { it.endsWith("[mixin/]: Selecting config $config") } &&
-                            lines.any { it.endsWith("[mixin/]: Preparing $config (${declared.values.sumOf { names -> names.size }})") } ->
+                        applications[config].orEmpty().any { it in entry.active } -> "mixin application recorded"
+                        applications[config].isNullOrEmpty() && duplicateApplications(config, prepared, applications) ->
+                            "all ${entry.active.size} duplicate classes applied through a sibling config on $side"
+                        entry.active.isEmpty() && !entry.hasPlugin && applications[config].isNullOrEmpty() && config in prepared ->
                             "no mixins declared for $side"
                         else -> continue
                     }

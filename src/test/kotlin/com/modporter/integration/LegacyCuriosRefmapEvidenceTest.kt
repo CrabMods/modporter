@@ -2,10 +2,26 @@ package com.modporter.integration
 
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class LegacyCuriosRefmapEvidenceTest {
+    @Test
+    fun `duplicate declarations require every active class in the same verified package`() {
+        val proof = LegacyUpstreamRefmapEvidence
+        val group = LegacyUpstreamRefmapEvidence.Config("example.mixin", setOf("ui.First", "ui.Second"), 2, false)
+        val observed = mapOf("shared" to listOf("ui.First", "ui.Second"))
+        fun accepted(shared: LegacyUpstreamRefmapEvidence.Config, logs: Map<String, List<String>> = observed) =
+            proof.duplicateApplications("loader", mapOf("loader" to group, "shared" to shared), logs)
+        assertTrue(accepted(group))
+        assertFalse(accepted(group, mapOf("shared" to listOf("ui.First"))))
+        assertFalse(accepted(group.copy(packageName = "elsewhere")))
+        assertFalse(accepted(group.copy(hasPlugin = true)))
+        assertFalse(accepted(group.copy(active = setOf("ui.First"))))
+        assertFalse(accepted(group, mapOf("unverified" to observed.getValue("shared"))))
+    }
+
     @Test
     fun `recognizes the exact Curios warning and requires a verified artifact for attribution`() {
         val warning = "[17:36:28] [main/WARN] [mixin/]: Reference map 'curios.refmap.json' for curios.mixins.json " +

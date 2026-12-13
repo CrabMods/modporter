@@ -31595,9 +31595,12 @@ bus.addListener(ActualListenerRegistry::register);
         val filter = worldDir.resolve("DungeonBlacklistFilter.java").readText()
         val localUsage = accessorDir.resolve("AccessorLocalUsage.java").readText()
         val config = mixinConfig.readText()
-        assertTrue(filter.contains("StructureManager structureManager = context.getLevel().getLevel().structureManager();"), filter)
+        for (source in listOf(filter, localUsage)) {
+            assertTrue(source.contains("StructureManager structureManager = modporterRegionStructures(context.getLevel());"), source)
+            assertTrue(source.contains("return region.getLevel().structureManager().forWorldGenRegion(region);"), source)
+            assertFalse(source.contains("context.getLevel().getLevel().structureManager();"), source)
+        }
         assertFalse(filter.contains("WorldGenRegionAccessor"), filter)
-        assertTrue(localUsage.contains("StructureManager structureManager = context.getLevel().getLevel().structureManager();"), localUsage)
         assertFalse(localUsage.contains("ActualWorldGenRegionAccessor"), localUsage)
         assertFalse(localUsage.contains("MisnamedWorldGenRegionAccessor"), localUsage)
         assertFalse(accessorFile.exists())
