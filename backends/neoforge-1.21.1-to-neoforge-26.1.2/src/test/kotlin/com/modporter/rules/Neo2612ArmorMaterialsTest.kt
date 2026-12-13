@@ -222,6 +222,57 @@ class Neo2612ArmorMaterialsTest {
         Neo2612ApiTypesPass(context, { config }, { solver }, equipmentAssets = assets).apply(source)
     }
 
+    @Test fun `nullable four argument armor delegate keeps original identity and wearer dispatch`() {
+        for (altered in listOf(false, true)) {
+            val (source, api) = fixture("forward-$altered")
+            val imports = """
+                package example;
+                import net.minecraft.client.model.HumanoidModel;
+                import net.minecraft.world.entity.LivingEntity;
+                import net.minecraft.world.entity.EquipmentSlot;
+                import net.minecraft.world.item.ItemStack;
+            """.trimIndent()
+            val signature = "HumanoidModel<?> getHumanoidArmorModel(LivingEntity living, ItemStack stack, EquipmentSlot slot, HumanoidModel<?> original)"
+            put(api, "net/neoforged/neoforge/client/extensions/common/IClientItemExtensions.java", """
+                ${imports.replace("package example;", "package net.neoforged.neoforge.client.extensions.common;")}
+                public interface IClientItemExtensions { default $signature { return original; } }
+            """)
+            val declaration = put(source, "src/main/java/example/Renderer.java", """
+                $imports
+                public interface Renderer { $signature; }
+            """)
+            val holder = put(source, "src/main/java/example/Holder.java", """
+                $imports
+                import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
+                public class Holder implements IClientItemExtensions {
+                    interface Factory { Renderer choose(); }
+                    Factory extension;
+                    @Override public $signature {
+                        if (extension.choose() != null)
+                            return extension.choose().getHumanoidArmorModel(living, stack, ${if (altered) "EquipmentSlot.FEET" else "slot"}, original);
+                        else return original;
+                    }
+                }
+            """)
+            val before = declaration.readText()
+            val result = apply(source, api)
+            if (altered) {
+                assertTrue(result.errors.any { "reads the default model" in it }, result.errors.toString())
+                assertEquals(before, declaration.readText())
+            } else {
+                assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+                val text = holder.readText()
+                assertContains(text, "extension.choose().getHumanoidArmorModel(living, stack, slot, modporterOriginal)")
+                assertContains(text, "return modporterOriginal;")
+                assertContains(text, "LegacyArmorWearer.current()")
+                assertContains(text, "EQUIPPABLE).slot()")
+                assertFalse("LegacyArmorModelAdapter.of" in text)
+                assertContains(declaration.readText(), "net.minecraft.client.model.Model getHumanoidArmorModel")
+                assertContains(declaration.readText(), "net.minecraft.client.model.Model original")
+            }
+        }
+    }
+
     private val registration = """
         private static DeferredHolder<ArmorMaterial, ArmorMaterial> register(Legacy legacy, Supplier<Holder<SoundEvent>> equipSound, boolean dyeable) {
             ResourceLocation texture = ResourceLocation.parse(legacy.getName());

@@ -236,7 +236,12 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             // Before the references: the statements the layered drawing replaces are exempt from them.
             layeredArmour()
             references()
-        } else layeredArmour()
+        } else {
+            // Client extension libraries may delegate rendering without declaring
+            // a single material, item or layer of their own.
+            clientArmourHooks()
+            layeredArmour()
+        }
         armourLayerMixins()
     }
 
@@ -892,8 +897,12 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
                         "EQUIPPABLE/REPAIRABLE/ENCHANTABLE components the material fixes per item; the override would stop affecting the game"
             }
         }
-        // Client extensions answering 1.21.1 armour render hooks.
+        clientArmourHooks()
+    }
+
+    private fun clientArmourHooks() {
         for (unit in units) {
+            if (unit.findAll(MethodDeclaration::class.java).none { it.nameAsString in CLIENT_ARMOUR_HOOKS }) continue
             val bodies = unit.findAll(ClassOrInterfaceDeclaration::class.java).filter { type ->
                 type.implementedTypes.any { qualified(it) == CLIENT_ITEM_EXTENSIONS } }.map { it to it.members } +
                 unit.findAll(ObjectCreationExpr::class.java).filter { it.anonymousClassBody.isPresent && qualified(it.type) == CLIENT_ITEM_EXTENSIONS }
@@ -921,6 +930,35 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
      * any other returned legacy model is drawn through the entity family's LegacyArmorModelAdapter with 1.21.1
      * copyModelProperties semantics. 26.1.2 passes no wearer, so an override reading it needs the entity family's wearer route.
      */
+    // A library can pass the four hook arguments straight through a nullable
+    // project SAM. Keep its original-model parameter and return value native
+    // together. A legacy humanoid proxy would lose the original's identity.
+    private fun armorForwarder(method: MethodDeclaration): Pair<MethodCallExpr, MethodDeclaration>? {
+        val branch = method.body.orElse(null)?.statements?.singleOrNull() as? IfStmt ?: return null
+        val condition = branch.condition as? BinaryExpr ?: return null
+        if (condition.operator != BinaryExpr.Operator.NOT_EQUALS || !condition.right.isNullLiteralExpr) return null
+        val getter = condition.left as? MethodCallExpr ?: return null
+        if (getter.arguments.isNotEmpty() || getter.scope.orElse(null) !is NameExpr) return null
+        val call = (branch.thenStmt as? ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr ?: return null
+        val fallback = (branch.elseStmt.orElse(null) as? ReturnStmt)?.expression?.orElse(null) as? NameExpr ?: return null
+        if (call.scope.orElse(null) != getter || call.nameAsString != method.nameAsString ||
+            call.arguments.map { (it as? NameExpr)?.nameAsString } != method.parameters.map { it.nameAsString } ||
+            fallback.nameAsString != method.getParameter(3).nameAsString) return null
+        val binding = runCatching { Neo2612Resolution.method(call, types).declaringType().qualifiedName }.getOrNull()
+            ?: return null
+        val contract = units.asSequence().flatMap { it.types.asSequence() }.filterIsInstance<ClassOrInterfaceDeclaration>()
+            .singleOrNull { it.isInterface && it.fullyQualifiedName.orElse(null) == binding } ?: return null
+        if (contract.extendedTypes.isNotEmpty() || contract.typeParameters.isNotEmpty()) return null
+        val callback = contract.methods.singleOrNull() ?: return null
+        val humanoid = "net.minecraft.client.model.HumanoidModel"
+        val signature = listOf("net.minecraft.world.entity.LivingEntity", "net.minecraft.world.item.ItemStack", SLOT, humanoid)
+        if (callback.nameAsString != method.nameAsString || callback.body.isPresent || callback.isStatic ||
+            listOf(method, callback).any { m ->
+                qualifiedOf(m.type) != humanoid || m.parameters.map { qualifiedOf(it.type) } != signature
+            }) return null
+        return call to callback
+    }
+
     private fun humanoidArmorModel(unit: CompilationUnit, owner: Node, method: MethodDeclaration) {
         val (living, stack, slot, default) = method.parameters.map { it.nameAsString }
         val body = method.body.orElseThrow { IllegalArgumentException("abstract getHumanoidArmorModel") }
@@ -940,7 +978,19 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         require(body.findAll(LambdaExpr::class.java).isEmpty() && body.findAll(ClassOrInterfaceDeclaration::class.java).isEmpty() &&
             body.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent }) { "$hook: nested code bodies" }
         val returns = body.findAll(ReturnStmt::class.java)
+        val forward = armorForwarder(method)
+        if (forward != null) {
+            val (_, callback) = forward
+            val original = callback.getParameter(3)
+            layeredClaims.add(original.type)
+            layeredClaims.add(callback.type)
+            add(callback.findCompilationUnit().orElseThrow()) {
+                original.setType(StaticJavaParser.parseType("net.minecraft.client.model.Model"))
+                callback.setType(StaticJavaParser.parseType("net.minecraft.client.model.Model"))
+            }
+        }
         for (read in body.findAll(NameExpr::class.java).filter { it.nameAsString == default }) {
+            if (forward != null && read === forward.first.getArgument(3)) continue
             require((read.parentNode.orElse(null) as? ReturnStmt)?.expression?.orElse(null) === read) { "$hook reads the default model beyond returning it: ${read.parentNode.orElse(read)}" }
         }
         /** A static field of this project assigned only `new X(...)` never holds the 1.21.1 default armour model. */
@@ -974,6 +1024,7 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
         val ownDraws = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<ReturnStmt, Boolean>())
         for (statement in returns) {
             val value = statement.expression.orElseThrow()
+            if (value === forward?.first) continue
             if ((value as? NameExpr)?.nameAsString == default) continue
             require(value is ObjectCreationExpr || legacyStatics(value)) {
                 "$hook returns `$value`, which may be the 1.21.1 default model; its 26.1.2 counterpart cannot be proven"
@@ -1003,6 +1054,7 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             for (statement in returns) {
                 val value = statement.expression.get()
                 if ((value as? NameExpr)?.nameAsString == default) statement.setExpression(NameExpr("modporterOriginal"))
+                else if (forward != null && value === forward.first) forward.first.setArgument(3, NameExpr("modporterOriginal"))
                 else statement.setExpression(StaticJavaParser.parseExpression<Expression>(
                     "$adapter.${if (statement in ownDraws) "drawing" else "of"}(VALUE, modporterOriginal, $slot)").also { call ->
                     (call as MethodCallExpr).setArgument(0, value)
@@ -1020,7 +1072,8 @@ internal class Neo2612ArmorMaterials(private val project: Path, private val unit
             "getHumanoidArmorModel(stack, layerType, original); the slot is the stack's EQUIPPABLE slot (1.21.1 asked only in that slot)" +
             (if (slotRead) "" else ", unread") + (if (wearerRead) "; the wearer is LegacyArmorWearer.current(), the living entity whose armour " +
                 "is being drawn (an IllegalStateException outside that, where 1.21.1 never asked)" else "") +
-            "; a returned legacy model is drawn through LegacyArmorModelAdapter, the default is the original")
+            if (forward != null) "; the project callback receives and returns native models, preserving the default model by identity"
+            else "; a returned legacy model is drawn through LegacyArmorModelAdapter, the default is the original")
     }
 
     // ---------------------------------------------------------------------------------------------------------------
