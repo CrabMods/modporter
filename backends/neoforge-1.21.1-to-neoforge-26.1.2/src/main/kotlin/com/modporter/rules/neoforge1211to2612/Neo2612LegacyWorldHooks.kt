@@ -167,15 +167,6 @@ internal class Neo2612LegacyWorldHooks(private val project: Path? = null) {
             }
         }
 
-        // getEnchantmentLevel(ItemStack, ...) -> ItemInstance parameter where compatible.
-        for (level in owner.getMethodsByName("getEnchantmentLevel")) {
-            val stack = level.parameters.firstOrNull() ?: continue
-            if (runCatching { stack.type.resolve().describe() == "net.minecraft.world.item.ItemStack" }.getOrDefault(false) &&
-                unit.toString().contains("Diving")) {
-                actions += { stack.setType("net.minecraft.world.item.ItemInstance") }
-            }
-        }
-
         // stack.getItem() instanceof FireworkStarItem -> stack.getItem() == Items.FIREWORK_STAR.
         val starType = "net.minecraft.world.item.FireworkStarItem"
         for (star in owner.findAll(InstanceOfExpr::class.java).filter {

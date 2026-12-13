@@ -43,6 +43,86 @@ class Neo2612ItemInterfacesTest {
         return Bound(project, paths.map { LexicalPreservingPrinter.setup(JavaParser(config).parse(it).result.orElseThrow()) })
     }
 
+    @Test fun `item extension defaults preserve delegate identity for stacks and instantiate templates once`() {
+        val project = bind("extensions", mapOf(
+            "example/Adapter.java" to """
+                package example;
+                import net.minecraft.core.Holder;
+                import net.minecraft.world.item.ItemStack;
+                import net.minecraft.world.item.enchantment.Enchantment;
+                import net.neoforged.neoforge.common.ItemAbility;
+                import net.neoforged.neoforge.common.extensions.IItemExtension;
+                public interface Adapter extends IItemExtension {
+                    boolean accepts(ItemStack first, ItemStack second);
+                    int level(ItemStack stack);
+                    @Override default boolean canPerformAction(ItemStack stack, ItemAbility action) {
+                        boolean modporterInput = action != null;
+                        return modporterInput && accepts(stack, stack);
+                    }
+                    @Override default int getEnchantmentLevel(ItemStack stack, Holder<Enchantment> enchantment) {
+                        return level(stack);
+                    }
+                }
+            """,
+            "net/minecraft/core/Holder.java" to "package net.minecraft.core; public interface Holder<T> {}",
+            "net/minecraft/world/item/enchantment/Enchantment.java" to "package net.minecraft.world.item.enchantment; public class Enchantment {}"
+        ))
+        val rule = Neo2612ItemInterfaces(project.project, project.units)
+        project.units.forEach { u -> rule.plan(u).forEach { it() } }
+        val code = LexicalPreservingPrinter.print(project.units.first())
+        assertContains(code, "ItemInstance modporterInput_")
+        assertContains(code, "accepts(stack, stack)")
+        assertContains(code, "getEnchantmentLevel(net.minecraft.world.item.ItemInstance")
+        val root = temp.resolve("check")
+        val sources = mapOf(
+            "example/Adapter.java" to code,
+            "net/minecraft/core/Holder.java" to "package net.minecraft.core; public interface Holder<T> {}",
+            "net/minecraft/world/item/enchantment/Enchantment.java" to "package net.minecraft.world.item.enchantment; public class Enchantment {}",
+            "net/neoforged/neoforge/common/ItemAbility.java" to "package net.neoforged.neoforge.common; public class ItemAbility {}",
+            "net/minecraft/world/item/ItemInstance.java" to "package net.minecraft.world.item; public interface ItemInstance {}",
+            "net/minecraft/world/item/ItemStack.java" to "package net.minecraft.world.item; public class ItemStack implements ItemInstance { public int count; }",
+            "net/minecraft/world/item/ItemStackTemplate.java" to """
+                package net.minecraft.world.item;
+                public class ItemStackTemplate implements ItemInstance {
+                    public int calls;
+                    public ItemStack create() { calls++; ItemStack stack = new ItemStack(); stack.count = 7; return stack; }
+                }
+            """,
+            "net/neoforged/neoforge/common/extensions/IItemExtension.java" to """
+                package net.neoforged.neoforge.common.extensions;
+                public interface IItemExtension {
+                    boolean canPerformAction(net.minecraft.world.item.ItemInstance s, net.neoforged.neoforge.common.ItemAbility a);
+                    int getEnchantmentLevel(net.minecraft.world.item.ItemInstance s, net.minecraft.core.Holder<net.minecraft.world.item.enchantment.Enchantment> e);
+                }
+            """,
+            "example/Run.java" to """
+                package example;
+                import net.minecraft.world.item.*;
+                import net.neoforged.neoforge.common.ItemAbility;
+                public class Run implements Adapter {
+                    ItemStack seen;
+                    public boolean accepts(ItemStack a, ItemStack b) { seen = a; return a == b; }
+                    public int level(ItemStack stack) { return stack.count; }
+                    public static void test() {
+                        Run mod = new Run();
+                        ItemStack s = new ItemStack();
+                        ItemStackTemplate t = new ItemStackTemplate();
+                        if (!mod.canPerformAction(s, new ItemAbility()) || mod.seen != s) throw new AssertionError();
+                        if (!mod.canPerformAction(t, new ItemAbility()) || mod.seen.count != 7 || t.calls != 1) throw new AssertionError();
+                        if (mod.getEnchantmentLevel(t, null) != 7 || t.calls != 2) throw new AssertionError();
+                        try { mod.canPerformAction(new ItemInstance(){}, new ItemAbility()); throw new AssertionError(); }
+                        catch (IllegalArgumentException expected) {}
+                    }
+                }
+            """
+        )
+        val paths = sources.map { (name, text) -> put(root, name, text).toString() }
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", *paths.toTypedArray()))
+        URLClassLoader(arrayOf(root.toUri().toURL()), ClassLoader.getPlatformClassLoader()).use {
+            it.loadClass("example.Run").getMethod("test").invoke(null)
+        }
+    }
+
     @Test fun `item interfaces keep source callbacks exact and generated flight avoids native durability`() {
         val bound = bind("positive", source())
         val mixins = Neo2612GeneratedMixins()

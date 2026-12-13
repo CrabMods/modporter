@@ -49,6 +49,8 @@ internal class Neo2612ItemInterfaces(
         const val ITEM_PROPERTIES = "net.minecraft.world.item.Item.Properties"
         const val ITEM_STACK = "net.minecraft.world.item.ItemStack"
         const val ITEM_INSTANCE = "net.minecraft.world.item.ItemInstance"
+        private const val ITEM_EXTENSION = "net.neoforged.neoforge.common.extensions.IItemExtension"
+        private const val ENCHANTMENT_HOLDER = "net.minecraft.core.Holder<net.minecraft.world.item.enchantment.Enchantment>"
         const val LIVING_ENTITY = "net.minecraft.world.entity.LivingEntity"
         const val PLAYER = "net.minecraft.world.entity.player.Player"
         const val LOCAL_PLAYER = "net.minecraft.client.player.LocalPlayer"
@@ -305,10 +307,46 @@ internal class Neo2612ItemInterfaces(
         return uses.single()
     }
 
+    // Keep the source stack for delegates written against ItemStack. An actual
+    // stack must retain identity and mutation semantics. A template is materialized
+    // once with its count and component patch, even when referenced more than once.
+    private fun adaptItemParameter(method: MethodDeclaration) {
+        val parameter = method.getParameter(0)
+        val body = method.body.orElse(null)
+        val name = parameter.nameAsString
+        val uses = body?.findAll(NameExpr::class.java).orEmpty().filter { it.nameAsString == name }
+        val forwardsOnly = uses.all { use ->
+            val parent = use.parentNode.orElse(null) as? MethodCallExpr
+            parent != null && parent.nameAsString == method.nameAsString &&
+                parent.scope.orElse(null) is SuperExpr && parent.arguments.firstOrNull() === use
+        }
+        parameter.setType(StaticJavaParser.parseType(ITEM_INSTANCE))
+        if (body == null || forwardsOnly) return
+        val occupied = method.findAll(SimpleName::class.java).mapTo(mutableSetOf()) { it.identifier }
+        val input = generateSequence("modporterInput") { it + "_" }.first { it !in occupied }
+        parameter.setName(input)
+        body.statements.addFirst(StaticJavaParser.parseStatement("""
+            if ($input != null && !($input instanceof $ITEM_STACK) && !($input instanceof net.minecraft.world.item.ItemStackTemplate))
+                throw new IllegalArgumentException("Unsupported item instance for a legacy stack callback: " + $input.getClass());
+        """.trimIndent()))
+        body.statements.add(1, StaticJavaParser.parseStatement(
+            "$ITEM_STACK $name = $input instanceof net.minecraft.world.item.ItemStackTemplate ? " +
+                "((net.minecraft.world.item.ItemStackTemplate) $input).create() : ($ITEM_STACK) $input;"))
+    }
+
     /** 1.21.1 ItemAbility callbacks keep their bodies and exact identity-backed action sets. */
     private fun abilities() {
-        for (method in units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter { it.nameAsString == "canPerformAction" && it.parameters.size == 2 }) {
+        for (method in units.flatMap { it.findAll(MethodDeclaration::class.java) }.filter {
+            it.nameAsString in setOf("canPerformAction", "getEnchantmentLevel") && it.parameters.size == 2 && !it.isStatic
+        }) {
             val signature = methodSignature(method)
+            if (method.nameAsString == "getEnchantmentLevel") {
+                if (signature != ("int" to listOf(ITEM_STACK, ENCHANTMENT_HOLDER))) continue
+                val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
+                val parents = ancestry(owner)
+                if (ITEM in parents || ITEM_EXTENSION in parents) add(unit(method)) { adaptItemParameter(method) }
+                continue
+            }
             val looksLegacy = method.getParameter(0).type.asString().substringAfterLast('.') == "ItemStack" &&
                 method.getParameter(1).type.asString().substringAfterLast('.') == "ItemAbility"
             if (signature == null) {
@@ -317,13 +355,16 @@ internal class Neo2612ItemInterfaces(
             }
             if (signature.second != listOf(ITEM_STACK, ITEM_ABILITY) || signature.first != "boolean") continue
             val owner = method.findAncestor(ClassOrInterfaceDeclaration::class.java).orElseThrow()
-            require(ITEM in ancestry(owner)) { "canPerformAction source callback is not owned by an Item: $method" }
+            val parents = ancestry(owner)
+            require(ITEM in parents || ITEM_EXTENSION in parents) {
+                "canPerformAction source callback is not owned by an Item or IItemExtension: $method"
+            }
             val replacements = abilitySets(method) + abilityConstants(method)
             val sourceUnit = unit(method)
             helpers += "LegacyItemAbilities"
             abilityUsed = true
             add(sourceUnit) {
-                method.getParameter(0).setType(StaticJavaParser.parseType(ITEM_INSTANCE))
+                adaptItemParameter(method)
                 for ((reference, field) in replacements) reference.replace(
                     StaticJavaParser.parseExpression<Expression>("$helperPackage.LegacyItemAbilities.$field")
                 )
