@@ -27,8 +27,9 @@ import java.util.IdentityHashMap
  * The accepted root is a method-local VertexConsumer initialized directly by the selected
  * MultiBufferSource#getBuffer(RenderType#lineStrip()) call. The local may be unused. Every other reference must either
  * be the receiver of one complete addVertex(...).setColor(...).setNormal(...) expression statement, or be passed
- * directly to a same-compilation-unit private static void helper whose corresponding VertexConsumer parameter obeys
- * the same rules. Reassignment, aliases, escaping calls, deferred/nested-method capture, and extra vertex elements are
+ * directly to a same-compilation-unit static void helper whose corresponding VertexConsumer parameter obeys
+ * the same rules. Strips require private helpers. Independent lines wrap the selected buffer only, so a shared
+ * helper may also receive other buffers. Reassignment, aliases, escaping calls, deferred capture and extra elements are
  * refused before any source mutation.
  */
 internal object Neo2612LineStripUses {
@@ -83,10 +84,10 @@ internal object Neo2612LineStripUses {
             refuse("Line-strip local `${variable.nameAsString}` has type $localType, expected $VERTEX_CONSUMER", variable)
         }
 
-        Proof(unit, types).verify(variable, owner)
+        Proof(unit, types, segments).verify(variable, owner)
     }
 
-    private class Proof(private val unit: CompilationUnit, private val types: TypeSolver) {
+    private class Proof(private val unit: CompilationUnit, private val types: TypeSolver, private val segments: Boolean) {
         private val complete = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
         private val active = Collections.newSetFromMap(IdentityHashMap<Node, Boolean>())
 
@@ -118,7 +119,7 @@ internal object Neo2612LineStripUses {
             val result = mutableListOf<NameExpr>()
             for (candidate in owner.findAll(NameExpr::class.java).filter { it.nameAsString == name }) {
                 if (canonicalDeclaration(candidate) !== declaration) continue
-                boundaryBetween(candidate, owner)?.let { boundary ->
+                boundaryBetween(candidate, owner) { segments && isImmediate(it) }?.let { boundary ->
                     refuse("Line-strip `${nameOf(declaration)}` is captured across a $boundary boundary", candidate)
                 }
                 result += candidate
@@ -279,14 +280,44 @@ internal object Neo2612LineStripUses {
             }
         }
 
+        /** VoxelShape enumerates its edges inline. A project walker is only
+         * equivalent if its Consumer parameter is used solely for direct calls. */
+        private fun isImmediate(lambda: LambdaExpr): Boolean {
+            val call = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return false
+            val index = call.arguments.indexOfFirst { it === lambda }
+            if (index < 0 || call.parentNode.orElse(null) !is ExpressionStmt) return false
+            val target = runCatching { Neo2612Resolution.method(call, types) }.getOrNull() ?: return false
+            if (target.numberOfParams != call.arguments.size || target.hasVariadicParameter() || !target.returnType.isVoid) return false
+            val parameterType = target.getParam(index).type
+            if (!parameterType.isReferenceType) return false
+            val parameter = parameterType.asReferenceType().qualifiedName
+            if (target.declaringType().qualifiedName == "net.minecraft.world.phys.shapes.VoxelShape" &&
+                target.name == "forAllEdges" && !target.isStatic && target.numberOfParams == 1) {
+                return parameter.replace('$', '.') == "net.minecraft.world.phys.shapes.Shapes.DoubleLineConsumer"
+            }
+            if (!target.isStatic || parameter != "java.util.function.Consumer") return false
+            val walker = sourceHelper(target, call)
+            if (!walker.isPrivate || !walker.body.isPresent) return false
+            val callback = walker.getParameter(index)
+            val reads = walker.body.get().findAll(NameExpr::class.java).filter { it.nameAsString == callback.nameAsString }
+            return reads.isNotEmpty() && reads.all { read ->
+                val invocation = read.parentNode.orElse(null) as? MethodCallExpr
+                invocation != null && invocation.scope.orElse(null) === read && invocation.nameAsString == "accept" &&
+                    invocation.arguments.size == 1 && invocation.parentNode.orElse(null) is ExpressionStmt &&
+                    boundaryBetween(read, walker) == null && canonicalDeclaration(read) === callback
+            }
+        }
+
         private fun verifyHelperCall(call: MethodCallExpr, argument: Int, owner: MethodDeclaration) {
             if (call.parentNode.orElse(null) !is ExpressionStmt) {
                 refuse("Line-strip helper call must be a standalone expression statement", call)
             }
             val resolved = resolve(call, types, "line-strip helper `${call.nameAsString}`")
             val helper = sourceHelper(resolved, call)
-            if (!helper.isPrivate || !helper.isStatic || resolved.returnType.describe() != "void" || helper.parameters.any { it.isVarArgs }) {
-                refuse("Line-strip helper `${helper.nameAsString}` must be private static void and non-varargs", helper)
+            if ((!segments && !helper.isPrivate) || !helper.isStatic || !helper.body.isPresent ||
+                resolved.returnType.describe() != "void" || helper.parameters.any { it.isVarArgs }) {
+                val contract = if (segments) "static void" else "private static void"
+                refuse("Line-strip helper `${helper.nameAsString}` must be $contract with a body and non-varargs", helper)
             }
             if (argument >= helper.parameters.size || argument >= resolved.numberOfParams) {
                 refuse("Line-strip helper `${helper.nameAsString}` has no parameter for argument $argument", call)
@@ -342,11 +373,11 @@ internal object Neo2612LineStripUses {
             refuse("Cannot resolve $label `$call`: ${failure.message}", call)
         }
 
-    private fun boundaryBetween(node: Node, owner: MethodDeclaration): String? {
+    private fun boundaryBetween(node: Node, owner: MethodDeclaration, inlineCall: (LambdaExpr) -> Boolean = { false }): String? {
         var current = node.parentNode.orElse(null)
         while (current != null && current !== owner) {
             when (current) {
-                is LambdaExpr -> return "lambda"
+                is LambdaExpr -> if (!inlineCall(current)) return "lambda"
                 is ObjectCreationExpr -> if (current.anonymousClassBody.isPresent) return "anonymous-class"
                 is TypeDeclaration<*> -> return "nested-type"
                 is MethodDeclaration -> return "nested-method"
