@@ -49,6 +49,16 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             if (candidates.isEmpty()) return PassResult(name, emptyList())
             // Parse the owned Java source set once. No generic type guessing or a fake Item ABI.
             val sources = content.map { (file, body) -> Source(file, parse(body)) }
+            // Check the actual declaration graph, not a file name. Earlier
+            // passes may already have projected the main units in content.
+            val graph = Forge1192JavaSources.snapshotWithPeers(root)
+            val tabs = setOf(MODERN_TAB, OLD_TAB)
+            require(graph != null && graph.keys.filter { it.startsWith(root.resolve("src/main/java")) }.toSet() == content.keys &&
+                candidates.values.none { text -> "\\u" in text || text.any { Character.isIdentifierIgnorable(it) } } &&
+                Forge1192NativeOwnerCensus.conflict(root, tabs) == null &&
+                sources.none { src -> src.body.types.any { ownerFqn(src.body, it.nameAsString) in tabs } }) {
+                "Unproved creative tab qualifier in the project source graph"
+            }
             val classes = sources.flatMap { src ->
                 src.body.types.filterIsInstance<ClassOrInterfaceDeclaration>().map { OwnedClass(src.body, it) }
             }.groupBy { ownerFqn(it.unit, it.node.nameAsString) }
@@ -68,7 +78,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             if (arrays.isNotEmpty()) {
                 // The projected text can include earlier passes. Require a complete,
                 // Java-only main graph; don't infer absence from a partial view.
-                require(Forge1192JavaSources.snapshotWithPeers(root)?.keys == content.keys &&
+                require(graph.keys == content.keys &&
                     content.values.none { text -> "\\u" in text || text.any { Character.isIdentifierIgnorable(it) } }) {
                     "Cannot prove all references to the creative array"
                 }
@@ -81,7 +91,12 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 }
             }
             val active = plans.filter { it.changes.isNotEmpty() }
-            if (active.isNotEmpty()) publish(active.associate { it.source.path to it.rewritten })
+            if (active.isNotEmpty()) {
+                require(Forge1192JavaSources.snapshotWithPeers(root) == graph) {
+                    "Unproved creative tab qualifier after a source graph change"
+                }
+                publish(active.associate { it.source.path to it.rewritten })
+            }
             PassResult(name, plans.flatMap { it.changes })
         } catch (e: IllegalArgumentException) {
             PassResult(name, emptyList(), errors = listOf(e.message ?: "Unproved creative tab source"))
@@ -271,6 +286,30 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         require(owner != null && fqn(unit, "Item") == ITEM && unit.imports.any {
             it.nameAsString == "net.minecraftforge.eventbus.api.SubscribeEvent" && !it.isStatic
         }) { "Unproved Forge subscriber owner" }
+        // These are expression qualifiers. A field can mask even an
+        // explicitly imported type. Check both the original condition and
+        // the new expression in the argument of the parameterless supplier.
+        // An unexamined enclosing or inherited scope is not a negative proof.
+        val qualifiers = setOf("CreativeModeTabs", "CreativeModeTab")
+        require(owner.parentNode.orElse(null) === unit && !owner.isInterface &&
+            owner.extendedTypes.isEmpty() && owner.implementedTypes.isEmpty() &&
+            unit.types.none { it.nameAsString in qualifiers } &&
+            owner.members.none { it.isTypeDeclaration && it.asTypeDeclaration().nameAsString in qualifiers } &&
+            owner.fields.none { decl -> decl.variables.any { it.nameAsString in qualifiers } } &&
+            owner.typeParameters.none { it.nameAsString in qualifiers } &&
+            method.typeParameters.none { it.nameAsString in qualifiers } &&
+            method.parameters.none { it.nameAsString in qualifiers } &&
+            unit.imports.none { it.isStatic && (it.isAsterisk || it.name.identifier in qualifiers) } &&
+            fqn(unit, "CreativeModeTabs") == MODERN_TAB) {
+            "Unproved creative tab qualifier in the subscriber"
+        }
+        // Adding an import must not redirect another existing simple name.
+        if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == OLD_TAB }) {
+            require(unit.findAll(SimpleName::class.java).none { it.identifier == "CreativeModeTab" } &&
+                unit.findAll(Name::class.java).none { it.identifier == "CreativeModeTab" }) {
+                "Unproved creative tab qualifier before importing the native type"
+            }
+        }
         val subscriber = owner.annotations.singleOrNull { annotation ->
             annotation.nameAsString == "Mod.EventBusSubscriber"
         } as? NormalAnnotationExpr
@@ -298,7 +337,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val cond = branch.condition as? BinaryExpr
             val tab = cond?.right as? FieldAccessExpr
             val lookup = cond?.left as? MethodCallExpr
-            require(cond?.operator == BinaryExpr.Operator.EQUALS && tab?.scope?.toString() == "CreativeModeTabs" &&
+            require(cond?.operator == BinaryExpr.Operator.EQUALS && (tab?.scope as? NameExpr)?.nameAsString == "CreativeModeTabs" &&
                 lookup?.nameAsString == "getTabKey" && lookup.scope.orElse(null)?.toString() == event && lookup.arguments.isEmpty()) {
                 "Dynamic or unsupported Forge creative branch"
             }
@@ -358,6 +397,9 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         val imports = unit.imports.filter { it.nameAsString == EVENT_FQN || it.nameAsString == MODERN_TAB }
         imports.forEach { it.remove() }
         if (unit.imports.none { it.nameAsString == OLD_TAB }) unit.addImport(OLD_TAB)
+        require(unit.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == OLD_TAB }) {
+            "Unproved creative tab qualifier after adding the native import"
+        }
         if (unit.findAll(AnnotationExpr::class.java).none { it.nameAsString == "SubscribeEvent" }) {
             unit.imports.filter { it.nameAsString == "net.minecraftforge.eventbus.api.SubscribeEvent" }.forEach { it.remove() }
         }

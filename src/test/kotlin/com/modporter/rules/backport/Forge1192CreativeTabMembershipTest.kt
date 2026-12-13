@@ -149,6 +149,116 @@ class Forge1192CreativeTabMembershipTest {
         assertEquals(other, peer.readText())
     }
 
+    private fun unqualified() = observedShape.replace(
+        "for (RegistryObject<Item> item : MEMBERS) { event.accept(item); }", "event.accept(ONE);"
+    )
+
+    @Test fun `a field can obscure an imported creative key holder`() {
+        val helper = """
+            class Extra {
+                final net.minecraft.resources.ResourceKey<net.minecraft.world.item.CreativeModeTab>
+                    TOOLS_AND_UTILITIES = CreativeModeTabs.INGREDIENTS;
+            }
+        """.trimIndent()
+        val peer = source.resolveSibling("Extra.java")
+        peer.parent.createDirectories()
+        val other = "package demo;\nimport net.minecraft.world.item.CreativeModeTabs;\n$helper"
+        peer.writeText(other)
+        val field = "private static final Extra CreativeModeTabs = new Extra();"
+        val hidden = unqualified().replace("@SubscribeEvent", "$field\n    @SubscribeEvent")
+        rejects(hidden)
+        assertEquals(other, peer.readText())
+        val direct = hidden.replace("Extra CreativeModeTabs =", "Extra alternate =")
+        setup(direct)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 2, dry.toString())
+        assertEquals(direct, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val after = source.readText()
+        assertTrue("new Ours(props().tab(CreativeModeTab.TAB_TOOLS))" in after)
+        assertTrue("Extra alternate = new Extra();" in after)
+        assertEquals(other, peer.readText())
+    }
+
+    @Test fun `the inserted tab name cannot resolve to a value or alter another type`() {
+        val text = unqualified()
+        for (other in listOf(
+            "static final Choices CreativeModeTab = new Choices();",
+            "static class CreativeModeTab {}",
+            "static CreativeModeTab other;",
+            "static final class CreativeModeTabs {}"
+        )) rejects(text.replace("class Collection {", "class Collection {\n    $other"))
+        for (extra in listOf("import static demo.Choices.*;", "import static demo.Choices.CreativeModeTabs;",
+            "import static demo.Choices.CreativeModeTab;")) {
+            rejects(text.replace("package demo;", "package demo;\n$extra"))
+        }
+    }
+
+    @Test fun `do not guess enclosing inherited or generic creative owners`() {
+        val text = unqualified()
+        for (header in listOf("Collection extends Parent", "Collection implements Flags",
+            "Collection<CreativeModeTabs>", "Collection<CreativeModeTab>")) {
+            rejects(text.replace("class Collection {", "class $header {"))
+        }
+        rejects(text.replace("static void contents", "static <CreativeModeTabs> void contents"))
+        rejects(text.replace("@Mod.EventBusSubscriber", "class Shell {\n@Mod.EventBusSubscriber")
+            .replace("public class Collection", "public static class Collection") + "\n}")
+    }
+
+    @Test fun `package declaration beats path when checking both tab owners`() {
+        val peer = source.resolveSibling("Other.java")
+        peer.parent.createDirectories()
+        for (name in listOf("CreativeModeTabs", "CreativeModeTab")) {
+            val other = "package net.minecraft.world.item; class $name {}"
+            peer.writeText(other)
+            rejects(unqualified())
+            assertEquals(other, peer.readText())
+        }
+        peer.writeText("package unrelated; class CreativeModeTabs {}")
+        val text = unqualified().replace("@SubscribeEvent", "/* static Keys CreativeModeTabs; */ @SubscribeEvent")
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.changes.size == 2 && dry.errors.isEmpty(), dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+    }
+
+    @Test fun `one shadow rejects an otherwise eligible batch`() {
+        val first = unqualified()
+        val later = first.replace("Collection", "Later").replace("Ours", "Apple")
+            .replace("contents(", "arrange(")
+            .replace("class Later {", "class Later {\n    static final Object CreativeModeTab = null;")
+        val peer = source.resolveSibling("Later.java")
+        setup(first)
+        peer.writeText(later)
+        rejects(first)
+        assertEquals(later, peer.readText())
+    }
+
+    @Test fun `an explicit native import can keep another use and a plain sibling source set`() {
+        val witness = project.resolve("src/test/java/demo/Witness.java")
+        witness.parent.createDirectories()
+        val code = "package demo; class Witness { static Object CreativeModeTab; }"
+        witness.writeText(code)
+        val text = unqualified().replace("package demo;", "package demo;\nimport net.minecraft.world.item.CreativeModeTab;")
+            .replace("class Collection {", "class Collection {\n    static CreativeModeTab other;")
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.changes.size == 2 && dry.errors.isEmpty(), dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        assertTrue("static CreativeModeTab other;" in source.readText())
+        assertEquals(code, witness.readText())
+        witness.writeText("package net.minecraft.world.item; class CreativeModeTab {}")
+        rejects(text)
+    }
+
+    @Test fun `encoded value names cannot pass a literal comparison`() {
+        for (id in listOf("CreativeModeTa" + "\\" + "u0062s", "CreativeModeTa" + 0x200B.toChar() + "b")) {
+            rejects(unqualified().replace("class Collection {", "class Collection {\n    static Object $id;"))
+        }
+    }
+
     @Test fun `rejects reordered membership dynamic insertion and unproved constructor forwarding`() {
         for (text in listOf(
             observedShape.replace("{ ONE, TWO }", "{ TWO, ONE }"),
