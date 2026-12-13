@@ -184,7 +184,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val legacyRegistryAliases = when {
             entityRegistry != null || registryBatch != null -> null
             namedContract?.registeredEntityNames == true -> ForgeRegistryFieldRenames(namedContract)
-            else -> ForgeRegistryFieldRenames()
+            else -> ForgeRegistryFieldRenames().withExplicitImports(options.portOutput)
         }
         val missingMappings = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")

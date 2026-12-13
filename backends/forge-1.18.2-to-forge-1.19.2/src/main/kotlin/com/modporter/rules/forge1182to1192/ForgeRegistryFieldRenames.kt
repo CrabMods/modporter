@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1182to1192
 
+import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.Expression
@@ -14,13 +15,18 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -44,6 +50,16 @@ internal class ForgeRegistryFieldRenames private constructor(
     private val registry = "net.minecraftforge.registries.ForgeRegistries"
     private val renames = mapOf("ENTITIES" to "ENTITY_TYPES", "BLOCK_ENTITIES" to "BLOCK_ENTITY_TYPES")
         .filterKeys { (supported == null || it in supported) && (!entityOwned || it != "ENTITIES") }
+
+    // Only the ordinary route opts in. A narrowed route or a pass sharing
+    // ownership with an attribution profile must not consume these imports.
+    private var importedOutput: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun withExplicitImports(output: ProjectCopy.PortOutput) = also {
+        check(supported == null && renames.size == 2)
+        it.importedOutput = output
+    }
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
@@ -72,6 +88,23 @@ internal class ForgeRegistryFieldRenames private constructor(
                     continue
                 }
                 val unit = parsed.result.orElseThrow()
+                val sink = importedOutput
+                if (sink != null) {
+                    val selected = unit.imports.filter {
+                        it.isStatic && !it.isAsterisk && it.name.identifier in renames &&
+                            it.name.qualifier.orElse(null)?.asString() == registry
+                    }
+                    if (selected.isNotEmpty()) {
+                        val plan = importedValues(unit, selected, owners, file, text)
+                        if (plan == null) {
+                            skipped += "${project.relativize(file)}: unproved explicit Forge registry import or value binding"
+                        } else {
+                            if (apply) sink.writeString(file, plan.first)
+                            edits += plan.second
+                        }
+                        continue
+                    }
+                }
                 val imported = unit.imports.filter { !it.isAsterisk && it.name.identifier == "ForgeRegistries" }
                     .singleOrNull()?.let { !it.isStatic && it.nameAsString == registry } == true
                 val checkedRoots = mutableMapOf<String, Boolean>()
@@ -113,6 +146,66 @@ internal class ForgeRegistryFieldRenames private constructor(
         }
         return PassResult(name, edits, skipped = skipped,
             acceptedMatches = if (supported == null) edits.map { rule } else emptyList())
+    }
+
+    /**
+     * A single static import only supplies a value if a nearer declaration
+     * does not win. Require one plain class (no inherited, local or anonymous
+     * types), no competing declaration anywhere in the unit, and direct
+     * expression-only slots. A mixed or incomplete group is left intact.
+     */
+    private fun importedValues(
+        unit: CompilationUnit, selected: List<ImportDeclaration>, owners: Set<String>?, file: Path, text: String
+    ): Pair<String, List<Change>>? {
+        if (owners == null || sourceOwnsQualifiedType(owners, registry) ||
+            !unambiguousRoot(unit, text, owners, "net", true)) return null
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (owner.isInterface || owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 ||
+            unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return null
+
+        val imports = selected.associateBy { it.name.identifier }
+        if (imports.size != selected.size) return null
+        val relevant = renames.keys + renames.values + "ForgeRegistries"
+        // Import/package/annotation names are Name, not SimpleName. Reject
+        // competing imports, destination spellings and mixed owner forms.
+        for (part in unit.findAll(Name::class.java)) {
+            if (part.identifier.javaLookupKey() !in relevant) continue
+            if (selected.none { it.name === part || it.name.qualifier.orElse(null) === part }) return null
+        }
+        val uses = mutableListOf<SimpleName>()
+        for (token in unit.findAll(SimpleName::class.java)) {
+            if (token.identifier.javaLookupKey() !in relevant) continue
+            if (token.identifier !in imports) return null
+            val value = token.parentNode.orElse(null) as? NameExpr ?: return null
+            val direct = when (val slot = value.parentNode.orElse(null)) {
+                is ReturnStmt -> slot.expression.orElse(null) === value
+                is VariableDeclarator -> slot.initializer.orElse(null) === value
+                is MethodCallExpr -> slot.arguments.any { it === value }
+                else -> false
+            }
+            if (!direct) return null
+            uses += token
+        }
+        if (uses.map { it.identifier }.toSet() != imports.keys) return null
+
+        val offsets = mutableListOf(0)
+        text.forEachIndexed { index, ch -> if (ch == '\n') offsets += index + 1 }
+        val spans = mutableMapOf<Int, Change>()
+        val sites = selected.map { it.name to it.name.identifier } + uses.map { it to it.identifier }
+        for ((token, previous) in sites) {
+            val end = token.end.orElse(null) ?: return null
+            val line = offsets.getOrNull(end.line - 1) ?: return null
+            val start = line + end.column - previous.length
+            if (start < line || !text.startsWith(previous, start) || start in spans) return null
+            spans[start] = Change(file, end.line, "Rename the handle for the same typed Forge registry",
+                previous, renames.getValue(previous), Confidence.HIGH, rule)
+        }
+        val after = StringBuilder(text)
+        for ((start, change) in spans.toSortedMap(reverseOrder())) {
+            after.replace(start, start + change.before.length, change.after)
+        }
+        return after.toString() to spans.toSortedMap().values.toList()
     }
 
     /** Only name segments, never evaluated receivers, participate in a fully qualified type use. */
