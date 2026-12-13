@@ -22,6 +22,17 @@ public final class LegacyLineStrips {
                 Minecraft.getInstance().getWindow().getAppropriateLineWidth(), false);
     }
 
+    /** Native shape emission already writes the requested width after each normal.
+     * Bypass only the independent-segment adapter, without changing strip topology. */
+    public static VertexConsumer nativeSegments(VertexConsumer vertices) {
+        if (vertices instanceof Strip strip && !strip.connected) {
+            if (strip.current != null && !strip.current.complete)
+                throw new IllegalStateException("Cannot begin a shape inside an unfinished line vertex");
+            return strip.target;
+        }
+        return vertices;
+    }
+
     private static final class Strip implements VertexConsumer {
         private final VertexConsumer target;
         private final float width;

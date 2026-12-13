@@ -436,11 +436,12 @@ class Neo2612BlockOutlines {
         return action
     }
 
-    fun generated(project: Path): Map<Path, String> {
+    fun generated(project: Path, lineHelper: String? = null): Map<Path, String> {
         if (!used) return emptyMap()
         val pkg = "com.modporter.generated.${Neo2612Datagen().modId(project)}.v2612.render"
         val template = requireNotNull(javaClass.getResourceAsStream("/rules/neoforge1211to2612/LegacyBlockOutline.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
+            .replace("@SHAPE_TARGET@", lineHelper?.let { "$it.nativeSegments(vertices)" } ?: "vertices")
         return mapOf(project.resolve("src/main/java/${pkg.replace('.', '/')}/LegacyBlockOutline.java") to template)
     }
 

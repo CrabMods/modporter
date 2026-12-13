@@ -114,6 +114,7 @@ internal class Neo2612RenderContracts(
     private val renderStateHelper by lazy { "$pkg.LegacyRenderStateShard" }
     private var worldUsed = false
     private var lineUsed = false
+    internal val generatedLineHelper: String? get() = if (lineUsed) lineHelper else null
     private var colorUsed = false
     private var cameraUsed = false
     private var vboUsed = false
