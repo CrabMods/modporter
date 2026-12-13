@@ -562,29 +562,147 @@ internal object Forge1192EntityLevelAccess : Pass {
         }
     }
 
+    /** The nested-build inventory is only a negative witness. It cannot
+     * prove a type or a method binding. Accept a bare name with an explicit
+     * declaration in this exact callable, or unqualified this in a direct
+     * native subclass. No event chain, cast, inferred var or mixin here. */
+    private fun simpleNestedReceiver(
+        receiver: Expression, call: MethodCallExpr, unit: CompilationUnit, owner: String,
+    ): Boolean {
+        if (owner != ENTITY && owner != SERVER_PLAYER || hasMixin(unit)) return false
+        val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (type.isInterface || type.implementedTypes.isNotEmpty() || type.typeParameters.isNotEmpty()) return false
+        val method = lexicalCallable(call) as? MethodDeclaration ?: return false
+        if (method.parentNode.orElse(null) !== type || method.typeParameters.isNotEmpty()) return false
+
+        val simple = owner.substringAfterLast('.')
+        if (unit.imports.any { it.isAsterisk || it.isStatic }) return false
+        if (unit.imports.singleOrNull { it.name.identifier == simple }?.nameAsString != owner) return false
+        val binding = receiverType(receiver, call) as? ClassOrInterfaceType ?: return false
+        if (binding.nameWithScope != simple || binding.typeArguments.isPresent || binding.annotations.isNotEmpty())
+            return false
+        if (receiver is ThisExpr) return !method.isStatic && owner == ENTITY &&
+            receiver.typeName.isEmpty && type.extendedTypes.singleOrNull() === binding
+        if (receiver !is NameExpr || type.extendedTypes.isNotEmpty()) return false
+
+        // receiverType already proves lexical scope and uniqueness. Exclude
+        // lambda and catch parameters and enhanced-loop bindings as well.
+        if (method.parameters.any { it.type === binding }) return true
+        val variable = binding.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        val declaration = variable.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+        return variable.initializer.isPresent && declaration.variables.size == 1 &&
+            declaration.parentNode.orElse(null) is ExpressionStmt
+    }
+
+    // BlockEntity and Entity are siblings on both native APIs. A bare
+    // interface signature has no dispatch code, but its implementations
+    // can. Prove the interface AND every possible local implementation.
+    private fun singleType(unit: CompilationUnit, qualified: String): Boolean {
+        val name = qualified.substringAfterLast('.')
+        val single = unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier == name }
+        return single != null && !single.isStatic && single.nameAsString == qualified
+    }
+
+    private fun worldContract(unit: CompilationUnit, slot: MethodDeclaration): String? {
+        val top = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        if (!top.isInterface || top !== slot.parentNode.orElse(null) || top.extendedTypes.isNotEmpty() ||
+            top.typeParameters.isNotEmpty() || top.annotations.isNotEmpty() || hasMixin(unit)) return null
+        if (slot.nameAsString != "getLevel" || slot.body.isPresent || slot.receiverParameter.isPresent ||
+            slot.typeParameters.isNotEmpty() || slot.thrownExceptions.isNotEmpty() ||
+            slot.modifiers.any { it.keyword.asString() !in setOf("public", "abstract") }) return null
+        if (slot.annotations.any { it !is MarkerAnnotationExpr || it.nameAsString != "Nullable" ||
+                !singleType(unit, "org.jetbrains.annotations.Nullable") }) return null
+        if (slot.type.asString() != "Level" || !singleType(unit, "net.minecraft.world.level.Level")) return null
+        val pkg = unit.packageDeclaration.orElse(null) ?: return null
+        return pkg.nameAsString + "." + top.nameAsString
+    }
+
+    private fun blockOnly(graph: Map<Path, String>, parser: JavaParser, contract: String): Boolean {
+        val simple = contract.substringAfterLast('.')
+        val root = contract.substringBefore('.')
+        val reserved = setOf("net", "org", "Level", "Nullable", "BlockEntity", "Entity", "CapabilityProvider", root)
+        if (simple in reserved) return false
+        var declarations = 0
+        var implementations = 0
+        for (source in graph.values) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) return false
+            val unit = parsed.result.orElse(null) ?: return false
+            for (type in unit.findAll(TypeDeclaration::class.java)) {
+                if (type.nameAsString in reserved) return false
+                if (type.nameAsString == simple) declarations++
+            }
+            if (unit.findAll(TypeParameter::class.java).any { it.nameAsString in reserved || it.nameAsString == simple })
+                return false
+            // Every bare or qualified spelling is a possible edge. Never
+            // infer a connection from a package suffix, filename or wildcard.
+            if (unit.findAll(ObjectCreationExpr::class.java).any { it.type.nameAsString == simple } ||
+                unit.findAll(RecordDeclaration::class.java).any { r -> r.implementedTypes.any { it.nameAsString == simple } } ||
+                unit.findAll(com.github.javaparser.ast.body.EnumDeclaration::class.java)
+                    .any { e -> e.implementedTypes.any { it.nameAsString == simple } }) return false
+            for (type in unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                if (type.extendedTypes.any { it.nameAsString == simple }) return false
+                val ref = type.implementedTypes.firstOrNull { it.nameAsString == simple } ?: continue
+                if (type !== unit.types.singleOrNull() || type.isInterface || type.typeParameters.isNotEmpty() ||
+                    type.annotations.isNotEmpty() || type.implementedTypes.size != 1 || hasMixin(unit)) return false
+                if (type.extendedTypes.singleOrNull()?.asString() != "BlockEntity" ||
+                    !singleType(unit, "net.minecraft.world.level.block.entity.BlockEntity")) return false
+                if (unit.imports.any { it.isStatic || !it.isAsterisk && it.name.identifier == root }) return false
+                if (ref.asString() == simple) {
+                    val same = unit.packageDeclaration.orElse(null)?.nameAsString == contract.substringBeforeLast('.')
+                    val named = unit.imports.any { !it.isAsterisk && it.name.identifier == simple }
+                    if (named && !singleType(unit, contract) || !named && !same) return false
+                } else if (ref.asString() != contract) return false
+                implementations++
+            }
+        }
+        return declarations == 1 && implementations > 0
+    }
+
     private fun graphConflict(
         graph: Map<Path, String>, main: Path, parser: JavaParser,
+        nested: Forge1192JavaSources.CoordinateWitness?,
     ): String? {
+        val declared = mutableSetOf<String>()
+        var contract: String? = null
         for ((file, source) in graph) {
             val parsed = parser.parse(source)
             if (!parsed.isSuccessful || parsed.result.isEmpty) return "unparsed Java source in $file"
             val unit = parsed.result.get()
-            if (!file.startsWith(main)) {
+            if (nested != null || !file.startsWith(main)) {
                 val pkg = unit.packageDeclaration.orElse(null)?.nameAsString
                     ?: return "unpackaged peer source in $file"
-                val src = main.parent.parent
+                val project = nested?.builds?.singleOrNull { file.startsWith(it) }
+                val src = project?.resolve("src") ?: main.parent.parent
                 val peer = src.resolve(src.relativize(file).getName(0)).resolve("java")
                 if (peer.resolve(pkg.replace('.', '/')) != file.parent)
                     return "peer package does not match source location in $file"
+                if (nested != null) {
+                    for (type in unit.types) {
+                        if (!declared.add("$pkg.${type.nameAsString}"))
+                            return "duplicate top-level type in $file"
+                    }
+                    for (method in unit.findAll(MethodDeclaration::class.java)) {
+                        if (method.parameters.isNotEmpty() || method.nameAsString !in worldSlots) continue
+                        val claim = worldContract(unit, method)
+                        if (claim == null || contract != null)
+                            return "unresolved world accessor declaration in $file"
+                        contract = claim
+                    }
+                }
             }
             if (hasMixin(unit) && unprovedSlot(unit)) return "unresolved mixin world accessor in $file"
         }
+        if (contract != null && !blockOnly(graph, parser, contract))
+            return "unproved world accessor implementor for $contract"
         return null
     }
 
     private fun run(projectDir: Path, write: Boolean): PassResult {
         val sources = Forge1192JavaSources.readSources(projectDir)
-        val graph = Forge1192JavaSources.snapshotWithPeers(projectDir)
+        val conventional = Forge1192JavaSources.snapshotWithPeers(projectDir)
+        val nested = if (conventional == null) Forge1192JavaSources.coordinateWitness(projectDir) else null
+        val graph = conventional ?: nested?.java
         val main = projectDir.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setTabSize(1).setPreprocessUnicodeEscapes(true))
@@ -635,6 +753,11 @@ internal object Forge1192EntityLevelAccess : Pass {
                     refusals += RuleRefusal(ID, path, at.begin.line, if (mixin)
                         "World access inside a mixin requires its own remapping proof"
                         else "An inherited type may shadow the native world-access owner")
+                    continue@candidate
+                }
+                if (nested != null && !simpleNestedReceiver(receiver, call, unit, owner)) {
+                    refusals += RuleRefusal(ID, path, at.begin.line,
+                        "Nested world access requires a direct native Entity or ServerPlayer binding")
                     continue@candidate
                 }
                 liquidScope = liquidScope || liquid
@@ -695,14 +818,19 @@ internal object Forge1192EntityLevelAccess : Pass {
             // the same path. Both conditions still hold the entire graph.
             else Forge1192NativeOwnerCensus.conflict(projectDir, checkedParents + eventTypes + "java.lang.Record",
                 dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
-                ?: graphConflict(graph, main, parser)
+                ?: graphConflict(graph, main, parser, nested)
             if (conflict != null) {
                 val first = changes.first()
                 return PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, first.file, first.line,
                     "Cannot prove the native world-access owner: $conflict")))
             }
-            if (write && (graph == null || !Forge1192JavaSources.publishMainWithPeers(projectDir, graph, pending)))
-                return PassResult(name, emptyList(), errors = listOf("Entity source graph changed before publication"))
+            if (write) {
+                val published = if (nested != null)
+                    Forge1192JavaSources.publishCoordinates(projectDir, nested, pending)
+                else graph != null && Forge1192JavaSources.publishMainWithPeers(projectDir, graph, pending)
+                if (!published)
+                    return PassResult(name, emptyList(), errors = listOf("Entity source graph changed before publication"))
+            }
         }
         return PassResult(name, changes, refusals = refusals)
     }

@@ -784,4 +784,279 @@ class Forge1192EntityLevelAccessTest {
             assertEquals(peer, extra.readText())
         }
     }
+
+    private fun witnessedPeer(
+        text: String = "package aux; import $entity; class Other { Object retained(Entity e) { return e.level(); } }",
+        pkg: String = "aux",
+    ): Path {
+        val build = dir.resolve("src/support/sample").createDirectories()
+        build.resolve("settings.gradle").writeText("")
+        build.resolve("build.gradle").writeText("")
+        build.resolve("src/main/java").createDirectories()
+        val target = build.resolve("src/test/java/${pkg.replace('.', '/')}/Other.java")
+        target.parent.createDirectories()
+        target.writeText(text)
+        return target
+    }
+
+    private val plainParameter = """
+        package example;
+        import $entity;
+        class Reader {
+            Object world(Entity e) { return e.level(); }
+        }
+    """.trimIndent()
+    private val localPlayer = """
+        package example;
+        import net.minecraft.server.level.ServerPlayer;
+        class Local {
+            Object world(ServerPlayer input) {
+                ServerPlayer named = input;
+                return named.level();
+            }
+        }
+    """.trimIndent()
+    private val directSelf = """
+        package example;
+        import $entity;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.Level;
+        abstract class Body extends Entity {
+            Body(EntityType<?> type, Level level) { super(type, level); }
+            Object current() { return this.level(); }
+        }
+    """.trimIndent()
+
+    @Test fun nestedBuildWitnessPreservesDirectThisParameterAndLocalTypes() {
+        val peer = witnessedPeer()
+        val before = peer.readText()
+        val parameter = source("Reader", plainParameter)
+        val local = source("Local", localPlayer)
+        val body = source("Body", directSelf)
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(3, dry.changes.size)
+        assertEquals(plainParameter, parameter.readText())
+        assertEquals(localPlayer, local.readText())
+        assertEquals(directSelf, body.readText())
+        assertEquals(before, peer.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(plainParameter.replace("e.level()", "e.getLevel()"), parameter.readText())
+        assertEquals(localPlayer.replace("named.level()", "(($entity) named).getLevel()"), local.readText())
+        assertEquals(directSelf.replace("this.level()", "this.getLevel()"), body.readText())
+        assertEquals(before, peer.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    private fun heldNested(vararg files: Path) {
+        val before = files.map { it.readText() }
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.changes.isEmpty(), dry.toString())
+        assertEquals(before, files.map { it.readText() })
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(before, files.map { it.readText() })
+    }
+
+    @Test fun nestedSelfRejectsAuthoredAncestorInterfaceAndAnonymousBoundary() {
+        val peer = witnessedPeer()
+        val f = source("Body", directSelf)
+        for (bad in listOf(
+            directSelf.replace("extends Entity", "extends Intermediate"),
+            directSelf.replace("extends Entity", "extends Entity implements Extra"),
+            directSelf.replace("Object current()", "Level getLevel() { return null; } Object current()"),
+            directSelf.replace("return this.level();", "return new Object() { Object f(){ return this.level(); } };"),
+        )) {
+            f.writeText(bad)
+            heldNested(f, peer)
+        }
+    }
+
+    @Test fun nestedSelfCannotIgnoreARealDescendantOverrideInAPeer() {
+        val file = source("Body", directSelf)
+        val other = source("Reader", plainParameter)
+        val peer = witnessedPeer(pkg = "example")
+        for (slot in listOf("level", "getLevel", "m_9236_")) {
+            peer.writeText("""
+                package example;
+                import net.minecraft.world.entity.EntityType;
+                import net.minecraft.world.level.Level;
+                abstract class Other extends Body {
+                    Other(EntityType<?> t, Level l) { super(t, l); }
+                    public Level $slot() { return null; }
+                }
+            """.trimIndent())
+            heldNested(file, other, peer)
+            assertTrue(pass.analyze(dir).refusals.isNotEmpty())
+        }
+    }
+
+    @Test fun nestedParameterCannotBeCapturedFromOtherBindings() {
+        val peer = witnessedPeer()
+        val f = source("Reader", plainParameter)
+        for (bad in listOf(
+            plainParameter.replace("import $entity;", "import foreign.Entity;"),
+            plainParameter.replace("import $entity;", "import net.minecraft.world.entity.*;"),
+            plainParameter.replace("class Reader {", "class Reader extends Parent {"),
+            plainParameter.replace("class Reader {", "class Reader { class Entity {}"),
+            plainParameter.replace("e.level()", "((Entity)e).level()"),
+            plainParameter.replace("Object world(Entity e) { return e.level(); }",
+                "Object world(Object x) { return x instanceof Entity e ? e.level() : null; }"),
+        )) {
+            f.writeText(bad)
+            heldNested(f, peer)
+        }
+    }
+
+    @Test fun nestedLocalRequiresAnExplicitUnmaskedDeclarationAndScope() {
+        val peer = witnessedPeer()
+        val f = source("Local", localPlayer)
+        for (bad in listOf(
+            localPlayer.replace("ServerPlayer named", "var named"),
+            localPlayer.replace("ServerPlayer named = input;", "{ ServerPlayer named = input; }"),
+            localPlayer.replace("class Local {", "class Local { class net {}"),
+            localPlayer.replace("net.minecraft.server.level.ServerPlayer", "other.ServerPlayer"),
+            localPlayer.replace("ServerPlayer named = input;", "ServerPlayer named = input, second = input;"),
+            localPlayer.replace("class Local {", "class Local { class ServerPlayer {}"),
+        )) {
+            f.writeText(bad)
+            heldNested(f, peer)
+        }
+    }
+
+    @Test fun nestedGraphHoldsAllFilesForUnresolvedDispatchOrMixedPackages() {
+        val a = source("Reader", plainParameter)
+        val b = source("Local", localPlayer)
+        val c = source("Body", directSelf)
+        val other = witnessedPeer()
+        for (bad in listOf(
+            "package aux; class Other extends Unknown { Object getLevel() { return null; } }",
+            "package aux; class Other { Object x = new Unknown() { Object level() { return null; } }; }",
+            "package aux; @Mixin(Object.class) class Other { @Inject(method = name()) void x() {} }",
+            "package aux; @Mixin(Object.class) class Other { @Inject(method = \"level\") void x() {} }",
+            "package another; class Other {}",
+            "package aux; class Broken {",
+        )) {
+            other.writeText(bad)
+            heldNested(a, b, c, other)
+            assertTrue(pass.analyze(dir).refusals.isNotEmpty())
+        }
+    }
+
+    @Test fun duplicatePeerOwnerOrSdkClassRejectsTheSameWorldAccessPlan() {
+        val a = source("Reader", plainParameter)
+        val local = source("Local", localPlayer)
+        val peer = witnessedPeer("package example; class Reader {}", "example")
+        heldNested(a, local, peer)
+        peer.writeText("package example; class Other {}")
+        val sdk = witnessedPeer("package net.minecraft.world.entity; class Entity {}", "net.minecraft.world.entity")
+        heldNested(a, local, peer, sdk)
+        assertContains(pass.analyze(dir).refusals.single().reason, "project declaration")
+    }
+
+    private val exposed = """
+        package example;
+        import net.minecraft.world.level.Level;
+        import org.jetbrains.annotations.Nullable;
+        interface WorldView {
+            @Nullable Level getLevel();
+            default boolean attached() { return getLevel() != null; }
+        }
+    """.trimIndent()
+    private val container = """
+        package example;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.world.level.block.entity.BlockEntity;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraft.world.level.block.state.BlockState;
+        class Container extends BlockEntity implements WorldView {
+            Container(BlockEntityType<?> type, BlockPos pos, BlockState state) { super(type, pos, state); }
+        }
+    """.trimIndent()
+
+    @Test fun nonEntityWorldContractRequiresEveryEdgeAndLeavesTheContractUntouched() {
+        val peer = witnessedPeer()
+        val a = source("Reader", plainParameter)
+        val b = source("WorldView", exposed)
+        val c = source("Container", container)
+        val d = source("Other", container.replace("Container", "Other").replace("implements WorldView", "implements example.WorldView"))
+        val keep = listOf(b, c, d, peer)
+        val expected = keep.map { it.readText() }
+        val preview = pass.analyze(dir)
+        assertEquals(1, preview.changes.size)
+        assertTrue(preview.errors.isEmpty() && preview.refusals.isEmpty())
+        assertEquals(plainParameter, a.readText())
+        assertEquals(preview, pass.apply(dir))
+        assertEquals(plainParameter.replace("e.level()", "e.getLevel()"), a.readText())
+        assertEquals(expected, keep.map { it.readText() })
+    }
+
+    @Test fun aBodyAParentOrAnUnprovedTypeIsNotACleanInterfaceSlot() {
+        val peer = witnessedPeer()
+        val a = source("Reader", plainParameter)
+        val c = source("Container", container)
+        val b = source("WorldView", exposed)
+        for (bad in listOf(
+            exposed.replace("Level getLevel();", "default Level getLevel() { return null; }"),
+            exposed.replace("interface WorldView", "interface WorldView extends Parent"),
+            exposed.replace("interface WorldView", "interface WorldView<T>"),
+            exposed.replace("net.minecraft.world.level.Level", "other.Level"),
+            exposed.replace("org.jetbrains.annotations.Nullable", "other.Nullable"),
+            exposed.replace("getLevel", "level"),
+            exposed.replace("getLevel", "m_9236_"),
+        )) {
+            b.writeText(bad)
+            heldNested(a, b, c, peer)
+        }
+    }
+
+    @Test fun aMarkerInterfaceAloneCannotDisproveEntityDispatch() {
+        val a = source("Reader", plainParameter)
+        val b = source("WorldView", exposed)
+        val peer = witnessedPeer()
+        heldNested(a, b, peer)
+        val c = source("Container", container)
+        for (bad in listOf(
+            container.replace("net.minecraft.world.level.block.entity.BlockEntity;", "other.BlockEntity;"),
+            container.replace("extends BlockEntity", "extends Unknown"),
+            container.replace("implements WorldView", "implements unknown.WorldView"),
+            container.replace("implements WorldView", "implements WorldView, Additional"),
+        )) {
+            c.writeText(bad)
+            heldNested(a, b, c, peer)
+        }
+    }
+
+    @Test fun aSecondEdgeMayComeFromAnyPartOfTheWitness() {
+        val peer = witnessedPeer()
+        val a = source("Reader", plainParameter)
+        val b = source("WorldView", exposed)
+        val c = source("Container", container)
+        for (bad in listOf(
+            "abstract class Other extends Entity implements example.WorldView {}",
+            "class Outer { class Other extends Unknown implements example.WorldView {} }",
+            "interface Other extends example.WorldView {}",
+            "class Other { Object x = new example.WorldView() {}; }",
+            "record Other(int value) implements example.WorldView {}",
+            "enum Other implements example.WorldView { ONE }",
+            "class Other { class BlockEntity {} }",
+            "class Other { interface WorldView {} }",
+            "class Other<Level> {}",
+            "class Other { class example {} }",
+        )) {
+            peer.writeText("package aux; import $entity; $bad")
+            heldNested(a, b, c, peer)
+        }
+    }
+
+    @Test fun aWorldSignatureDoesNotClearAnIndependentOverride() {
+        val peer = witnessedPeer()
+        val b = source("WorldView", exposed)
+        val c = source("Container", container)
+        val a = source("Reader", plainParameter)
+        val body = source("Body", directSelf)
+        peer.writeText("package aux; class Other extends Unknown { String getLevel() { return null; } }")
+        heldNested(a, body, b, c, peer)
+        peer.writeText("package aux; @Mixin(Object.class) class Other { @Inject(method = \"getLevel()V\") void call() {} }")
+        heldNested(a, body, b, c, peer)
+    }
 }
