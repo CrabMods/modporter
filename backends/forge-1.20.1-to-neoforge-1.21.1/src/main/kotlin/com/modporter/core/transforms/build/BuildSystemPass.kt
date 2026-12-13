@@ -4900,14 +4900,17 @@ sourceSets.named('test') {
     private fun generatedMainRefmaps(project: Path, script: Path): Set<String> {
         if (!script.isRegularFile()) return emptySet()
         val build = script.readText()
-        if (!Regex("""(?m)^\s*id\s*\(?\s*["']net\.(?:minecraftforge|neoforged)\.gradle["']""").containsMatchIn(build)) return emptySet()
-        if (!Regex("""(?m)^\s*(?:id\s*\(?|apply\s+plugin\s*:)\s*["']org\.spongepowered\.mixin["']""").containsMatchIn(build)) return emptySet()
+        val legacyModDev = Regex("""(?m)^\s*id\s*\(?\s*["']net\.neoforged\.moddev\.legacyforge["']""").containsMatchIn(build)
+        if (!legacyModDev) {
+            if (!Regex("""(?m)^\s*id\s*\(?\s*["']net\.(?:minecraftforge|neoforged)\.gradle["']""").containsMatchIn(build)) return emptySet()
+            if (!Regex("""(?m)^\s*(?:id\s*\(?|apply\s+plugin\s*:)\s*["']org\.spongepowered\.mixin["']""").containsMatchIn(build)) return emptySet()
+        }
         val props = project.resolve("gradle.properties")
         val id = if (props.isRegularFile()) java.util.Properties().apply {
             props.bufferedReader().use { load(it) }
         }.getProperty("mod_id") else null
         val names = mutableSetOf<String>()
-        val declaration = Regex("""(?m)^\s*add\s*\(?\s*sourceSets\.main\s*,\s*(["'])([^"'\r\n]+)\1\s*\)?\s*;?\s*$""")
+        val declaration = Regex("""(?m)^\s*(?:[A-Za-z_]\w*\s*=\s*)?add\s*\(?\s*sourceSets\.main\s*,\s*(["'])([^"'\r\n]+)\1\s*\)?\s*;?\s*$""")
         for (block in Regex("""(?m)^\s*mixin\s*\{((?:[^{}]|\$\{[^{}]*})*)}""").findAll(build)) {
             for (match in declaration.findAll(block.groupValues[1])) {
                 val raw = match.groupValues[2]

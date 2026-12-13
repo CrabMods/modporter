@@ -8,6 +8,18 @@ import kotlin.test.assertTrue
 
 class LegacyCuriosRefmapEvidenceTest {
     @Test
+    fun `all common applications require exact declared classes on the running side`() {
+        val proof = LegacyUpstreamRefmapEvidence
+        val group = LegacyUpstreamRefmapEvidence.Config("example.mixin", setOf("First", "Second", "Client"),
+            3, false, setOf("First", "Second"))
+        assertTrue(proof.allCommonApplied(group, listOf("First", "Second")))
+        assertTrue(proof.allCommonApplied(group, listOf("Client", "First", "Second")))
+        assertFalse(proof.allCommonApplied(group, listOf("Client", "First")))
+        assertFalse(proof.allCommonApplied(group, listOf("First", "Second", "Other")))
+        assertFalse(proof.allCommonApplied(group.copy(hasPlugin = true), listOf("First", "Second")))
+    }
+
+    @Test
     fun `duplicate declarations require every active class in the same verified package`() {
         val proof = LegacyUpstreamRefmapEvidence
         val group = LegacyUpstreamRefmapEvidence.Config("example.mixin", setOf("ui.First", "ui.Second"), 2, false)
@@ -30,6 +42,11 @@ class LegacyCuriosRefmapEvidenceTest {
         assertNull(LegacyUpstreamRefmapEvidence.configName(warning.replace("curios.mixins.json", "other.mixins.json")))
         assertNull(LegacyUpstreamRefmapEvidence.configName(warning.replace("curios.mixins.json", "crafttweaker.mixins.json")))
         assertNull(LegacyUpstreamRefmapEvidence.configName(warning.replace("curios", "aether")))
+        assertNull(LegacyUpstreamRefmapEvidence.configName(warning.replace("curios", "create")))
+        assertEquals("ponder-common.mixins.json", LegacyUpstreamRefmapEvidence.configName(
+            warning.replace("curios.mixins", "ponder-common.mixins").replace("curios.refmap", "ponder.refmap")))
+        assertEquals("journeymap.mixins.json", LegacyUpstreamRefmapEvidence.configName(
+            warning.replace("curios.refmap", "journeymap-refmap").replace("curios.mixins", "journeymap.mixins")))
         assertNull(LegacyUpstreamRefmapEvidence.configName(warning.replace("WARN", "ERROR")))
         assertEquals("crafttweaker.mixins.json", LegacyUpstreamRefmapEvidence.configName(warning.replace("curios", "crafttweaker")))
         val applied = "[17:36:29] [main/DEBUG] [mixin/]: Mixing AccessorEntity from curios.mixins.json into net.minecraft.world.entity.Entity"

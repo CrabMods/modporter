@@ -10,10 +10,17 @@ import java.util.zip.ZipFile
 
 internal object LegacyUpstreamRefmapEvidence {
     private data class Pin(
-        val jarName: String, val bytes: Long, val sha: String, val refmap: String, val configs: Set<String>
+        val jarName: String, val bytes: Long, val sha: String, val refmap: String, val configs: Set<String>,
+        val requireAllCommon: Boolean = false
     )
 
     private val pins = listOf(
+        Pin("ponder-neoforge-1.0.87+mc1.21.1.jar", 822408L,
+            "d6b7fdf94359f73dc1fee730eded898d51b3bf0d626710753253becd8e4e6bef", "ponder.refmap.json",
+            setOf("ponder-common.mixins.json"), requireAllCommon = true),
+        Pin("journeymap-121d84332dba0910.jar", 3546019L,
+            "121d84332dba09100ea8c654a8c5b75bdf1257639d00aca1210c5dc31f36cb38", "journeymap-refmap.json",
+            setOf("journeymap.mixins.json"), requireAllCommon = true),
         Pin("curios-neoforge-9.2.3+1.21.1.jar", 389806L,
             "c8e5e3be32863682e1084c9ee616978ab9e6aa66bd872873a79f2e668889fd40", "curios.refmap.json",
             setOf("curios.mixins.json", "curios.neoforge.mixins.json")),
@@ -28,9 +35,9 @@ internal object LegacyUpstreamRefmapEvidence {
             setOf("cumulus_menus.mixins.json", "cumulus_menus.neoforge.mixins.json"))
     )
     private val warning = Regex(
-        """^\[[^\]]+] \[main/WARN] \[mixin/]: Reference map '([a-z_.]+)' for ([a-z_.]+) could not be read\. If this is a development environment you can ignore this message$"""
+        """^\[[^\]]+] \[main/WARN] \[mixin/]: Reference map '([a-z_.-]+)' for ([a-z_.-]+) could not be read\. If this is a development environment you can ignore this message$"""
     )
-    private val mixing = Regex("""\[mixin/]: Mixing ([a-zA-Z0-9_.$]+) from ([a-z_.]+) into """)
+    private val mixing = Regex("""\[mixin/]: Mixing ([a-zA-Z0-9_.$]+) from ([a-z_.-]+) into """)
     private val launch = Regex("""^\[[^\]]+] \[main/INFO] \[cp\.mo\.mo\.Launcher/MODLAUNCHER]: ModLauncher running: args \[--launchTarget, forge(client|server)dev,""")
 
     fun configName(line: String): String? {
@@ -38,7 +45,12 @@ internal object LegacyUpstreamRefmapEvidence {
         return config.takeIf { pins.any { it.refmap == map && config in it.configs } }
     }
 
-    internal data class Config(val packageName: String, val active: Set<String>, val count: Int, val hasPlugin: Boolean)
+    internal data class Config(val packageName: String, val active: Set<String>, val count: Int, val hasPlugin: Boolean,
+                               val common: Set<String> = emptySet())
+
+    internal fun allCommonApplied(entry: Config, observed: List<String>) =
+        !entry.hasPlugin && entry.common.isNotEmpty() && observed.containsAll(entry.common) &&
+            observed.all { it in entry.active }
 
     /** Some jars declare the same client classes in a shared and a loader config.
      * Mixin applies a class once. Only credit a second declaration when all its
@@ -83,7 +95,8 @@ internal object LegacyUpstreamRefmapEvidence {
                     }
                     val pkg = json["package"]?.jsonPrimitive?.content ?: continue
                     val active = (declared.getValue("mixins") + declared.getValue(side)).toSet()
-                    entries[config] = Config(pkg, active, declared.values.sumOf { it.size }, "plugin" in json)
+                    entries[config] = Config(pkg, active, declared.values.sumOf { it.size }, "plugin" in json,
+                        declared.getValue("mixins").toSet())
                 }
                 fun wasPrepared(config: String, entry: Config) =
                     lines.any { it.endsWith("[mixin/]: Selecting config $config") } &&
@@ -91,6 +104,10 @@ internal object LegacyUpstreamRefmapEvidence {
                 val prepared = entries.filter { (name, entry) -> wasPrepared(name, entry) }
                 for ((config, entry) in entries) {
                     val detail = when {
+                        pin.requireAllCommon -> {
+                            if (config !in prepared || !allCommonApplied(entry, applications[config].orEmpty())) continue
+                            "all ${entry.common.size} common mixins applied on $side"
+                        }
                         applications[config].orEmpty().any { it in entry.active } -> "mixin application recorded"
                         applications[config].isNullOrEmpty() && duplicateApplications(config, prepared, applications) ->
                             "all ${entry.active.size} duplicate classes applied through a sibling config on $side"

@@ -1171,6 +1171,37 @@ class BuildSystemTest {
     }
 
     @Test
+    fun `retire a legacy moddev refmap captured from the main source set provider only`() {
+        val root = tempDir.resolve("generated-provider").createDirectories()
+        putLegacyBuild(root)
+        val files = root.resolve("src/main/resources").createDirectories()
+        files.resolve("META-INF").createDirectories().resolve("mods.toml").writeText("[[mods]]\nmodId=\"sample\"\n")
+        fun config(name: String) = files.resolve("$name.mixins.json").also {
+            it.writeText("""{"required":true,"package":"example.mixins","refmap":"$name.refmap.json","mixins":["TestMixin"]}""")
+        }
+        val main = config("sample")
+        val other = config("tests")
+        val result = pass.apply(root)
+        assertTrue(result.changes.any { it.ruleId == "build-retire-generated-mixin-refmap" }, result.errors.toString())
+        assertTrue("TestMixin" in main.readText() && "refmap" !in main.readText())
+        assertTrue("tests.refmap.json" in other.readText())
+    }
+
+    private fun putLegacyBuild(root: Path) {
+        root.resolve("build.gradle").writeText("""
+            plugins {
+                id("net.neoforged.moddev.legacyforge") version "2.0.107"
+            }
+            Provider<RegularFile> generated
+            mixin {
+                generated = add(sourceSets.main, "sample.refmap.json")
+                add(sourceSets.test, "tests.refmap.json")
+                config "sample.mixins.json"
+            }
+        """.trimIndent())
+    }
+
+    @Test
     fun `retire only generated main mixin refmaps while retaining mixins and supplied maps`() {
         val project = tempDir.resolve("retired-map").createDirectories()
         val files = project.resolve("src/main/resources").createDirectories()
