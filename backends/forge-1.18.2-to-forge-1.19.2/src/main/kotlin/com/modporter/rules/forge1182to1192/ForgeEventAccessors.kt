@@ -134,49 +134,6 @@ internal class ForgeEventAccessors private constructor(
         fun mayDispatch(types: Set<String>) = types.any { it.substringAfterLast('.') in parents }
     }
 
-    /**
-     * JLS 3.3 translates eligible escapes before comments and literals are lexed.
-     * Edits still address the raw input, so never use translated token positions.
-     * Permit ordinary escaped payloads only when their lexical envelope is stable.
-     */
-    private fun stableEscapeLayout(text: String, unit: CompilationUnit): Boolean {
-        if ("\\u" !in text) return true
-        val tokens = unit.tokenRange.orElse(null) ?: return false
-        var offset = 0
-        var i = 0
-        for (token in tokens) {
-            val raw = token.text
-            if (!text.startsWith(raw, offset)) return false
-            offset += raw.length
-            while (i < offset) {
-                if (text[i] != '\\') {
-                    i++
-                    continue
-                }
-                // No previously accepted escape can have produced a backslash.
-                val start = i
-                while (i < text.length && text[i] == '\\') i++
-                if (i > offset) return false
-                if ((i - start) % 2 == 0 || text.getOrNull(i) != 'u') continue
-                while (i < text.length && text[i] == 'u') i++
-                if (i + 4 > offset) return false
-                val digits = text.substring(i, i + 4)
-                if (!digits.all { it in "0123456789abcdefABCDEF" }) return false
-                i += 4
-                val value = digits.toInt(16).toChar()
-                if (value == '\\' || value == '\r' || value == '\n' || value.code == 26) return false
-                when {
-                    raw.startsWith("//") -> Unit
-                    raw.startsWith("/*") -> if (value == '*' || value == '/') return false
-                    raw.startsWith('"') -> if (value == '"') return false
-                    raw.startsWith('\'') -> if (value == '\'') return false
-                    else -> return false
-                }
-            }
-        }
-        return offset == text.length
-    }
-
     private data class Edit(val start: Int, val end: Int, val value: String)
     // A field initializer inside a local or anonymous class can see its own inherited
     // member in preference to the outer callback parameter. Its nearest *method*
@@ -242,7 +199,7 @@ internal class ForgeEventAccessors private constructor(
                     ensure("/*" !in text.substring(start, end) && "//" !in text.substring(start, end))
                     return Edit(start, end, value)
                 }
-                val stableEscapes by lazy { stableEscapeLayout(text, unit) }
+                val stableEscapes by lazy { ForgeJavaLexicalLayout.stableEscapeLayout(text, unit) }
                 val fileEdits = mutableListOf<Edit>()
                 for (api in apis) {
                     val imp = imports[api.old]?.singleOrNull()?.takeIf { it.nameAsString == api.source } ?: continue
@@ -364,6 +321,51 @@ internal class ForgeEventAccessors private constructor(
             }
         }
         return PassResult(name, changes, skipped = skipped)
+    }
+}
+
+internal object ForgeJavaLexicalLayout {
+    /**
+     * JLS 3.3 translates eligible escapes before comments and literals are lexed.
+     * Edits still address the raw input, so never use translated token positions.
+     * Permit ordinary escaped payloads only when their lexical envelope is stable.
+     */
+    fun stableEscapeLayout(text: String, unit: CompilationUnit): Boolean {
+        if ("\\u" !in text) return true
+        val tokens = unit.tokenRange.orElse(null) ?: return false
+        var offset = 0
+        var i = 0
+        for (token in tokens) {
+            val raw = token.text
+            if (!text.startsWith(raw, offset)) return false
+            offset += raw.length
+            while (i < offset) {
+                if (text[i] != '\\') {
+                    i++
+                    continue
+                }
+                // No previously accepted escape can have produced a backslash.
+                val start = i
+                while (i < text.length && text[i] == '\\') i++
+                if (i > offset) return false
+                if ((i - start) % 2 == 0 || text.getOrNull(i) != 'u') continue
+                while (i < text.length && text[i] == 'u') i++
+                if (i + 4 > offset) return false
+                val digits = text.substring(i, i + 4)
+                if (!digits.all { it in "0123456789abcdefABCDEF" }) return false
+                i += 4
+                val value = digits.toInt(16).toChar()
+                if (value == '\\' || value == '\r' || value == '\n' || value.code == 26) return false
+                when {
+                    raw.startsWith("//") -> Unit
+                    raw.startsWith("/*") -> if (value == '*' || value == '/') return false
+                    raw.startsWith('"') -> if (value == '"') return false
+                    raw.startsWith('\'') -> if (value == '\'') return false
+                    else -> return false
+                }
+            }
+        }
+        return offset == text.length
     }
 }
 

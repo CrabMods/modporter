@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -52,7 +53,9 @@ internal class ForgeDataProviders : Pass {
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val providerNames = DataProviderNameRisk()
-        val authoredOwners by lazy { sourceDeclaredOwners(project, java, providerNames) }
+        val authoredOwners by lazy {
+            sourceDeclaredOwners(project, java, providerNames)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+        }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -75,6 +78,15 @@ internal class ForgeDataProviders : Pass {
                 val qualifiedGenerator = unit.findAll(com.github.javaparser.ast.type.ClassOrInterfaceType::class.java)
                     .any { it.nameWithScope == generator }
                 val edits = mutableListOf<Int>()
+                // Javac ignores some code points in identifiers. A different spelling
+                // may hide a receiver assignment or a type that shadows a native import.
+                // Compare only to refuse; keep the original syntax for all positive checks and offsets.
+                val alternateNames by lazy {
+                    unit.findAll(SimpleName::class.java).mapNotNull { name ->
+                        name.identifier.javaLookupKey().takeIf { it != name.identifier }
+                    }.toSet()
+                }
+                val stableEscapes by lazy { ForgeJavaLexicalLayout.stableEscapeLayout(text, unit) }
                 val unstableProviderName by lazy { providerNames.holds(unit) }
                 for (method in unit.findAll(MethodDeclaration::class.java)) {
                     val body = method.body.orElse(null) ?: continue
@@ -188,7 +200,11 @@ internal class ForgeDataProviders : Pass {
                             continue
                         }
                         val owners = authoredOwners
-                        if (owners == null || sourceOwnsQualifiedType(owners, generator) ||
+                        if (owners == null || !stableEscapes || "DataGenerator" in alternateNames ||
+                            localName.javaLookupKey() in alternateNames ||
+                            (alias != null && ("GatherDataEvent" in alternateNames ||
+                                alias.second.javaLookupKey() in alternateNames)) ||
+                            sourceOwnsQualifiedType(owners, generator) ||
                             (alias != null && (sourceOwnsQualifiedType(owners, oldEvent) ||
                                 sourceOwnsQualifiedType(owners, targetEvent))) ||
                             hasUnprovedInheritedQualifier(call) ||
