@@ -358,9 +358,9 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
-            else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner) ForgeEventAccessors()
+            else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner) ForgeEventAccessors().forOutput(options.portOutput)
             else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner),
-            if (nativeSchedule) null else ForgeDataProviders().forOutput(options.portOutput), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers().forOutput(options.portOutput), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
+            if (nativeSchedule) null else ForgeDataProviders().forOutput(options.portOutput), ForgeArmorItemExtensions().forOutput(options.portOutput), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers().forOutput(options.portOutput), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
     }
 
     private fun selectedStockDeferredSoundRegister(context: MigrationContext): List<Pass> {

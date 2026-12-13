@@ -20,12 +20,18 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Retains the old nullable humanoid armor contract under Forge's new client hook. */
 internal class ForgeArmorItemExtensions : Pass {
+    private var output = ProjectCopy.PortOutput()
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput) = also { it.output = files }
+
     override val name = "Forge nullable humanoid armor hook"
     override val order = 16
     private val old = "net.minecraftforge.client.IItemRenderProperties"
@@ -65,7 +71,7 @@ internal class ForgeArmorItemExtensions : Pass {
                 if (old !in text || "getArmorModel" !in text) continue
                 try {
                     val (edits, receipt) = plan(text, file, java, parser)
-                    if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
+                    if (apply && edits.isNotEmpty()) output.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
                         source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                     })
                     changes.addAll(receipt)

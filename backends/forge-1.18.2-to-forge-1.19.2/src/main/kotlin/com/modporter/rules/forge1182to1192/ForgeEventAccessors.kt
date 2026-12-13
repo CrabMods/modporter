@@ -21,6 +21,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -68,6 +69,11 @@ internal class ForgeEventAccessors private constructor(
                                          interaction: Boolean) =
             ForgeEventAccessors(null, entityJoin, placement, receipt, livingDeath, tracking, finalDamage, login, interaction)
     }
+    private var output = ProjectCopy.PortOutput()
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput) = also { it.output = files }
+
     override val name = "Forge typed event accessors"
     override val order = 14
 
@@ -315,7 +321,7 @@ internal class ForgeEventAccessors private constructor(
                         skipped += "${project.relativize(file)}: unsupported ${api.old} binding"
                     }
                 }
-                if (apply && fileEdits.isNotEmpty()) Files.writeString(file, fileEdits.distinct().sortedByDescending(Edit::start).fold(text) {
+                if (apply && fileEdits.isNotEmpty()) output.writeString(file, fileEdits.distinct().sortedByDescending(Edit::start).fold(text) {
                     source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                 })
             }
