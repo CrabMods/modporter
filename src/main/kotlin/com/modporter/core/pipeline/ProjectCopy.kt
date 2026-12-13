@@ -3,6 +3,7 @@ package com.modporter.core.pipeline
 import java.nio.file.*
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFileAttributes
 import java.nio.file.attribute.PosixFilePermission.OWNER_WRITE
 import kotlin.io.path.*
 
@@ -17,20 +18,30 @@ object ProjectCopy {
      * Creating a fresh PipelineOptions (including copy()) deliberately carries no such scope.
      */
     internal class PortOutput {
-        private var eligible: Map<Path, Any>? = null
+        private var eligible: MutableMap<Path, Any>? = null
+        private var copyRoot: Path? = null
+        private var blocked = false
 
         @JvmSynthetic
         internal fun copyForPort(source: Path, destination: Path): AutoCloseable {
             check(eligible == null) { "This output is already in use" }
             val made = mutableMapOf<Path, Any>()
             copyFiles(source, destination, made)
+            copyRoot = destination.toAbsolutePath().normalize()
             eligible = made
-            return AutoCloseable { if (eligible === made) eligible = null }
+            return AutoCloseable {
+                if (eligible === made) {
+                    eligible = null
+                    copyRoot = null
+                    blocked = false
+                }
+            }
         }
 
         /** Only an opted-in direct UTF-8 write may briefly need OWNER_WRITE. */
         @JvmSynthetic
         internal fun writeString(path: Path, text: String) {
+            check(!blocked)
             val file = path.toAbsolutePath().normalize()
             val key = eligible?.get(file)
             if (key == null) {
@@ -68,6 +79,71 @@ object ProjectCopy {
                 Files.writeString(file, text, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
                     LinkOption.NOFOLLOW_LINKS)
             }
+        }
+
+        /**
+         * Only an active, exclusively owned Port copy can opt into a joint installation.
+         * The caller must check the entire transaction and throw on any failed install.
+         * After a failure no further writes may use this scope, even if rollback succeeded.
+         */
+        @JvmSynthetic
+        internal fun replaceCopiedGroup(
+            sourceRoot: Path,
+            edits: Map<Path, Pair<String, String>>,
+            install: () -> Unit,
+        ): Boolean {
+            val keys = eligible ?: return false
+            check(!blocked)
+            // Do not impose the read-only transaction's graph limits on ordinary writable projects.
+            if (edits.keys.none { it in keys }) return false
+            val base = checkNotNull(copyRoot)
+            val root = sourceRoot.toAbsolutePath().normalize()
+            if (base.toRealPath() != base || posix(base) == null) return false
+
+            blocked = true
+            require(root.startsWith(base) && edits.size > 1)
+            val original = linkedMapOf<Path, PosixFileAttributes>()
+            for ((file, texts) in edits) {
+                check(file.isAbsolute && file.normalize() == file && file.startsWith(root))
+                val before = verifiedCopy(file, texts.first)
+                check(OWNER_WRITE in before.permissions() || keys[file] == before.fileKey()) {
+                    "Unregistered read-only project copy: $file"
+                }
+                original[file] = before
+            }
+
+            install()
+            check(eligible === keys && copyRoot == base && edits.keys == original.keys)
+            val renew = linkedMapOf<Path, Any>()
+            for ((file, before) in original) {
+                val after = verifiedCopy(file, edits.getValue(file).second)
+                check(before.fileKey() != after.fileKey() && before.permissions() == after.permissions()) {
+                    "Cannot verify joint project replacement: $file"
+                }
+                if (OWNER_WRITE !in before.permissions()) {
+                    check(keys[file] == before.fileKey())
+                    renew[file] = checkNotNull(after.fileKey())
+                }
+            }
+            // Never enroll a previously untracked path or renew a partial transaction.
+            for ((file, key) in renew) check(keys.replace(file, key) != null)
+            blocked = false
+            return true
+        }
+
+        private fun verifiedCopy(file: Path, expected: String): PosixFileAttributes {
+            check(file.toRealPath() == file)
+            val view = checkNotNull(posix(file))
+            val before = view.readAttributes()
+            val bytes = expected.toByteArray(Charsets.UTF_8)
+            check(before.isRegularFile && before.fileKey() != null && before.size() == bytes.size.toLong())
+            Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS).use {
+                check(it.readNBytes(bytes.size + 1).contentEquals(bytes)) { "Unexpected project content: $file" }
+            }
+            val after = view.readAttributes()
+            check(after.isRegularFile && after.fileKey() == before.fileKey() &&
+                after.size() == before.size() && after.permissions() == before.permissions())
+            return after
         }
     }
 

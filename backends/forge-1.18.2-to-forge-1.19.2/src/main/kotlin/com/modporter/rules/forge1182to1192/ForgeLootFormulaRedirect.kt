@@ -19,12 +19,21 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** A bound redirect and its native handler are migrated together or left untouched. */
 internal class ForgeLootFormulaRedirect : Pass {
+    private var output: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput): ForgeLootFormulaRedirect {
+        output = files
+        return this
+    }
+
     override val name = "Forge native loot formula redirect"
     override val order = 22
     private val bonus = "net.minecraft.world.level.storage.loot.functions.ApplyBonusCount"
@@ -124,9 +133,13 @@ internal class ForgeLootFormulaRedirect : Pass {
                     edits += descriptorEdit
                     edits += typeEdit
                 }
-                if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::from).fold(source) {
-                    before, edit -> before.replaceRange(edit.from, edit.end, edit.next)
-                })
+                if (apply && edits.isNotEmpty()) {
+                    val text = edits.sortedByDescending(Edit::from).fold(source) { before, edit ->
+                        before.replaceRange(edit.from, edit.end, edit.next)
+                    }
+                    val sink = output
+                    if (sink == null) Files.writeString(file, text) else sink.writeString(file, text)
+                }
                 changes += edits.map(Edit::change)
             }
         }

@@ -20,12 +20,23 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
 
 /** Keeps an exact spawn callback's ABI when no downstream operation consumes the old entropy. */
 internal class UnusedSpawnRandom : Pass {
+    private var output: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput): UnusedSpawnRandom {
+        output = files
+        return this
+    }
+
     override val name = "Forge unused spawn random callback"
     override val order = 21
     private val owner = "net.minecraft.world.entity.SpawnPlacements"
@@ -198,15 +209,36 @@ internal class UnusedSpawnRandom : Pass {
             }
         }
         val changes = mutableListOf<Change>()
+        val writes = linkedMapOf<Path, Pair<String, String>>()
         for ((unit, edits) in planned) {
             val unique = edits.distinct().sortedByDescending(Edit::start)
-            if (apply) Files.writeString(unit.file, unique
-                .fold(unit.text) { before, edit -> before.replaceRange(edit.start, edit.end, edit.after) })
+            if (apply) writes[unit.file] = unit.text to unique.fold(unit.text) { before, edit ->
+                before.replaceRange(edit.start, edit.end, edit.after)
+            }
             changes += unique.map { Change(unit.file, it.line,
                 if (it.delegation) "Keep the native spawn branching without passing unused entropy"
                 else "Preserve the old spawn callback that ignores entropy",
                 it.before, it.after, Confidence.MEDIUM,
                 if (it.delegation) "forge-native-unused-mob-random" else "forge-native-unused-spawn-random") }
+        }
+        if (apply && writes.isNotEmpty()) {
+            val sink = output
+            val grouped = sink != null && writes.size > 1 && sink.replaceCopiedGroup(java, writes) {
+                val root = java.toAbsolutePath().normalize()
+                val graph = OriginalRegistrySourceFingerprint.fromExactSnapshots(root, valid.associate {
+                    it.file to HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(it.text.toByteArray()))
+                })
+                val pending = writes.map { (path, text) ->
+                    AtomicOldSourceWrites.Pending(root.relativize(path), text.first, text.second)
+                }
+                val receipt = AtomicOldSourceWrites.commit(root, pending, graph)
+                check(receipt.failures().isEmpty() && receipt.installed() == pending.map { it.relative() }) {
+                    "Spawn source transaction did not finish: ${receipt.failures().joinToString()}"
+                }
+            }
+            if (!grouped) for ((path, text) in writes) {
+                if (sink == null) Files.writeString(path, text.second) else sink.writeString(path, text.second)
+            }
         }
         return PassResult(name, changes, skipped = skipped.toList())
     }
