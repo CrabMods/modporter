@@ -627,9 +627,17 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
     override val name = "Forge plain language-pack metadata"
     override val order = 1
 
-    private val metadataShape = Regex(
-        """\A[ \t\r\n]*\{[ \t\r\n]*"pack"[ \t\r\n]*:[ \t\r\n]*\{[ \t\r\n]*"pack_format"[ \t\r\n]*:[ \t\r\n]*(0|[1-9][0-9]*)[ \t\r\n]*,[ \t\r\n]*"description"[ \t\r\n]*:[ \t\r\n]*"[^"\\\p{Cntrl}]*"[ \t\r\n]*}[ \t\r\n]*}[ \t\r\n]*\z"""
-    )
+    // JSON member order is immaterial. Keep the same two-field grammar and capture
+    // only the integer, so the description and original whitespace stay verbatim.
+    private val metadataShapes = run {
+        val ws = """[ \t\r\n]*"""
+        val format = """"pack_format"$ws:$ws(0|[1-9][0-9]*)"""
+        val description = """"description"$ws:$ws"[^"\\\p{Cntrl}]*""""
+        fun shape(first: String, second: String) = Regex(
+            """\A$ws\{$ws"pack"$ws:$ws\{$ws$first$ws,$ws$second$ws}$ws}$ws\z"""
+        )
+        listOf(shape(format, description), shape(description, format))
+    }
     private val languagePath = Regex("""assets/[a-z0-9_.-]+/lang/[a-z0-9_]+\.json""")
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -650,7 +658,7 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
         }
 
         val before = Files.readString(metadata)
-        val token = metadataShape.matchEntire(before)?.groups?.get(1)
+        val token = metadataShapes.firstNotNullOfOrNull { it.matchEntire(before)?.groups?.get(1) }
             ?: return skipped("Pack metadata is not in the supported plain form")
         if (token.value == target.toString()) return PassResult(name, emptyList())
         if (token.value != source.toString()) return skipped("Unexpected resource pack format")
