@@ -253,6 +253,70 @@ class Forge1192CreativeTabMembershipTest {
         rejects(text)
     }
 
+    private fun separateRegisters(text: String): String {
+        val first = "static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, \"demo\");"
+        return text.replace(first, first + "\n    " + first.replace(" ITEMS ", " ALSO "))
+            .replace(" TWO = ITEMS.register", " TWO = ALSO.register")
+            .replace("@SubscribeEvent", """
+                static void bind(net.minecraftforge.eventbus.api.IEventBus bus) {
+                    ALSO.register(bus);
+                    ITEMS.register(bus);
+                }
+                @SubscribeEvent
+            """.trimIndent())
+    }
+
+    @Test fun `field order does not fix the order of two independent queues`() {
+        val loop = separateRegisters(observedShape)
+        assertTrue(" TWO = ALSO.register" in loop)
+        assertTrue(loop.indexOf("ALSO.register(bus)") < loop.indexOf("ITEMS.register(bus)"))
+        rejects(loop)
+        val direct = unqualified().replace("event.accept(ONE);", "event.accept(ONE); event.accept(TWO);")
+        rejects(separateRegisters(direct))
+        val reordered = loop.replace("ALSO.register(bus);\n    ITEMS.register(bus);",
+            "ITEMS.register(bus);\n    ALSO.register(bus);")
+        assertTrue(reordered != loop)
+        rejects(reordered)
+    }
+
+    @Test fun `same tab in sibling subscribers cannot use structurally equal fields`() {
+        val first = unqualified()
+        val peer = source.resolveSibling("Other.java")
+        val second = first.replace("Collection", "Other").replace("Ours", "Theirs")
+            .replace("\"one\"", "\"third\"").replace("\"two\"", "\"fourth\"")
+            .replace("contents(", "arrange(")
+        setup(first)
+        peer.writeText(second)
+        rejects(first)
+        assertEquals(second, peer.readText())
+    }
+
+    @Test fun `different tabs do not require a common queue`() {
+        val text = separateRegisters(branches("INGREDIENTS"))
+        setup(text)
+        val dry = Forge1192CreativeTabMembership.analyze(project)
+        assertTrue(dry.errors.isEmpty() && dry.changes.size == 3, dry.toString())
+        assertEquals(text, source.readText())
+        assertEquals(dry, Forge1192CreativeTabMembership.apply(project))
+        val result = source.readText()
+        assertTrue("new Ours(props().tab(CreativeModeTab.TAB_TOOLS))" in result)
+        assertTrue("stacksTo(1).tab(CreativeModeTab.TAB_MATERIALS)" in result)
+        assertTrue(result.indexOf("ALSO.register(bus)") < result.indexOf("ITEMS.register(bus)"))
+    }
+
+    @Test fun `a mutable or masked registration binding does not prove queue identity`() {
+        rejects(observedShape.replace("static final DeferredRegister", "static DeferredRegister"))
+        for (name in listOf("DeferredRegister", "ForgeRegistries", "RegistryObject")) {
+            rejects(observedShape.replace("class Collection {", "class Collection {\n    static class $name {}"))
+            val peer = source.resolveSibling("Foreign.java")
+            val changed = "package net.minecraftforge.registries; class $name {}"
+            peer.writeText(changed)
+            rejects(unqualified())
+            assertEquals(changed, peer.readText())
+            peer.writeText("package unrelated; class Foreign {}")
+        }
+    }
+
     @Test fun `encoded value names cannot pass a literal comparison`() {
         for (id in listOf("CreativeModeTa" + "\\" + "u0062s", "CreativeModeTa" + 0x200B.toChar() + "b")) {
             rejects(unqualified().replace("class Collection {", "class Collection {\n    static Object $id;"))

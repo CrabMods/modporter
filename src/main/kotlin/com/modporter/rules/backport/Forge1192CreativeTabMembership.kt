@@ -7,6 +7,7 @@ import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.*
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -52,7 +53,10 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             // Check the actual declaration graph, not a file name. Earlier
             // passes may already have projected the main units in content.
             val graph = Forge1192JavaSources.snapshotWithPeers(root)
-            val tabs = setOf(MODERN_TAB, OLD_TAB)
+            val tabs = setOf(
+                MODERN_TAB, OLD_TAB, "net.minecraftforge.registries.DeferredRegister",
+                "net.minecraftforge.registries.ForgeRegistries", "net.minecraftforge.registries.RegistryObject"
+            )
             require(graph != null && graph.keys.filter { it.startsWith(root.resolve("src/main/java")) }.toSet() == content.keys &&
                 candidates.values.none { text -> "\\u" in text || text.any { Character.isIdentifierIgnorable(it) } } &&
                 Forge1192NativeOwnerCensus.conflict(root, tabs) == null &&
@@ -72,8 +76,12 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                         src.body.findAll(FieldAccessExpr::class.java).map { it.name }
                 }.groupBy { it.identifier }
             } else emptyMap()
+            // DeferredRegister queues entries per instance. Neither a shared
+            // namespace nor field order determines dispatcher order.
+            // Keep the actual declaration, not its spelling or structural equality.
+            val registerByTab = mutableMapOf<String, VariableDeclarator>()
             val plans = sources.filter { it.path in candidates }.map { src ->
-                plan(src, sources, ::owned, arrays)
+                plan(src, sources, ::owned, arrays, registerByTab)
             }
             if (arrays.isNotEmpty()) {
                 // The projected text can include earlier passes. Require a complete,
@@ -269,7 +277,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
     }
 
     private fun plan(src: Source, all: List<Source>, owned: (String) -> OwnedClass?,
-                     arrays: MutableList<NameExpr>): Plan {
+                     arrays: MutableList<NameExpr>, registerByTab: MutableMap<String, VariableDeclarator>): Plan {
         val unit = src.body
         require(unit.imports.any { it.nameAsString == EVENT_FQN && !it.isStatic && !it.isAsterisk } &&
             unit.imports.any { it.nameAsString == MODERN_TAB && !it.isStatic && !it.isAsterisk }) {
@@ -290,7 +298,9 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         // explicitly imported type. Check both the original condition and
         // the new expression in the argument of the parameterless supplier.
         // An unexamined enclosing or inherited scope is not a negative proof.
-        val qualifiers = setOf("CreativeModeTabs", "CreativeModeTab")
+        val qualifiers = setOf(
+            "CreativeModeTabs", "CreativeModeTab", "DeferredRegister", "ForgeRegistries", "RegistryObject"
+        )
         require(owner.parentNode.orElse(null) === unit && !owner.isInterface &&
             owner.extendedTypes.isEmpty() && owner.implementedTypes.isEmpty() &&
             unit.types.none { it.nameAsString in qualifiers } &&
@@ -359,14 +369,21 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val decl = owner.fields.single { field in it.variables }
             val register = field.initializer.orElse(null) as? MethodCallExpr
             val registry = register?.scope?.orElse(null) as? NameExpr
-            val registryField = owner.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == registry?.nameAsString }
-            val registryFactory = registryField?.initializer?.orElse(null) as? MethodCallExpr
+            val registryField = requireNotNull(owner.fields.flatMap { it.variables }.singleOrNull {
+                it.nameAsString == registry?.nameAsString
+            }) { "Unproved local deferred register for $name" }
+            val holder = registryField.parentNode.orElse(null) as? FieldDeclaration
+            val registryFactory = registryField.initializer.orElse(null) as? MethodCallExpr
             require(field.type.asString() == "RegistryObject<Item>" && decl.isStatic && decl.isFinal &&
-                registry != null && registryField?.type?.asString() == "DeferredRegister<Item>" &&
+                registry != null && registryField.type.asString() == "DeferredRegister<Item>" &&
+                holder != null && holder.isStatic && holder.isFinal &&
                 registryFactory?.nameAsString == "create" && registryFactory.scope.orElse(null)?.toString() == "DeferredRegister" &&
                 registryFactory.arguments.firstOrNull()?.toString() == "ForgeRegistries.ITEMS" &&
                 register.nameAsString == "register" && register.arguments.size == 2 && register.arguments[0] is StringLiteralExpr) {
                 "Unproved item registration $name"
+            }
+            require(registerByTab.getOrPut(tab) { registryField } === registryField) {
+                "Cannot prove creative order across separate deferred registers"
             }
             val supplier = register.arguments[1] as? LambdaExpr
             val creation = (supplier?.body as? ExpressionStmt)?.expression as? ObjectCreationExpr
