@@ -333,7 +333,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val nativeSchedule = nativeProfile?.scheduling == true
         val chatFactories = if (nativeProfile?.notices == true)
             LegacyChatFactories(typed.filterIsInstance<ForgeNamedResourceContracts>().single())
-        else LegacyChatFactories()
+        else LegacyChatFactories().forOutput(options.portOutput)
         val workspace = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.officialGradle5Evidence")?.let {

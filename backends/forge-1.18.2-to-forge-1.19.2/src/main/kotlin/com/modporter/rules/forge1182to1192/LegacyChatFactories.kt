@@ -24,6 +24,7 @@ import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PlannedChangesAwarePass
+import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.core.pipeline.PassResult
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -32,6 +33,13 @@ import java.nio.file.Path
 /** The exact Minecraft chat constructors removed between the source and target profiles. */
 internal class LegacyChatFactories(private val supported: Set<String>? = null) : PlannedChangesAwarePass {
     private var noticeAuthority: ForgeNamedResourceContracts? = null
+    private var ordinaryOutput: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forOutput(output: ProjectCopy.PortOutput) = also {
+        check(supported == null && noticeAuthority == null)
+        it.ordinaryOutput = output
+    }
 
     // Keep the original constructor for the older shared profile. Only the provider
     // for a verified, explicitly selected notice graph installs a preview authority.
@@ -100,7 +108,10 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
                     val migration = plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
-                    if (apply) Files.writeString(file, migration.source)
+                    if (apply) {
+                        val sink = ordinaryOutput
+                        if (sink == null) Files.writeString(file, migration.source) else sink.writeString(file, migration.source)
+                    }
                     changes.addAll(migration.changes)
                 } catch (e: Refusal) {
                     skipped += "${project.relativize(file)}: ${e.message}"

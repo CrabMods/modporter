@@ -139,9 +139,12 @@ internal class ForgeRegistryFieldRenames private constructor(
                     edits += Change(file, start.line, "Rename the handle for the same typed Forge registry",
                         previous, next, Confidence.HIGH, rule)
                 }
-                if (apply && changes.isNotEmpty()) Files.writeString(file, changes.sortedByDescending { it.first }.fold(text) {
-                    source, (from, until, next) -> source.replaceRange(from, until, next)
-                })
+                if (apply && changes.isNotEmpty()) {
+                    val rewritten = changes.sortedByDescending { it.first }.fold(text) {
+                        source, (from, until, next) -> source.replaceRange(from, until, next)
+                    }
+                    if (sink == null) Files.writeString(file, rewritten) else sink.writeString(file, rewritten)
+                }
             }
         }
         return PassResult(name, edits, skipped = skipped,
