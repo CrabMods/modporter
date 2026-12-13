@@ -11,6 +11,7 @@ import com.modporter.core.transforms.structural.LegacyMigrationSurfaceDetector
 import com.modporter.core.transforms.structural.LegacyMigrationSurfaceState
 import com.modporter.core.transforms.structural.ParsedLegacyMigrationSurfaceDetector
 import com.modporter.core.transforms.structural.ReviewedSourceDeclarationGate
+import com.modporter.core.transforms.structural.managedPlantResolverScript
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -25,6 +26,16 @@ import kotlin.test.assertTrue
 class LegacyMigrationInventoryPrepassTest {
     @TempDir
     lateinit var directory: Path
+
+    @Test
+    fun `the managed resolver comes from the route that also supplies the packaged script`() {
+        val script = managedPlantResolverScript(Path.of("").toAbsolutePath())
+        val packaged = requireNotNull(javaClass.getResource("/legacy-plant-resolve.init.gradle"))
+        assertEquals(packaged.readText(), script.readText())
+        val oldLayout = directory.resolve("src/main/resources").createDirectories()
+        oldLayout.resolve("legacy-plant-resolve.init.gradle").writeText("stale")
+        assertFailsWith<IllegalArgumentException> { managedPlantResolverScript(directory) }
+    }
 
     @Test
     fun `foreign same-name APIs do not start dependency inventory`() {
