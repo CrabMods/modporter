@@ -632,7 +632,8 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
     private val metadataShapes = run {
         val ws = """[ \t\r\n]*"""
         val format = """"pack_format"$ws:$ws(0|[1-9][0-9]*)"""
-        val description = """"description"$ws:$ws"[^"\\\p{Cntrl}]*""""
+        val glyph = """(?:[^"\\\p{Cntrl}]|\\u[0-9A-Fa-f]{4})"""
+        val description = """"description"$ws:$ws"$glyph*+""""
         fun shape(first: String, second: String) = Regex(
             """\A$ws\{$ws"pack"$ws:$ws\{$ws$first$ws,$ws$second$ws}$ws}$ws\z"""
         )
@@ -660,6 +661,9 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
         val before = Files.readString(metadata)
         val token = metadataShapes.firstNotNullOfOrNull { it.matchEntire(before)?.groups?.get(1) }
             ?: return skipped("Pack metadata is not in the supported plain form")
+        if ('\\' in before && !plainAfterDecoding(before)) {
+            return skipped("Pack description is not plain text after decoding")
+        }
         if (token.value == target.toString()) return PassResult(name, emptyList())
         if (token.value != source.toString()) return skipped("Unexpected resource pack format")
         if (!isLanguageOnly(root, metadata)) return skipped("Resource root contains unsupported payload")
@@ -667,6 +671,21 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
         if (apply) Files.writeString(metadata, after)
         return PassResult(name, listOf(Change(metadata, 1, "Update plain language-pack format",
             before, after, Confidence.HIGH, "forge-plain-language-pack-format")))
+    }
+
+    // Only the description can contain Unicode escapes in the matched grammar.
+    // Inspect Unicode scalar values, not UTF-16 halves, and never serialize the input.
+    private fun plainAfterDecoding(metadata: String): Boolean {
+        val root = try {
+            Json.parseToJsonElement(metadata) as? JsonObject ?: return false
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        val pack = root["pack"] as? JsonObject ?: return false
+        val value = pack["description"] as? JsonPrimitive ?: return false
+        return value.isString && value.content.codePoints().noneMatch {
+            Character.isISOControl(it) || it in 0xD800..0xDFFF || it == '"'.code || it == '\\'.code
+        }
     }
 
     private fun isLanguageOnly(root: Path, metadata: Path): Boolean {

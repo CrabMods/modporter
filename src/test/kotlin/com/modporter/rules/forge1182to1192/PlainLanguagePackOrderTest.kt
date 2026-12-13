@@ -61,6 +61,37 @@ class PlainLanguagePackOrderTest {
         }
     }
 
+    @Test fun preservesUnicodeEscapeSpellingAndPairs() {
+        val title = """Caf\u00e9 8, \u5730\u56F3 \uD83D\uDCD6"""
+        for (body in listOf(
+            """"description":"$title","pack_format":8""",
+            """"pack_format":8,"description":"$title""""
+        )) {
+            val before = """{"pack":{$body}}""" + "\r\n"
+            val after = before.replace("\"pack_format\":8", "\"pack_format\":9")
+            writePack(before)
+            val plan = pass.analyze(project)
+            assertEquals(after, plan.changes.single().after)
+            assertEquals(before, Files.readString(metadata))
+            assertEquals(plan, pass.apply(project))
+            assertEquals(after, Files.readString(metadata))
+            assertEquals(words, Files.readString(language))
+            val again = pass.apply(project)
+            assertTrue(again.changes.isEmpty() && again.skipped.isEmpty())
+            assertEquals(after, Files.readString(metadata))
+        }
+    }
+
+    @Test fun decodedDescriptionMustStillBePlainText() {
+        for (text in listOf(
+            """Map\u000aGuide""", """Map\u007f""", """\u0022quoted\u0022""", """A\u005cB""",
+            """\uD83D""", """\uDCD6""", """\uD83D\u5730""", """\uDCD6\uD83D"""
+        )) {
+            writePack("""{"pack":{"pack_format":8,"description":"$text"}}""")
+            unchanged()
+        }
+    }
+
     private fun unchanged() {
         val before = Files.readString(metadata)
         val preview = pass.analyze(project)
