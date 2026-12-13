@@ -127,6 +127,18 @@ class WorldGatesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing block use"):
             self.check(self.transcript())
 
+    def test_configured_placement_requires_changed_synchronized_item(self):
+        item = "create:factory_gauge"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item, primedBy="create:stock_ticker", primedStackSynced=True)
+        self.samples = {"BLOCK/" + item: block}
+        self.assertTrue(self.check(self.transcript())["passed"])
+        for changes in (dict(primedStackSynced=False), dict(primedBy=item), dict(placed="create:stock_ticker")):
+            self.samples["BLOCK/" + item] = dict(block, **changes)
+            with self.assertRaisesRegex(ValueError, "Missing synchronized first use"):
+                self.check(self.transcript())
+
     def test_secondary_use_placement_must_be_confirmed(self):
         item = "create:clipboard"
         self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])

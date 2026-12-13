@@ -90,6 +90,7 @@ abstract class ModPorterContentGate {
     private int targetNetworkId = -1;
     private record GroundProof(UUID uuid, Item item, int ticks) {}
     private GroundProof groundProof;
+    private ItemStack primedStack;
     private int aimTicks;
     private boolean restoring;
     private CompletableFuture<Boolean> serverRestored;
@@ -211,6 +212,13 @@ abstract class ModPorterContentGate {
             LOG.info("[ModPorterContent] RESTORED {} {}", namespace, playerId);
             LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
             return true;
+        }
+        if (current.subject().kind() == Kind.BLOCK && current.networkId() == -5) {
+            Live live = current;
+            if (!ItemStack.matches(mc.player.getMainHandItem(), primedStack)
+                    || !blockId(mc.level.getBlockState(live.pos().west()).getBlock()).equals(live.placed())) return false;
+            pending = server.submit(() -> placePrimed(live));
+            return false;
         }
         if (current.subject().kind() == Kind.BLOCK && current.networkId() == -4) {
             Live live = current;
@@ -547,6 +555,26 @@ abstract class ModPorterContentGate {
     }
 
     private Live placeBlock(ServerPlayer player, ServerLevel level, Subject subject, BlockPos pos) {
+        String primer = primerFor(subject);
+        if (primer != null) {
+            BlockPos source = pos.west();
+            var state = configuredBlock(primer, new com.google.gson.JsonObject());
+            if (holdingTicks || primedStack != null || state.isAir() || !level.getBlockState(pos).isAir()
+                    || state.getBlock() == ((BlockItem) subject.item()).getBlock()
+                    || state.getBlock().asItem() == subject.item())
+                throw new IllegalStateException("Invalid placement source for " + subject.id());
+            level.setBlock(source.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+            level.setBlock(source, state, Block.UPDATE_ALL);
+            if (!level.getBlockState(source).is(state.getBlock())) throw new IllegalStateException("Missing " + primer);
+            var before = player.getMainHandItem().copy();
+            useAnchor(level, player, subject, source);
+            primedStack = player.getMainHandItem().copy();
+            if (primedStack.getItem() != subject.item() || primedStack.getCount() != before.getCount()
+                    || ItemStack.matches(primedStack, before) || !level.getBlockState(pos).isAir())
+                throw new IllegalStateException("Native first use did not configure " + subject.id());
+            player.inventoryMenu.broadcastChanges();
+            return new Live(subject, -5, null, pos, primer, server.getTickCount());
+        }
         var conversion = inPlacePlacement(subject);
         if (conversion != null) {
             String input = conversion.get("input").getAsString();
@@ -599,6 +627,25 @@ abstract class ModPorterContentGate {
             placed = place(player, level, pos, (BlockItem) subject.item());
         }
         return new Live(subject, -1, null, pos, placed, server.getTickCount());
+    }
+
+    private String primerFor(Subject subject) {
+        var mapping = policy.getAsJsonObject("primedPlacements");
+        return mapping != null && mapping.has(subject.id()) ? mapping.get(subject.id()).getAsString() : null;
+    }
+
+    private Live placePrimed(Live live) {
+        var level = server.overworld();
+        var player = player();
+        var pos = live.pos();
+        if (!ItemStack.matches(player.getMainHandItem(), primedStack) || !level.getBlockState(pos).isAir()
+                || !blockId(level.getBlockState(pos.west()).getBlock()).equals(live.placed()))
+            throw new IllegalStateException("Configured item or source changed before placement");
+        level.setBlock(pos.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_CLIENTS);
+        if (!useOn(player, level, pos.below(), Direction.UP, pos, (BlockItem) live.subject().item()))
+            throw new IllegalStateException("Configured item did not place " + live.subject().id());
+        primedStack = null;
+        return new Live(live.subject(), -1, null, pos, blockId(level.getBlockState(pos).getBlock()), server.getTickCount());
     }
 
     private boolean usesSneakPlacement(Subject subject) {
@@ -1012,6 +1059,10 @@ abstract class ModPorterContentGate {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("clientLoaded", true);
         if (subject.kind() == Kind.BLOCK) {
+            if (primerFor(subject) != null) {
+                result.put("primedBy", primerFor(subject));
+                result.put("primedStackSynced", true);
+            }
             if (usesSneakPlacement(subject)) result.put("sneakPlacement", true);
             if (inPlacePlacement(subject) != null) {
                 result.put("convertedFrom", inPlacePlacement(subject).get("input").getAsString());

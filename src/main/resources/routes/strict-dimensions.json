@@ -12,6 +12,9 @@
   },
   "blockUseSummons": ["create:package"],
   "sneakPlacements": ["create:clipboard"],
+  "primedPlacements": {
+    "create:factory_gauge": "create:stock_ticker"
+  },
   "inPlacePlacements": {
     "create:cart_assembler": {"input": "minecraft:rail", "result": "create:cart_assembler"}
   },

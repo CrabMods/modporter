@@ -194,6 +194,13 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
     for item in coverage["inventory"]["BLOCK"]:
         effect = policy.get("consumedPlacements", {}).get(item)
         observed = coverage["observations"][f"BLOCK/{item}"]
+        primer = policy.get("primedPlacements", {}).get(item)
+        if primer is not None:
+            require(observed.get("primedBy") == primer and observed.get("primedStackSynced") is True
+                    and observed["placed"] != primer, f"Missing synchronized first use for {item}")
+        else:
+            require("primedBy" not in observed and "primedStackSynced" not in observed,
+                    f"Unapproved first use for {item}")
         if item in policy.get("sneakPlacements", []):
             require(observed.get("sneakPlacement") is True, f"Missing sneak placement for {item}")
         else:
