@@ -5,6 +5,7 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.*
@@ -52,8 +53,32 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 src.body.types.filterIsInstance<ClassOrInterfaceDeclaration>().map { OwnedClass(src.body, it) }
             }.groupBy { ownerFqn(it.unit, it.node.nameAsString) }
             fun owned(fqn: String) = classes[fqn]?.singleOrNull()
+            // A plan removes its subscriber from the parsed unit. Capture references
+            // from the original graph before planning even the first file.
+            val arrays = mutableListOf<NameExpr>()
+            val reads = if (sources.any { it.path in candidates && it.body.findFirst(ForEachStmt::class.java).isPresent }) {
+                sources.flatMap { src ->
+                    src.body.findAll(NameExpr::class.java).map { it.name } +
+                        src.body.findAll(FieldAccessExpr::class.java).map { it.name }
+                }.groupBy { it.identifier }
+            } else emptyMap()
             val plans = sources.filter { it.path in candidates }.map { src ->
-                plan(src, sources, ::owned)
+                plan(src, sources, ::owned, arrays)
+            }
+            if (arrays.isNotEmpty()) {
+                // The projected text can include earlier passes. Require a complete,
+                // Java-only main graph; don't infer absence from a partial view.
+                require(Forge1192JavaSources.snapshotWithPeers(root)?.keys == content.keys &&
+                    content.values.none { text -> "\\u" in text || text.any { Character.isIdentifierIgnorable(it) } }) {
+                    "Cannot prove all references to the creative array"
+                }
+                for (use in arrays) {
+                    // final fixes the reference, not its contents. Reject any other
+                    // occurrence as a value (including aliases and qualified writes).
+                    require(reads[use.nameAsString]?.singleOrNull() === use.name) {
+                        "Creative array may be modified or escape before the event"
+                    }
+                }
             }
             val active = plans.filter { it.changes.isNotEmpty() }
             if (active.isNotEmpty()) publish(active.associate { it.source.path to it.rewritten })
@@ -194,7 +219,8 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         return ids
     }
 
-    private fun modsFor(statement: Statement, event: String, cls: ClassOrInterfaceDeclaration): List<String> {
+    private fun modsFor(statement: Statement, event: String, cls: ClassOrInterfaceDeclaration,
+                        arrays: MutableList<NameExpr>): List<String> {
         val body = (statement as? BlockStmt)?.statements ?: NodeList(statement)
         fun add(callStmt: Statement, symbol: String? = null): String {
             val call = (callStmt as? ExpressionStmt)?.expression as? MethodCallExpr
@@ -206,10 +232,13 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         }
         return body.flatMap { task ->
             val loop = task as? ForEachStmt ?: return@flatMap listOf(add(task))
-            val iterable = loop.iterable as? NameExpr
-            val group = cls.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == iterable?.nameAsString }
-            require(group != null && (group.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration)!!.isStatic &&
-                (group.parentNode.orElse(null) as? com.github.javaparser.ast.body.FieldDeclaration)!!.isFinal) { "Unproved registry collection in creative loop" }
+            val iterable = requireNotNull(loop.iterable as? NameExpr) { "Non-local creative iteration source" }
+            val group = cls.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == iterable.nameAsString }
+            val field = group?.parentNode?.orElse(null) as? FieldDeclaration
+            require(group != null && group.typeAsString == "RegistryObject<Item>[]" &&
+                field != null && field.isStatic && field.isFinal && !field.isPublic && !field.isProtected &&
+                !cls.isInterface) { "Unproved or exposed registry collection in creative loop" }
+            arrays.add(iterable)
             val expression = group.initializer.orElse(null)
             val array = when (expression) {
                 is ArrayCreationExpr -> expression.initializer.orElse(null)
@@ -220,11 +249,12 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             val variable = loop.variable.variables.singleOrNull()
             require(array != null && variable != null) { "Unproved static creative registry collection" }
             add(loopBody, variable.nameAsString)
-            array.values.map { require(it is NameExpr) { "Creative array does not consist of local registry objects" }; (it as NameExpr).nameAsString }
+            array.values.map { require(it is NameExpr) { "Creative array does not consist of local registry objects" }; it.nameAsString }
         }
     }
 
-    private fun plan(src: Source, all: List<Source>, owned: (String) -> OwnedClass?): Plan {
+    private fun plan(src: Source, all: List<Source>, owned: (String) -> OwnedClass?,
+                     arrays: MutableList<NameExpr>): Plan {
         val unit = src.body
         require(unit.imports.any { it.nameAsString == EVENT_FQN && !it.isStatic && !it.isAsterisk } &&
             unit.imports.any { it.nameAsString == MODERN_TAB && !it.isStatic && !it.isAsterisk }) {
@@ -263,6 +293,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
         var branch = only as? IfStmt
         require(branch != null) { "Creative subscriber does not consist of static tab branches" }
         val members = linkedMapOf<String, String>()
+        val categories = mutableSetOf<String>()
         while (branch != null) {
             val cond = branch.condition as? BinaryExpr
             val tab = cond?.right as? FieldAccessExpr
@@ -273,7 +304,9 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
             }
             val tabName = requireNotNull(tab).nameAsString
             val target = requireNotNull(targets[tabName]) { "No reviewed Forge 1.19.2 tab mapping for $tabName" }
-            val names = modsFor(branch.thenStmt, event, owner)
+            // getTabKey returns the same final key throughout this if/else-if chain.
+            require(categories.add(target)) { "Repeated creative tab branch is not a separate membership" }
+            val names = modsFor(branch.thenStmt, event, owner, arrays)
             require(names.isNotEmpty()) { "Empty creative branch" }
             require(names.all { members.put(it, target) == null }) { "Repeated item/category membership is not one native item tab" }
             val next = branch.elseStmt.orElse(null)
@@ -293,7 +326,7 @@ internal object Forge1192CreativeTabMembership : Forge1192DatagenSourcePass {
                 registry != null && registryField?.type?.asString() == "DeferredRegister<Item>" &&
                 registryFactory?.nameAsString == "create" && registryFactory.scope.orElse(null)?.toString() == "DeferredRegister" &&
                 registryFactory.arguments.firstOrNull()?.toString() == "ForgeRegistries.ITEMS" &&
-                register?.nameAsString == "register" && register.arguments.size == 2 && register.arguments[0] is StringLiteralExpr) {
+                register.nameAsString == "register" && register.arguments.size == 2 && register.arguments[0] is StringLiteralExpr) {
                 "Unproved item registration $name"
             }
             val supplier = register.arguments[1] as? LambdaExpr
