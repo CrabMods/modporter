@@ -770,3 +770,28 @@ basis, inverse lookups, cardinal vectors, opposite rotations, integer overflow,
 IEEE-754 coordinates and both matrix copies. Check the centered and block-corner
 transforms separately. An SDK consumer test does not establish Forge loading,
 rendering, network or world behavior of a complete mod.
+
+### Bidirectional face projections
+
+Use `MODPORTER_FORGE1122_STOCK_GEOMETRY=mcp-20210309-planar-at` only for the
+closed projection contract. Supply the same old, stock client, stock server,
+Guava and two direction-access class paths as the shared direction profile.
+Do not enable the primitive-map or vector-matrix libraries from the rotation
+profile. The default pipeline does not infer this contract from names.
+
+The producer owns two typed face maps, a local matrix class, a builder and
+a coordinate triple. Both conversion methods must accept one native face
+and three doubles. Each needs a complete six-case switch with a throwing
+default. Keep the author's matrix arithmetic, map sharing, case order and
+evaluation order. Only direct, unaliased use of the stock direction table
+during builder initialization is supported. Releasing this code requires the
+direction access transformer; do not replace the shared array with an enum copy.
+
+The original vector constructor canonicalizes negative zero. The target
+constructor does not. For that single construction, preserve the old behavior
+by turning each already evaluated component into `v == 0.0D ? 0.0D : v`.
+Only three separately proved local double values qualify; no call, array
+index or field is evaluated twice. NaNs and nonzero values are not clamped.
+
+This proves a source transformation, not a graphics run. The rule does not
+migrate renderer registration, texture data, client state, or the calling mod.

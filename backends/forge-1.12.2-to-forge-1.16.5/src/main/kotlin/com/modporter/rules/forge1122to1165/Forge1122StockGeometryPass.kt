@@ -20,10 +20,12 @@ internal class Forge1122StockGeometryPass(
     override val name = "Forge 1.12.2 integral vector carriers and enum offsets"
     override val order = 108
     private val shared = mode == SHARED_MODE
-    private val frames = mode == FRAME_MODE || mode == ROTATION_AT
+    private val planar = mode == PLANAR_MODE
+    private val frames = mode == FRAME_MODE || mode == ROTATION_AT || planar
     private val rotation = mode == ROTATION || mode == ROTATION_AT
     private val signed = frames || rotation || mode == AXIS_MODE
     private val role = when {
+        planar -> PLANAR_RULE
         rotation -> ROTATION_RULE
         frames -> FRAME_RULE
         signed -> AXIS_RULE
@@ -80,20 +82,25 @@ internal class Forge1122StockGeometryPass(
             val text = graph.read(file).decodeToString(throwOnInvalidSequence = true)
             require(!Forge1122NativeOwnerSourceGuard.hasUnicodeEscape(text) &&
                 text.codePoints().noneMatch(Character::isIdentifierIgnorable)) { "Noncanonical axis source: $file" }
-            if ("EnumFacing" !in text && "Direction" !in text) continue
+            if ("EnumFacing" !in text && "Direction" !in text &&
+                (!planar || "Vec3d" !in text && "Vector3d" !in text)) continue
             require(text.length <= 65536) { "Oversized axis source" }
             val parsed = parser.parse(text)
             require(parsed.isSuccessful && parsed.result.isPresent) { "Unparsed axis owner: $file" }
             val tokens = parsed.result.get().tokenRange.orElseThrow().map { it.text }.toSet()
-            if ("EnumFacing" in tokens) legacy.add(file)
-            if ("Direction" in tokens) mapped.add(file)
+            if ("EnumFacing" in tokens || planar && "Vec3d" in tokens) legacy.add(file)
+            if ("Direction" in tokens || planar && "Vector3d" in tokens) mapped.add(file)
         }
         require(legacy.isEmpty() != mapped.isEmpty()) { "Require one unmixed signed-axis graph" }
         if (frames && legacy.isEmpty()) require(StockDirectionDirective(module).present) {
             "A mapped frame must already carry its verified shared direction declaration"
         }
         val basisTypes = PROTECTED + mapOf("java.lang" to setOf("String", "Enum", "IllegalArgumentException"))
-        Forge1122NativeOwnerSourceGuard.check(root, if (rotation) basisTypes + mapOf(
+        Forge1122NativeOwnerSourceGuard.check(root, if (planar) basisTypes + mapOf(
+            "java.lang" to setOf("Object", "String", "Override", "ArithmeticException", "IllegalArgumentException"),
+            "java.util" to setOf("Map", "EnumMap"),
+            "com.google.common.base" to setOf("Objects"),
+        ) else if (rotation) basisTypes + mapOf(
             "net.minecraft.util" to setOf("Direction", "EnumFacing", "IStringSerializable"),
             "java.lang" to setOf("String", "Enum", "IllegalArgumentException", "NullPointerException", "Override"),
             "java.util" to setOf("Locale"),
@@ -108,6 +115,8 @@ internal class Forge1122StockGeometryPass(
         fun inspect(binary: Path, sources: Map<Path, String>, oldBinding: Boolean) = if (rotation)
             SignedRotationAttribution.inspect(session, listOf(binary, pins.guava) + libraries, sources, selected,
                 oldBinding, frames)
+        else if (planar)
+            PlanarDirectionAttribution.inspect(session, listOf(binary, pins.guava), sources, selected, oldBinding)
         else if (frames)
             SignedFrameAttribution.inspect(session, listOf(binary, pins.guava), sources, selected, oldBinding)
         else SignedAxisAttribution.inspect(session, listOf(binary, pins.guava), sources, selected, oldBinding)
@@ -123,7 +132,9 @@ internal class Forge1122StockGeometryPass(
                 ceiling = edit.start()
             }
             graph.stage(file, before.encodeToByteArray(), result.toString(), plan.edits().map {
-                Change(file, it.line(), "Keep signed native directions, axis coordinates and authored lookup tables",
+                Change(file, it.line(),
+                    if (planar) "Keep shared face ordering, matrix references and the vector constructor's signed zero"
+                    else "Keep signed native directions, axis coordinates and authored lookup tables",
                     it.before(), it.after(), Confidence.HIGH, role)
             })
         }
@@ -138,6 +149,7 @@ internal class Forge1122StockGeometryPass(
             }
         }
         return Plan.sources(graph, when {
+            planar -> PLANAR_NOTE
             rotation -> ROTATION_NOTE
             frames -> FRAME_NOTE
             else -> AXIS_NOTE
@@ -221,6 +233,11 @@ internal class Forge1122StockGeometryPass(
 
     companion object {
         const val ENV = "MODPORTER_FORGE1122_STOCK_GEOMETRY"
+        const val PLANAR_MODE = "mcp-20210309-planar-at"
+        const val PLANAR_RULE = "forge1122-1165.stock-face-projection"
+        private val PLANAR_NOTE = ReportNote("Bidirectional face projection",
+            "Preserve shared directional iteration and the authored planar transform algebra. " +
+                "Keep the Forge direction transformer at compile and load time; this does not bind graphics.")
         const val ROTATION = "mcp-20210309-signed-rotation"
         const val ROTATION_AT = "mcp-20210309-signed-rotation-at"
         const val ROTATION_RULE = "forge1122-1165.stock-signed-rotation"
