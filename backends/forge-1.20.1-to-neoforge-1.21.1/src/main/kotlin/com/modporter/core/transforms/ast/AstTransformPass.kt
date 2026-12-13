@@ -90,6 +90,9 @@ class AstTransformPass(
         }
 
         if ("block/grass" in source) migrateBlockTextureLocations(cu, file, changes)
+        if ("getOutputFolder" in source && ("/recipes/" in source || "/loot_tables/" in source)) {
+            migrateCustomDataPaths(cu, file, changes)
+        }
         val staleImportsRemoved = removeStaleImports(cu)
 
         // Add missing imports for types introduced by AST transforms
@@ -114,6 +117,50 @@ class AstTransformPass(
         }
 
         return changes
+    }
+
+    // Custom providers can bypass PackOutput.PathProvider entirely and build
+    // the old plural directory by hand. Change only the registry segment.
+    private fun migrateCustomDataPaths(cu: CompilationUnit, file: Path, changes: MutableList<Change>) {
+        fun type(name: String, fqn: String): Boolean = name == fqn ||
+            name == fqn.substringAfterLast('.') && cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }
+        fun parts(expr: Expression): List<Expression> =
+            if (expr is BinaryExpr && expr.operator == BinaryExpr.Operator.PLUS) parts(expr.left) + parts(expr.right)
+            else listOf(expr)
+        for (call in cu.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != "resolve" || call.arguments.size != 1) continue
+            val folder = call.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (folder.nameAsString != "getOutputFolder" || folder.arguments.isNotEmpty()) continue
+            val field = folder.scope.orElse(null) as? FieldAccessExpr ?: continue
+            if (field.scope !is ThisExpr) continue
+            val owner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            if (owner.implementedTypes.none { type(it.nameWithScope, "net.minecraft.data.DataProvider") }) continue
+            val output = owner.getFieldByName(field.nameAsString).orElse(null)?.variables?.singleOrNull() ?: continue
+            if (!type(output.typeAsString, "net.minecraft.data.PackOutput")) continue
+            val path = parts(call.getArgument(0))
+            if (path.size != 5 || (path[0] as? StringLiteralExpr)?.asString() != "data/" ||
+                (path[4] as? StringLiteralExpr)?.asString() != ".json") continue
+            val ns = path[1] as? MethodCallExpr ?: continue
+            val tail = path[3] as? MethodCallExpr ?: continue
+            val location = ns.scope.orElse(null) as? NameExpr ?: continue
+            if (ns.nameAsString != "getNamespace" || tail.nameAsString != "getPath" ||
+                ns.arguments.isNotEmpty() || tail.arguments.isNotEmpty() || tail.scope.orElse(null) != location) continue
+            val method = call.findAncestor(MethodDeclaration::class.java).orElse(null) ?: continue
+            val key = method.parameters.singleOrNull { it.nameAsString == location.nameAsString } ?: continue
+            if (!type(key.typeAsString, "net.minecraft.resources.ResourceLocation")) continue
+            val literal = path[2] as? StringLiteralExpr ?: continue
+            val before = literal.asString()
+            if (!before.endsWith('/')) continue
+            val after = when {
+                before.startsWith("/recipes/") -> "/recipe/" + before.removePrefix("/recipes/")
+                before.startsWith("/loot_tables/") -> "/loot_table/" + before.removePrefix("/loot_tables/")
+                else -> continue
+            }
+            literal.setString(after)
+            changes += Change(file = file, line = literal.begin.map { it.line }.orElse(0),
+                description = "Emit custom data under the singular target registry path", before = before, after = after,
+                confidence = Confidence.HIGH, ruleId = "ast-pack-output-registry-path")
+        }
     }
 
     // A model generator may store a texture id before passing it to texture().

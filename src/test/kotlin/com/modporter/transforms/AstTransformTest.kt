@@ -24,6 +24,41 @@ class AstTransformTest {
     }
 
     @Test
+    fun `custom pack providers target singular JSON registries without touching recipe subfolders`() {
+        val root = createTestFile("Outputs.java", """
+            package com.example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.DataProvider;
+            class Outputs implements DataProvider {
+                private final PackOutput output;
+                private final Other other;
+                void write(ResourceLocation id, ResourceLocation second) {
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/recipes/nested/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/loot_tables/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/advancement/recipes/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("assets/" + id.getNamespace() + "/recipes/asset/" + id.getPath() + ".json");
+                    this.output.getOutputFolder().resolve("data/" + id.getNamespace() + "/recipes/other/" + second.getPath() + ".json");
+                    this.other.getOutputFolder().resolve("data/" + id.getNamespace() + "/recipes/foreign/" + id.getPath() + ".json");
+                    String hint = "/recipes/tooltip/";
+                }
+            }
+        """.trimIndent())
+        val path = root.resolve("src/main/java/com/example/Outputs.java")
+        val pass = AstTransformPass(MappingDatabase.loadDefault())
+        val before = path.readText()
+        val preview = pass.analyze(root)
+        assertTrue(before == path.readText())
+        val result = pass.apply(root)
+        assertTrue(result.errors.isEmpty() && preview.changes == result.changes)
+        assertTrue(result.changes.count { it.ruleId == "ast-pack-output-registry-path" } == 2)
+        val after = path.readText()
+        for (text in listOf("/recipe/nested/", "/loot_table/", "/advancement/recipes/", "/recipes/asset/",
+            "/recipes/other/", "/recipes/foreign/", "/recipes/tooltip/")) assertTrue(text in after, after)
+        assertTrue(pass.apply(root).changes.isEmpty())
+    }
+
+    @Test
     fun `ResourceLocation texture renames are exact and scoped to vanilla namespaces`() {
         val root = createTestFile("Textures.java", """
             package com.example;
