@@ -20,14 +20,25 @@ class Forge1192VersionPropertiesTest {
     private val source = "mcversion=1.20.1\nforgeversion=47.0.19\nmcp_channel=official\nmcp_mappings=1.20.1\n"
     private val rule = Forge1192VersionProperties
 
-    @Test fun `route is an isolated planned edge and cannot execute even with experimental enabled`() {
+    @Test fun `backport requires explicit experimental opt-in and retains its validation gates`() {
         val old = PlatformCoordinate("forge", "1.20.1")
         val target = PlatformCoordinate("forge", "1.19.2")
         val plan = MigrationRoutes.planner.plan(old, target)
-        assertEquals(RouteStatus.PLANNED, plan.steps.single().status)
-        assertEquals("forge-1.19.2-strict11", plan.steps.single().validationProfile)
+        val route = plan.steps.single()
+        assertEquals(RouteStatus.EXPERIMENTAL, route.status)
+        assertEquals("forge-1.20.1-to-forge-1.19.2", route.id)
+        assertEquals(listOf("forge1201-forge1192"), route.rulePacks)
+        assertEquals("forge-1.19.2-strict11", route.validationProfile)
         assertEquals("43.5.0", PlatformProfiles.get(target).loaderVersion)
-        assertFailsWith<IllegalArgumentException> { MigrationEngine.context(plan, allowExperimental = true) }
+
+        assertFailsWith<IllegalArgumentException> { MigrationEngine.context(plan) }
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        assertEquals(route, context.route)
+        assertTrue(context.allowExperimental)
+        assertEquals(listOf("modporter.dimension-visits.v1", "modporter.world-content.v1"), context.route.requiredWorldGates)
+
+        val planned = plan.copy(steps = listOf(route.copy(status = RouteStatus.PLANNED)))
+        assertFailsWith<IllegalArgumentException> { planned.requireExecutable(allowExperimental = true) }
     }
 
     @Test fun `changes only exact Forge and mapping properties preserves other bytes and is idempotent`() {
