@@ -60,6 +60,7 @@ internal object Forge1192GradlePins : PlannedChangesAwarePass {
         if (old.size > 1 || count != old.size || old.any { it.range.first != 0 }) return fail("Unknown duplicate ForgeGradle classpath")
         val p = Forge1192HistoricalBuildDispatch.preview(props,prior)
         if (!Forge1192VersionProperties.mappingConsumerMatches(g, p)) return fail("Unproved ForgeGradle mapping consumer")
+        if (!Forge1192VersionProperties.forgeCoordinateMatches(g, p)) return fail("Unproved Forge coordinate consumer")
         val data = try {
             Forge1192ExistingPacks.plan(dir, g, p, old.singleOrNull()?.range?.last?.plus(1) ?: 0)
         } catch (_: IllegalArgumentException) {

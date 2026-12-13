@@ -91,9 +91,91 @@ internal object Forge1192VersionProperties : PlannedChangesAwarePass {
         else bound(version, mapping)
     }
 
+    // Only veto direct Forge dependency declarations. Do not edit a coordinate or
+    // treat a matching property as evidence that a literal follows that property.
+    private val dependenciesBlock = Regex("""(?m)^[ \t]*dependencies[ \t]*\{""")
+    private val minecraftDependency = Regex("""(?<![\w$])minecraft(?:[ \t]+|[ \t]*(\()\s*)(@\d+@|\[)""")
+    private val forgeMap = Regex(
+        """\[\s*group\s*:\s*(@\d+@)\s*,\s*name\s*:\s*(@\d+@)\s*,\s*version\s*:\s*(@\d+@)\s*,?\s*]"""
+    )
+
+    internal fun forgeCoordinateMatches(script: String, properties: String): Boolean {
+        if ("net.minecraftforge:forge:" !in script && ("'net.minecraftforge'" !in script && "\"net.minecraftforge\"" !in script)) return true
+        val tokens = mutableListOf<String>()
+        val code = mappingCode(script, tokens) ?: return false
+        fun token(mark: String) = tokens[mark.substring(1, mark.lastIndex).toInt()]
+        fun exact(mark: String, word: String) = token(mark) in setOf("'$word'", "\"$word\"")
+        var declaration = -1
+        for (call in minecraftDependency.findAll(code)) {
+            val argument = call.groupValues[2]
+            val prefix: String
+            val version: String
+            var end = call.range.last + 1
+            if (argument == "[") {
+                val fields = forgeMap.matchAt(code, call.range.last) ?: return false
+                if (!exact(fields.groupValues[1], "net.minecraftforge") || !exact(fields.groupValues[2], "forge")) continue
+                prefix = ""
+                version = token(fields.groupValues[3])
+                end = fields.range.last + 1
+            } else {
+                prefix = "net.minecraftforge:forge:"
+                version = token(argument)
+                if (prefix !in version) continue
+            }
+            if (declaration != -1) return false
+            declaration = call.range.first
+            if (code.take(declaration).trimEnd(' ', '\t').lastOrNull() !in listOf('\r', '\n', '{', ';')) return false
+            if (call.groups[1] != null) {
+                while (end < code.length && code[end].isWhitespace()) end++
+                if (code.getOrNull(end++) != ')') return false
+            }
+            while (end < code.length && code[end] in " \t") end++
+            if (end < code.length && code[end] !in ";\r\n}") return false
+            val next = code.substring(end).trimStart().firstOrNull()
+            if (next != null && next !in "};" && !next.isJavaIdentifierStart()) return false
+            if (!boundForgeVersion(version, prefix, properties, code, tokens)) return false
+        }
+        if (declaration < 0) return true
+        val owners = dependenciesBlock.findAll(code).map { it.range.last }.toSet()
+        var depth = 0
+        var owner = false
+        for ((index, c) in code.withIndex()) {
+            if (index == declaration && (!owner || depth != 1)) return false
+            when (c) {
+                '{' -> if (depth++ == 0) owner = index in owners
+                '}' -> if (--depth < 0) return false
+            }
+        }
+        return depth == 0
+    }
+
+    private fun boundForgeVersion(token: String, prefix: String, properties: String, code: String, tokens: List<String>): Boolean {
+        val entries = literal.findAll(properties).toList()
+        fun single(key: String) = entries.singleOrNull { it.groupValues[2] in recognised.getValue(key) }
+        val mc = single("minecraft") ?: return false
+        val forge = single("forge") ?: return false
+        val value = token.substring(1, token.lastIndex)
+        if (value == "$prefix$targetVersion-$targetForge") {
+            return mc.groupValues[4] == targetVersion && forge.groupValues[4] == targetForge
+        }
+        if (token.first() != '"') return false
+        val left = mc.groupValues[2]
+        val right = forge.groupValues[2]
+        val assign = Regex("""(?<![\w$])(?:$left|$right|project)\s*(?:=(?!=)|->)""")
+        if (assign.containsMatchIn(code)) return false
+        val setter = Regex("""(?:\[\s*(@\d+@)\s*]\s*=(?!=)|\b(?:setProperty|set)\s*\(?\s*(@\d+@)\s*,)""")
+        for (hit in setter.findAll(code)) {
+            val mark = hit.groupValues[1].ifEmpty { hit.groupValues[2] }
+            val name = tokens[mark.substring(1, mark.lastIndex).toInt()]
+            if (name in setOf("'$left'", "\"$left\"", "'$right'", "\"$right\"")) return false
+        }
+        fun reads(key: String) = listOf("\${$key}", "\${project.$key}", "\$$key", "\$project.$key")
+        return reads(left).any { a -> reads(right).any { b -> value == "$prefix$a-$b" } }
+    }
+
     // Keep code boundaries, comments as whitespace and only the two exact supported
     // literals as text. Unknown quotes, slash forms and interpolated calls fail closed.
-    private fun mappingCode(script: String): String? {
+    private fun mappingCode(script: String, quoted: MutableList<String>? = null): String? {
         if (script.length > 1_000_000 || "\\u" in script) return null
         val code = StringBuilder()
         val keys = recognised.getValue("channel") + recognised.getValue("mapping")
@@ -121,6 +203,11 @@ internal object Forge1192VersionProperties : PlannedChangesAwarePass {
                     if (i >= script.length) return null
                     i += quote.length
                     val token = script.substring(first, i)
+                    if (quoted != null) {
+                        code.append('@').append(quoted.size).append('@')
+                        quoted += token
+                        continue
+                    }
                     if (c == '"' && '$' in token && mappingsWord.containsMatchIn(token)) return null
                     val value = token.substring(quote.length, token.length - quote.length)
                     if (value == "mappings") return null
@@ -130,7 +217,7 @@ internal object Forge1192VersionProperties : PlannedChangesAwarePass {
                         else -> "@"
                     })
                 }
-                c == '/' || c == '\\' -> return null
+                c == '/' || c == '\\' || c == '@' && quoted != null -> return null
                 else -> { code.append(c); i++ }
             }
         }
@@ -173,6 +260,7 @@ internal object Forge1192VersionProperties : PlannedChangesAwarePass {
             if (!build.isRegularFile(LinkOption.NOFOLLOW_LINKS)) return reject("Cannot verify Gradle mapping consumer")
             val script = Forge1192HistoricalBuildDispatch.preview(build, prior)
             if (!mappingConsumerMatches(script, content)) return reject("Unproved ForgeGradle mapping consumer")
+            if (!forgeCoordinateMatches(script, content)) return reject("Unproved Forge coordinate consumer")
         }
         val changes = mutableListOf<Change>()
         val replacements = linkedMapOf("minecraft" to targetVersion, "forge" to targetForge, "mapping" to targetVersion,
