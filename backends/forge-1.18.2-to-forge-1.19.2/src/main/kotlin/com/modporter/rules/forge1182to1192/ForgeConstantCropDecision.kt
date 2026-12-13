@@ -11,6 +11,9 @@ import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
@@ -84,6 +87,7 @@ internal class ForgeNativeCropRandom : Pass {
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val ancestry by lazy { SourceClassAncestry.fromProperty() }
         val changes = mutableListOf<Change>()
+        val skipped = mutableListOf<String>()
         Files.walk(root).use { paths ->
             for (file in paths.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -109,6 +113,39 @@ internal class ForgeNativeCropRandom : Pass {
                     return exact.nameAsString + spelling.removePrefix(first)
                 }
                 val base = type.extendedTypes.singleOrNull()?.nameWithScope?.let(::imported) ?: continue
+                // A direct caller on this declaration may still construct a legacy Random.
+                // Require the other argument types too: a sibling's call is not evidence.
+                fun directLegacyTick(callback: Callback): MethodCallExpr? {
+                    if (base != crop || callback.member != "randomTick") return null
+                    for (caller in type.methods) {
+                        if (caller.isStatic) continue
+                        val body = caller.body.orElse(null) ?: continue
+                        val types = mutableMapOf<String, String>()
+                        for (param in caller.parameters) {
+                            if (param.isVarArgs || !param.type.isClassOrInterfaceType) continue
+                            val declared = param.type.asClassOrInterfaceType()
+                            if (declared.typeArguments.isPresent) continue
+                            types[param.nameAsString] = imported(declared.nameWithScope) ?: continue
+                        }
+                        calls@ for (statement in body.statements) {
+                            val call = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+                            val self = call.scope.orElse(null) as? ThisExpr ?: continue
+                            if (self.typeName.isPresent || call.typeArguments.isPresent ||
+                                call.nameAsString != callback.member || call.arguments.size != callback.parameters.size) continue
+                            val created = call.arguments[callback.entropyIndex] as? ObjectCreationExpr ?: continue
+                            if (created.scope.isPresent || created.typeArguments.isPresent ||
+                                created.anonymousClassBody.isPresent || created.type.typeArguments.isPresent ||
+                                imported(created.type.nameWithScope) != javaRandom) continue
+                            for (i in callback.parameters.indices) {
+                                if (i == callback.entropyIndex) continue
+                                val actual = call.arguments[i] as? NameExpr ?: continue@calls
+                                if (types[actual.nameAsString] != callback.parameters[i]) continue@calls
+                            }
+                            return call
+                        }
+                    }
+                    return null
+                }
                 val edits = mutableListOf<Pair<IntRange, String>>()
                 fun offset(line: Int, column: Int): Int {
                     var start = 0
@@ -135,6 +172,12 @@ internal class ForgeNativeCropRandom : Pass {
                     val hi = offset(range.end.line, range.end.column) + 1
                     val old = before.substring(lo, hi)
                     if (old !in setOf("Random", javaRandom)) continue
+                    val legacyCall = directLegacyTick(callback)
+                    if (legacyCall != null) {
+                        skipped += "${project.relativize(file)}:${legacyCall.begin.orElseThrow().line}: " +
+                            "explicit this.randomTick passes java.util.Random; keep caller and callback together"
+                        continue
+                    }
                     edits += (lo until hi) to modernRandom
                     changes += Change(file, range.begin.line, callback.label,
                         old, modernRandom, Confidence.MEDIUM, callback.rule)
@@ -148,6 +191,6 @@ internal class ForgeNativeCropRandom : Pass {
                 }
             }
         }
-        return PassResult(name, changes)
+        return PassResult(name, changes, skipped = skipped)
     }
 }
