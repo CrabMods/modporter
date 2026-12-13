@@ -153,6 +153,26 @@ internal class BlockTickRandomSource : Pass {
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
 
+    private fun withoutGrouping(expr: Expression?): Expression? {
+        var value = expr
+        while (value is EnclosedExpr) value = value.inner
+        return value
+    }
+
+    private fun canGroupLevel(
+        unit: CompilationUnit, source: String, owners: Set<String>, call: MethodCallExpr
+    ): Boolean {
+        if (hasUnprovedInheritedQualifier(call) || !unambiguousRoot(unit, source, owners, "net", true)) return false
+        if (sourceOwnsQualifiedType(owners, "java.util.Random") || sourceOwnsQualifiedType(owners, target)) return false
+        for (imported in unit.imports) {
+            if (imported.isStatic && (imported.name.identifier == "Level" || imported.name.identifier == "Random")) return false
+        }
+        for (simple in unit.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)) {
+            if (simple.identifier != simple.identifier.javaLookupKey()) return false
+        }
+        return true
+    }
+
     private fun migrate(project: Path, apply: Boolean): PassResult {
         val ancestors = listOf(project.resolve("src"), project.resolve("src/main"), project.resolve("src/main/java"))
         val java = ancestors.last()
@@ -178,6 +198,8 @@ internal class BlockTickRandomSource : Pass {
                 }
         }
         skipped += injectionSites
+        var ownersRead = false
+        var sourceOwners: Set<String>? = null
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -325,12 +347,36 @@ internal class BlockTickRandomSource : Pass {
                         val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: continue
                         if (local.typeAsString != "Random" || declaration.variables.size != 1 ||
                             declaration.annotations.isNotEmpty() || statement.parentNode.orElse(null) !== body) continue
-                        val init = local.initializer.orElse(null) as? MethodCallExpr ?: continue
+                        val initializer = local.initializer.orElse(null)
+                        val init = withoutGrouping(initializer) as? MethodCallExpr ?: continue
                         if (init.nameAsString != "getRandom" || init.arguments.isNotEmpty() || init.typeArguments.isPresent) continue
-                        val receiver = init.scope.orElse(null) as? NameExpr
+                        val scope = init.scope.orElse(null)
+                        val receiver = withoutGrouping(scope) as? NameExpr
                         val suppliedProducer = receiver != null && receiver.nameAsString in producers &&
                             locals.none { it.nameAsString == receiver.nameAsString } &&
                             body.findAll(Parameter::class.java).none { it.nameAsString == receiver.nameAsString }
+                        val grouped = initializer is EnclosedExpr || scope is EnclosedExpr
+                        val level = suppliedProducer && receiver != null &&
+                            producers[receiver.nameAsString]?.typeAsString == "Level"
+                        // Do not infer new loot or implicit entity forms from Level's ABI.
+                        if (grouped && !level) continue
+                        if (level) {
+                            // An exact import can name an authored type in either source root.
+                            if (!ownersRead) {
+                                val declared = sourceDeclaredOwners(project, java)
+                                if (declared != null) {
+                                    val normalized = mutableSetOf<String>()
+                                    for (owner in declared) normalized.add(owner.javaLookupKey())
+                                    sourceOwners = normalized
+                                }
+                                ownersRead = true
+                            }
+                            val owners = sourceOwners
+                            if (owners != null && sourceOwnsQualifiedType(owners, nativeProducers.getValue("Level"))) continue
+                            // Retain the original direct form when unrelated inputs make the
+                            // inventory unavailable, but never admit a new grouped form on it.
+                            if (grouped && (owners == null || !canGroupLevel(unit, source, owners, init))) continue
+                        }
                         val entityProducer = !suppliedProducer && nativeEntityGetter(method, init)
                         if (!suppliedProducer && !entityProducer) continue
                         if (suppliedProducer && receiver != null && producers[receiver.nameAsString]?.typeAsString == "LootContext" &&
