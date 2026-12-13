@@ -46,7 +46,7 @@ class Forge1192ExistingPacksTest {
     private val toml = "[[mods]]\nmodId=\"fieldnotes\"\n[[dependencies.fieldnotes]]\nmodId=\"forge\"\n"
     private val version = "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.1.1-bin.zip\n"
 
-    private fun setup(script: String = data) {
+    private fun setup(script: String = data, withGenerated: Boolean = true) {
         wrapper.parent.createDirectories()
         wrapper.writeText(version)
         props.writeText("mod_id=fieldnotes\n")
@@ -54,7 +54,7 @@ class Forge1192ExistingPacksTest {
         main.resolve("META-INF").createDirectories().resolve("mods.toml").writeText(toml)
         main.resolve("pack.mcmeta").writeText(pack)
         main.resolve("assets/fieldnotes").createDirectories().resolve("lang.json").writeText("{}")
-        generated.resolve("data/fieldnotes").createDirectories().resolve("tables.json").writeText("{}")
+        if (withGenerated) generated.resolve("data/fieldnotes").createDirectories().resolve("tables.json").writeText("{}")
     }
 
     private fun reject() {
@@ -104,6 +104,89 @@ class Forge1192ExistingPacksTest {
         val result = Forge1192GradlePins.apply(dir)
         assertTrue(result.errors.isEmpty() && result.changes.size == 2)
         assertEquals(script.replace("[6.0,6.2)", "6.0.54"), build.readText())
+    }
+
+    private val header = "args '--mod', mod_id, '--all'"
+    private val source = "'--existing', file('src/main/resources/')"
+    private val output = "'--output', project.file('src/generated/resources/')"
+
+    private fun singleRun(args: String): String = data.replaceRange(
+        data.indexOf("args '--mod'"), data.indexOf("mods {"), args + "\n            "
+    )
+
+    @Test fun generatedOutputIsNotAnInputAcrossLiteralLineBreaks() {
+        // Every choice of optional line break after the six argument commas.
+        for (pairs in listOf("$output, $source", "$source, $output")) {
+            val fields = "$header, $pairs".split(", ")
+            assertEquals(7, fields.size)
+            for (mask in 0 until 64) {
+                val call = buildString {
+                    fields.forEachIndexed { i, field ->
+                        if (i != 0) append(if ((mask and (1 shl (i - 1))) == 0) ", " else ",\n                ")
+                        append(field)
+                    }
+                }
+                val script = singleRun(call).let { if (mask % 2 == 0) it else it.replace("\n", "\r\n") }
+                setup(script, withGenerated = false)
+                val dry = Forge1192GradlePins.analyze(dir)
+                assertTrue(dry.errors.isEmpty() && dry.changes.size == 2, "$call: $dry")
+                assertEquals(script, build.readText())
+                assertEquals(version, wrapper.readText())
+                assertEquals(dry, Forge1192GradlePins.apply(dir))
+                assertEquals(script.replace("[6.0,6.2)", "6.0.54"), build.readText())
+                assertEquals(version.replace("8.1.1", "8.8"), wrapper.readText())
+                assertFalse(Files.exists(generated))
+                val twice = Forge1192GradlePins.apply(dir)
+                assertTrue(twice.errors.isEmpty() && twice.changes.isEmpty())
+            }
+        }
+    }
+
+    @Test fun aLineBreakCannotHideAnUnprovedOrGeneratedInput() {
+        for (gap in listOf(" ", "\n                    ", "\r\n\t")) {
+            for (path in listOf(
+                "file('src/generated/resources/')", "project.file('src/main/resources/../aux/')",
+                "pathOfResources()", "project.file(root)", "file('src/main/resources/') + suffix",
+                "file('src/main/resources/'), '--existing', file('src/generated/resources/')"
+            )) {
+                setup(singleRun("$header, $output, '--existing',$gap$path"))
+                reject()
+            }
+        }
+    }
+
+    @Test fun outputOnlyProofRejectsUnknownContextOrExtraArguments() {
+        val args = "$header, $output, $source"
+        val script = singleRun(args)
+        for (variant in listOf(
+            script + "\napply from: 'other.gradle'",
+            script.replace("fieldnotes {", "another {"),
+            script.replace("sourceSets.main\n", "sourceSets.extra\n"),
+            script.replace("--all", "--client"),
+            script.replace("mod_id,", "alias,"),
+            singleRun("$args, $output"),
+            singleRun("$args, '--include'"),
+            singleRun("$args,"),
+            singleRun("$header, $source"),
+            singleRun("$header, $source, $source"),
+            singleRun("$header, $output, '--existing' file('src/main/resources/')"),
+            singleRun("$header, $output\n$source"),
+            singleRun("$header, $output, // retained\n$source"),
+            singleRun("$header, $output, $source").replace("src/main", "src/generated"),
+            singleRun("$header, $output, $source").replace("file('src/generated", "file('src/main")
+        )) {
+            setup(variant)
+            reject()
+        }
+    }
+
+    @Test fun cannotJoinThroughANestedClosure() {
+        for (script in listOf(data, singleRun("$header,\n                $output, $source"))) {
+            val owner = script.substring(script.indexOf("mods {"), script.indexOf("\n        }\n    }"))
+            val relocated = script.replace(owner, "").replace("'--all',\n", "'--all',\n            $owner\n")
+            setup(relocated)
+            reject()
+        }
     }
 
     @Test fun unknownRunAndScriptOwnersDoNotWritePins() {

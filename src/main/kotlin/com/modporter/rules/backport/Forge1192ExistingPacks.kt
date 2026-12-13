@@ -26,13 +26,10 @@ internal object Forge1192ExistingPacks {
     fun plan(root: Path, script: String, props: String, offset: Int): Triple<IntRange, String, String>? {
         if ("--existing" !in script || GENERATED !in script) return null
         val existing = Regex("""['"]--existing['"]""")
-        val options = script.lineSequence().filterNot { it.trimStart().startsWith("//") }
-            .filter { existing.containsMatchIn(it) }.take(2).toList()
-        if (options.isEmpty() || options.size == 1 && GENERATED !in options.single()) return null
+        if (script.lineSequence().none { !it.trimStart().startsWith("//") && existing.containsMatchIn(it) }) return null
         val tree = Forge1192GroovyLayout.validated(script, offset)
         val key = identity(props)
         val id = key.second
-        require(module(root, id)) { "Data run does not own exactly one unfiltered resource pack" }
         val sets = tree.one("sourceSets.main.resources")
         sets.only()
         require(sets.lines.singleOrNull()?.text?.matches(Regex("""srcDir\s+(['"])src/generated/resources/?\1""")) == true)
@@ -53,16 +50,31 @@ internal object Forge1192ExistingPacks {
             if (run == data) require(source.head == id) { "Different data source owner" }
             else require(run.lines.all { Forge1192GroovyLayout.runSetting(it, key.first) })
         }
-        val argsAt = data.lines.indexOfFirst { runHead.matches(it.text) }
-        require(argsAt >= 0 && data.lines.size == argsAt + 4 && data.lines.take(argsAt).all { Forge1192GroovyLayout.runSetting(it, key.first) })
+        val argsAt = data.lines.indexOfFirst { !Forge1192GroovyLayout.runSetting(it, key.first) }
+        require(argsAt >= 0 && data.lines.size - argsAt <= 7)
         val arg = data.lines.drop(argsAt)
-        val selected = runHead.matchEntire(arg[0].text)!!.groupValues[1]
+        // The layout reader separates nested closures from lines. Only join
+        // physical comma continuations, not unrelated code on either side.
+        for ((a, b) in arg.zipWithNext()) {
+            require(a.text.endsWith(',') &&
+                script.substring(a.start + a.text.length, b.start).matches(Regex("""[ \t]*\r?\n[ \t]*""")))
+        }
+        val call = arg.joinToString(" ") { it.text }
+        val head = requireNotNull(runHead.matchAt(call, 0))
+        val selected = head.groupValues[1]
         val assign = tree.lines.mapNotNull { archive.matchEntire(it.text)?.groupValues?.get(1) }
         require(assign.size <= 1)
         val owners = setOf(key.first, "project." + key.first, "\"\${" + key.first + "}\"", "'$id'", "\"$id\"")
         if (selected == "archivesBaseName") require(assign.singleOrNull() in owners &&
             tree.lines.single { archive.matches(it.text) }.start < mc.start)
         else require(selected in owners)
+        if (existing.findAll(call).take(2).count() == 1) {
+            singlePack(call.substring(head.range.last + 1).trimStart())
+            require(module(root, id, generatedOptional = true))
+            return null
+        }
+        require(arg.size == 4 && runHead.matches(arg[0].text))
+        require(module(root, id)) { "Data run does not own exactly one unfiltered resource pack" }
         val pieces = arg.drop(1).map { requireNotNull(fileArg.matchEntire(it.text)).groupValues }
         for ((i, fields) in pieces.withIndex()) {
             require(fields[3].isEmpty() == fields[7].isEmpty())
@@ -79,6 +91,17 @@ internal object Forge1192ExistingPacks {
         return Triple(left until right, out, "datagen-existing-mod")
     }
 
+    // A generated output does not make the main input a generated pack.
+    // Both options must bind literal paths; never infer roles from a line.
+    private fun singlePack(tail: String) {
+        val first = requireNotNull(fileArg.matchAt(tail, 0))
+        val second = requireNotNull(fileArg.matchEntire(tail.substring(first.range.last + 1).trimStart()))
+        val fields = listOf(first.groupValues, second.groupValues)
+        require(fields[0][8] == "," && fields[1][8].isEmpty())
+        require(fields.all { it[3].isEmpty() == it[7].isEmpty() })
+        require(fields.map { it[2] to it[6] }.toSet() == setOf("--existing" to MAIN, "--output" to GENERATED))
+    }
+
     private fun identity(props: String): Pair<String, String> {
         require('\\' !in props)
         val values = mutableMapOf<String, String>()
@@ -93,13 +116,15 @@ internal object Forge1192ExistingPacks {
         return owner.key to owner.value
     }
 
-    private fun module(root: Path, id: String): Boolean {
+    private fun module(root: Path, id: String, generatedOptional: Boolean = false): Boolean {
         if (!Forge1192GroovyLayout.singleProject(root)) return false
         val seen = mutableSetOf<String>()
-        for (folder in listOf(MAIN, GENERATED)) {
+        folders@ for (folder in listOf(MAIN, GENERATED)) {
+            val optional = generatedOptional && folder == GENERATED
             var path = root
             for (part in folder.split('/')) {
                 path = path.resolve(part)
+                if (optional && Files.notExists(path, NOFOLLOW_LINKS)) continue@folders
                 if (!Files.isDirectory(path, NOFOLLOW_LINKS)) return false
             }
             var count = 0
@@ -113,7 +138,7 @@ internal object Forge1192ExistingPacks {
                     count++
                 }
             }
-            if (count == 0) return false
+            if (count == 0 && !optional) return false
         }
         val base = root.resolve(MAIN)
         val mcmeta = base.resolve("pack.mcmeta")
