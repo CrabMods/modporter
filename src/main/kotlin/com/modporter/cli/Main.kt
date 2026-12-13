@@ -115,15 +115,6 @@ class PortCommand : CliktCommand(
 
         val inPlace = projectDir.toAbsolutePath().normalize() == sourceRoot &&
             src.toAbsolutePath().normalize() == sourceRoot
-        if (!dryRun && !inPlace) {
-            val sourcePath = sourceRoot.toRealPath()
-            val outputPath = projectDir.toAbsolutePath().normalize()
-            if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
-            echo("Copying project to $projectDir ...")
-            copyProject(sourceRoot, projectDir)
-        }
-
-        val targetDir = if (dryRun) sourceRoot else projectDir
         val options = PipelineOptions(
             offline = offline,
             resolveDeps = resolveDeps,
@@ -132,19 +123,30 @@ class PortCommand : CliktCommand(
             sdkPair = sdk
         )
 
-        echo("===========================================")
-        echo("  ${AppInfo.name} v${AppInfo.version}")
-        echo("  Route: ${context.route.id}")
-        echo("  Source: $src")
-        echo("  Target: $targetDir")
-        echo("  Mode: ${if (dryRun) "DRY RUN" else "APPLY"}")
-        echo("  Min confidence: $confidence")
-        if (resolveDeps) echo("  Dep resolution: ${if (offline) "offline only" else "online + offline"}")
-        if (addToolCredit) echo("  Tool credit: enabled")
-        echo("===========================================")
-        echo()
+        val editing = if (!dryRun && !inPlace) {
+            val sourcePath = sourceRoot.toRealPath()
+            val outputPath = projectDir.toAbsolutePath().normalize()
+            if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
+            echo("Copying project to $projectDir ...")
+            copyProject(sourceRoot, projectDir, options)
+        } else null
 
-        val result = MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        val result = editing.use {
+            val targetDir = if (dryRun) sourceRoot else projectDir
+            echo("===========================================")
+            echo("  ${AppInfo.name} v${AppInfo.version}")
+            echo("  Route: ${context.route.id}")
+            echo("  Source: $src")
+            echo("  Target: $targetDir")
+            echo("  Mode: ${if (dryRun) "DRY RUN" else "APPLY"}")
+            echo("  Min confidence: $confidence")
+            if (resolveDeps) echo("  Dep resolution: ${if (offline) "offline only" else "online + offline"}")
+            if (addToolCredit) echo("  Tool credit: enabled")
+            echo("===========================================")
+            echo()
+
+            MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        }
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
@@ -152,9 +154,8 @@ class PortCommand : CliktCommand(
         failOnBlockingMigrationResult(result)
     }
 
-    private fun copyProject(src: Path, dest: Path) {
-        migrationUsage { com.modporter.core.pipeline.ProjectCopy.copy(src, dest) }
-    }
+    private fun copyProject(src: Path, dest: Path, options: PipelineOptions) =
+        migrationUsage { options.portOutput.copyForPort(src, dest) }
 
     private fun parseConfidence(value: String): Confidence = when (value.lowercase()) {
         "high" -> Confidence.HIGH

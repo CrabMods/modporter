@@ -16,7 +16,11 @@ data class PipelineOptions(
     val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
     val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY,
     val sdkPair: SdkPair? = null
-)
+) {
+    // Run-local I/O state is neither a pipeline option nor part of its public data contract.
+    @get:JvmSynthetic
+    internal val portOutput = com.modporter.core.pipeline.ProjectCopy.PortOutput()
+}
 
 /**
  * Describes a migration pipeline: source framework, target framework,

@@ -19,12 +19,18 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Restores the old per-registry dispatch filter for observers that don't use the old event object. */
 internal class ForgeRegistrySubscribers : Pass {
+    private var output = ProjectCopy.PortOutput()
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput) = also { it.output = files }
+
     override val name = "Forge typed registry notification subscribers"
     override val order = 17
     private val old = "net.minecraftforge.event.RegistryEvent"
@@ -87,7 +93,7 @@ internal class ForgeRegistrySubscribers : Pass {
                 val (edits, receipts) = plan(text, file, parser, observerOwners)
                 if (edits.isNotEmpty() && authoredOwner)
                     throw Refusal("authored source declares the historical Forge registry event owner")
-                if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
+                if (apply && edits.isNotEmpty()) output.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
                     source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                 })
                 changes.addAll(receipts)

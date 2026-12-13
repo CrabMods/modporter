@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.HistoricalBiomeEventSourceRulePackProvider
@@ -350,12 +351,12 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat)
-        ), chatFactories, BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases,
+        ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource(), legacyMissingMappings, legacyRegistryAliases,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner) ForgeEventAccessors()
             else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner),
-            if (nativeSchedule) null else ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers(), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
+            if (nativeSchedule) null else ForgeDataProviders(), ForgeArmorItemExtensions(), ForgeLegacyLootCodecs(), ForgeRegistrySubscribers().forOutput(options.portOutput), ForgeLootListAbi(), ForgeOreExperienceCompat(), ForgeBlockPredicateCompat(sharedPredicate != null), UnusedSpawnRandom(), ForgeLootFormulaRedirect(), ForgeItemDamageRngCompat(sharedDurability != null), ForgeOreFeatureRandomGraph(), ForgeLegacyToolHook(sharedLegacyTool != null), ForgeNativeCropRandom())
     }
 
     private fun selectedStockDeferredSoundRegister(context: MigrationContext): List<Pass> {
@@ -624,6 +625,11 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
  * richer descriptions, filters, data packs, generated resources or side effects.
  */
 private class PlainLanguagePackMetadata(private val source: Int, private val target: Int) : Pass {
+    private var output = ProjectCopy.PortOutput()
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput) = also { it.output = files }
+
     override val name = "Forge plain language-pack metadata"
     override val order = 1
 
@@ -668,7 +674,7 @@ private class PlainLanguagePackMetadata(private val source: Int, private val tar
         if (token.value != source.toString()) return skipped("Unexpected resource pack format")
         if (!isLanguageOnly(root, metadata)) return skipped("Resource root contains unsupported payload")
         val after = before.replaceRange(token.range, target.toString())
-        if (apply) Files.writeString(metadata, after)
+        if (apply) output.writeString(metadata, after)
         return PassResult(name, listOf(Change(metadata, 1, "Update plain language-pack format",
             before, after, Confidence.HIGH, "forge-plain-language-pack-format")))
     }
