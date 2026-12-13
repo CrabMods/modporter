@@ -6184,6 +6184,11 @@ internal fun StructuralRefactorPass.migrateTransparentBlockBeaconSource(source: 
 }
 
 internal fun StructuralRefactorPass.migrateLegacyPlantApiSource(source: String): String {
+    LegacyPlantables.simpleSurvival(source)?.let { return it }
+    // Leave an unsupported implementation intact for the project-level diagnostic.
+    if ("IPlantable" in source && Regex("""\bimplements\b[^{;]*\bIPlantable\b""").containsMatchIn(maskJavaCommentsAndLiterals(source))) {
+        return source
+    }
     var result = source
     result = Regex("""(?m)^[ \t]*(?://.*)?PlantType removed in NeoForge 1\.21[^\r\n]*\r?\n""")
         .replace(result, "")

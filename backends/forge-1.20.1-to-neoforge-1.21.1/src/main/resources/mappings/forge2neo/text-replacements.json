@@ -345,6 +345,14 @@
       "isRegex": true
     },
     {
+      "id": "deferred-ForgeRegistries-BIOMES",
+      "pattern": "\\bDeferredRegister\\s*\\.\\s*create\\s*\\(\\s*(?:net\\.minecraftforge\\.registries\\.)?ForgeRegistries\\s*\\.\\s*BIOMES\\s*,",
+      "replacement": "DeferredRegister.create(Registries.BIOME,"
+      "description": "Use the dynamic biome registry key for deferred registration",
+      "fileGlob": "*.java",
+      "isRegex": true
+    },
+    {
       "id": "deferred-ForgeRegistries-ENCHANTMENTS",
       "pattern": "DeferredRegister\\.create\\(ForgeRegistries\\.ENCHANTMENTS",
       "replacement": "DeferredRegister.create(Registries.ENCHANTMENT",

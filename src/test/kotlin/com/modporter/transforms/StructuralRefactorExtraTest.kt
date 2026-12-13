@@ -21,6 +21,64 @@ class StructuralRefactorExtraTest {
     @TempDir
     lateinit var tempDir: Path
 
+    @Test
+    fun `plain plant survival follows soil then original fallback and rejects custom contracts`() {
+        val dir = tempDir.resolve("src/main/java/example").createDirectories()
+        val imports = """
+            package example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.BushBlock;
+            import net.minecraft.world.level.block.state.BlockState;
+            import net.minecraft.world.level.BlockGetter;
+            import net.minecraft.world.level.LevelReader;
+            import net.minecraft.core.Direction;
+            import net.minecraft.core.BlockPos;
+        """.trimIndent()
+        val simple = """
+            $imports
+            import net.neoforged.neoforge.common.PlantType;
+            class Reed extends Block implements net.neoforged.neoforge.common.IPlantable {
+                @Override public PlantType getPlantType(BlockGetter level, BlockPos pos) { return PlantType.PLAINS; }
+                @Override public BlockState getPlant(BlockGetter level, BlockPos pos) { return defaultBlockState(); }
+                public boolean canSurvive(BlockState state, LevelReader world, BlockPos pos) {
+                    BlockState below = world.getBlockState(pos.below());
+                    if (below.canSustainPlant(world, pos.below(), Direction.UP, this)) return true;
+                    return below.getBlock() == this;
+                }
+            }
+        """.trimIndent()
+        val bush = """
+            $imports
+            class Stem extends BushBlock {
+                public boolean canSurvive(BlockState state, LevelReader world, BlockPos pos) {
+                    BlockPos below = pos.below();
+                    if (state.getBlock() == this)
+                        return world.getBlockState(below).canSustainPlant(world, below, Direction.UP, this);
+                    return mayPlaceOn(world.getBlockState(below), world, below);
+                }
+            }
+        """.trimIndent()
+        val reed = dir.resolve("Reed.java").apply { writeText(simple) }
+        val stem = dir.resolve("Stem.java").apply { writeText(bush) }
+        val result = StructuralRefactorPass().apply(tempDir)
+        assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+        for (source in listOf(reed.readText(), stem.readText())) {
+            assertTrue("if (!decision.isDefault())" in source && "return decision.isTrue();" in source, source)
+            assertTrue("BlockTags.DIRT" in source && "Blocks.FARMLAND" in source, source)
+            assertFalse("IPlantable" in source || "PlantType" in source || ".isFalse()" in source, source)
+        }
+        assertTrue("return below.getBlock() == this;" in reed.readText())
+        assertTrue("getPlant(level, ground.above())" in reed.readText())
+        assertTrue("mayPlaceOn(soil, level, ground)" in stem.readText())
+        assertTrue("current.getBlock() == this ? current : defaultBlockState()" in stem.readText())
+        for (different in listOf(simple.replace("PLAINS", "CROP"), simple.replace("defaultBlockState()", "level.getBlockState(pos)"))) {
+            reed.writeText(different)
+            val failed = StructuralRefactorPass().apply(tempDir)
+            assertTrue(failed.errors.any { "IPlantable" in it }, failed.errors.joinToString())
+            assertTrue("getPlantType" in reed.readText() && "IPlantable" in reed.readText())
+        }
+    }
+
     private fun createFile(filename: String, content: String): Path {
         val srcDir = tempDir.resolve("src/main/java/com/example")
         srcDir.createDirectories()
