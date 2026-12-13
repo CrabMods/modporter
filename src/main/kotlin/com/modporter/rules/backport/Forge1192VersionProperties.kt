@@ -33,6 +33,110 @@ internal object Forge1192VersionProperties : PlannedChangesAwarePass {
     private val targetVersion = "1.19.2"
     private val targetForge = "43.5.0"
 
+    // This is a veto on conflicting Groovy consumers, not an interpreter or another
+    // mapping channel. An official property alone cannot retarget a literal or a call
+    // that reads different keys. Use the same historical-owner snapshot as GradlePins.
+    private val mappingsWord = Regex("""(?<![\w$])mappings(?![\w$])""")
+    private val minecraftBlock = Regex("""(?m)^[ \t]*minecraft[ \t]*\{""")
+    private val mappingRead = """(?:project\.)?[A-Za-z_]\w*"""
+    private val mappingCall = Regex(
+        """mappings(?:[ \t]+|[ \t]*(\()\s*)channel\s*:\s*('official'|"official"|$mappingRead)\s*,\s*""" +
+            """version\s*:\s*('1\.19\.2'|"1\.19\.2"|$mappingRead)[ \t]*(\))?[ \t]*(?=[;\r\n}]|\z)"""
+    )
+
+    internal fun mappingConsumerMatches(script: String, properties: String): Boolean {
+        if (!mappingsWord.containsMatchIn(script) && "\\u" !in script) return true
+        val rows = literal.findAll(properties).toList()
+        fun role(key: String) = rows.filter { it.groupValues[2] in recognised.getValue(key) }
+        val channels = role("channel")
+        // Other property families are handled (or refused) by the version pass.
+        if (channels.none { it.groupValues[4] == "official" }) return true
+        val code = mappingCode(script) ?: return false
+        val uses = mappingsWord.findAll(code).toList()
+        if (uses.isEmpty()) return true
+        val start = uses.singleOrNull()?.range?.first ?: return false
+        val open = minecraftBlock.findAll(code).singleOrNull()?.range?.last ?: return false
+        var depth = 0
+        var inside = false
+        for ((index, c) in code.withIndex()) {
+            if (index == start && (!inside || depth != 1)) return false
+            if (c == '{') {
+                if (index == open) {
+                    if (depth != 0) return false
+                    inside = true
+                }
+                depth++
+            } else if (c == '}') {
+                if (--depth < 0) return false
+                if (depth == 0) inside = false
+            }
+        }
+        if (depth != 0 || code.take(start).trimEnd(' ', '\t').lastOrNull() !in listOf('\r', '\n', '{', ';')) return false
+        val call = mappingCall.matchAt(code, start) ?: return false
+        if ((call.groups[1] == null) != (call.groups[4] == null)) return false
+        val next = code.substring(call.range.last + 1).trimStart().firstOrNull()
+        if (next != null && next !in "};" && !next.isJavaIdentifierStart()) return false
+        if (Regex("""\bproject\s*(?:=(?!=)|->)|\b(?:def|var|final)\s+project\b""").containsMatchIn(code)) return false
+        val channel = channels.singleOrNull() ?: return false
+        val mapping = role("mapping").singleOrNull() ?: return false
+        fun bound(expression: String, row: MatchResult): Boolean {
+            val key = row.groupValues[2]
+            if (expression.removePrefix("project.") != key) return false
+            // A second active occurrence may declare, shadow or override this property.
+            return Regex("""(?<![\w$])$key(?![\w$])""").findAll(code).singleOrNull() != null
+        }
+        val (_, source, version) = call.destructured
+        if (source !in setOf("'official'", "\"official\"") && !bound(source, channel)) return false
+        return if (version in setOf("'1.19.2'", "\"1.19.2\"")) mapping.groupValues[4] == targetVersion
+        else bound(version, mapping)
+    }
+
+    // Keep code boundaries, comments as whitespace and only the two exact supported
+    // literals as text. Unknown quotes, slash forms and interpolated calls fail closed.
+    private fun mappingCode(script: String): String? {
+        if (script.length > 1_000_000 || "\\u" in script) return null
+        val code = StringBuilder()
+        val keys = recognised.getValue("channel") + recognised.getValue("mapping")
+        var i = 0
+        while (i < script.length) {
+            val c = script[i]
+            when {
+                script.startsWith("//", i) -> {
+                    i = script.indexOfAny(charArrayOf('\r', '\n'), i).let { if (it < 0) script.length else it }
+                }
+                script.startsWith("/*", i) -> {
+                    val end = script.indexOf("*/", i + 2)
+                    if (end < 0) return null
+                    code.append(' ')
+                    i = end + 2
+                }
+                c == '\'' || c == '"' -> {
+                    val first = i
+                    val quote = if (script.startsWith("$c$c$c", i)) "$c$c$c" else "$c"
+                    i += quote.length
+                    while (i < script.length && !script.startsWith(quote, i)) {
+                        if (quote.length == 1 && script[i] in "\r\n") return null
+                        i += if (script[i] == '\\') 2 else 1
+                    }
+                    if (i >= script.length) return null
+                    i += quote.length
+                    val token = script.substring(first, i)
+                    if (c == '"' && '$' in token && mappingsWord.containsMatchIn(token)) return null
+                    val value = token.substring(quote.length, token.length - quote.length)
+                    if (value == "mappings") return null
+                    code.append(when {
+                        quote.length == 1 && (value == "official" || value == targetVersion) -> token
+                        value in keys -> "@$value@"
+                        else -> "@"
+                    })
+                }
+                c == '/' || c == '\\' -> return null
+                else -> { code.append(c); i++ }
+            }
+        }
+        return code.toString()
+    }
+
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
     override fun analyze(projectDir: Path, precedingResults: List<PassResult>) = run(projectDir, false, precedingResults)
@@ -64,6 +168,12 @@ internal object Forge1192VersionProperties : PlannedChangesAwarePass {
         val source = minecraft == sourceVersion && forge.matches(Regex("""47\.\d+\.\d+""")) && mapping == sourceVersion
         val target = minecraft == targetVersion && forge == targetForge && mapping == targetVersion
         if (!source && !target) return reject("Mixed or unsupported Forge, Minecraft or mapping provenance")
+        val build = projectDir.resolve("build.gradle")
+        if (build.exists(LinkOption.NOFOLLOW_LINKS)) {
+            if (!build.isRegularFile(LinkOption.NOFOLLOW_LINKS)) return reject("Cannot verify Gradle mapping consumer")
+            val script = Forge1192HistoricalBuildDispatch.preview(build, prior)
+            if (!mappingConsumerMatches(script, content)) return reject("Unproved ForgeGradle mapping consumer")
+        }
         val changes = mutableListOf<Change>()
         val replacements = linkedMapOf("minecraft" to targetVersion, "forge" to targetForge, "mapping" to targetVersion,
             "minecraftRange" to "[1.19.2]", "forgeRange" to "[43,)", "loaderRange" to "[43,)")
