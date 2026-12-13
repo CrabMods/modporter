@@ -4627,6 +4627,7 @@ bus.addListener(ActualListenerRegistry::register);
                     String global = resourceText("data/forge/loot_modifiers/global_loot_modifiers.json");
                     assertModifierHasCondition(helper, "fishing", "forge:loot_table_id", "minecraft:gameplay/fishing");
                     assertModifierTargetsBlock(helper, "grass_seeds", "minecraft:grass");
+                    assertModifierTargetsBlock(helper, "surface", "minecraft:grass_block");
                 }
 
                 @GameTest
@@ -4651,7 +4652,8 @@ bus.addListener(ActualListenerRegistry::register);
         assertTrue(!content.contains("META-INF/mods.toml"))
         assertTrue(!content.contains("mandatory=false"))
         assertTrue(!content.contains("\"forge:loot_table_id\""))
-        assertTrue(!content.contains("minecraft:grass"))
+        assertTrue(!content.contains("\"minecraft:grass\""))
+        assertTrue(content.contains("\"minecraft:grass_block\""))
     }
 
     @Test

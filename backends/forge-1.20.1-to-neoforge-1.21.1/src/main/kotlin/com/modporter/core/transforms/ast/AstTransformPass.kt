@@ -2,6 +2,7 @@ package com.modporter.core.transforms.ast
 
 import com.modporter.core.pipeline.*
 import com.modporter.mapping.MappingDatabase
+import com.modporter.resources.RESOURCE_ID_RENAMES_121
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
@@ -88,6 +89,7 @@ class AstTransformPass(
             transformer.visit(cu, null)
         }
 
+        if ("block/grass" in source) migrateBlockTextureLocations(cu, file, changes)
         val staleImportsRemoved = removeStaleImports(cu)
 
         // Add missing imports for types introduced by AST transforms
@@ -112,6 +114,35 @@ class AstTransformPass(
         }
 
         return changes
+    }
+
+    // A model generator may store a texture id before passing it to texture().
+    // Match the location factory and exact vanilla path, never arbitrary strings.
+    private fun migrateBlockTextureLocations(cu: CompilationUnit, file: Path, changes: MutableList<Change>) {
+        val location = "net.minecraft.resources.ResourceLocation"
+        val imported = cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == location }
+        for (call in cu.findAll(MethodCallExpr::class.java)) {
+            val owner = call.scope.orElse(null)?.toString() ?: continue
+            if (owner != location && !(owner == "ResourceLocation" && imported)) continue
+            val args = call.arguments
+            val path = when (call.nameAsString) {
+                "parse", "tryParse", "withDefaultNamespace" -> args.singleOrNull()
+                "fromNamespaceAndPath", "tryBuild" -> if (args.size == 2 &&
+                    (args[0] as? StringLiteralExpr)?.asString() == "minecraft") args[1] else null
+                else -> null
+            } as? StringLiteralExpr ?: continue
+            val before = path.asString()
+            val explicit = ':' in before
+            if (explicit && call.nameAsString !in setOf("parse", "tryParse")) continue
+            val id = if (explicit) before else "minecraft:$before"
+            if (!id.startsWith("minecraft:block/")) continue
+            val mapped = RESOURCE_ID_RENAMES_121[id] ?: continue
+            val after = if (explicit) mapped else mapped.removePrefix("minecraft:")
+            changes.add(Change(file = file, line = path.begin.map { it.line }.orElse(0),
+                description = "Update vanilla block texture identifier in a resource location",
+                before = before, after = after, confidence = Confidence.HIGH, ruleId = "ast-rl-block-texture"))
+            path.setString(after)
+        }
     }
 
     /**

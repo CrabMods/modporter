@@ -124,7 +124,7 @@ internal fun normalizeLegacyTagReference(currentKey: String?, value: String): St
     }
 }
 
-private val RESOURCE_ID_RENAMES_121 = mapOf(
+internal val RESOURCE_ID_RENAMES_121 = mapOf(
     "minecraft:grass" to "minecraft:short_grass",
     "minecraft:block/grass" to "minecraft:block/short_grass"
 )
