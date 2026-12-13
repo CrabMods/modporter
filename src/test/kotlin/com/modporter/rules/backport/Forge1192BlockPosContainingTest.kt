@@ -131,11 +131,38 @@ class Forge1192BlockPosContainingTest {
             }
         """)
         add("Position", "package net.minecraft.core; public interface Position {}")
+        val before = caller.readText()
+        val preview = rule.analyze(project)
+        assertEquals(before, caller.readText())
         val result = rule.apply(project)
+        assertEquals(preview, result)
+        assertEquals(1, result.refusals.size)
         assertTrue(result.errors.isEmpty())
         assertEquals(1, result.changes.size)
         assertContains(caller.readText(), "BlockPos.containing(next())")
         assertContains(caller.readText(), "new BlockPos(1.1, 2.2, 3.3)")
+    }
+
+    @Test fun reportTopLevelPackageRootCollisionWithoutEmittingThePositionHelper() {
+        val caller = add("Projection", """
+            package example;
+            import java.util.function.UnaryOperator;
+            import net.minecraft.core.BlockPos;
+            final class Projection {
+                interface Source { <V> V map(UnaryOperator<V> transform); }
+                BlockPos cell(Source s) {
+                    return BlockPos.containing(s.map(p -> p.x() < 0 ? p : null));
+                }
+            }
+        """)
+        val peer = add("OtherFile", "package example; final class net {}")
+        val before = listOf(caller, peer).map { it.readText() }
+        val preview = rule.analyze(project)
+        assertTrue(preview.changes.isEmpty() && preview.errors.isEmpty())
+        assertEquals(1, preview.refusals.size)
+        assertEquals(before, listOf(caller, peer).map { it.readText() })
+        assertEquals(preview, rule.apply(project))
+        assertEquals(before, listOf(caller, peer).map { it.readText() })
     }
 
     private val entityCaller = """

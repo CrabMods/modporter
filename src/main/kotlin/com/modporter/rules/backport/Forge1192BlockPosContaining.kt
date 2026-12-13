@@ -237,7 +237,16 @@ internal object Forge1192BlockPosContaining : Pass {
                     val line = call.name.begin.orElse(null)?.line ?: return fail()
                     var viaPosition = false
                     if (call.arguments.size == 1) {
-                        if (!safeQualifiedName || positionConflict != null) continue
+                        if (!safeQualifiedName) continue
+                        val conflict = positionConflict
+                        if (conflict != null) {
+                            // We know the requested factory, but not the owner of
+                            // the Position used to select the target constructor.
+                            // Nested graphs already report their own unresolved role.
+                            if (nested == null) unbound += RuleRefusal(id, file, line,
+                                "Cannot prove native Position owner: $conflict")
+                            continue
+                        }
                         val (argStart, argEnd) = offsets(call.arguments.single()) ?: return fail()
                         if (end >= argStart) return fail()
                         // A cast disambiguates Vec3, but unlike a method argument it
