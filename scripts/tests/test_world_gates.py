@@ -127,6 +127,34 @@ class WorldGatesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing block use"):
             self.check(self.transcript())
 
+    def test_link_item_must_connect_both_ends_with_the_declared_result(self):
+        item = "create:belt_connector"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed="create:belt")
+        self.samples = {"BLOCK/" + item: block}
+        with self.assertRaisesRegex(ValueError, "Missing native two-point placement"):
+            self.check(self.transcript())
+        block["linkedAnchors"] = 2
+        self.assertTrue(self.check(self.transcript())["passed"])
+        block["placed"] = "create:shaft"
+        with self.assertRaisesRegex(ValueError, "Missing native two-point placement"):
+            self.check(self.transcript())
+
+    def test_supported_placements_require_the_verified_fixture_and_real_target(self):
+        item = "create:andesite_tunnel"
+        self.manifest = dict(targetModId="create", expectedRegisteredItemIds=[item])
+        self.inventory = dict(BLOCK=[item], ITEM=[], MOB=[])
+        block = dict(clientLoaded=True, placed=item)
+        self.samples = {"BLOCK/" + item: block}
+        with self.assertRaisesRegex(ValueError, "Missing verified placement support"):
+            self.check(self.transcript())
+        block["supportLayout"] = "create:horizontal_belt"
+        self.assertTrue(self.check(self.transcript())["passed"])
+        block["supportLayout"] = "unverified"
+        with self.assertRaisesRegex(ValueError, "Missing verified placement support"):
+            self.check(self.transcript())
+
     def test_disabled_spawner_is_a_persistent_block_and_its_mob_is_still_required(self):
         # TeamTwilight/twilightforest@1bc3a4c21213bc443967e92125613cb9ef47891e
         # FinalBossSpawnerBlockEntity.spawnMyBoss returns false. BossSpawnerBlockEntity.tick

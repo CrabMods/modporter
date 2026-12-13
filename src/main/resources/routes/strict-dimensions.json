@@ -11,6 +11,25 @@
     "create:package": "create:cardboard_package_12x10"
   },
   "blockUseSummons": ["create:package"],
+  "linkPlacements": {
+    "create:belt_connector": {
+      "anchor": "create:shaft",
+      "properties": {"axis": "z"},
+      "result": "create:belt",
+      "waitTicks": 6
+    }
+  },
+  "blockSupports": {
+    "create:andesite_tunnel": "create:horizontal_belt",
+    "create:brass_tunnel": "create:horizontal_belt"
+  },
+  "supportLayouts": {
+    "create:horizontal_belt": [
+      {"x": -1, "z": 0, "block": "create:belt", "properties": {"facing": "east", "slope": "horizontal", "part": "start"}},
+      {"x": 0, "z": 0, "block": "create:belt", "properties": {"facing": "east", "slope": "horizontal", "part": "middle"}},
+      {"x": 1, "z": 0, "block": "create:belt", "properties": {"facing": "east", "slope": "horizontal", "part": "end"}}
+    ]
+  },
   "naturalMobs": {
     "aether:the_aether": [
       "aether:sheepuff"

@@ -212,6 +212,14 @@ abstract class ModPorterContentGate {
             LOG.info("[ModPorterContent] PASS {} {}", namespace, completed.size());
             return true;
         }
+        if (current.subject().kind() == Kind.BLOCK && current.networkId() == -3) {
+            Live live = current;
+            var link = linkPlacement(live.subject());
+            if (server.getTickCount() - live.startTick() < link.get("waitTicks").getAsInt()) return false;
+            if (!anchorsPresent(mc.level, live.pos(), link.get("anchor").getAsString())) return false;
+            pending = server.submit(() -> finishLink(live));
+            return false;
+        }
         if (current.subject().kind() == Kind.BLOCK && current.networkId() == -2) {
             if (!mc.level.tickRateManager().isFrozen() || ++settle < 2) return false;
             Live live = current;
@@ -383,7 +391,9 @@ abstract class ModPorterContentGate {
         if (!mc.level.isLoaded(current.pos())) return false;
         Subject subject = current.subject();
         if (subject.kind() == Kind.BLOCK) {
-            return blockId(mc.level.getBlockState(current.pos()).getBlock()).equals(current.placed());
+            return blockId(mc.level.getBlockState(current.pos()).getBlock()).equals(current.placed())
+                && (linkPlacement(subject) == null || anchorsPresent(mc.level, current.pos(), current.placed()))
+                && supportsPresent(mc.level, current.pos(), subject.id());
         }
         Entity entity = mc.level.getEntity(current.networkId());
         if (entity == null || !entity.isAlive() || !entity.getUUID().equals(current.uuid())) return false;
@@ -530,12 +540,131 @@ abstract class ModPorterContentGate {
     }
 
     private Live placeBlock(ServerPlayer player, ServerLevel level, Subject subject, BlockPos pos) {
+        var link = linkPlacement(subject);
+        if (link != null) {
+            String anchorId = link.get("anchor").getAsString();
+            var anchor = configuredBlock(anchorId, link.getAsJsonObject("properties"));
+            if (holdingTicks || anchorId.equals(link.get("result").getAsString()) ||
+                    !level.getBlockState(pos).isAir() || link.get("waitTicks").getAsInt() < 1)
+                throw new IllegalStateException("Invalid link placement for " + subject.id());
+            level.setBlock(pos.west(), anchor, Block.UPDATE_CLIENTS);
+            level.setBlock(pos.east(), anchor, Block.UPDATE_CLIENTS);
+            if (!anchorsPresent(level, pos, anchorId)) throw new IllegalStateException("Link anchor setup failed");
+            useAnchor(level, player, subject, pos.west());
+            if (!level.getBlockState(pos).isAir()) throw new IllegalStateException("Premature link placement");
+            return new Live(subject, -3, null, pos, anchorId, server.getTickCount());
+        }
         if (holdingTicks) {
             beforeActivation = new HashSet<>();
             for (Entity entity : level.getAllEntities()) beforeActivation.add(entity.getUUID());
         }
-        String placed = place(player, level, pos, (BlockItem) subject.item());
+        String placed;
+        if (supportLayout(subject.id()) != null) {
+            prepareSupports(level, pos, subject);
+            if (!useOn(player, level, pos.below(), Direction.UP, pos, (BlockItem) subject.item()))
+                throw new IllegalStateException("Item did not place a block on its support: " + subject.id());
+            placed = blockId(level.getBlockState(pos).getBlock());
+        } else {
+            placed = place(player, level, pos, (BlockItem) subject.item());
+        }
         return new Live(subject, -1, null, pos, placed, server.getTickCount());
+    }
+
+    private com.google.gson.JsonObject linkPlacement(Subject subject) {
+        var links = policy.getAsJsonObject("linkPlacements");
+        return links == null ? null : links.getAsJsonObject(subject.id());
+    }
+
+    private static boolean anchorsPresent(net.minecraft.world.level.BlockGetter level, BlockPos center, String expected) {
+        return blockId(level.getBlockState(center.west()).getBlock()).equals(expected)
+            && blockId(level.getBlockState(center.east()).getBlock()).equals(expected);
+    }
+
+    private void useAnchor(ServerLevel level, ServerPlayer player, Subject subject, BlockPos pos) {
+        if (player.getMainHandItem().getItem() != subject.item()) throw new IllegalStateException("Link item lost");
+        var point = Vec3.atCenterOf(pos).add(0, 0.5, 0);
+        var hit = new BlockHitResult(point, Direction.UP, pos, false);
+        player.lookAt(EntityAnchorArgument.Anchor.EYES, point);
+        if (!player.gameMode.useItemOn(player, level, player.getMainHandItem(), InteractionHand.MAIN_HAND, hit).consumesAction())
+            throw new IllegalStateException("Link interaction rejected at " + pos);
+    }
+
+    private Live finishLink(Live live) {
+        var level = server.overworld();
+        var link = linkPlacement(live.subject());
+        var pos = live.pos();
+        if (!level.getBlockState(pos).isAir() || !anchorsPresent(level, pos, live.placed()))
+            throw new IllegalStateException("Link setup changed before the second interaction");
+        useAnchor(level, player(), live.subject(), pos.east());
+        var result = link.get("result").getAsString();
+        Block block = level.getBlockState(pos).getBlock();
+        if (block != ((BlockItem) live.subject().item()).getBlock() || !blockId(block).equals(result) ||
+            !anchorsPresent(level, pos, result)) throw new IllegalStateException("Link item did not connect both anchors");
+        return new Live(live.subject(), -1, null, pos, result, server.getTickCount());
+    }
+
+    private String supportLayout(String id) {
+        var bindings = policy.getAsJsonObject("blockSupports");
+        return bindings != null && bindings.has(id) ? bindings.get(id).getAsString() : null;
+    }
+
+    private static BlockPos supportPos(BlockPos target, com.google.gson.JsonObject cell) {
+        int dx = cell.get("x").getAsInt(), dz = cell.get("z").getAsInt();
+        if (dx < -2 || dx > 2 || dz < -1 || dz > 2)
+            throw new IllegalStateException("Support exceeds owned test floor");
+        return target.offset(dx, -1, dz);
+    }
+
+    private static <T extends Comparable<T>> net.minecraft.world.level.block.state.BlockState withSupportProperty(
+            net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.world.level.block.state.properties.Property<T> key, String value) {
+        return state.setValue(key, key.getValue(value).orElseThrow());
+    }
+
+    private static net.minecraft.world.level.block.state.BlockState configuredBlock(String id, com.google.gson.JsonObject properties) {
+        Block block = null;
+        for (Block candidate : BuiltInRegistries.BLOCK) if (blockId(candidate).equals(id)) { block = candidate; break; }
+        if (block == null) throw new IllegalStateException("Missing support block " + id);
+        var state = block.defaultBlockState();
+        for (var prop : properties.entrySet()) {
+            var key = block.getStateDefinition().getProperty(prop.getKey());
+            if (key == null) throw new IllegalStateException("Unknown support property " + prop.getKey());
+            state = withSupportProperty(state, key, prop.getValue().getAsString());
+        }
+        return state;
+    }
+
+    // Only the supporting floor may be built by the fixture. The target cell
+    // stays empty until the real item is used by the test player.
+    private void prepareSupports(ServerLevel level, BlockPos target, Subject subject) {
+        String layout = supportLayout(subject.id());
+        Set<BlockPos> installed = new HashSet<>();
+        for (var entry : policy.getAsJsonObject("supportLayouts").getAsJsonArray(layout)) {
+            var cell = entry.getAsJsonObject();
+            BlockPos pos = supportPos(target, cell);
+            String id = cell.get("block").getAsString();
+            if (!installed.add(pos) || id.equals(subject.id())) throw new IllegalStateException("Invalid support " + cell);
+            var state = configuredBlock(id, cell.getAsJsonObject("properties"));
+            level.setBlock(pos, state, Block.UPDATE_CLIENTS);
+            if (level.getBlockState(pos) != state) throw new IllegalStateException("Failed to install " + id);
+        }
+        if (!installed.contains(target.below()) || !level.getBlockState(target).isAir())
+            throw new IllegalStateException("Bad support layout for " + subject.id());
+    }
+
+    private boolean supportsPresent(net.minecraft.world.level.BlockGetter level, BlockPos target, String id) {
+        String layout = supportLayout(id);
+        if (layout == null) return true;
+        for (var entry : policy.getAsJsonObject("supportLayouts").getAsJsonArray(layout)) {
+            var cell = entry.getAsJsonObject();
+            var state = level.getBlockState(supportPos(target, cell));
+            if (!blockId(state.getBlock()).equals(cell.get("block").getAsString())) return false;
+            for (var prop : cell.getAsJsonObject("properties").entrySet()) {
+                var key = state.getBlock().getStateDefinition().getProperty(prop.getKey());
+                if (key == null || withSupportProperty(state, key, prop.getValue().getAsString()) != state) return false;
+            }
+        }
+        return true;
     }
 
     private void releaseTicks() {
@@ -823,6 +952,14 @@ abstract class ModPorterContentGate {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("clientLoaded", true);
         if (subject.kind() == Kind.BLOCK) {
+            if (linkPlacement(subject) != null) {
+                if (!anchorsPresent(level, live.pos(), live.placed())) throw new IllegalStateException("Lost link segments");
+                result.put("linkedAnchors", 2);
+            }
+            if (supportLayout(subject.id()) != null) {
+                if (!supportsPresent(level, live.pos(), subject.id())) throw new IllegalStateException("Lost block supports: " + subject.id());
+                result.put("supportLayout", supportLayout(subject.id()));
+            }
             if (placements.has(subject.id())) {
                 if (spawnedByPlacement.isEmpty() || !placementEntities(live).equals(spawnedByPlacement)) {
                     throw new IllegalStateException("Unconfirmed activation " + subject.id());

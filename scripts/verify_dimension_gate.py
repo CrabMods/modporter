@@ -194,6 +194,18 @@ def verify(logs, inputs, harness=None, manifest=None, namespace=None, audit=None
     for item in coverage["inventory"]["BLOCK"]:
         effect = policy.get("consumedPlacements", {}).get(item)
         observed = coverage["observations"][f"BLOCK/{item}"]
+        link = policy.get("linkPlacements", {}).get(item)
+        if link is not None:
+            require(observed.get("placed") == link["result"] and observed.get("linkedAnchors") == 2,
+                    f"Missing native two-point placement for {item}")
+        else:
+            require("linkedAnchors" not in observed, f"Unapproved link placement for {item}")
+        layout = policy.get("blockSupports", {}).get(item)
+        if layout is not None:
+            require(policy.get("supportLayouts", {}).get(layout) and observed.get("supportLayout") == layout,
+                    f"Missing verified placement support for {item}")
+        else:
+            require("supportLayout" not in observed, f"Unapproved placement support for {item}")
         if effect is not None:
             spawned = observed.get("spawnedUuids")
             require(effect["entity"] in coverage["inventory"]["MOB"] and observed.get("spawnedType") == effect["entity"]
