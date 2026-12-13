@@ -468,6 +468,7 @@ class Neo2612BuildPass(
         }.toList().asReversed().forEach {
             result = result.replaceRange(it.range, "clientData()")
         }
+        if (!kotlinDsl) result = qualifyBareDataRun(result, dependencyPlan.finalProperties["mod_id"])
         if (!kotlinDsl && result.contains("modporter_gametest_dimensions")) {
             val newline = if ("\r\n" in result) "\r\n" else "\n"
             val dataMajor = requireNotNull(context.target.dataPackFormat)
@@ -487,6 +488,25 @@ class Neo2612BuildPass(
             }
         }
         return dependencies.migrate(result, blocks(result, listOf("dependencies")), kotlinDsl, dependencyPlan)
+    }
+
+    // Empty --mod makes the 26.1 client generator shut down the shared executor
+    // before NeoForge starts its lookup. Only supply arguments for a bare run
+    // and a single, property-backed mod declaration. Keep explicit runs intact.
+    private fun qualifyBareDataRun(script: String, modId: String?): String {
+        if (modId == null || !modId.matches(Regex("[a-z][a-z0-9_]{1,63}"))) return script
+        val runs = blocks(script, listOf("neoForge", "runs", "data")).singleOrNull() ?: return script
+        val mods = blocks(script, listOf("neoForge", "mods")).singleOrNull() ?: return script
+        val active = SourceMask.mask(script, literals = false)
+        if (!Regex("""mods\s*\{\s*"\$\{mod_id}"\s*\{\s*sourceSet\s+sourceSets\.main\s*;?\s*}\s*}""")
+                .matches(active.substring(mods))) return script
+        val masked = SourceMask.mask(script)
+        if (Regex("""\b(?:programArguments?|args)\b""").containsMatchIn(masked)) return script
+        val body = active.substring(runs)
+        if (!Regex("""data\s*\{\s*clientData\s*\(\s*\)\s*;?\s*}""").matches(body)) return script
+        val end = masked.indexOf(')', runs.first + body.indexOf("clientData")) + 1
+        val args = "; programArguments.addAll '--mod', mod_id, '--all', '--output', file('src/generated/resources').absolutePath"
+        return script.replaceRange(end, end, args)
     }
 
     private fun usesNeoGradle(script: String): Boolean {

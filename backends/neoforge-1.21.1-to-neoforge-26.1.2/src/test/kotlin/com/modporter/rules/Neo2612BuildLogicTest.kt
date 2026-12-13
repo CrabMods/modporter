@@ -17,6 +17,34 @@ class Neo2612BuildLogicTest {
     private fun context() = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "26.1.2")), allowExperimental = true)
     private fun put(root: Path, name: String, value: String) = root.resolve(name).also { it.parent.createDirectories(); it.writeText(value.trimIndent() + "\n") }
 
+    @Test fun `bare datagen targets the declared mod without overriding authored run arguments`() {
+        val script = """
+            plugins { id 'net.neoforged.moddev' }
+            neoForge {
+                runs {
+                    configureEach { systemProperty 'enabled', mod_id }
+                    data { data() }
+                }
+                mods { "${'$'}{mod_id}" { sourceSet sourceSets.main } }
+            }
+        """.trimIndent()
+        val pass = Neo2612BuildPass(context())
+        fun migrate(name: String, input: String, id: String = "sample"): String {
+            val root = temp.resolve(name).createDirectories()
+            put(root, "gradle.properties", "mod_id=$id")
+            val file = put(root, "build.gradle", input)
+            assertEquals(emptyList(), pass.apply(root).errors)
+            assertEquals(0, pass.apply(root).changeCount)
+            return file.readText()
+        }
+        val args = "programArguments.addAll '--mod', mod_id, '--all', '--output', file('src/generated/resources').absolutePath"
+        assertContains(migrate("bare", script), "clientData(); $args")
+        assertFalse(args in migrate("custom", script.replace("data()", "data(); programArguments.add '--all'")))
+        assertFalse(args in migrate("shared", script.replace("configureEach {", "configureEach { programArguments.add '--flat';")))
+        assertFalse(args in migrate("unknown", script.replace("sourceSets.main", "sourceSets.test")))
+        assertFalse(args in migrate("invalid", script, "bad.id"))
+    }
+
     @Test fun `only compiled shared Java projects use target game classes and generated helpers`() {
         val root = temp.resolve("joined").createDirectories()
         put(root, "settings.gradle", "include 'shared', 'loader', 'unrelated'")
