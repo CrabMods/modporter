@@ -8,7 +8,6 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
-import com.github.javaparser.ast.expr.IntegerLiteralExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -65,8 +64,8 @@ internal class ForgeNativeCropRandom : Pass {
             use.findAncestor(MethodDeclaration::class.java).orElse(null) !== method) return false
         val draw = use.parentNode.orElse(null) as? MethodCallExpr ?: return false
         if (draw.scope.orElse(null) !== use || draw.nameAsString != "nextInt" || draw.typeArguments.isPresent) return false
-        val bound = draw.arguments.singleOrNull() as? IntegerLiteralExpr ?: return false
-        return bound.value.matches(Regex("[1-9][0-9]*")) && (bound.value.toIntOrNull() ?: 0) > 0
+        val bound = draw.arguments.singleOrNull() ?: return false
+        return positiveJavaIntBound(bound)
     }
 
     private fun migrate(project: Path, apply: Boolean): PassResult {

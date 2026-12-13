@@ -36,6 +36,16 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
+/** Require a strictly positive Java int literal; retain the original draw expression. */
+@JvmSynthetic
+internal fun positiveJavaIntBound(expr: Expression): Boolean {
+    var value = expr
+    while (value is EnclosedExpr) value = value.inner
+    val literal = value as? IntegerLiteralExpr ?: return false
+    val number = runCatching { literal.asNumber() }.getOrNull()
+    return number is Int && number > 0
+}
+
 /** Migrates specific vanilla Random producers without adapting arbitrary Random instances. */
 internal class BlockTickRandomSource : Pass {
     override val name = "Forge native API RandomSource"
@@ -187,13 +197,6 @@ internal class BlockTickRandomSource : Pass {
                     edits += start to start + "Random".length
                     changes += Change(file, range.begin.line, label,
                         "Random", target, Confidence.MEDIUM, rule)
-                }
-                fun positiveJavaIntBound(expr: Expression): Boolean {
-                    var value = expr
-                    while (value is EnclosedExpr) value = value.inner
-                    val literal = value as? IntegerLiteralExpr ?: return false
-                    val number = runCatching { literal.asNumber() }.getOrNull()
-                    return number is Int && number > 0
                 }
                 fun unsupportedPositiveBound(call: MethodCallExpr) =
                     call.nameAsString == "nextInt" && call.arguments.size == 1 &&
