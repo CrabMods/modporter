@@ -1,0 +1,117 @@
+// AT: public net.minecraft.entity.passive.EntityTameable field_70911_d # aiSit
+package $C;
+
+import java.util.List;
+import java.util.UUID;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.ai.EntityAISit;
+import net.minecraft.entity.passive.EntityTameable;
+import net.minecraft.entity.projectile.EntityTippedArrow;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.pathfinding.PathNavigate;
+import net.minecraft.pathfinding.PathNavigateGround;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.world.World;
+
+public final class LegacyEntities {
+    public interface BossMarker {}
+
+    private LegacyEntities() {}
+
+    public static boolean isBoss(Object obj) {
+        return obj instanceof BossMarker || (obj instanceof Entity && !((Entity) obj).isNonBoss());
+    }
+
+    public static Entity getRiddenByEntity(Entity entity) {
+        if (entity == null) {
+            return null;
+        }
+        List<Entity> passengers = entity.getPassengers();
+        return passengers.isEmpty() ? null : passengers.get(0);
+    }
+
+    public static void mountEntity(Entity rider, Entity target) {
+        if (rider == null) {
+            return;
+        }
+        if (target == null) {
+            rider.dismountRidingEntity();
+        } else {
+            rider.startRiding(target, true);
+        }
+    }
+
+    public static void mountOrDismount(Runnable dismount, Runnable mount, Entity target) {
+        if (target == null) {
+            dismount.run();
+        } else {
+            mount.run();
+        }
+    }
+
+    public static void updateRiderPosition(Entity vehicle) {
+        Entity passenger = getRiddenByEntity(vehicle);
+        if (passenger != null) {
+            vehicle.updatePassenger(passenger);
+        }
+    }
+
+    public static EntityEquipmentSlot equipmentSlot(int legacySlot) {
+        switch (legacySlot) {
+            case 1: return EntityEquipmentSlot.FEET;
+            case 2: return EntityEquipmentSlot.LEGS;
+            case 3: return EntityEquipmentSlot.CHEST;
+            case 4: return EntityEquipmentSlot.HEAD;
+            case 0:
+            default: return EntityEquipmentSlot.MAINHAND;
+        }
+    }
+
+    public static EntityAISit aiSit(EntityTameable entity) {
+        if (entity == null) {
+            return null;
+        }
+        if (entity.aiSit == null) {
+            entity.aiSit = new EntityAISit(entity);
+        }
+        return entity.aiSit;
+    }
+
+    public static void setOwnerId(EntityTameable entity, String uuidString) {
+        if (entity == null) {
+            return;
+        }
+        if (uuidString == null || uuidString.trim().isEmpty()) {
+            entity.setOwnerId(null);
+            return;
+        }
+        try {
+            entity.setOwnerId(UUID.fromString(uuidString.trim()));
+        } catch (IllegalArgumentException e) {
+            entity.setOwnerId(null);
+        }
+    }
+
+    public static void setAvoidsWater(PathNavigate nav, boolean avoids) {
+        if (nav instanceof PathNavigateGround) {
+            ((PathNavigateGround) nav).setCanSwim(!avoids);
+        }
+    }
+
+    public static EntityTippedArrow createArrow(World world, EntityLivingBase shooter, float velocity) {
+        EntityTippedArrow arrow = new EntityTippedArrow(world, shooter);
+        arrow.shoot(shooter, shooter.rotationPitch, shooter.rotationYaw, 0.0F, velocity, 1.0F);
+        return arrow;
+    }
+
+    public static EntityTippedArrow createAimedArrow(World world, EntityLivingBase shooter, EntityLivingBase target, float velocity, float inaccuracy) {
+        EntityTippedArrow arrow = new EntityTippedArrow(world, shooter);
+        double d0 = target.posX - shooter.posX;
+        double d1 = target.getEntityBoundingBox().minY + (double) (target.height / 3.0F) - arrow.posY;
+        double d2 = target.posZ - shooter.posZ;
+        double d3 = (double) MathHelper.sqrt(d0 * d0 + d2 * d2);
+        arrow.shoot(d0, d1 + d3 * 0.20000000298023224D, d2, velocity, inaccuracy);
+        return arrow;
+    }
+}

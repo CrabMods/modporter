@@ -1,0 +1,49 @@
+package $C;
+
+import com.google.common.base.Optional;
+import java.util.Collections;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.ItemOverride;
+import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.item.ItemStack;
+import net.minecraft.world.World;
+import net.minecraftforge.client.model.pipeline.UnpackedBakedQuad;
+import net.minecraftforge.common.model.IModelPart;
+import net.minecraftforge.common.model.IModelState;
+import net.minecraftforge.common.model.TRSRTransformation;
+
+public final class LegacyModels {
+    public interface SmartItemHandler {
+        IBakedModel handleItemState(ItemStack stack);
+    }
+
+    private LegacyModels() {}
+
+    public static ItemOverrideList itemOverrides(final SmartItemHandler handler) {
+        return new ItemOverrideList(Collections.<ItemOverride>emptyList()) {
+            @Override
+            public IBakedModel handleItemState(IBakedModel original, ItemStack stack, World world, EntityLivingBase entity) {
+                IBakedModel result = handler.handleItemState(stack);
+                return result != null ? result : original;
+            }
+        };
+    }
+
+    public static Optional<TRSRTransformation> applyState(IModelState state, Optional<? extends IModelPart> part) {
+        java.util.Optional<? extends IModelPart> javaPart = part != null && part.isPresent()
+            ? java.util.Optional.<IModelPart>of(part.get())
+            : java.util.Optional.<IModelPart>empty();
+        java.util.Optional<TRSRTransformation> result = state.apply(javaPart);
+        return result.isPresent() ? Optional.of(result.get()) : Optional.<TRSRTransformation>absent();
+    }
+
+    public static UnpackedBakedQuad buildQuad(UnpackedBakedQuad.Builder builder) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.getTextureMapBlocks() != null) {
+            builder.setTexture(mc.getTextureMapBlocks().getMissingSprite());
+        }
+        return builder.build();
+    }
+}

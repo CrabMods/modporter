@@ -279,6 +279,7 @@ net.minecraftforge.client.model.animation.IJointClip	net.minecraftforge.common.m
 net.minecraftforge.client.model.animation.ITimeValue	net.minecraftforge.common.animation.ITimeValue
 net.minecraftforge.client.model.animation.JointClips	net.minecraftforge.common.model.animation.JointClips
 net.minecraftforge.client.model.animation.TimeValues	net.minecraftforge.common.animation.TimeValues
+net.minecraftforge.event.entity.player.EntityInteractEvent	net.minecraftforge.event.entity.player.PlayerInteractEvent$EntityInteract
 net.minecraftforge.fml.common.registry.GameData	net.minecraftforge.registries.GameData
 net.minecraftforge.fml.common.registry.ObjectHolderRef	net.minecraftforge.registries.ObjectHolderRef
 net.minecraftforge.fml.common.registry.ObjectHolderRegistry	net.minecraftforge.registries.ObjectHolderRegistry

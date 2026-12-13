@@ -1,0 +1,266 @@
+// AT: public net.minecraft.network.datasync.EntityDataManager field_187233_b # entity
+// AT: public net.minecraft.network.datasync.EntityDataManager field_187234_c # entries
+// AT: public net.minecraft.entity.Entity field_184240_ax # FLAGS
+// AT: public net.minecraft.entity.passive.EntityTameable field_184755_bv # TAMED
+package $C;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.passive.AbstractHorse;
+import net.minecraft.entity.passive.EntityTameable;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.network.datasync.DataParameter;
+import net.minecraft.network.datasync.DataSerializer;
+import net.minecraft.network.datasync.DataSerializers;
+import net.minecraft.network.datasync.EntityDataManager;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Rotations;
+
+public final class LegacyDataWatcher {
+    private static final Map<Class<? extends Entity>, Map<Integer, DataParameter<?>>> PARAMS =
+        new HashMap<Class<? extends Entity>, Map<Integer, DataParameter<?>>>();
+
+    private LegacyDataWatcher() {}
+
+    @SuppressWarnings("unchecked")
+    private static Class<? extends Entity> ownerClass(Entity e) {
+        if (e == null) {
+            return Entity.class;
+        }
+        return (e instanceof EntityPlayer) ? EntityPlayer.class : e.getClass();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static synchronized <T> DataParameter<T> getOrCreate(EntityDataManager dm, int id, DataSerializer<T> serializer) {
+        Class<? extends Entity> cls = ownerClass(dm.entity);
+        Map<Integer, DataParameter<?>> byId = PARAMS.get(cls);
+        if (byId == null) {
+            byId = new HashMap<Integer, DataParameter<?>>();
+            PARAMS.put(cls, byId);
+        }
+        DataParameter<T> existing = (DataParameter<T>) byId.get(id);
+        if (existing == null) {
+            existing = EntityDataManager.createKey(cls, serializer);
+            byId.put(id, existing);
+        }
+        return existing;
+    }
+
+    private static synchronized DataParameter<?> findParam(Entity entity, int id) {
+        if (entity == null) {
+            return null;
+        }
+        Class<?> cur = entity instanceof EntityPlayer ? EntityPlayer.class : entity.getClass();
+        while (cur != null && Entity.class.isAssignableFrom(cur)) {
+            Map<Integer, DataParameter<?>> byId = PARAMS.get(cur);
+            if (byId != null) {
+                DataParameter<?> found = byId.get(id);
+                if (found != null) {
+                    return found;
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    private static <T> void registerOrSet(EntityDataManager dm, DataParameter<T> param, T val) {
+        if (dm.entries.containsKey(param.getId())) {
+            dm.set(param, val);
+        } else {
+            dm.register(param, val);
+        }
+    }
+
+    public static void addObject(EntityDataManager dm, int id, Object value) {
+        if (dm == null) {
+            return;
+        }
+        if (value instanceof Byte) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.BYTE), (Byte) value);
+        } else if (value instanceof Short) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.VARINT), Integer.valueOf(((Short) value).intValue()));
+        } else if (value instanceof Integer) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.VARINT), (Integer) value);
+        } else if (value instanceof Float) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.FLOAT), (Float) value);
+        } else if (value instanceof String) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.STRING), (String) value);
+        } else if (value instanceof ItemStack) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.ITEM_STACK), LegacyItemStacks.nonNull((ItemStack) value));
+        } else if (value instanceof BlockPos) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.BLOCK_POS), (BlockPos) value);
+        } else if (value instanceof Rotations) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.ROTATIONS), (Rotations) value);
+        } else if (value instanceof NBTTagCompound) {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.COMPOUND_TAG), (NBTTagCompound) value);
+        } else {
+            registerOrSet(dm, getOrCreate(dm, id, DataSerializers.STRING), value == null ? "" : String.valueOf(value));
+        }
+    }
+
+    public static void addObjectByDataType(EntityDataManager dm, int id, int type) {
+        switch (type) {
+            case 0: addObject(dm, id, Byte.valueOf((byte) 0)); break;
+            case 1:
+            case 2: addObject(dm, id, Integer.valueOf(0)); break;
+            case 3: addObject(dm, id, Float.valueOf(0.0F)); break;
+            case 4: addObject(dm, id, ""); break;
+            case 5: addObject(dm, id, ItemStack.EMPTY); break;
+            case 6: addObject(dm, id, BlockPos.ORIGIN); break;
+            case 7: addObject(dm, id, new Rotations(0.0F, 0.0F, 0.0F)); break;
+            default: addObject(dm, id, Integer.valueOf(0)); break;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void updateObject(EntityDataManager dm, int id, Object value) {
+        if (dm == null) {
+            return;
+        }
+        DataParameter<?> param = findParam(dm.entity, id);
+        if (param != null) {
+            DataSerializer<?> ser = param.getSerializer();
+            Object coerced = value;
+            if (ser == DataSerializers.BYTE && value instanceof Number) {
+                coerced = Byte.valueOf(((Number) value).byteValue());
+            } else if (ser == DataSerializers.VARINT && value instanceof Number) {
+                coerced = Integer.valueOf(((Number) value).intValue());
+            } else if (ser == DataSerializers.FLOAT && value instanceof Number) {
+                coerced = Float.valueOf(((Number) value).floatValue());
+            } else if (ser == DataSerializers.STRING) {
+                coerced = value == null ? "" : String.valueOf(value);
+            } else if (ser == DataSerializers.ITEM_STACK) {
+                coerced = LegacyItemStacks.nonNull((ItemStack) value);
+            }
+            registerOrSet(dm, (DataParameter<Object>) param, coerced);
+            return;
+        }
+        Entity entity = dm.entity;
+        if (id == 0 && entity != null && value instanceof Number) {
+            dm.set(Entity.FLAGS, Byte.valueOf(((Number) value).byteValue()));
+        } else if (id == 1 && entity != null && value instanceof Number) {
+            entity.setAir(((Number) value).intValue());
+        } else if (id == 2 && entity != null && value != null) {
+            entity.setCustomNameTag(String.valueOf(value));
+        } else if (id == 6 && entity instanceof EntityLivingBase && value instanceof Number) {
+            ((EntityLivingBase) entity).setHealth(((Number) value).floatValue());
+        } else if (id == 16 && entity instanceof EntityTameable && value instanceof Number) {
+            dm.set(EntityTameable.TAMED, Byte.valueOf(((Number) value).byteValue()));
+        } else if (id == 17 && entity instanceof EntityTameable) {
+            LegacyEntities.setOwnerId((EntityTameable) entity, value == null ? "" : String.valueOf(value));
+        } else if (id == 21 && entity instanceof AbstractHorse) {
+            UUID parsed = parseUuid(value);
+            ((AbstractHorse) entity).setOwnerUniqueId(parsed);
+        }
+    }
+
+    private static UUID parseUuid(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String s = String.valueOf(value).trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(s);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    public static byte getByte(EntityDataManager dm, int id) {
+        if (dm == null) return 0;
+        DataParameter<?> p = findParam(dm.entity, id);
+        if (p != null && dm.entries.containsKey(p.getId())) {
+            Object v = dm.get(p);
+            if (v instanceof Number) return ((Number) v).byteValue();
+        }
+        if (id == 16 && dm.entity instanceof EntityTameable) {
+            return dm.get(EntityTameable.TAMED).byteValue();
+        }
+        if (id == 0 && dm.entity != null) {
+            return dm.get(Entity.FLAGS).byteValue();
+        }
+        return 0;
+    }
+
+    public static short getShort(EntityDataManager dm, int id) {
+        return (short) getInt(dm, id);
+    }
+
+    public static int getInt(EntityDataManager dm, int id) {
+        if (dm == null) return 0;
+        DataParameter<?> p = findParam(dm.entity, id);
+        if (p != null && dm.entries.containsKey(p.getId())) {
+            Object v = dm.get(p);
+            if (v instanceof Number) return ((Number) v).intValue();
+        }
+        if (id == 1 && dm.entity != null) {
+            return dm.entity.getAir();
+        }
+        return 0;
+    }
+
+    public static float getFloat(EntityDataManager dm, int id) {
+        if (dm == null) return 0.0F;
+        DataParameter<?> p = findParam(dm.entity, id);
+        if (p != null && dm.entries.containsKey(p.getId())) {
+            Object v = dm.get(p);
+            if (v instanceof Number) return ((Number) v).floatValue();
+        }
+        if (id == 6 && dm.entity instanceof EntityLivingBase) {
+            return ((EntityLivingBase) dm.entity).getHealth();
+        }
+        return 0.0F;
+    }
+
+    public static String getString(EntityDataManager dm, int id) {
+        if (dm == null) return "";
+        DataParameter<?> p = findParam(dm.entity, id);
+        if (p != null && dm.entries.containsKey(p.getId())) {
+            Object v = dm.get(p);
+            return v == null ? "" : String.valueOf(v);
+        }
+        if (id == 21 && dm.entity instanceof AbstractHorse) {
+            UUID u = ((AbstractHorse) dm.entity).getOwnerUniqueId();
+            return u == null ? "" : u.toString();
+        }
+        if (id == 17 && dm.entity instanceof EntityTameable) {
+            UUID u = ((EntityTameable) dm.entity).getOwnerId();
+            return u == null ? "" : u.toString();
+        }
+        if (id == 2 && dm.entity != null) {
+            return dm.entity.getCustomNameTag();
+        }
+        return "";
+    }
+
+    public static ItemStack getItemStack(EntityDataManager dm, int id) {
+        if (dm == null) return ItemStack.EMPTY;
+        DataParameter<?> p = findParam(dm.entity, id);
+        if (p != null && dm.entries.containsKey(p.getId())) {
+            Object v = dm.get(p);
+            if (v instanceof ItemStack) {
+                return LegacyItemStacks.nonNull((ItemStack) v);
+            }
+        }
+        return ItemStack.EMPTY;
+    }
+
+    public static Rotations getRotations(EntityDataManager dm, int id) {
+        if (dm == null) return new Rotations(0.0F, 0.0F, 0.0F);
+        DataParameter<?> p = findParam(dm.entity, id);
+        if (p != null && dm.entries.containsKey(p.getId())) {
+            Object v = dm.get(p);
+            if (v instanceof Rotations) return (Rotations) v;
+        }
+        return new Rotations(0.0F, 0.0F, 0.0F);
+    }
+}

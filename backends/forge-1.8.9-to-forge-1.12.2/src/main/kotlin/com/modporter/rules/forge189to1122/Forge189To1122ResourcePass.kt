@@ -58,11 +58,22 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                     val targetFile = assetsDir.resolve(loweredRel)
                     if (file.fileName.toString().endsWith(".json")) {
                         val beforeJson = Files.readString(file)
-                        val afterJson = lowercaseJsonAssetRefs(beforeJson)
+                        var afterJson = lowercaseJsonAssetRefs(beforeJson)
                         if (afterJson != beforeJson) {
                             changes += Change(project.relativize(file), 1, "Lowercase asset path references in model/blockstate JSON",
                                 "", loweredRel, Confidence.HIGH, "forge189-1122-json-asset-case")
-                            if (apply) Files.writeString(file, afterJson, StandardCharsets.UTF_8)
+                        }
+                        if (relToAssets.nameCount == 2 && relToAssets.getName(1).toString().equals("sounds.json", ignoreCase = true)) {
+                            val ns = relToAssets.getName(0).toString().lowercase()
+                            val qualifiedJson = qualifySoundsJsonPaths(afterJson, ns)
+                            if (qualifiedJson != afterJson) {
+                                changes += Change(project.relativize(file), 1, "Qualify bare sound paths with $ns namespace in sounds.json",
+                                    "bare sound paths", "$ns:<sound>", Confidence.HIGH, "forge189-1122-sounds-json-namespace")
+                                afterJson = qualifiedJson
+                            }
+                        }
+                        if (afterJson != beforeJson && apply) {
+                            Files.writeString(file, afterJson, StandardCharsets.UTF_8)
                         }
                     }
                     if (relToAssets.toString().replace('\\', '/') != loweredRel) {
@@ -105,6 +116,98 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
         Regex(""""([a-z0-9_.-]+:[A-Za-z0-9_./-]+)"""").replace(json) { m ->
             "\"" + m.groupValues[1].lowercase() + "\""
         }
+
+    /** Prefixes bare sound paths inside assets/<namespace>/sounds.json `"sounds": [...]` arrays with `<namespace>:`. */
+    private fun qualifySoundsJsonPaths(json: String, namespace: String): String {
+        val sb = StringBuilder(json.length + 128)
+        var i = 0
+        var braceDepth = 0
+        var bracketDepth = 0
+        var inSoundsArray = false
+        var soundsArrayDepth = 0
+        var lastKey: String? = null
+        var expectingValue = false
+
+        while (i < json.length) {
+            val c = json[i]
+            if (c == '"') {
+                val start = i
+                i++
+                val content = StringBuilder()
+                while (i < json.length) {
+                    val sc = json[i]
+                    if (sc == '\\' && i + 1 < json.length) {
+                        content.append(sc).append(json[i + 1])
+                        i += 2
+                    } else if (sc == '"') {
+                        i++
+                        break
+                    } else {
+                        content.append(sc)
+                        i++
+                    }
+                }
+                val rawValue = content.toString()
+                var j = i
+                while (j < json.length && json[j].isWhitespace()) j++
+                val isKey = j < json.length && json[j] == ':'
+
+                val shouldQualify = inSoundsArray && !isKey && rawValue.isNotEmpty() && ':' !in rawValue &&
+                    ((bracketDepth == soundsArrayDepth && !expectingValue) ||
+                        (bracketDepth == soundsArrayDepth && expectingValue && lastKey == "name"))
+
+                if (shouldQualify) {
+                    sb.append('"').append(namespace).append(':').append(rawValue.lowercase()).append('"')
+                } else {
+                    sb.append(json, start, i)
+                }
+
+                if (isKey) {
+                    lastKey = rawValue
+                    expectingValue = false
+                } else {
+                    expectingValue = false
+                }
+                continue
+            }
+
+            when (c) {
+                '{' -> {
+                    braceDepth++
+                    expectingValue = false
+                    lastKey = null
+                }
+                '}' -> {
+                    if (braceDepth > 0) braceDepth--
+                    expectingValue = false
+                    lastKey = null
+                }
+                '[' -> {
+                    bracketDepth++
+                    if (!inSoundsArray && expectingValue && lastKey == "sounds") {
+                        inSoundsArray = true
+                        soundsArrayDepth = bracketDepth
+                    }
+                    expectingValue = false
+                }
+                ']' -> {
+                    if (inSoundsArray && bracketDepth == soundsArrayDepth) {
+                        inSoundsArray = false
+                    }
+                    if (bracketDepth > 0) bracketDepth--
+                    expectingValue = false
+                }
+                ':' -> expectingValue = true
+                ',' -> {
+                    expectingValue = false
+                    lastKey = null
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
 
     private fun rewriteAtFile(text: String, moves: Map<String, String>): String =
         text.lineSequence().joinToString("\n") { line ->

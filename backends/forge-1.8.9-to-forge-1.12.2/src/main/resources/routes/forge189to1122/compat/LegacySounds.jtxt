@@ -1,5 +1,7 @@
 package $C;
 
+import java.util.HashMap;
+import java.util.Map;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.SoundEvents;
@@ -9,26 +11,120 @@ import net.minecraft.util.SoundEvent;
 import net.minecraft.world.World;
 
 public final class LegacySounds {
+    private static final Map<String, SoundEvent> VANILLA = new HashMap<String, SoundEvent>();
+
+    static {
+        VANILLA.put("random.levelup", SoundEvents.ENTITY_PLAYER_LEVELUP);
+        VANILLA.put("random.pop", SoundEvents.ENTITY_ITEM_PICKUP);
+        VANILLA.put("random.click", SoundEvents.UI_BUTTON_CLICK);
+        VANILLA.put("random.bow", SoundEvents.ENTITY_ARROW_SHOOT);
+        VANILLA.put("random.bowhit", SoundEvents.ENTITY_ARROW_HIT);
+        VANILLA.put("random.explode", SoundEvents.ENTITY_GENERIC_EXPLODE);
+        VANILLA.put("random.orb", SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP);
+        VANILLA.put("random.hurt", SoundEvents.ENTITY_PLAYER_HURT);
+        VANILLA.put("mob.skeleton.say", SoundEvents.ENTITY_SKELETON_AMBIENT);
+        VANILLA.put("mob.skeleton.hurt", SoundEvents.ENTITY_SKELETON_HURT);
+        VANILLA.put("mob.skeleton.death", SoundEvents.ENTITY_SKELETON_DEATH);
+        VANILLA.put("mob.skeleton.step", SoundEvents.ENTITY_SKELETON_STEP);
+        VANILLA.put("mob.zombie.say", SoundEvents.ENTITY_ZOMBIE_AMBIENT);
+        VANILLA.put("mob.zombie.hurt", SoundEvents.ENTITY_ZOMBIE_HURT);
+        VANILLA.put("mob.zombie.death", SoundEvents.ENTITY_ZOMBIE_DEATH);
+        VANILLA.put("mob.zombie.step", SoundEvents.ENTITY_ZOMBIE_STEP);
+        VANILLA.put("mob.zombiepig.zpig", SoundEvents.ENTITY_ZOMBIE_PIG_AMBIENT);
+        VANILLA.put("mob.zombiepig.zpighurt", SoundEvents.ENTITY_ZOMBIE_PIG_HURT);
+        VANILLA.put("mob.zombiepig.zpigdeath", SoundEvents.ENTITY_ZOMBIE_PIG_DEATH);
+        VANILLA.put("mob.zombiepig.zpigangry", SoundEvents.ENTITY_ZOMBIE_PIG_ANGRY);
+        VANILLA.put("mob.spider.say", SoundEvents.ENTITY_SPIDER_AMBIENT);
+        VANILLA.put("mob.spider.death", SoundEvents.ENTITY_SPIDER_DEATH);
+        VANILLA.put("mob.spider.step", SoundEvents.ENTITY_SPIDER_STEP);
+        VANILLA.put("mob.witch.ambient", SoundEvents.ENTITY_WITCH_AMBIENT);
+        VANILLA.put("mob.witch.hurt", SoundEvents.ENTITY_WITCH_HURT);
+        VANILLA.put("mob.witch.death", SoundEvents.ENTITY_WITCH_DEATH);
+        VANILLA.put("mob.wolf.bark", SoundEvents.ENTITY_WOLF_AMBIENT);
+        VANILLA.put("mob.wolf.growl", SoundEvents.ENTITY_WOLF_GROWL);
+        VANILLA.put("mob.wolf.whine", SoundEvents.ENTITY_WOLF_WHINE);
+        VANILLA.put("mob.wolf.panting", SoundEvents.ENTITY_WOLF_PANT);
+        VANILLA.put("mob.wolf.hurt", SoundEvents.ENTITY_WOLF_HURT);
+        VANILLA.put("mob.wolf.death", SoundEvents.ENTITY_WOLF_DEATH);
+        VANILLA.put("mob.wolf.step", SoundEvents.ENTITY_WOLF_STEP);
+        VANILLA.put("mob.wolf.shake", SoundEvents.ENTITY_WOLF_SHAKE);
+        VANILLA.put("mob.horse.idle", SoundEvents.ENTITY_HORSE_AMBIENT);
+        VANILLA.put("mob.horse.hit", SoundEvents.ENTITY_HORSE_HURT);
+        VANILLA.put("mob.horse.death", SoundEvents.ENTITY_HORSE_DEATH);
+        VANILLA.put("mob.horse.angry", SoundEvents.ENTITY_HORSE_ANGRY);
+        VANILLA.put("mob.horse.skeleton.idle", SoundEvents.ENTITY_SKELETON_HORSE_AMBIENT);
+        VANILLA.put("mob.horse.skeleton.hit", SoundEvents.ENTITY_SKELETON_HORSE_HURT);
+        VANILLA.put("mob.horse.skeleton.death", SoundEvents.ENTITY_SKELETON_HORSE_DEATH);
+        VANILLA.put("mob.horse.zombie.idle", SoundEvents.ENTITY_ZOMBIE_HORSE_AMBIENT);
+        VANILLA.put("mob.horse.zombie.hit", SoundEvents.ENTITY_ZOMBIE_HORSE_HURT);
+        VANILLA.put("mob.horse.zombie.death", SoundEvents.ENTITY_ZOMBIE_HORSE_DEATH);
+        VANILLA.put("mob.sheep.shear", SoundEvents.ENTITY_SHEEP_SHEAR);
+        VANILLA.put("game.hostile.hurt.fall.big", SoundEvents.ENTITY_HOSTILE_BIG_FALL);
+        VANILLA.put("game.hostile.hurt.fall.small", SoundEvents.ENTITY_HOSTILE_SMALL_FALL);
+        VANILLA.put("game.hostile.swim", SoundEvents.ENTITY_HOSTILE_SWIM);
+        VANILLA.put("game.hostile.swim.splash", SoundEvents.ENTITY_HOSTILE_SPLASH);
+        VANILLA.put("game.player.swim", SoundEvents.ENTITY_PLAYER_SWIM);
+        VANILLA.put("game.player.swim.splash", SoundEvents.ENTITY_PLAYER_SPLASH);
+    }
+
     private LegacySounds() {}
+
+    public static SoundEvent resolve(SoundEvent event) {
+        return event != null ? event : SoundEvents.UI_BUTTON_CLICK;
+    }
+
+    public static SoundEvent resolve(Object sound) {
+        if (sound instanceof SoundEvent) {
+            return (SoundEvent) sound;
+        }
+        return sound == null ? null : resolve(sound.toString());
+    }
+
+    public static SoundEvent resolveNullable(String name) {
+        if (name == null || name.isEmpty()) {
+            return null;
+        }
+        return resolve(name);
+    }
 
     public static SoundEvent resolve(String name) {
         if (name == null || name.isEmpty()) {
             return SoundEvents.ENTITY_ITEM_PICKUP;
         }
-        if ("random.levelup".equals(name)) return SoundEvents.ENTITY_PLAYER_LEVELUP;
-        if ("random.pop".equals(name)) return SoundEvents.ENTITY_ITEM_PICKUP;
-        if ("random.click".equals(name)) return SoundEvents.UI_BUTTON_CLICK;
-        if ("random.bow".equals(name)) return SoundEvents.ENTITY_ARROW_SHOOT;
-        if ("random.bowhit".equals(name)) return SoundEvents.ENTITY_ARROW_HIT;
-        if ("random.explode".equals(name)) return SoundEvents.ENTITY_GENERIC_EXPLODE;
-        if ("random.orb".equals(name)) return SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP;
-        if ("random.hurt".equals(name)) return SoundEvents.ENTITY_PLAYER_HURT;
+        SoundEvent mapped = VANILLA.get(name);
+        if (mapped != null) {
+            return mapped;
+        }
         String converted = name.replace('.', '_');
         SoundEvent found = SoundEvent.REGISTRY.getObject(new ResourceLocation(converted));
         if (found == null) {
             found = SoundEvent.REGISTRY.getObject(new ResourceLocation(name));
         }
         return found != null ? found : SoundEvents.UI_BUTTON_CLICK;
+    }
+
+    public static String nameOf(SoundEvent event) {
+        if (event == null || event.getSoundName() == null) {
+            return null;
+        }
+        return event.getSoundName().toString();
+    }
+
+    public static void playEntitySound(Entity entity, Object sound, float volume, float pitch) {
+        if (entity == null) {
+            return;
+        }
+        SoundEvent se = resolve(sound);
+        if (se != null) {
+            entity.playSound(se, volume, pitch);
+        }
+    }
+
+    public static void playSoundEffect(World world, double x, double y, double z, String name, float volume, float pitch) {
+        if (world == null) {
+            return;
+        }
+        world.playSound(null, x, y, z, resolve(name), SoundCategory.NEUTRAL, volume, pitch);
     }
 
     public static void playAtEntity(World world, Entity entity, String name, float volume, float pitch) {

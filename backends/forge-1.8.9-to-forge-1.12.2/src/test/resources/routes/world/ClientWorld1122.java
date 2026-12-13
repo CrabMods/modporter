@@ -59,6 +59,7 @@ public final class ClientWorld1122 {
     private final Set<UUID> previous = new HashSet<>();
     private final Set<String> canceledDrops = new HashSet<>();
     private final Set<String> selfClearingItems = new HashSet<>();
+    private final Set<String> selfDespawningMobs = new HashSet<>();
     private Minecraft game;
     private IntegratedServer server;
     private WorldServer world;
@@ -72,7 +73,7 @@ public final class ClientWorld1122 {
     private Entity sample;
     private Item item;
     private int age,step,selected,index,serverTick,frames,entityId,aimId,settled;
-    private boolean flying,spawning,observed,ground,serverReady,dropCanceled,selfClearing;
+    private boolean flying,spawning,observed,ground,serverReady,dropCanceled,selfClearing,selfDespawning,clientSeen;
     private double x,y,z;
     private float yaw,pitch;
     private IBlockState synced;
@@ -109,6 +110,11 @@ public final class ClientWorld1122 {
         for (String entry : rawSelfClearing.split(",")) {
             String trimmed = entry.trim();
             if (!trimmed.isEmpty()) selfClearingItems.add(trimmed);
+        }
+        String rawSelfDespawning = System.getProperty("modporter.probe.selfDespawningMobs", "");
+        for (String entry : rawSelfDespawning.split(",")) {
+            String trimmed = entry.trim();
+            if (!trimmed.isEmpty()) selfDespawningMobs.add(trimmed);
         }
         game = Minecraft.getMinecraft();
         home = new File(System.getProperty("modporter.probe.root")).getCanonicalFile();
@@ -181,7 +187,7 @@ public final class ClientWorld1122 {
         key=queue.get(index);
         String[] pair=key.split("/",2); kind=pair[0]; id=pair[1]; item=live.items.get(id);
         log("CHECK "+kind+" "+id);
-        sample=null; ground=false; placement=null; synced=null; dropCanceled=false; selfClearing=false;
+        sample=null; ground=false; placement=null; synced=null; dropCanceled=false; selfClearing=false; selfDespawning=false; clientSeen=false;
         serverTick=server.getTickCounter();
         if(kind.equals("BLOCK")) {
             equip();
@@ -207,6 +213,7 @@ public final class ClientWorld1122 {
             entityId = sample.getEntityId();
             return;
         }
+        selfDespawning = selfDespawningMobs.contains(id);
         sample=EntityList.createEntityByIDFromName(new ResourceLocation(id),world);
         require(sample instanceof EntityLivingBase && sample.getClass()==live.creatures.get(id).getEntityClass(),"Wrong creature "+id);
         sample.setPosition(pos.getX()+0.5,pos.getY(),pos.getZ()+0.5);
@@ -267,6 +274,13 @@ public final class ClientWorld1122 {
             result.put("onGround",false);
             result.put("dropCancelled",true);
             result.put("inputs",new ArrayList<>(inputs));
+        } else if (kind.equals("MOB") && selfDespawning) {
+            EntityLivingBase living = (EntityLivingBase) sample;
+            require(!sample.isEntityAlive() || living.getHealth() <= 0, "Expected self-despawning mob stayed alive: " + id);
+            result.put("uuid", sample.getUniqueID().toString());
+            result.put("networkId", entityId);
+            result.put("serverTicks", ticks);
+            result.put("selfDespawned", true);
         } else {
             require(sample.isEntityAlive() && world.getEntityByID(entityId)==sample && sample.ticksExisted>0,"No living tracked instance");
             result.put("uuid",sample.getUniqueID().toString()); result.put("networkId",entityId);
@@ -321,6 +335,10 @@ public final class ClientWorld1122 {
                 break;
             case 5:
                 serverReady=server.getTickCounter()-serverTick>=10;
+                if(serverReady && kind.equals("MOB") && selfDespawning) {
+                    EntityLivingBase living = (EntityLivingBase) sample;
+                    if(sample.isEntityAlive() && living.getHealth()>0 && server.getTickCounter()-serverTick<60) serverReady=false;
+                }
                 if(serverReady) complete();
                 break;
             case 6: restore(); break;
@@ -346,6 +364,15 @@ public final class ClientWorld1122 {
     private boolean held() {
         ItemStack stack = game.player.getHeldItemMainhand();
         return !stack.isEmpty() && stack.getItem() == item;
+    }
+    private boolean seenOnClient() {
+        if (clientSeen) return true;
+        Entity e = game.world.getEntityByID(entityId);
+        if (e != null && e.getClass() == sample.getClass()) {
+            clientSeen = true;
+            return true;
+        }
+        return false;
     }
     private boolean visible() {
         if (kind.equals("ITEM") && dropCanceled) return true;
@@ -441,6 +468,8 @@ public final class ClientWorld1122 {
                         else if(visible() && ++settled>=4) task(2,4);
                     } else if(kind.equals("ITEM") && dropCanceled) {
                         task(3,5);
+                    } else if(kind.equals("MOB") && selfDespawning) {
+                        if(seenOnClient()) task(5,9);
                     } else if(visible() && ++settled>=4) {
                         if(kind.equals("ITEM")) task(2,4); else task(5,9);
                     }
@@ -471,6 +500,7 @@ public final class ClientWorld1122 {
                     return;
                 case 9:
                     if(kind.equals("BLOCK")) require(synced.equals(game.world.getBlockState(pos)),"Late client state divergence");
+                    else if(kind.equals("MOB") && selfDespawning) require(seenOnClient(),"Client never observed self-despawning mob");
                     else require(visible(),"Late entity divergence");
                     if(!serverReady) {task(5,9);return;}
                     index++;next(2);return;

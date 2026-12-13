@@ -3,11 +3,17 @@ LegacyAchievementPage
 LegacyBiomeDictionary
 LegacyChestGenHooks
 LegacyCrashReports
+LegacyDataWatcher
+LegacyEntities
 LegacyEntityProperties
 LegacyExtendedEntityProperties
 LegacyGameRegistry
+LegacyHorses
 LegacyInventory
+LegacyItemColors
 LegacyItemStacks
 LegacyLanguageRegistry
+LegacyModels
+LegacyPotions
 LegacySounds
 LegacyWeightedRandomChestContent

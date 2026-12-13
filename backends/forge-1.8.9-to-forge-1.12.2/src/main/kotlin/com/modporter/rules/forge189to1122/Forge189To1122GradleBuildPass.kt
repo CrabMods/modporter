@@ -129,6 +129,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         text = text.replace(Regex("""\bproject\.minecraft\.version\b"""), "'1.12.2'")
         text = text.replace(Regex("""\bminecraft\.version\b"""), "'1.12.2'")
         text = text.replace("1.8.9", "1.12.2")
+        text = text.replace(Regex("""11\.15\.1\.\d+"""), TARGET_FORGE_VERSION)
 
         // 6. Java 1.8 source/target compatibility & UTF-8 encoding
         if ("sourceCompatibility" !in text) {

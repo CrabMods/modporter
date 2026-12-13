@@ -727,6 +727,9 @@ $r.getFace()
 == get net.minecraftforge.event.entity.player.PlayerInteractEvent#pos
 $r.getPos()
 
+== get net.minecraftforge.event.entity.player.EntityInteractEvent#target
+$r.getTarget()
+
 == get net.minecraftforge.event.entity.player.PlayerPickupXpEvent#orb
 $r.getOrb()
 

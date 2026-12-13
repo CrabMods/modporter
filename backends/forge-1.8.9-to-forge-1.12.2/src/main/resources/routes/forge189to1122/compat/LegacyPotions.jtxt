@@ -1,0 +1,104 @@
+package $C;
+
+import java.util.List;
+import java.util.Locale;
+import net.minecraft.init.Items;
+import net.minecraft.init.MobEffects;
+import net.minecraft.init.PotionTypes;
+import net.minecraft.item.ItemStack;
+import net.minecraft.potion.Potion;
+import net.minecraft.potion.PotionEffect;
+import net.minecraft.potion.PotionType;
+import net.minecraft.potion.PotionUtils;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
+
+public final class LegacyPotions {
+    private LegacyPotions() {}
+
+    public static void register(Potion potion, ResourceLocation loc) {
+        if (potion == null) {
+            return;
+        }
+        if (potion.getRegistryName() == null) {
+            ResourceLocation id;
+            if (loc == null) {
+                id = LegacyGameRegistry.qualify("potion_" + System.identityHashCode(potion));
+            } else if ("minecraft".equals(loc.getResourceDomain())) {
+                id = LegacyGameRegistry.qualify(loc.getResourcePath());
+            } else {
+                id = new ResourceLocation(
+                    loc.getResourceDomain().toLowerCase(Locale.ROOT),
+                    loc.getResourcePath().toLowerCase(Locale.ROOT)
+                );
+            }
+            potion.setRegistryName(id);
+        }
+        ForgeRegistries.POTIONS.register(potion);
+    }
+
+    public static PotionEffect newEffect(int potionId, int duration) {
+        return newEffect(potionId, duration, 0, false, true);
+    }
+
+    public static PotionEffect newEffect(int potionId, int duration, int amplifier) {
+        return newEffect(potionId, duration, amplifier, false, true);
+    }
+
+    public static PotionEffect newEffect(int potionId, int duration, int amplifier, boolean isAmbient, boolean showParticles) {
+        Potion p = Potion.getPotionById(potionId);
+        if (p == null) {
+            p = MobEffects.SPEED;
+        }
+        return new PotionEffect(p, duration, amplifier, isAmbient, showParticles);
+    }
+
+    public static boolean isSplashMeta(int meta) {
+        return (meta & 16384) != 0;
+    }
+
+    public static PotionType potionTypeFromMeta(int meta) {
+        boolean strong = (meta & 32) != 0;
+        boolean extended = (meta & 64) != 0;
+        switch (meta & 15) {
+            case 1: return strong ? PotionTypes.STRONG_REGENERATION : (extended ? PotionTypes.LONG_REGENERATION : PotionTypes.REGENERATION);
+            case 2: return strong ? PotionTypes.STRONG_SWIFTNESS : (extended ? PotionTypes.LONG_SWIFTNESS : PotionTypes.SWIFTNESS);
+            case 3: return extended ? PotionTypes.LONG_FIRE_RESISTANCE : PotionTypes.FIRE_RESISTANCE;
+            case 4: return strong ? PotionTypes.STRONG_POISON : (extended ? PotionTypes.LONG_POISON : PotionTypes.POISON);
+            case 5: return strong ? PotionTypes.STRONG_HEALING : PotionTypes.HEALING;
+            case 6: return extended ? PotionTypes.LONG_NIGHT_VISION : PotionTypes.NIGHT_VISION;
+            case 8: return extended ? PotionTypes.LONG_WEAKNESS : PotionTypes.WEAKNESS;
+            case 9: return strong ? PotionTypes.STRONG_STRENGTH : (extended ? PotionTypes.LONG_STRENGTH : PotionTypes.STRENGTH);
+            case 10: return extended ? PotionTypes.LONG_SLOWNESS : PotionTypes.SLOWNESS;
+            case 11: return strong ? PotionTypes.STRONG_LEAPING : (extended ? PotionTypes.LONG_LEAPING : PotionTypes.LEAPING);
+            case 12: return strong ? PotionTypes.STRONG_HARMING : PotionTypes.HARMING;
+            case 13: return extended ? PotionTypes.LONG_WATER_BREATHING : PotionTypes.WATER_BREATHING;
+            case 14: return extended ? PotionTypes.LONG_INVISIBILITY : PotionTypes.INVISIBILITY;
+            default: return PotionTypes.WATER;
+        }
+    }
+
+    public static ItemStack splashStackFromMeta(int meta) {
+        return PotionUtils.addPotionToItemStack(
+            new ItemStack(isSplashMeta(meta) ? Items.SPLASH_POTION : Items.POTIONITEM),
+            potionTypeFromMeta(meta)
+        );
+    }
+
+    public static List<PotionEffect> getEffectsFromMeta(int meta) {
+        return potionTypeFromMeta(meta).getEffects();
+    }
+
+    public static int getColorFromMeta(int meta) {
+        return PotionUtils.getPotionColor(potionTypeFromMeta(meta));
+    }
+
+    public static boolean isEffectInstantMeta(int meta) {
+        for (PotionEffect effect : getEffectsFromMeta(meta)) {
+            if (effect.getPotion().isInstant()) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

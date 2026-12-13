@@ -177,6 +177,23 @@ class PlacementReaderTest(unittest.TestCase):
         del grounded["dropCancelled"]
         content.validate_sample("ITEM/example:item_a", grounded, self_clearing={"example:item_a"})
 
+    def test_expected_self_despawning_mob_is_opt_in_and_strict(self):
+        import verify_world_content as content
+        sample = dict(
+            clientLoaded=True,
+            uuid=self.session[:8] + "-0000-4000-8000-" + self.session[8:20],
+            networkId=7,
+            serverTicks=15,
+            selfDespawned=True,
+        )
+        with self.assertRaisesRegex(ValueError, "Unexpected self-despawning mob"):
+            content.validate_sample("MOB/example:mob_a", sample)
+        content.validate_sample("MOB/example:mob_a", sample, self_despawning={"example:mob_a"})
+        with self.assertRaisesRegex(ValueError, "Invalid self-despawning observation"):
+            content.validate_sample(
+                "MOB/example:mob_a", dict(sample, serverTicks=5), self_despawning={"example:mob_a"}
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

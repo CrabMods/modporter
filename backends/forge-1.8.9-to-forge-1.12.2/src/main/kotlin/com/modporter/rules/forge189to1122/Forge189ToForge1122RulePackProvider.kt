@@ -12,6 +12,7 @@ class Forge189ToForge1122RulePackProvider : RulePackProvider {
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> = listOf(
         Forge189To1122GradleBuildPass(options.sdkPair),
         Forge189To1122ResourcePass(),
+        Forge189To1122AsmRemapPass(),
         Forge189To1122SrgNamesPass(),
         Forge189To1122TypedApiPass(options.sdkPair),
         Forge189To1122FmlPass()

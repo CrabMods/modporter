@@ -91,6 +91,9 @@ def runtime_inputs(args, role, adapter, jars, before):
         self_clearing = sorted(set((getattr(args, "self_clearing_items", None) or ())))
         if self_clearing:
             record["selfClearingItems"] = self_clearing
+        self_despawning = sorted(set((getattr(args, "self_despawning_mobs", None) or ())))
+        if self_despawning:
+            record["selfDespawningMobs"] = self_despawning
     return record
 
 
@@ -137,6 +140,7 @@ def run(args):
             args.allow_empty=True
         args.canceled_drops = sorted(set(manifest_data.get("expectedCanceledDrops") or ()))
         args.self_clearing_items = sorted(set(manifest_data.get("expectedSelfClearingItems") or ()))
+        args.self_despawning_mobs = sorted(set(manifest_data.get("expectedSelfDespawningMobs") or ()))
     else:
         reader.require(args.eula is not None and b"eula=true" in args.eula.read_bytes().splitlines(),
                        "Provide a file already accepted by the operator for this server version")
@@ -175,6 +179,8 @@ def run(args):
         settings["canceledDrops"]=",".join(args.canceled_drops)
     if role=="integrated" and getattr(args, "self_clearing_items", None):
         settings["selfClearingItems"]=",".join(args.self_clearing_items)
+    if role=="integrated" and getattr(args, "self_despawning_mobs", None):
+        settings["selfDespawningMobs"]=",".join(args.self_despawning_mobs)
     jvm=["-Dmodporter.probe."+key+"="+value for key,value in settings.items()]
     session_file=root/"launch-plan.json"
     session_file.write_text(json.dumps({"gameDir":str(root),"jvmArgs":jvm,"role":role,"session":session,

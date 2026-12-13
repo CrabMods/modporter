@@ -121,6 +121,9 @@ def check_plan(root, process, namespace, role, session, allow_empty=None, allow_
         self_clearing = inputs_meta.get("selfClearingItems") or []
         if self_clearing:
             settings["selfClearingItems"] = ",".join(self_clearing)
+        self_despawning = inputs_meta.get("selfDespawningMobs") or []
+        if self_despawning:
+            settings["selfDespawningMobs"] = ",".join(self_despawning)
     require(plan["jvmArgs"] == ["-Dmodporter.probe." + k + "=" + v for k, v in settings.items()],
             "Unbound probe settings")
     require(re.fullmatch(r"[0-9a-f]{64}", process["adapterSha256"]), "Missing launch adapter")
@@ -158,6 +161,11 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
             all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected_self_clearing)
             and expected_self_clearing==sorted(set(expected_self_clearing)) and set(expected_self_clearing)<=set(expected),
             "Bad expectedSelfClearingItems inventory")
+    expected_self_despawning=manifest.get("expectedSelfDespawningMobs",[])
+    require(isinstance(expected_self_despawning,list) and
+            all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected_self_despawning)
+            and expected_self_despawning==sorted(set(expected_self_despawning)),
+            "Bad expectedSelfDespawningMobs inventory")
     require(not manifest.get("sourceDropTrials"), "No original replacement adapter for this probe")
     logs=[root/"console.log",root/"logs/latest.log"]
     require(not logs[0].samefile(logs[1]) and [sha(p) for p in logs]==process["logs"],"Logs changed or duplicated")
@@ -189,7 +197,9 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
             else:
                 expected_inputs[key] = content.INPUTS
         else:
-            require(type(sample["networkId"]) is int and sample["serverTicks"]>=10,"No tracked living entity")
+            require(type(sample["networkId"]) is int and sample["networkId"]>=0 and sample["serverTicks"]>=10,"No tracked living entity")
+            if sample.get("selfDespawned") is True:
+                require(name in expected_self_despawning, "Unbound self-despawning mob")
     trace=None
     preview_count=min(36,len([s for s in expected if s not in set(expected_self_clearing)]))
     for path in logs:

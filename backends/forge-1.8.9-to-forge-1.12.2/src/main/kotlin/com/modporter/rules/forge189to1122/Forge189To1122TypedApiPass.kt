@@ -143,6 +143,8 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
         val atFile = resourceRoot.resolve("META-INF/modporter_at.cfg")
         val atRel = project.relativize(atFile).toString().replace('\\', '/')
         val buildFile = project.resolve("build.gradle")
+        val preExistingAtEntries = collectExistingAtEntries(resourceRoot.resolve("META-INF"), atFile)
+        val allAtEntries = (result.atEntries + preExistingAtEntries).toSortedSet()
 
         val changes = result.edits.map {
             Change(project.relativize(it.file), it.line, "Migrate resolved 1.8.9 SDK reference to 1.12.2",
@@ -153,9 +155,9 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
         } + result.generated.keys.map {
             Change(project.relativize(it), 1, "Generate zero-reflection 1.12.2 compatibility helper", "", it.fileName.toString(),
                 Confidence.HIGH, "forge189-1122-compat")
-        } + if (result.atEntries.isNotEmpty()) {
+        } + if (allAtEntries.isNotEmpty()) {
             listOf(Change(project.relativize(atFile), 1, "Emit static Forge Access Transformer entries",
-                "", result.atEntries.joinToString("; "), Confidence.HIGH, "forge189-1122-access-transformer"))
+                "", allAtEntries.joinToString("; "), Confidence.HIGH, "forge189-1122-access-transformer"))
         } else emptyList()
 
         if (apply && result.errors.isEmpty()) {
@@ -165,15 +167,30 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
                 Files.createDirectories(file.parent)
                 Files.writeString(file, text, StandardCharsets.UTF_8)
             }
-            if (result.atEntries.isNotEmpty()) {
+            if (allAtEntries.isNotEmpty()) {
                 Files.createDirectories(atFile.parent)
                 val existing = if (Files.isRegularFile(atFile)) Files.readString(atFile).lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet() else emptySet()
-                val merged = (existing + result.atEntries).sorted()
+                val merged = (existing + allAtEntries).sorted()
                 Files.writeString(atFile, merged.joinToString("\n") + "\n", StandardCharsets.UTF_8)
                 wireAccessTransformerInBuild(buildFile, atRel)
             }
         }
         return PassResult(name, if (apply && result.errors.isNotEmpty()) emptyList() else changes, result.errors)
+    }
+
+    private fun collectExistingAtEntries(metaInfDir: Path, modporterAtFile: Path): Set<String> {
+        if (!Files.isDirectory(metaInfDir)) return emptySet()
+        val entries = LinkedHashSet<String>()
+        Files.list(metaInfDir).use { stream ->
+            stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith("_at.cfg") && it != modporterAtFile }
+                .forEach { file ->
+                    Files.readString(file).lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !it.startsWith("#") }
+                        .forEach { entries += it }
+                }
+        }
+        return entries
     }
 
     private fun wireAccessTransformerInBuild(buildFile: Path, atRel: String) {
@@ -200,6 +217,15 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
                 text += "${nl}jar { manifest { attributes 'FMLAT': 'modporter_at.cfg' } }${nl}"
             }
             changed = true
+        } else {
+            val updatedFmlAt = text.replace(
+                Regex("""(['"]FMLAT['"]\s*:\s*)(['"])[^'"]*\2"""),
+                "${'$'}1${'$'}2modporter_at.cfg${'$'}2"
+            )
+            if (updatedFmlAt != text) {
+                text = updatedFmlAt
+                changed = true
+            }
         }
         if (changed) Files.writeString(buildFile, text, StandardCharsets.UTF_8)
     }

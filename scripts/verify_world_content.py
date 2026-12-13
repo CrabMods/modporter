@@ -101,7 +101,7 @@ def source_drops(manifest):
     return checked
 
 
-def validate_sample(key, sample, originals=None, canceled_drops=None, self_clearing=None):
+def validate_sample(key, sample, originals=None, canceled_drops=None, self_clearing=None, self_despawning=None):
     require(isinstance(sample, dict) and sample.get("clientLoaded") is True, f"Client did not load {key}")
     if key.startswith("BLOCK/"):
         block = sample.get("placed")
@@ -144,6 +144,10 @@ def validate_sample(key, sample, originals=None, canceled_drops=None, self_clear
                     replacement.get("dropCancelled") is True and _position(replacement.get("position")) and
                     sample["serverTicks"] >= 10 and sample["uuid"] != source["uuid"],
                     f"Target did not reproduce the original drop replacement for {key}")
+        elif sample.get("selfDespawned") is True:
+            mob = key.split("/", 1)[1]
+            require(mob in (self_despawning or ()), f"Unexpected self-despawning mob without manifest binding: {key}")
+            require(sample.get("serverTicks") >= 10, f"Invalid self-despawning observation: {key}")
 
 
 def inherited(number, line, reviewed):
@@ -153,7 +157,7 @@ def inherited(number, line, reviewed):
                               r"|Failed to create screen for menu type:|\[ModPorterContent\])", line))
 
 
-def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=None):
+def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=None, self_despawning=None):
     inventory = None
     observations = {}
     namespace = None
@@ -187,7 +191,7 @@ def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=
             elif action == "OK":
                 require(active == left, f"Unbound content observation: {left}")
                 sample = json.loads(right)
-                validate_sample(left, sample, originals, canceled_drops, self_clearing)
+                validate_sample(left, sample, originals, canceled_drops, self_clearing, self_despawning)
                 observations[left] = sample
                 active = None
             elif action == "RESTORED":
@@ -212,8 +216,10 @@ def verify(logs, harness=None, manifest=None, namespace=None, reviewed=None):
     require(all(isinstance(s, str) and ID.fullmatch(s) for s in canceled_drops), "Invalid expectedCanceledDrops")
     self_clearing = set((manifest or {}).get("expectedSelfClearingItems") or ())
     require(all(isinstance(s, str) and ID.fullmatch(s) for s in self_clearing), "Invalid expectedSelfClearingItems")
+    self_despawning = set((manifest or {}).get("expectedSelfDespawningMobs") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in self_despawning), "Invalid expectedSelfDespawningMobs")
     for log in logs:
-        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals, canceled_drops, self_clearing)
+        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals, canceled_drops, self_clearing, self_despawning)
         require(result is None or result == observed, "Console and game registry evidence disagree")
         result = observed
     require(result is not None, "Missing registry evidence")
@@ -231,6 +237,13 @@ def verify(logs, harness=None, manifest=None, namespace=None, reviewed=None):
         }
         require(observed_self_clearing == self_clearing,
                 f"Expected self-clearing items mismatch: {sorted(observed_self_clearing ^ self_clearing)}")
+    if self_despawning:
+        observed_self_despawning = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("MOB/") and s.get("selfDespawned") is True
+        }
+        require(observed_self_despawning == self_despawning,
+                f"Expected self-despawning mobs mismatch: {sorted(observed_self_despawning ^ self_despawning)}")
     if originals:
         used = {key.split("/", 1)[1] for key, sample in result["observations"].items()
                 if key.startswith("ITEM/") and "replacement" in sample}

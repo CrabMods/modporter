@@ -18,6 +18,8 @@ class Forge189To1122ResourcePassTest {
             Files.writeString(res.resolve("assets/example/lang/en_US.lang"), "item.test.name=Test\n")
             Files.writeString(res.resolve("assets/example/models/item/TestItem.json"),
                 """{"textures":{"layer0":"example:items/TestItem"}}""")
+            Files.writeString(res.resolve("assets/example/sounds.json"),
+                """{"entity.foo.hit":{"category":"neutral","sounds":["entity/Foo/Bar1","minecraft:dig/wood1",{"name":"entity/Foo/Obj1","stream":true}]}}""")
             Files.writeString(res.resolve("mcmod.info"), """[{"modid":"example","mcversion":"1.8.9"}]""")
             Files.writeString(res.resolve("pack.mcmeta"), """{"pack":{"pack_format":1,"description":"test"}}""")
             Files.writeString(res.resolve("META-INF/example_at.cfg"), "public net.minecraft.util.BlockPos field_12345_a\n")
@@ -27,6 +29,12 @@ class Forge189To1122ResourcePassTest {
             assertTrue(Files.isRegularFile(res.resolve("assets/example/lang/en_us.lang")))
             assertTrue(Files.isRegularFile(res.resolve("assets/example/models/item/testitem.json")))
             assertTrue("example:items/testitem" in Files.readString(res.resolve("assets/example/models/item/testitem.json")))
+            val soundsJson = Files.readString(res.resolve("assets/example/sounds.json"))
+            assertTrue("\"example:entity/foo/bar1\"" in soundsJson, soundsJson)
+            assertTrue("\"minecraft:dig/wood1\"" in soundsJson, soundsJson)
+            assertTrue("\"example:entity/foo/obj1\"" in soundsJson, soundsJson)
+            assertTrue("\"category\":\"neutral\"" in soundsJson, soundsJson)
+            assertTrue("\"entity.foo.hit\"" in soundsJson, soundsJson)
             assertTrue("\"mcversion\":\"1.12.2\"" in Files.readString(res.resolve("mcmod.info")))
             assertTrue("\"pack_format\":3" in Files.readString(res.resolve("pack.mcmeta")))
             assertTrue("net.minecraft.util.math.BlockPos" in Files.readString(res.resolve("META-INF/example_at.cfg")))
