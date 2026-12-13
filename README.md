@@ -10,7 +10,7 @@ mod-specific behavior and testing.
 <!-- modporter:auto:header-links:start -->
 **[Download v0.5.5](https://github.com/CrabMods/modporter/releases/tag/v0.5.5)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
-**[0.5.1 Benchmark JSON](docs/strict-0.5.1.json)** ·
+**[Tested Mods Catalog (18)](docs/tested-mods.json)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
 **[Report Rule Issue](https://github.com/CrabMods/modporter/issues)**
 <!-- modporter:auto:header-links:end -->
@@ -18,25 +18,15 @@ mod-specific behavior and testing.
 ## Supported Migration Routes
 
 <!-- modporter:auto:routes:start -->
-| Route | Source | Target Stack | CLI Flag | `v0.5.1` Strict Result |
-| --- | --- | --- | --- | --- |
-| **`1.20.1 -> 1.21.1`** | Forge `1.20.1` | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11 / 11** passed (`274` GameTests) |
-| **`1.21.1 -> 26.1.2`** | NeoForge `1.21.1` | NeoForge `26.1.2.126`, Java `25`, unobfuscated Minecraft, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11 / 11** passed (`33 / 33` exact-JAR lanes) |
+| Route | Status | Source | Target Stack | CLI Flags | Verified Coverage |
+| --- | --- | --- | --- | --- | --- |
+| **`1.20.1 -> 1.21.1`** | Available | Forge `1.20.1` | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* | **11** mods ([v0.5.1 Strict](docs/strict-0.5.1.json): `11 / 11`, `274` GameTests) |
+| **`1.21.1 -> 26.1.2`** | Experimental | NeoForge `1.21.1` | NeoForge `26.1.2.126`, Java `25`, unobfuscated Minecraft, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | **11** mods (2 two-hop, 9 prepared; [v0.5.1 Strict](docs/strict-0.5.1.json): `33` exact-JAR lanes) |
+| **`1.7.10 -> 1.8.9`** | Experimental | Forge `1.7.10` | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental --sdk-lock ./sdk.json` | **7** mods ([v0.5.5 Strict](docs/strict-0.5.5.json): `7 / 7`, `46` blocks, `114` items, `2` creatures) |
 
-The experimental [Forge 1.7.10 to Forge 1.8.9 backend](docs/legacy-world-validation.md)
-uses a separate pair of verified Forge development SDKs. Run ModPorter on JDK 17
-or newer and the migrated Gradle project on JDK 8. The historical counts above
-apply to the two routes in the table.
+The experimental [Forge 1.7.10 to Forge 1.8.9 route](docs/legacy-world-validation.md) requires a lock file pointing to verified source and target Forge development SDKs. Run ModPorter on JDK 17+ and build the migrated Gradle project on JDK 8. Some benchmark cases use reconstructed inputs or rebuilt dependencies.
 
-The [v0.5.5 Forge 1.8.9 results](docs/strict-0.5.5.json) cover **7 / 7 Strict cases**
-on the Windows client and on Windows and Linux dedicated servers. The client
-tests placed 46 blocks, exercised 114 other items with six inputs each and
-checked two creature types. The route remains experimental. Some cases use
-reconstructed inputs or rebuilt dependencies.
-
-*For `Forge 1.20.1 -> NeoForge 26.1.2`, run the two routes sequentially
-(`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`), validated end-to-end on
-ConstructionWand.*
+*For multi-hop upgrades such as `1.20.1 -> 26.1.2`, run the single-edge routes sequentially (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`), verified end-to-end on Construction Wand, InstantWorldMirror.*
 <!-- modporter:auto:routes:end -->
 
 ## Quick Start
@@ -60,7 +50,7 @@ the upstream Gradle repositories. A ModPorter checkout and pre-existing Gradle
 cache are optional. Network access is needed for dependencies that are missing
 locally. Set `MODPORTER_JAVA_21_HOME` if the Java 21 installation is not the Java
 used to launch the CLI. Keep any additional Java toolchains required by the
-input project's build available to Gradle.
+input project's build available to Gradle. `--pipeline forge2neo` remains a deprecated CLI alias for `forge@1.20.1 -> neoforge@1.21.1`.
 
 ```sh
 java -jar modporter-0.5.5-all.jar inspect --src ./my-forge-mod
@@ -73,7 +63,7 @@ java -jar modporter-0.5.5-all.jar port \
   --add-tool-credit
 ```
 
-### 3. Migrate `NeoForge 1.21.1 -> NeoForge 26.1.2` (Java 25, Unobfuscated)
+### 3. Migrate `NeoForge 1.21.1 -> NeoForge 26.1.2` (Java 25, Unobfuscated, Experimental)
 
 ```sh
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
@@ -89,10 +79,27 @@ java -jar modporter-0.5.5-all.jar port \
 ModPorter resolves and hashes the original `1.21.1` Gradle classpath with
 JDK 21 before rewriting the build to Java 25 and Gradle 9.2.1.
 `--add-tool-credit` appends a concise ModPorter credit while preserving original
-authors and existing licenses. `--pipeline forge2neo` remains a deprecated CLI
-alias for `forge@1.20.1 -> neoforge@1.21.1`.
+authors and existing licenses.
 
-### 4. AI Agent Skill & GitHub Actions
+### 4. Migrate `Forge 1.7.10 -> Forge 1.8.9` (Java 8, Experimental)
+
+Prepare the source and target Forge development SDKs and generate `sdk.json`
+first (see the [Forge 1.7.10 -> 1.8.9 SDK guide](docs/legacy-world-validation.md)).
+Run ModPorter on Java 17+ and build the converted project on Java 8.
+
+```sh
+java -jar modporter-0.5.5-all.jar port \
+  --src ./my-forge-1.7.10 \
+  --out ./my-forge-1.8.9 \
+  --from forge@1.7.10 \
+  --to forge@1.8.9 \
+  --experimental \
+  --offline \
+  --sdk-lock ./sdk.json \
+  --rule-report ./rules.json
+```
+
+### 5. AI Agent Skill & GitHub Actions
 
 - **AI Agent Skill** ([skills/modporter/SKILL.md](skills/modporter/SKILL.md)) for
   Antigravity, Codex, Claude Code, and Cursor:
@@ -109,25 +116,32 @@ npx skills add CrabMods/modporter
 ## Tested Mods & Strict Benchmarks
 
 <!-- modporter:auto:benchmarks:start -->
-Starting with [v0.5.3](docs/releases/0.5.3.md), the NeoForge 26.1.2 gate
-checks and runs the JAR built from the direct migration output before
-datagen. The server receipt records the load result for each packaged
-recipe, loot table, biome and configured or placed feature under its
-NeoForge conditions.
+Synced from [docs/tested-mods.json](docs/tested-mods.json) (**18** verified mods across **3** registered routes; catalog milestone `v0.5.5`; updated `2026-12-13`). Browse the interactive matrix, per-mod details, licenses, and hashes on [crabmods.com/tools/modporter](https://crabmods.com/tools/modporter#matrix).
 
-| Mod | Pinned Source Input | `1.20.1 -> 1.21.1` | `1.21.1 -> 26.1.2` Exact-JAR Lanes | Highlighted Verification |
-| --- | --- | --- | --- | --- |
-| **ConstructionWand** | `Theta-Dev/ConstructionWand@bc64f11a` | Passed (`1/1` GameTest) | Server · GameTest · Client | End-to-end two-hop `1.20.1 -> 1.21.1 -> 26.1.2` |
-| **InstantWorldMirror** | `CrabMods/InstantWorldMirror@eeeafdb6` | Passed (`51/51` GameTests) | Server · GameTest · Client | Two-hop run through a ModPorter-generated 1.21.1 project |
-| **HotBath** | `CrabMods/hotBath@7d284519` | Passed (`1/1` GameTest) | Server · GameTest · Client | Custom fluids, particles & block entities |
-| **ShowerCore** | `CrabMods/ShowerCore@2f17206e` | Passed (`155/155` GameTests) | Server · GameTest · Client | 155-case GameTest suite |
-| **Sakura Mod** | `0999312/Sakura_mod@0201301e` | Passed (`1/1` GameTest) | Server · GameTest · Client | `263/263` datagen equivalence vs `1.21.1` |
-| **Twilight Forest** | `TeamTwilight/twilightforest@1bc3a4c2` | Passed (`1/1` GameTest) | Server · GameTest · Client | `892/892` datagen equivalence vs `1.21.1` |
-| **The Aether** | `The-Aether-Team/The-Aether@2f0be3a5` | Passed (`1/1` GameTest) | Server · GameTest · Client | `559/559` datagen equivalence vs `1.21.1` |
-| **Beyond the Veil** | `valeriotor/Beyond-The-Veil@f86887c1` | Passed (`1/1` GameTest) | Server · GameTest · Client | `135/135` datagen equivalence vs `1.21.1` |
-| **StarMeowCraft** | `rawchickenNEG/StarMeowCraft@77c9f63b` | Passed (`1/1` GameTest) | Server · GameTest · Client | `307/307` datagen equivalence vs `1.21.1` |
-| **Create** | Create 1.20.1 snapshot (`d6a74820`) | Passed (`60/60` GameTests) | Server · GameTest · Client | `2,406/2,406` datagen items + `60/60` native `26.1.2` GameTests |
-| **WorldEdit (Forge)** | `EngineHub/WorldEdit@b04ab0e2` | Passed (`1/1` GameTest) | Server · GameTest · Client | Multi-module Kotlin DSL + ShadowJar relocation |
+### Route Summary
+
+| Route | Verified Mods | Strict Gate Highlights | Receipt |
+| --- | --- | --- | --- |
+| **`1.20.1 -> 1.21.1`** | **11** (11 upstream) | `11 / 11` passed · `274` GameTests · `0` errors across `38,900` transforms | [docs/strict-0.5.1.json](docs/strict-0.5.1.json) |
+| **`1.21.1 -> 26.1.2`** | **11** (2 two-hop, 9 prepared) | `11 / 11` passed · `33` exact-JAR lanes · `0` unexplained log findings | [docs/strict-0.5.1.json](docs/strict-0.5.1.json) |
+| **`1.7.10 -> 1.8.9`** | **7** (5 upstream, 1 reconstructed, 1 rebuilt dep) | `7 / 7` Strict cases · `46` blocks · `114` items × 6 inputs · `2` creatures (Windows client + Windows/Linux servers) | [docs/strict-0.5.5.json](docs/strict-0.5.5.json) |
+
+### Top 10 Tested Mods (by CurseForge Downloads)
+
+| Mod | Downloads | Verified Coverage | Min ModPorter |
+| --- | --- | --- | --- |
+| **[Create](https://github.com/Creators-of-Create/Create)** | [223.6M](https://www.curseforge.com/minecraft/mc-mods/create) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* | `>= v0.5.1` |
+| **[Twilight Forest](https://github.com/TeamTwilight/twilightforest/tree/1bc3a4c2)** | [215.2M](https://www.curseforge.com/minecraft/mc-mods/the-twilight-forest) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* | `>= v0.5.1` |
+| **[Construction Wand](https://github.com/Theta-Dev/ConstructionWand/tree/bc64f11a7d799e921995821878a031bcfde4e22a)** | [92.3M](https://www.curseforge.com/minecraft/mc-mods/construction-wand) | `1.20.1 -> 1.21.1` · `1.20.1 -> 1.21.1 -> 26.1.2` *(two-hop)* | `>= v0.5.1` |
+| **[The Aether](https://github.com/The-Aether-Team/The-Aether/tree/2f0be3a5)** | [83.2M](https://www.curseforge.com/minecraft/mc-mods/aether) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* | `>= v0.5.1` |
+| **[WorldEdit (Forge)](https://github.com/EngineHub/WorldEdit/tree/b04ab0e267285e51bcc064a25cf429f10f9b4aba)** | [67.7M](https://www.curseforge.com/minecraft/mc-mods/worldedit) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* | `>= v0.5.1` |
+| **[Steve's Workshop](https://github.com/Vswe/Production)** | [6.9M](https://www.curseforge.com/minecraft/mc-mods/steves-workshop) | `1.7.10 -> 1.8.9` *(reconstructed)* | `>= v0.5.5` |
+| **[Hot Bath](https://github.com/CrabMods/hotBath/tree/7d284519)** | [2.9M](https://www.curseforge.com/minecraft/mc-mods/hotbath) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* | `>= v0.5.1` |
+| **[RF Windmills](https://github.com/EmilyMansfield/rfwindmill/tree/b00fd2f4cd51a336df89aa720aa106e68fd48c41)** | [2.1M](https://www.curseforge.com/minecraft/mc-mods/rf-windmills) | `1.7.10 -> 1.8.9` | `>= v0.5.5` |
+| **[Sakura Mod](https://github.com/0999312/Sakura_mod/tree/0201301e)** | [1.1M](https://www.curseforge.com/minecraft/mc-mods/sakura) | `1.20.1 -> 1.21.1` · `1.21.1 -> 26.1.2` *(prepared)* | `>= v0.5.1` |
+| **[BuildCraft Additions](https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e)** | [948K](https://www.curseforge.com/minecraft/mc-mods/buildcraft-additions) | `1.7.10 -> 1.8.9` | `>= v0.5.5` |
+
+*Showing top 10 of 18 tested mods ranked by CurseForge downloads (checked `2026-12-13`). See all 18 entries in [docs/tested-mods.json](docs/tested-mods.json) or on [crabmods.com/tools/modporter/mods](https://crabmods.com/tools/modporter/mods), and full gate criteria in [docs/BENCHMARKING.md](docs/BENCHMARKING.md) and [docs/legacy-world-validation.md](docs/legacy-world-validation.md).*
 <!-- modporter:auto:benchmarks:end -->
 
 What each strict run verifies:
@@ -150,11 +164,11 @@ Public candidate repositories are published only when a mod's complete license
 (both code and assets) permits open-source redistribution:
 
 <!-- modporter:auto:public-ports:start -->
-| Mod | License | Default Branch (`26.1.2`) | Legacy Branch | Releases |
+| Mod | License | Repository | Scope / Branches | Releases |
 | --- | --- | --- | --- | --- |
-| **ConstructionWand** | MIT | [CrabMods/construction-wand-modporter-port](https://github.com/CrabMods/construction-wand-modporter-port) | [`1.21.1`](https://github.com/CrabMods/construction-wand-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/construction-wand-modporter-port/releases) |
-| **Sakura Mod** | MIT | [CrabMods/sakura-modporter-port](https://github.com/CrabMods/sakura-modporter-port) | [`1.21.1`](https://github.com/CrabMods/sakura-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/sakura-modporter-port/releases) |
-| **WorldEdit (Forge)** | GPL-3.0 | [CrabMods/worldedit-modporter-port](https://github.com/CrabMods/worldedit-modporter-port) | [`1.21.1`](https://github.com/CrabMods/worldedit-modporter-port/tree/1.21.1) | [Releases](https://github.com/CrabMods/worldedit-modporter-port/releases) |
+| **Construction Wand** | MIT | [CrabMods/construction-wand-modporter-port](https://github.com/CrabMods/construction-wand-modporter-port) | 26.1.2 default · 1.21.1 branch | [Releases](https://github.com/CrabMods/construction-wand-modporter-port/releases) |
+| **WorldEdit (Forge)** | GPL-3.0 | [CrabMods/worldedit-modporter-port](https://github.com/CrabMods/worldedit-modporter-port) | Forge benchmark only · 26.1.2 / 1.21.1 | [Releases](https://github.com/CrabMods/worldedit-modporter-port/releases) |
+| **Sakura Mod** | MIT | [CrabMods/sakura-modporter-port](https://github.com/CrabMods/sakura-modporter-port) | 26.1.2 · 1.21.1 · MMLib excluded | [Releases](https://github.com/CrabMods/sakura-modporter-port/releases) |
 <!-- modporter:auto:public-ports:end -->
 
 ## Architecture & Building from Source

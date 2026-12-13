@@ -1,6 +1,6 @@
 ---
 name: modporter
-description: Migrate Minecraft Java Edition mods across Forge 1.20.1, NeoForge 1.21.1, and NeoForge 26.1.2 (Java 25, unobfuscated) using ModPorter's deterministic CLI. Use when a user asks to inspect, plan, port, or automate a mod migration between these routes.
+description: Migrate Minecraft Java Edition mods across Forge 1.20.1 -> NeoForge 1.21.1, NeoForge 1.21.1 -> NeoForge 26.1.2 (experimental), Forge 1.7.10 -> Forge 1.8.9 (experimental) using ModPorter's deterministic CLI. Use when a user asks to inspect, plan, port, or automate a mod migration between these routes.
 ---
 
 # ModPorter CLI Migration Skill
@@ -10,10 +10,11 @@ Use `modporter` to run deterministic, rule-based migrations of Minecraft mod sou
 ## Supported Routes
 
 <!-- modporter:auto:skill-routes:start -->
-| From | To | Target Stack | CLI Flags |
-| --- | --- | --- | --- |
-| `forge@1.20.1` | `neoforge@1.21.1` | Java 21, Gradle 8.14.4, ModDevGradle 2.0.140, NeoForge 21.1.230 | Default route |
-| `neoforge@1.21.1` | `neoforge@26.1.2` | Java 25, unobfuscated Minecraft, Gradle 9.2.1, ModDevGradle 2.0.148, NeoForge 26.1.2.126 | `--experimental` |
+| From | To | Status | Target Stack | CLI Flags |
+| --- | --- | --- | --- | --- |
+| `forge@1.20.1` | `neoforge@1.21.1` | Available | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* |
+| `neoforge@1.21.1` | `neoforge@26.1.2` | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated Minecraft, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` |
+| `forge@1.7.10` | `forge@1.8.9` | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental --sdk-lock ./sdk.json` |
 
 For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequentially and inspect/build the `1.21.1` intermediate output before hopping to `26.1.2`.
 <!-- modporter:auto:skill-routes:end -->
@@ -21,11 +22,11 @@ For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequential
 <!-- modporter:auto:skill-workflow:start -->
 ## 1. Acquire and Verify the Release JAR
 
-Download `modporter-0.5.1-all.jar` and `SHA256SUMS` from https://github.com/CrabMods/modporter/releases/tag/v0.5.1 and verify the checksum before executing:
+Download `modporter-0.5.5-all.jar` and `SHA256SUMS` from https://github.com/CrabMods/modporter/releases/tag/v0.5.5 and verify the checksum before executing:
 
 ```sh
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/modporter-0.5.1-all.jar
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.1/SHA256SUMS
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.5/modporter-0.5.5-all.jar
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.5/SHA256SUMS
 sha256sum -c SHA256SUMS
 ```
 
@@ -35,44 +36,56 @@ Or build from a local checkout with Java 21: `./mod-build.ps1 shadowJar`.
 
 - **Running ModPorter CLI**: Java 17+.
 - **`forge@1.20.1` -> `neoforge@1.21.1`**: Java 21 to compile/test the generated project.
-- **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` to a JDK 21 installation so ModPorter can resolve and hash the original 1.21.1 Gradle classpath before rewriting the build to Java 25 / Gradle 9.2.1. Keep JDK 25 available to build the `26.1.2` output.
+- **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` to a JDK 21 installation so ModPorter can resolve and hash the original `1.21.1` Gradle classpath before rewriting the build to Java 25 / Gradle 9.2.1. Keep JDK 25 available to build the output.
+- **`forge@1.7.10` -> `forge@1.8.9`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`).
 
 ## 3. Standard Migration Workflow
 
 1. **Inspect source facts and available routes** (read-only):
 
 ```sh
-java -jar modporter-0.5.1-all.jar inspect --src ./input-mod
-java -jar modporter-0.5.1-all.jar routes
+java -jar modporter-0.5.5-all.jar inspect --src ./input-mod
+java -jar modporter-0.5.5-all.jar routes
 ```
 
 2. **Preview migration plan** (no writes):
 
 ```sh
-java -jar modporter-0.5.1-all.jar plan --src ./input-mod --from auto --to neoforge@1.21.1
-# or for 26.1.2:
-java -jar modporter-0.5.1-all.jar plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
+java -jar modporter-0.5.5-all.jar plan --src ./input-mod --from forge@1.20.1 --to neoforge@1.21.1
+java -jar modporter-0.5.5-all.jar plan --src ./input-mod --from neoforge@1.21.1 --to neoforge@26.1.2
+java -jar modporter-0.5.5-all.jar plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9
 ```
 
 3. **Run migration into a fresh output directory** (never overwrite the original source tree):
 
 ```sh
-# Route A: Forge 1.20.1 -> NeoForge 1.21.1
-java -jar modporter-0.5.1-all.jar port \
+# Route: Forge 1.20.1 -> NeoForge 1.21.1
+java -jar modporter-0.5.5-all.jar port \
   --src ./input-mod \
   --out ./out-neoforge-1.21.1 \
   --from forge@1.20.1 \
   --to neoforge@1.21.1 \
   --add-tool-credit
 
-# Route B: NeoForge 1.21.1 -> NeoForge 26.1.2
-java -jar modporter-0.5.1-all.jar port \
-  --src ./out-neoforge-1.21.1 \
+# Route: NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental)
+java -jar modporter-0.5.5-all.jar port \
+  --src ./input-mod \
   --out ./out-neoforge-26.1.2 \
   --from neoforge@1.21.1 \
   --to neoforge@26.1.2 \
   --experimental \
   --add-tool-credit
+
+# Route: Forge 1.7.10 -> Forge 1.8.9 (Experimental)
+java -jar modporter-0.5.5-all.jar port \
+  --src ./input-mod \
+  --out ./out-forge-1.8.9 \
+  --from forge@1.7.10 \
+  --to forge@1.8.9 \
+  --experimental \
+  --offline \
+  --sdk-lock ./sdk.json \
+  --rule-report ./rules.json
 ```
 
 Use `--port-catalog <catalog.json>` when migrating mods that depend on another generated port whose official upstream artifact is not yet published.
