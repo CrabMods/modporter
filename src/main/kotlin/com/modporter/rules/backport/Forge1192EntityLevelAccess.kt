@@ -597,8 +597,85 @@ internal object Forge1192EntityLevelAccess : Pass {
             param.annotations.isEmpty() && !param.isVarArgs && lexicalType(param.nameAsString, call) === param.type
     }
 
+    // This route parses Java 17. A package-on-demand result can also name
+    // java.lang. Ask the running platform's index, never a class loader or
+    // the project's class path. An absent or unusable index is not proof.
+    private fun outsideImplicitLang(simple: String): Boolean {
+        if (!simple.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) return false
+        return try {
+            if (Runtime.version().feature() != 17) return false
+            val base = java.lang.module.ModuleFinder.ofSystem().findAll().singleOrNull {
+                "java.lang" in it.descriptor().packages()
+            } ?: return false
+            if (base.descriptor().name() != "java.base" ||
+                base.location().orElse(null)?.toString() != "jrt:/java.base") return false
+            base.open().use { index ->
+                index.find("java/lang/Object.class").isPresent && index.find("java/lang/$simple.class").isEmpty
+            }
+        } catch (_: Exception) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+    }
+
+    // A wildcard never establishes the receiver. Only a single imported
+    // Entity parameter can qualify; the other import must itself account for
+    // a unique public return interface physically declared in main. Peers
+    // may invalidate this witness but must never supply it.
+    private fun localResultDemand(
+        receiver: Expression, call: MethodCallExpr, unit: CompilationUnit, owner: String,
+        type: ClassOrInterfaceDeclaration, method: MethodDeclaration,
+        graph: Map<Path, String>, main: Path, parser: JavaParser,
+    ): Boolean {
+        if (owner != ENTITY || !singleType(unit, ENTITY) || receiver !is NameExpr ||
+            type.extendedTypes.isNotEmpty() || type.annotations.isNotEmpty() ||
+            !method.isPublic || !method.isStatic || method.receiverParameter.isPresent ||
+            !method.body.isPresent || call.findAncestor(LambdaExpr::class.java).isPresent) return false
+        if (method.annotations.any { it !is MarkerAnnotationExpr || it.nameAsString != "Nullable" ||
+                !singleType(unit, "org.jetbrains.annotations.Nullable") }) return false
+        val param = method.parameters.singleOrNull() ?: return false
+        if (param.nameAsString != receiver.nameAsString || param.isVarArgs || param.annotations.isNotEmpty() ||
+            param.type.asString() != "Entity" || lexicalType(param.nameAsString, call) !== param.type) return false
+        val star = unit.imports.singleOrNull { it.isAsterisk } ?: return false
+        val pkg = star.nameAsString
+        val own = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        val result = method.type as? ClassOrInterfaceType ?: return false
+        val simple = result.nameAsString
+        if (pkg == own || pkg == "java.lang" || pkg == ENTITY.substringBeforeLast('.') ||
+            result.scope.isPresent || result.typeArguments.isPresent || result.annotations.isNotEmpty() ||
+            unit.imports.any { !it.isAsterisk && it.name.identifier == simple } ||
+            !outsideImplicitLang(simple)) return false
+        val target = main.resolve(pkg.replace('.', '/')).resolve("$simple.java")
+        if (target !in graph) return false
+        var proved = false
+        for ((path, source) in graph) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) return false
+            val member = parsed.result.orElse(null) ?: return false
+            val packageName = member.packageDeclaration.orElse(null)?.nameAsString ?: return false
+            if (packageName == "java.lang") return false
+            for (declaration in member.types) {
+                val qualified = packageName + "." + declaration.nameAsString
+                if (pkg == qualified || pkg.startsWith("$qualified.")) return false
+            }
+            for (declaration in member.findAll(TypeDeclaration::class.java)) {
+                if (declaration.nameAsString == "Entity") return false
+                if (declaration.nameAsString != simple) continue
+                if (proved || path != target || packageName != pkg ||
+                    declaration !== member.types.singleOrNull() || declaration !is ClassOrInterfaceDeclaration ||
+                    !declaration.isInterface || !declaration.isPublic || declaration.typeParameters.isNotEmpty() ||
+                    declaration.extendedTypes.isNotEmpty() || declaration.annotations.isNotEmpty() || hasMixin(member)) return false
+                proved = true
+            }
+            if (member.findAll(TypeParameter::class.java).any { it.nameAsString == simple }) return false
+        }
+        return proved
+    }
+
     private fun simpleNestedReceiver(
         receiver: Expression, call: MethodCallExpr, unit: CompilationUnit, owner: String,
+        graph: Map<Path, String>, main: Path, parser: JavaParser,
     ): Boolean {
         if (owner != ENTITY && owner != SERVER_PLAYER || hasMixin(unit)) return false
         val type = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
@@ -607,11 +684,13 @@ internal object Forge1192EntityLevelAccess : Pass {
         if (method.parentNode.orElse(null) !== type || method.typeParameters.isNotEmpty()) return false
 
         val simple = owner.substringAfterLast('.')
-        if (unit.imports.any { it.isAsterisk || it.isStatic }) return false
+        if (unit.imports.any { it.isStatic }) return false
         if (unit.imports.singleOrNull { it.name.identifier == simple }?.nameAsString != owner) return false
         val binding = receiverType(receiver, call) as? ClassOrInterfaceType ?: return false
         if (binding.nameWithScope != simple || binding.typeArguments.isPresent || binding.annotations.isNotEmpty())
             return false
+        if (unit.imports.any { it.isAsterisk })
+            return localResultDemand(receiver, call, unit, owner, type, method, graph, main, parser)
         if (receiver is ThisExpr) return !method.isStatic && owner == ENTITY &&
             receiver.typeName.isEmpty && type.extendedTypes.singleOrNull() === binding
         if (receiver !is NameExpr || type.extendedTypes.isNotEmpty()) return false
@@ -790,7 +869,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                         else "An inherited type may shadow the native world-access owner")
                     continue@candidate
                 }
-                if (nested != null && !block && !simpleNestedReceiver(receiver, call, unit, owner)) {
+                if (nested != null && !block && !simpleNestedReceiver(receiver, call, unit, owner, nested.java, main, parser)) {
                     refusals += RuleRefusal(ID, path, at.begin.line,
                         "Nested world access requires a direct native Entity or ServerPlayer binding")
                     continue@candidate

@@ -1151,4 +1151,127 @@ class Forge1192EntityLevelAccessTest {
         assertEquals(container, impl.readText())
         assertEquals(witness, peer.readText())
     }
+
+    private val query = """
+        package example;
+        import $entity;
+        import support.api.*;
+        public class Query {
+            public static Choice select(Entity target) {
+                return target.level() == null ? null : () -> true;
+            }
+        }
+    """.trimIndent()
+
+    private fun contract(simple: String = "Choice") =
+        dir.resolve("src/main/java/support/api/$simple.java").also {
+            it.parent.createDirectories()
+            it.writeText("package support.api; public interface $simple { boolean valid(); }")
+        }
+
+    @Test fun aLocalResultImportDoesNotDisplaceTheSingleEntityBinding() {
+        val peer = witnessedPeer()
+        val result = contract()
+        val file = source("Query", query)
+        if (Runtime.version().feature() != 17) {
+            heldNested(peer, result, file)
+            return
+        }
+        val saved = listOf(peer, result).map { it.readText() }
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(1, dry.changes.size)
+        assertEquals(query, file.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(query.replace("target.level()", "target.getLevel()"), file.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+        assertEquals(saved, listOf(peer, result).map { it.readText() })
+    }
+
+    @Test fun noReceiverOrUnrelatedDemandCanSupplyTheProof() {
+        val peer = witnessedPeer()
+        val result = contract()
+        val file = source("Query", query)
+        for (bad in listOf(
+            query.replace("import $entity;", "import net.minecraft.world.entity.*;"),
+            query.replace("import $entity;", "import other.Entity;"),
+            query.replace("support.api.*;", "support.api.*; import other.*;"),
+            query.replace("support.api.*;", "support.api.*; import support.api.Choice;"),
+            query.replace("support.api.*;", "support.api.*; import static java.lang.Math.abs;"),
+            query.replace("support.api.*;", "unrelated.*;"),
+            query.replace("class Query {", "class Query extends Ancestor {"),
+            query.replace("class Query {", "class Query { class Entity {}"),
+            query.replace("class Query {", "class Query { class Choice {}"),
+            query.replace("static Choice", "Choice"),
+            query.replace("static Choice", "static <Choice> Choice"),
+            query.replace("static Choice", "static support.api.Choice"),
+            query.replace("static Choice", "static Object"),
+            query.replace("Entity target", "Entity target, int n"),
+            query.replace("Entity target", "Entity other").replace("return target", "Entity target = other; return target"),
+            query.replace("return target.level() == null ? null : () -> true;", "return () -> target.level() != null;"),
+        )) {
+            file.writeText(bad)
+            heldNested(peer, result, file)
+        }
+    }
+
+    @Test fun onlyAnUnambiguousMainInterfaceCanWitnessTheDemand() {
+        val peer = witnessedPeer()
+        val file = source("Query", query)
+        heldNested(peer, file)
+        val result = contract()
+        val prior = result.readText()
+        for (bad in listOf(
+            prior.replace("public interface", "interface"),
+            prior.replace("public interface", "public abstract class"),
+            prior.replace("Choice {", "Choice<T> {"),
+            prior.replace("Choice {", "Choice extends Other {"),
+            prior.replace("support.api", "wrong.owner"),
+        )) {
+            result.writeText(bad)
+            heldNested(peer, result, file)
+        }
+        result.writeText(prior)
+        for (unresolved in listOf(
+            "package aux; class Other { interface Choice {} }",
+            "package aux; class Other { static class Entity {} }",
+            "package aux; class Other extends Unknown { Object getLevel() { return null; } }",
+            "package aux; class Other<T> { void f(Object o) { var x = new Unknown() { Object level() { return o; } }; } }",
+        )) {
+            peer.writeText(unresolved)
+            heldNested(peer, result, file)
+        }
+    }
+
+    @Test fun implicitJavaLangTypesAndSamePackageDeclarationsStayHeld() {
+        val peer = witnessedPeer()
+        val file = source("Query", query)
+        for (simple in listOf("Runnable", "String", "AutoCloseable", "Object")) {
+            val local = contract(simple)
+            file.writeText(query.replace("Choice", simple))
+            heldNested(peer, local, file)
+        }
+        file.writeText(query)
+        val local = contract()
+        val samePackage = source("Choice", "package example; interface Choice { boolean valid(); }")
+        heldNested(peer, local, samePackage, file)
+    }
+
+    @Test fun nullableResultStillRequiresTheSingleNamedAnnotation() {
+        val peer = witnessedPeer()
+        val result = contract()
+        val good = query.replace("import $entity;", "import $entity; import org.jetbrains.annotations.Nullable;")
+            .replace("public static", "@Nullable public static")
+        val file = source("Query", good.replace("org.jetbrains.annotations", "other"))
+        heldNested(peer, result, file)
+        file.writeText(good)
+        if (Runtime.version().feature() != 17) {
+            heldNested(peer, result, file)
+            return
+        }
+        val dry = pass.analyze(dir)
+        assertEquals(1, dry.changes.size)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(good.replace("target.level()", "target.getLevel()"), file.readText())
+    }
 }
