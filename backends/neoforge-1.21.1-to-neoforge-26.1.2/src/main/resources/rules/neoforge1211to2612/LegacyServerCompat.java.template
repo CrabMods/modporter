@@ -485,6 +485,15 @@ public final class LegacyServerCompat {
         return level instanceof ServerLevel sl && net.neoforged.neoforge.common.CommonHooks.onFarmlandTrample(sl, pos, state, fallDistance, entity);
     }
 
+    public static void setUnbreakable(ItemStack stack, boolean showInTooltip) {
+        stack.set(DataComponents.UNBREAKABLE, net.minecraft.util.Unit.INSTANCE);
+        var display = stack.getOrDefault(DataComponents.TOOLTIP_DISPLAY,
+            net.minecraft.world.item.component.TooltipDisplay.DEFAULT);
+        if (display.hiddenComponents().contains(DataComponents.UNBREAKABLE) == showInTooltip) {
+            stack.set(DataComponents.TOOLTIP_DISPLAY, display.withHidden(DataComponents.UNBREAKABLE, !showInTooltip));
+        }
+    }
+
     public static net.minecraft.util.Unit hideAdditionalTooltip(ItemStack stack) {
         net.minecraft.world.item.component.TooltipDisplay current =
             stack.getOrDefault(DataComponents.TOOLTIP_DISPLAY, net.minecraft.world.item.component.TooltipDisplay.DEFAULT);

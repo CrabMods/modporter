@@ -53,6 +53,55 @@ class Neo2612BatchA27ContractsTest {
     }
 
     @Test
+    fun `unbreakable components retain dynamic visibility without re-evaluating the stack or changing foreign keys`() {
+        val (root, api) = setupProject("unbreakable")
+        put(api, "net/minecraft/world/item/component/Unbreakable.java", """
+            package net.minecraft.world.item.component;
+            public record Unbreakable(boolean showInTooltip) {}
+        """)
+        put(api, "net/minecraft/core/component/DataComponents.java", """
+            package net.minecraft.core.component;
+            public class DataComponents { public static final Object UNBREAKABLE = new Object(); }
+        """)
+        put(api, "net/minecraft/world/item/ItemStack.java", """
+            package net.minecraft.world.item;
+            public class ItemStack { public Object set(Object key, Object value) { return null; } }
+        """)
+        val source = put(root, "src/main/java/example/Equipment.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.core.component.DataComponents;
+            import net.minecraft.world.item.component.Unbreakable;
+            class Equipment {
+                static ItemStack next() { return new ItemStack(); }
+                void equip(ItemStack sword, boolean visible) {
+                    sword.set(net.minecraft.core.component.DataComponents.UNBREAKABLE, new net.minecraft.world.item.component.Unbreakable(true));
+                    next().set(DataComponents.UNBREAKABLE, new Unbreakable(visible));
+                }
+            }
+        """)
+        val other = put(root, "src/main/java/example/Other.java", """
+            package example;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.component.Unbreakable;
+            class Other {
+                static final Object UNBREAKABLE = new Object();
+                void equip(ItemStack stack) { stack.set(Other.UNBREAKABLE, new Unbreakable(false)); }
+            }
+        """)
+        val result = run(root, api)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val after = source.readText()
+        assertTrue("LegacyServerCompat.setUnbreakable(sword, true)" in after, after)
+        assertTrue("LegacyServerCompat.setUnbreakable(next(), visible)" in after, after)
+        assertFalse("component.Unbreakable" in after)
+        assertTrue("stack.set(Other.UNBREAKABLE, new Unbreakable(false))" in other.readText())
+        val helper = root.resolve("src/main/java/com/modporter/generated/examplemod/v2612/server/LegacyServerCompat.java").readText()
+        assertTrue("stack.set(DataComponents.UNBREAKABLE, net.minecraft.util.Unit.INSTANCE)" in helper)
+        assertTrue("display.withHidden(DataComponents.UNBREAKABLE, !showInTooltip)" in helper)
+    }
+
+    @Test
     fun `respawn orientation, jukebox holders and tag registries retain their inputs`() {
         val (root, api) = setupProject("blockContracts")
         put(api, "net/minecraft/server/level/ServerPlayer.java", """

@@ -4352,6 +4352,33 @@ internal class Neo2612ServerAndDatagenContracts {
                 "set", "component" -> {
                     if (call.arguments.size != 2) continue
                     val a0Str = call.getArgument(0).toString()
+                    if (call.nameAsString == "set" && a0Str.substringAfterLast('.') == "UNBREAKABLE") {
+                        val scope = call.scope.orElse(null) ?: continue
+                        val value = call.getArgument(1) as? ObjectCreationExpr ?: continue
+                        // ItemStack.set returns the old component. Only a discarded result
+                        // can move to a void helper without projecting an old Unbreakable.
+                        if (call.parentNode.orElse(null) !is ExpressionStmt || value.arguments.size != 1 ||
+                            value.anonymousClassBody.isPresent || resolveExprTypeFqn(scope) != ITEM_STACK ||
+                            resolveExprTypeFqn(value) != "net.minecraft.world.item.component.Unbreakable") continue
+                        val field = runCatching {
+                            when (val key = call.getArgument(0)) {
+                                is FieldAccessExpr -> key.resolve()
+                                is NameExpr -> key.resolve()
+                                else -> null
+                            }?.asField()?.declaringType()?.qualifiedName
+                        }.getOrNull()
+                        if (field != DATA_COMPONENTS) continue
+                        val compat = markServer(project)
+                        actions += call to {
+                            call.replace(MethodCallExpr(StaticJavaParser.parseExpression(compat), "setUnbreakable",
+                                NodeList(scope.clone(), value.getArgument(0).clone())))
+                            if (unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "Unbreakable" }) {
+                                unit.imports.removeIf { !it.isStatic && !it.isAsterisk &&
+                                    it.nameAsString == "net.minecraft.world.item.component.Unbreakable" }
+                            }
+                        }
+                        continue
+                    }
                     if (a0Str != "DataComponents.HIDE_ADDITIONAL_TOOLTIP" && a0Str != "$DATA_COMPONENTS.HIDE_ADDITIONAL_TOOLTIP") continue
                     val scope = call.scope.orElse(null) ?: continue
                     val compat = markServer(project)
@@ -5117,6 +5144,7 @@ internal class Neo2612ServerAndDatagenContracts {
             "SINGLE_PIECE_OF_GRASS",
             "NOT_POSSIBLE_NOW",
             "HIDE_ADDITIONAL_TOOLTIP",
+            "UNBREAKABLE",
             "DataComponentPredicate",
             "worldData",
             "getDataTag",
