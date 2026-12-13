@@ -134,7 +134,7 @@ internal class ForgeRegistryFieldRenames private constructor(
  * case folding or Unicode normalization. Use this for shadow tests only. Never
  * change an input spelling, authorize an owner or locate a source span with it.
  */
-private fun String.javaLookupKey(): String {
+internal fun String.javaLookupKey(): String {
     if (all { !Character.isSurrogate(it) && !Character.isIdentifierIgnorable(it) }) return this
     val source = this
     return buildString(length) {

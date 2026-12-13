@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
@@ -112,6 +113,23 @@ internal class ForgeEventAccessors private constructor(
         }
 
     private data class Edit(val start: Int, val end: Int, val value: String)
+    // A field initializer inside a local or anonymous class can see its own inherited
+    // member in preference to the outer callback parameter. Its nearest *method*
+    // can still be the outer callback. Lambdas alone do not establish that boundary.
+    private fun sameReceiverScope(call: MethodCallExpr, method: MethodDeclaration): Boolean {
+        var child: Node = call
+        while (child !== method) {
+            val parent = child.parentNode.orElse(null) ?: return false
+            if (parent is MethodDeclaration && parent !== method || parent is TypeDeclaration<*>) return false
+            // Arguments run at the enclosing call site, not inside an anonymous member.
+            if (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === child } == true) {
+                return false
+            }
+            child = parent
+        }
+        return true
+    }
+
     private class Refusal : IllegalArgumentException()
     private fun ensure(ok: Boolean) { if (!ok) throw Refusal() }
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -127,7 +145,9 @@ internal class ForgeEventAccessors private constructor(
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
         val providerNames = DataProviderNameRisk()
-        val ownerCensus by lazy { sourceDeclaredOwners(project, java, providerNames) }
+        val ownerCensus by lazy {
+            sourceDeclaredOwners(project, java, providerNames)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+        }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -140,8 +160,8 @@ internal class ForgeEventAccessors private constructor(
                 }
                 val unit = parsed.result.orElseThrow()
                 val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk }.groupBy { it.name.identifier }
-                val typeNames = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet() +
-                    unit.findAll(TypeParameter::class.java).map { it.nameAsString }
+                val typeNames = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString.javaLookupKey() }.toSet() +
+                    unit.findAll(TypeParameter::class.java).map { it.nameAsString.javaLookupKey() }
                 val methods = unit.findAll(MethodDeclaration::class.java)
                 val allNames = unit.findAll(SimpleName::class.java)
                 fun offset(p: Position): Int {
@@ -172,16 +192,32 @@ internal class ForgeEventAccessors private constructor(
                     val boundChanges = mutableListOf<Change>()
                     try {
                         ensure(api.old !in typeNames && api.next !in typeNames)
+                        ensure(unit.imports.none { other ->
+                            if (other === imp || other.isAsterisk) false
+                            else {
+                                val name = other.name.identifier.javaLookupKey()
+                                name == api.old || name == api.next
+                            }
+                        })
+                        // Never use an equivalent spelling to authorize or locate a rewrite.
+                        ensure(allNames.none { it.identifier != api.old && it.identifier.javaLookupKey() == api.old })
                         val knownTypeUses = mutableListOf(change(imp.name, api.target))
-                        if (api.old != api.next) ensure(imports[api.next].isNullOrEmpty() && allNames.none { it.identifier == api.next })
+                        if (api.old != api.next) ensure(imports[api.next].isNullOrEmpty() && allNames.none { it.identifier.javaLookupKey() == api.next })
                         for (method in methods) {
                             val body = method.body.orElse(null) ?: continue
+                            val alternateNames by lazy {
+                                body.findAll(SimpleName::class.java).mapNotNull { name ->
+                                    name.identifier.javaLookupKey().takeIf { it != name.identifier }
+                                }.toSet()
+                            }
                             for (param in method.parameters) {
                                 val type = param.type as? ClassOrInterfaceType ?: continue
                                 if (param.isVarArgs || type.nameWithScope !in api.parameterTypes || type.typeArguments.isPresent) continue
                                 // A nested member type inherited from a different unit wins over the import.
                                 ensure(!hasUnprovedInheritedQualifier(param))
                                 val receiver = param.nameAsString
+                                ensure(receiver == receiver.javaLookupKey())
+                                ensure(receiver !in alternateNames && alternateNames.none { it in api.accessors })
                                 val replacements = body.findAll(MethodCallExpr::class.java).filter {
                                     (it.scope.orElse(null) as? NameExpr)?.nameAsString == receiver &&
                                         it.nameAsString in api.accessors
@@ -195,7 +231,7 @@ internal class ForgeEventAccessors private constructor(
                                 })
                                 for (call in replacements) {
                                     ensure(call.arguments.isEmpty() && call.typeArguments.isEmpty &&
-                                        call.findAncestor(MethodDeclaration::class.java).orElse(null) === method)
+                                        sameReceiverScope(call, method))
                                     val next = api.accessors.getValue(call.nameAsString)
                                     boundEdits += change(call.name, next)
                                     boundChanges += Change(file, call.name.begin.orElseThrow().line, "Read the same native event payload",
