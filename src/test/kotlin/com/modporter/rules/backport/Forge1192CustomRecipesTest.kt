@@ -389,6 +389,60 @@ class Forge1192CustomRecipesTest {
         "java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> sample(WandRecipe bound, Caller peer)"
     ).replace("return peer.assemble(inv, access);", "return peer::assemble;")
 
+    private val unboundUsage = """
+        package example.usage;
+        import example.craft.WandRecipe;
+        import net.minecraft.core.RegistryAccess;
+        import net.minecraft.world.inventory.CraftingContainer;
+        import net.minecraft.world.item.ItemStack;
+
+        public interface Caller {
+            ItemStack invoke(WandRecipe value, CraftingContainer inv, RegistryAccess access);
+            static ItemStack assemble(WandRecipe value, CraftingContainer inv, RegistryAccess access) {
+                return inv.getItem(0).copy();
+            }
+            static Caller sample() { return Caller::assemble; }
+        }
+    """.trimIndent()
+
+    @Test fun refusesUnboundAssemblyReferencesToTheExternalRecipeType() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val recipeText = recipe.readText()
+        val ownerText = owner.readText()
+        val unbound = unboundUsage.replace("Caller::assemble", "WandRecipe::assemble")
+        for (source in listOf(
+            unbound,
+            unbound.replace("import example.craft.WandRecipe;", "").replace("WandRecipe", "example.craft.WandRecipe"),
+            unbound.replace("import example.craft.WandRecipe;", "import example.craft.*;")
+        )) {
+            caller.writeText(source)
+            val preview = Forge1192CustomRecipes.analyze(root)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isNotEmpty(), preview.toString())
+            assertEquals(preview, Forge1192CustomRecipes.apply(root))
+            assertEquals(recipeText, recipe.readText())
+            assertEquals(ownerText, owner.readText())
+            assertEquals(source, caller.readText())
+        }
+    }
+
+    @Test fun unrelatedStaticReferenceAndUnchangedRecipeMemberDoNotBlockMigration() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val source = unboundUsage.replace(
+            "return Caller::assemble;",
+            "java.util.function.ToIntFunction<WandRecipe> marker = WandRecipe::hashCode; return Caller::assemble;"
+        )
+        caller.writeText(source)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "assemble(CraftingContainer inv)")
+        assertContains(owner.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+        assertEquals(source, caller.readText())
+    }
+
     @Test fun refusesBoundAssemblyReferencesOnExternalRecipeParameters() {
         val (recipe, owner) = externalFixture()
         val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")

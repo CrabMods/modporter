@@ -69,20 +69,29 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
     /** The external registrar is rewritten, not third-party callback invocations.
      * A same-named call on a different parameter is not a consumer. A simple
      * type with no decisive single import remains a possible recipe owner.
-     * This is a veto on direct formal receivers, not alias analysis.
+     * This is a veto on direct formal and type receivers, not alias analysis.
      */
     private fun mayCallOldAssemble(unit: CompilationUnit, owner: String): Boolean {
         val simple = owner.substringAfterLast('.')
         val single = unit.imports.singleOrNull {
             !it.isStatic && !it.isAsterisk && it.name.identifier == simple
         }
+        fun mayNameRecipe(type: ClassOrInterfaceType): Boolean {
+            if (type.nameAsString != simple) return false
+            if (type.scope.isPresent) return type.nameWithScope == owner
+            return single == null || single.nameAsString == owner
+        }
+        // An unbound reference can take the recipe as its first SAM argument.
+        // No parameter or call expression at this site needs to name a receiver.
+        for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
+            if (reference.identifier != "assemble") continue
+            val type = (reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue
+            if (mayNameRecipe(type)) return true
+        }
         for (callable in unit.findAll(CallableDeclaration::class.java)) {
             val names = callable.parameters.mapNotNull { parameter ->
                 val type = parameter.type as? ClassOrInterfaceType ?: return@mapNotNull null
-                if (parameter.isVarArgs || type.nameAsString != simple) return@mapNotNull null
-                if (type.scope.isPresent) {
-                    if (type.nameWithScope != owner) return@mapNotNull null
-                } else if (single != null && single.nameAsString != owner) return@mapNotNull null
+                if (parameter.isVarArgs || !mayNameRecipe(type)) return@mapNotNull null
                 parameter.nameAsString
             }
             if (names.isEmpty()) continue
