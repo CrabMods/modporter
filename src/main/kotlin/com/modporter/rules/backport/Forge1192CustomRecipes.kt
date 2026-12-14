@@ -4,22 +4,25 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
-import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
-import com.github.javaparser.ast.stmt.ReturnStmt
-import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.modporter.core.pipeline.Change
@@ -66,87 +69,117 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
         return binding == null || binding.unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == target }
     }
 
-    /** The external registrar is rewritten, not third-party callback invocations.
-     * A same-named call on a different parameter is not a consumer. A simple
-     * type with no decisive single import remains a possible recipe owner.
-     * Only direct formals, type receivers and explicit fields on this are
-     * considered here. This is a veto, not alias analysis.
+    /**
+     * Only the recipe and its external registrar are edited. Prove each
+     * potential caller independent before shrinking the callback, rather than
+     * guessing through aliases or deleting an argument in downstream code.
      */
-    private fun mayCallOldAssemble(unit: CompilationUnit, owner: String): Boolean {
-        val simple = owner.substringAfterLast('.')
-        val single = unit.imports.singleOrNull {
-            !it.isStatic && !it.isAsterisk && it.name.identifier == simple
+    private fun independentAssembly(unit: CompilationUnit, site: Node, scope: Node?): Boolean {
+        var unwrapped = scope
+        while (unwrapped is EnclosedExpr) unwrapped = unwrapped.inner
+        val receiver = unwrapped
+        // Limit value lookup to one ordinary method and a plain lexical class
+        // chain. In particular an inner class need not inherit its outer fields.
+        var statement: Node = site
+        var parent = statement.parentNode.orElse(null)
+        while (parent != null && parent !is BlockStmt) {
+            if (parent is LambdaExpr || parent is TypeDeclaration<*> ||
+                parent is ObjectCreationExpr && parent.anonymousClassBody.isPresent) return false
+            statement = parent
+            parent = statement.parentNode.orElse(null)
         }
-        fun mayNameRecipe(type: ClassOrInterfaceType): Boolean {
-            if (type.nameAsString != simple) return false
-            if (type.scope.isPresent) return type.nameWithScope == owner
-            return single == null || single.nameAsString == owner
+        val block = parent as? BlockStmt ?: return false
+        val method = block.parentNode.orElse(null) as? MethodDeclaration ?: return false
+        if (method.typeParameters.isNotEmpty()) return false
+        val here = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        var enclosing: Node? = here
+        while (enclosing is ClassOrInterfaceDeclaration) {
+            if (enclosing.extendedTypes.isNotEmpty() || enclosing.implementedTypes.isNotEmpty() ||
+                enclosing.typeParameters.isNotEmpty()) return false
+            enclosing = enclosing.parentNode.orElse(null)
         }
-        // A bare this selects the nearest declaring class, not an enclosing
-        // class's field. Do not infer inherited or anonymous class members.
-        fun recipeField(scope: Node?): Boolean {
-            var fieldScope = scope
-            while (true) fieldScope = (fieldScope as? EnclosedExpr)?.inner ?: break
-            val field = fieldScope as? FieldAccessExpr ?: return false
-            val self = field.scope as? ThisExpr ?: return false
-            if (self.typeName.isPresent) return false
-            var parent: Node? = field.parentNode.orElse(null)
-            while (parent != null && parent !is TypeDeclaration<*>) {
-                if (parent is ObjectCreationExpr && parent.anonymousClassBody.isPresent) return false
-                parent = parent.parentNode.orElse(null)
-            }
-            val declaring = parent as? ClassOrInterfaceDeclaration ?: return false
-            return declaring.fields.any { member ->
-                member.variables.any { variable ->
-                    val type = variable.type as? ClassOrInterfaceType
-                    variable.nameAsString == field.nameAsString && type != null && mayNameRecipe(type)
+        if (enclosing !== unit) return false
+
+        // A simple type in this unit is a witness only if there is a unique
+        // top-level declaration, no shadowing and a method of its own.
+        fun separate(type: ClassOrInterfaceType, staticReference: Boolean): Boolean {
+            if (type.scope.isPresent || type.typeArguments.isPresent) return false
+            val name = type.nameAsString
+            val declared = unit.types.singleOrNull { it.nameAsString == name } as? ClassOrInterfaceDeclaration ?: return false
+            if (declared.extendedTypes.isNotEmpty() || declared.implementedTypes.isNotEmpty() ||
+                declared.typeParameters.isNotEmpty() ||
+                unit.findAll(TypeDeclaration::class.java).any { it !== declared && it.nameAsString == name } ||
+                unit.imports.any { !it.isAsterisk && it.name.identifier == name }) return false
+            val target = declared.getMethodsByName("assemble").singleOrNull() ?: return false
+            if (!staticReference) return !declared.isInterface && !target.isStatic && target.parameters.size == 2
+
+            // JavaParser may also produce a TypeExpr for a bound value before
+            // ::. A field, pattern binding or static import can win over a type.
+            return target.isStatic && unit.imports.none { it.isStatic } &&
+                unit.findAll(SimpleName::class.java).none {
+                    it.identifier == name && it !== declared.name && it.parentNode.orElse(null) !is ClassOrInterfaceType
                 }
-            }
         }
-        for (call in unit.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString == "assemble" && call.arguments.size == 2 && recipeField(call.scope.orElse(null))) return true
+
+        if (receiver is FieldAccessExpr) {
+            val self = receiver.scope as? ThisExpr ?: return false
+            if (self.typeName.isPresent) return false
+            val field = receiver.nameAsString
+            val declaration = here.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == field } ?: return false
+            val type = declaration.type as? ClassOrInterfaceType ?: return false
+            return separate(type, staticReference = false)
         }
-        // An unbound reference can take the recipe as its first SAM argument.
-        // No parameter or call expression at this site needs to name a receiver.
-        for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
-            if (reference.identifier != "assemble") continue
-            if (recipeField(reference.scope)) return true
-            val type = (reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue
-            if (mayNameRecipe(type)) return true
+        val ambiguous = (receiver as? TypeExpr)?.type as? ClassOrInterfaceType
+        val name = when {
+            receiver is NameExpr -> receiver.nameAsString
+            ambiguous != null && ambiguous.scope.isEmpty && ambiguous.typeArguments.isEmpty -> ambiguous.nameAsString
+            else -> return false
         }
-        for (callable in unit.findAll(CallableDeclaration::class.java)) {
-            val names = callable.parameters.mapNotNull { parameter ->
-                val type = parameter.type as? ClassOrInterfaceType ?: return@mapNotNull null
-                if (parameter.isVarArgs || !mayNameRecipe(type)) return@mapNotNull null
-                parameter.nameAsString
-            }
-            if (names.isEmpty()) continue
-            // A bound method reference can still require the old two-argument
-            // descriptor, even though there is no argument list at this site.
-            for (reference in callable.findAll(MethodReferenceExpr::class.java)) {
-                if (reference.identifier != "assemble") continue
-                var receiver = reference.scope
-                while (receiver is EnclosedExpr) receiver = receiver.inner
-                if (receiver is NameExpr && receiver.nameAsString in names) return true
-                // JavaParser also represents an ambiguous bare receiver as a type.
-                val type = (receiver as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue
-                if (type.scope.isEmpty && type.typeArguments.isEmpty && type.nameAsString in names) return true
-            }
-            for (call in callable.findAll(MethodCallExpr::class.java)) {
-                if (call.nameAsString != "assemble" || call.arguments.size != 2) continue
-                var receiver = call.scope.orElse(null)
-                while (receiver is EnclosedExpr) receiver = receiver.inner
-                if (receiver is NameExpr && receiver.nameAsString in names) return true
-            }
+        val formal = method.parameters.singleOrNull { it.nameAsString == name }
+        if (formal != null) {
+            if (formal.isVarArgs) return false
+            val type = formal.type as? ClassOrInterfaceType ?: return false
+            return separate(type, staticReference = false)
         }
-        return false
+        // Java forbids re-declaring a method parameter or a still-live local
+        // in this block. Do not borrow a name from another block or method.
+        for (previous in block.statements) {
+            if (previous === statement) break
+            val locals = (previous as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+            val local = locals.variables.singleOrNull { it.nameAsString == name } ?: continue
+            val type = local.type as? ClassOrInterfaceType ?: return false
+            return separate(type, staticReference = false)
+        }
+        return site is MethodReferenceExpr && ambiguous != null && separate(ambiguous, staticReference = true)
     }
 
-    /** Reject extra construction sites and unhandled external assembly calls. */
+    private fun openAssemblyUse(files: Map<Path, String>, parser: JavaParser): String? {
+        for ((path, text) in files) {
+            // A receiver can be returned from a different file, so this scan
+            // cannot require a literal mention of the migrated class.
+            if (!text.contains("assemble") && !text.contains("\\u")) continue
+            val scan = if (text.contains("\\u")) JavaParser(
+                ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setPreprocessUnicodeEscapes(true)
+            ) else parser
+            val parsed = scan.parse(text)
+            if (!parsed.isSuccessful || parsed.result.isEmpty) return "$path (Java parse)"
+            val unit = parsed.result.get()
+            for (call in unit.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString == "assemble" && call.arguments.size == 2 &&
+                    !independentAssembly(unit, call, call.scope.orElse(null))) return "$path:${call.begin.orElse(null)?.line}"
+            }
+            for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
+                if (reference.identifier == "assemble" &&
+                    !independentAssembly(unit, reference, reference.scope)) return "$path:${reference.begin.orElse(null)?.line}"
+            }
+        }
+        return null
+    }
+
+    /** Reject extra construction sites, references and subclasses. */
     private fun closedSourceUses(
         recipeName: String, authorizedPath: Path, authorizedUnit: CompilationUnit,
-        authorizedReference: MethodReferenceExpr, files: Map<Path, String>, parser: JavaParser,
-        externalOwner: String? = null
+        authorizedReference: MethodReferenceExpr, files: Map<Path, String>, parser: JavaParser
     ): Boolean {
         for ((path, text) in files) {
             // Java accepts Unicode escapes before tokenization, so the raw text alone does not bound the scan.
@@ -160,7 +193,6 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 if (!parsed.isSuccessful || parsed.result.isEmpty) return false
                 parsed.result.get()
             }
-            if (externalOwner != null && mayCallOldAssemble(candidate, externalOwner)) return false
             if (candidate.findAll(ClassOrInterfaceDeclaration::class.java).any { declaration ->
                     declaration.extendedTypes.any { it.nameAsString == recipeName }
                 } || candidate.findAll(ObjectCreationExpr::class.java).any { it.type.nameAsString == recipeName } ||
@@ -242,7 +274,7 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
             regUnit.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "SimpleCraftingRecipeSerializer" } != 1)
             return null
 
-        if (!closedSourceUses(recipeName, registrarPath, regUnit, call, files, parser, "$recipePackage.$recipeName")) return null
+        if (!closedSourceUses(recipeName, registrarPath, regUnit, call, files, parser)) return null
         return ExternalBinding(registrarPath, regUnit, ctor)
     }
 
@@ -479,6 +511,7 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val table = linkedMapOf<Path, DeferredSlot>()
         val bound = mutableSetOf<Path>()
+        var checkedExternalCallers = false
         val files = content
         for ((file, before) in files) {
                 if (!before.contains("CustomRecipe") || !before.contains("CraftingBookCategory")) continue
@@ -500,6 +533,11 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                     ?: return fail("unique typed external Forge serializer binding"))
                 if (!serializerNamesBound(type, binding)) return fail("serializer type conflict or unproved inherited owner")
                 if ((binding != null && binding.path in outputs) || file in outputs) return fail("overlapping serializer registrations")
+                if (binding != null && !checkedExternalCallers) {
+                    val caller = openAssemblyUse(files, parser)
+                    if (caller != null) return fail("unproved assemble receiver at $caller")
+                    checkedExternalCallers = true
+                }
                 val ctor = type.constructors.singleOrNull() ?: return fail("one constructor")
                 if (ctor.parameters.map { it.type.asString() } != listOf("ResourceLocation", "CraftingBookCategory")) return fail("constructor parameters")
                 val constructorCall = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: return fail("base constructor")

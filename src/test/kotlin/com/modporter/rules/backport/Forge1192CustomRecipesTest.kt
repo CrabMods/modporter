@@ -389,6 +389,145 @@ class Forge1192CustomRecipesTest {
         "java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> sample(WandRecipe bound, Caller peer)"
     ).replace("return peer.assemble(inv, access);", "return peer::assemble;")
 
+    private val localUsage = """
+        package example.usage;
+        import example.craft.WandRecipe;
+        import net.minecraft.core.RegistryAccess;
+        import net.minecraft.world.inventory.CraftingContainer;
+        import net.minecraft.world.item.ItemStack;
+
+        public final class Caller {
+            public ItemStack assemble(CraftingContainer inv, RegistryAccess access) {
+                return inv.getItem(0).copy();
+            }
+
+            public ItemStack sample(WandRecipe input, Caller other, CraftingContainer inv, RegistryAccess access) {
+                final WandRecipe copy = input;
+                final Caller peer = other;
+                return peer.assemble(inv, access);
+            }
+
+            public java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> reference(WandRecipe input, Caller other) {
+                final WandRecipe copy = input;
+                final Caller peer = other;
+                return peer::assemble;
+            }
+        }
+    """.trimIndent()
+
+    private fun assertCallerHeld(recipe: Path, owner: Path, caller: Path, source: String, line: Int) {
+        val recipeText = recipe.readText()
+        val ownerText = owner.readText()
+        caller.writeText(source)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.changes.isEmpty(), preview.toString())
+        assertContains(preview.errors.single(), "unproved assemble receiver at $caller:$line")
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertEquals(recipeText, recipe.readText())
+        assertEquals(ownerText, owner.readText())
+        assertEquals(source, caller.readText())
+    }
+
+    @Test fun holdsTypedLocalCallsAndReferencesWithoutEditingTheCaller() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val direct = localUsage.replace("peer.assemble", "copy.assemble")
+        val reference = localUsage.replace("peer::assemble", "copy::assemble")
+        for (source in listOf(
+            direct, direct.replace("copy.assemble", "(copy).assemble"),
+            direct.replace("WandRecipe copy", "var copy"),
+            direct.replace("peer::assemble", "copy::assemble")
+        )) assertCallerHeld(recipe, owner, caller, source, 15)
+        assertCallerHeld(recipe, owner, caller, reference, 21)
+        assertCallerHeld(recipe, owner, caller, reference.replace("copy::assemble", "(copy)::assemble"), 21)
+    }
+
+    @Test fun independentLocalsDoNotShareBindingsWithOtherMethods() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val source = localUsage.removeSuffix("}") + """
+            void unrelated(WandRecipe peer) {}
+        }
+        """.trimIndent()
+        caller.writeText(source)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "assemble(CraftingContainer inv)")
+        assertContains(owner.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+        assertEquals(source, caller.readText())
+    }
+
+    @Test fun scansGetterConsumersEvenWhenTheCallingFileOmitsTheRecipeName() {
+        val (recipe, owner) = externalFixture()
+        val dir = root.resolve("src/main/java/example/usage").createDirectories()
+        val caller = dir.resolve("Caller.java")
+        val bridge = dir.resolve("Bridge.java")
+        val bridgeText = """
+            package example.usage;
+            import example.craft.WandRecipe;
+            final class Bridge {
+                private final WandRecipe value;
+                Bridge(WandRecipe value) { this.value = value; }
+                WandRecipe current() { return value; }
+            }
+        """.trimIndent()
+        bridge.writeText(bridgeText)
+        val direct = """
+            package example.usage;
+            import net.minecraft.core.RegistryAccess;
+            import net.minecraft.world.inventory.CraftingContainer;
+            import net.minecraft.world.item.ItemStack;
+            final class Caller {
+                ItemStack sample(Bridge bridge, CraftingContainer inv, RegistryAccess access) {
+                    return bridge.current().assemble(inv, access);
+                }
+            }
+        """.trimIndent()
+        val reference = direct.replace(
+            "ItemStack sample(Bridge bridge, CraftingContainer inv, RegistryAccess access)",
+            "java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> sample(Bridge bridge)"
+        ).replace(".assemble(inv, access)", "::assemble")
+        for (source in listOf(direct, reference)) {
+            assertFalse("WandRecipe" in source)
+            assertCallerHeld(recipe, owner, caller, source, 7)
+            assertEquals(bridgeText, bridge.readText())
+        }
+    }
+
+    @Test fun aValueCanShadowAnOtherwiseIndependentStaticOwner() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val source = """
+            package example.usage;
+            import example.craft.WandRecipe;
+            import net.minecraft.core.RegistryAccess;
+            import net.minecraft.world.inventory.CraftingContainer;
+            import net.minecraft.world.item.ItemStack;
+            final class Caller {
+                static ItemStack assemble(CraftingContainer inv, RegistryAccess access) { return inv.getItem(0).copy(); }
+            }
+            final class Holder {
+                private final WandRecipe Caller;
+                Holder(WandRecipe value) { Caller = value; }
+                java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> sample() {
+                    return Caller::assemble;
+                }
+            }
+        """.trimIndent()
+        assertCallerHeld(recipe, owner, caller, source, 13)
+    }
+
+    @Test fun unknownDispatchIsHeldWithoutAttributingItToTheRecipe() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        for (source in listOf(
+            localUsage.replace("final Caller peer", "final var peer"),
+            localUsage.replace("return peer.assemble", "return (other == null ? this : peer).assemble")
+        )) assertCallerHeld(recipe, owner, caller, source, 15)
+    }
+
     private val fieldUsage = """
         package example.usage;
         import example.craft.WandRecipe;
