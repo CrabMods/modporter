@@ -121,7 +121,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
                     val migration = plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
-                    // Check both ends before replacing the constructor and introducing the import.
+                    // A reused Component import needs the same owner checks as a new one.
                     if (migration.importsTranslationTarget) {
                         val owners = declarations.value
                             ?: refuse("cannot establish project chat owners; chat import left unchanged")
@@ -232,7 +232,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         val result = (factories + importEdits).sortedByDescending(Edit::start)
             .fold(source) { body, edit -> body.replaceRange(edit.start, edit.end, edit.text) }
         val importsTranslationTarget = supported == null && noticeAuthority == null &&
-            canonical == null && !wildcard && byImport.keys.singleOrNull()?.simpleName == "TranslatableComponent"
+            !wildcard && byImport.keys.singleOrNull()?.simpleName == "TranslatableComponent"
         return Result(result, receipts, importsTranslationTarget)
     }
 

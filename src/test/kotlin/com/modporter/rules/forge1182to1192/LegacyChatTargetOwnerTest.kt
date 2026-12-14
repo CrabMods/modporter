@@ -141,4 +141,102 @@ class LegacyChatTargetOwnerTest {
 
     @Test fun unrelatedSourceNeedsNoOwnerDiagnostic() =
         checkConstructor(null, namespace = "nearby.mailbox", incomplete = true, ordinaryText = true)
+
+    private fun checkReusedComponent(
+        reason: String? = null,
+        constructorPackage: String? = null,
+        factoryPackage: String? = null,
+        incomplete: Boolean = false,
+    ) {
+        val caption = root.resolve("src/main/java/eta/Caption.java")
+        val source = """
+            package eta;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.network.chat.TranslatableComponent;
+
+            final class Caption {
+                static Object label(String key) {
+                    return new TranslatableComponent(/* preserved */ key);
+                }
+                static Component same(Component value) { return value; }
+            }
+        """.trimIndent().replace("\n", "\r\n") + "\r\n"
+        val files = mutableMapOf(
+            caption to source,
+            caption.resolveSibling("OnlyComponent.java") to
+                "package eta;\nimport net.minecraft.network.chat.Component;\nclass OnlyComponent { Component value; }\n",
+        )
+        val generated = root.resolve("src/generated/java")
+        if (constructorPackage != null) {
+            val dir = generated.resolve(constructorPackage.replace('.', '/'))
+            files[dir.resolve("TranslatableComponent.java")] = """
+                package $constructorPackage;
+                public final class TranslatableComponent {
+                    public final String key;
+                    public TranslatableComponent(String value) { key = "retained:" + value; }
+                }
+            """.trimIndent() + "\n"
+        }
+        if (factoryPackage != null) {
+            val dir = generated.resolve(factoryPackage.replace('.', '/'))
+            files[dir.resolve("Component.java")] = """
+                package $factoryPackage;
+                public final class Component {
+                    public static String translatable(String key) { return "private:" + key; }
+                }
+            """.trimIndent() + "\n"
+        }
+        if (incomplete) {
+            files[generated.resolve("nearby/caption/Broken.java")] = "package nearby.caption;\nclass Broken {\n"
+        }
+        for ((file, text) in files) {
+            Files.createDirectories(file.parent)
+            Files.writeString(file, text)
+        }
+
+        val pass = LegacyChatFactories()
+        val preview = pass.analyze(root)
+        for ((file, text) in files) assertEquals(text, Files.readString(file))
+        assertEquals(preview, pass.apply(root))
+        assertTrue(preview.errors.isEmpty())
+        assertTrue(preview.acceptedMatches.isEmpty())
+        val expected = if (reason == null) {
+            assertTrue(preview.skipped.isEmpty())
+            assertEquals(1, preview.changes.size)
+            source.replace("import net.minecraft.network.chat.TranslatableComponent;", "")
+                .replace("new TranslatableComponent(", "Component.translatable(")
+        } else {
+            assertTrue(preview.changes.isEmpty())
+            val message = root.relativize(caption).toString() + ": $reason; chat import left unchanged"
+            assertEquals(message, preview.skipped.single())
+            source
+        }
+        for ((file, text) in files) assertEquals(if (file == caption) expected else text, Files.readString(file))
+    }
+
+    @Test fun reusesTheExistingComponentImportWithoutDuplicatingIt() = checkReusedComponent()
+
+    @Test fun unrelatedOwnersStillAllowReuseOfComponent() =
+        checkReusedComponent(constructorPackage = "nearby.caption", factoryPackage = "nearby.caption")
+
+    @Test fun reusedImportDoesNotBypassTheConstructorOwnerCheck() =
+        checkReusedComponent(
+            "project declares net.minecraft.network.chat.TranslatableComponent",
+            constructorPackage = "net.minecraft.network.chat", factoryPackage = "nearby.caption",
+        )
+
+    @Test fun reusedImportDoesNotSelectAnAuthoredFactory() =
+        checkReusedComponent(
+            "project declares net.minecraft.network.chat.Component",
+            constructorPackage = "nearby.caption", factoryPackage = "net.minecraft.network.chat",
+        )
+
+    @Test fun reusedImportStillReportsTheFactoryConflictFirst() =
+        checkReusedComponent(
+            "project declares net.minecraft.network.chat.Component",
+            constructorPackage = "net.minecraft.network.chat", factoryPackage = "net.minecraft.network.chat",
+        )
+
+    @Test fun reusedImportRequiresACompleteOwnerCensus() =
+        checkReusedComponent("cannot establish project chat owners", incomplete = true)
 }
