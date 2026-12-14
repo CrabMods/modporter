@@ -143,7 +143,11 @@ internal object Forge1192RegistryIdentifiers {
                     if (!field.isStatic || !field.isFinal) continue
                     for (variable in field.variables) {
                         val init = variable.initializer.orElse(null) as? ObjectCreationExpr ?: continue
-                        val qualified = variable.type.tokenRange.orElse(null)?.toString() == OWNER &&
+                        val declared = variable.type.tokenRange.orElse(null)?.toString()
+                        // A single explicit import can shorten the field, not the factory receiver.
+                        // The mixed spelling is proved only for the direct two-literal form.
+                        val importedPair = importedOwner && declared == TYPE && init.arguments.size == 2
+                        val qualified = (declared == OWNER || importedPair) &&
                             init.type.tokenRange.orElse(null)?.toString() == OWNER
                         val serialized = init.arguments.size == 1
                         if (qualified) {

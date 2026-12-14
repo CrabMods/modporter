@@ -382,6 +382,87 @@ class Forge1192RegistryIdentifiersTest {
         }
     }
 
+    private fun mixed(arguments: String) =
+        serialized(arguments).replace("new ResourceLocation(", "new $location(")
+
+    @Test fun importedFieldKeepsTheQualifiedPairReceiver() {
+        defaultProject()
+        val other = file("names/Keys", module)
+        for (args in listOf("\"sample_mod\", \"events/step.a-b\"", "/* keep */ \"ab.c\", \"d/e\"")) {
+            val body = mixed(args)
+            val java = file("example/Meter", body)
+            val dry = pass.analyze(root)
+            assertEquals(2, dry.changeCount, dry.toString())
+            assertEquals(body, java.readText())
+            assertEquals(dry, pass.apply(root))
+            assertEquals(retarget(body).replace("new $location(", "$location.tryBuild("), java.readText())
+            assertEquals(module, other.readText())
+            assertEquals(0, pass.apply(root).changeCount)
+        }
+    }
+
+    @Test fun mixedPairRejectsAmbiguousOrShadowedNames() {
+        defaultProject()
+        file("names/Keys", module)
+        val raw = mixed("\"x\", \"y\"")
+        for (body in listOf(
+            raw.replace("class Meter {", "class Meter { private static final int net = 0;"),
+            raw.replace("class Meter {", "class Meter { static Object ResourceLocation;"),
+            raw.replace("import $location;", "import other.ResourceLocation;"),
+            raw.replace("import $location;", "import net.minecraft.resources.*;"),
+            raw.replace("import $location;", "import $location;\nimport $location;"),
+            raw.replace("new $location(", "new /* keep */ $location("),
+        )) {
+            val java = file("example/Meter", body)
+            val dry = pass.analyze(root)
+            assertEquals(1, dry.changeCount, body)
+            assertEquals(dry, pass.apply(root))
+            assertEquals(retarget(body), java.readText())
+        }
+    }
+
+    @Test fun mixedPairDoesNotMoveEvaluationOrHideFailure() {
+        defaultProject()
+        val peer = module.replace("class Keys {", "class Keys { public static String next() { return DOMAIN; }")
+        val other = file("names/Keys", peer)
+        for (args in listOf(
+            "Keys.next(), \"y\"", "\"x\", PATH", "Keys.DOMAIN, PATH",
+            "\"\", \"y\"", "\"UPPER\", \"y\"", "\"x\", \"bad:role\"",
+            "\"x\", \"\\141\"", "\"x:y\"",
+        )) {
+            val body = mixed(args)
+            val java = file("example/Meter", body)
+            assertEquals(1, pass.apply(root).changeCount, body)
+            assertEquals(retarget(body), java.readText())
+            assertEquals(peer, other.readText())
+        }
+    }
+
+    @Test fun mixedPairRequiresTheCompleteDefaultLayout() {
+        file("names/Keys", module)
+        val body = mixed("\"x\", \"y\"")
+        held(body, "default Java layout")
+        defaultProject()
+        val extra = defaultBuild + "sourceSets.main.java.srcDir 'build/generated'\n"
+        root.resolve("build.gradle").writeText(extra)
+        held(body, "default Java layout")
+        assertEquals(extra, root.resolve("build.gradle").readText())
+    }
+
+    @Test fun mixedPairStillRequiresBothTheTransactionAndSdkOwner() {
+        defaultProject()
+        file("names/Keys", module)
+        val body = mixed("\"x\", \"y\"")
+        val unrelated = retarget(body)
+        val java = file("example/Meter", unrelated)
+        assertEquals(0, pass.apply(root).changeCount)
+        assertEquals(unrelated, java.readText())
+        val owner = "package net.minecraft.resources; class ResourceLocation {}"
+        val peer = file("other/Source", owner)
+        held(body, "Registry declaration not owned by the SDK")
+        assertEquals(owner, peer.readText())
+    }
+
     @Test fun noGlobalConstructorRewrite() {
         val skipped = use.replace("BuiltInRegistries.CUSTOM_STAT", "Registry.CUSTOM_STAT")
             .replace("import net.minecraft.core.registries.BuiltInRegistries;\n", "")
