@@ -51,6 +51,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192SpawnCancellation,
         Forge1192WildcardArrays,
         Forge1192WorldCallDiagnostics,
-        Forge1192PoseMatrixFlow
+        Forge1192PoseMatrixFlow,
+        Forge1192StageMatrixFlow
     )
 }
