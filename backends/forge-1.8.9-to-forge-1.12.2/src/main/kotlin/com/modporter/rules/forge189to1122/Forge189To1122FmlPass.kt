@@ -18,6 +18,7 @@ import com.github.javaparser.ast.expr.MemberValuePair
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
@@ -75,6 +76,7 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
         )
         var legacyModelsFqn: String? = null
         val modelRegMethods = HashSet<String>()
+        val itemBlockRegMethods = HashSet<Pair<String, String>>()
         val modIdConstTargets = HashSet<Pair<String?, String>>()
         val earlyClientEventClasses = HashSet<String>()
         val candidateRegMethods = mutableListOf<Triple<String, String, String>>()
@@ -88,7 +90,8 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                 continue
             }
             val hasModelMarker = modelMarkers.any { it in text }
-            if ("@Mod" !in text && !hasModelMarker && "@SubscribeEvent" !in text && "EVENT_BUS" !in text) continue
+            val hasItemBlockRegMarker = "LegacyGameRegistry.registerItem(" in text || "LegacyGameRegistry.registerBlock(" in text
+            if ("@Mod" !in text && !hasModelMarker && !hasItemBlockRegMarker && "@SubscribeEvent" !in text && "EVENT_BUS" !in text) continue
             val cu = parser.parse(text).result.orElse(null) ?: continue
             if ("@Mod" in text) {
                 for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
@@ -107,6 +110,11 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                 }
             }
             for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val directRegNames = cls.methods.filter { m ->
+                    m.body.isPresent && m.body.get().toString().let { b ->
+                        "LegacyGameRegistry.registerItem(" in b || "LegacyGameRegistry.registerBlock(" in b
+                    }
+                }.mapTo(HashSet()) { it.nameAsString }
                 for (m in cls.methods) {
                     val isSub = m.annotations.any { it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent") }
                     if (isSub && m.parameters.size == 1) {
@@ -116,6 +124,24 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                         }
                     }
                     if (m.parameters.isEmpty() && m.body.isPresent) {
+                        val isHandler = isSub || m.annotations.any {
+                            it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler")
+                        }
+                        if (!isHandler) {
+                            val mBodyText = m.body.get().toString()
+                            val hasDirectReg = "LegacyGameRegistry.registerItem(" in mBodyText ||
+                                "LegacyGameRegistry.registerBlock(" in mBodyText
+                            val callsDirectReg = directRegNames.any { regName ->
+                                m.body.get().findAll(MethodCallExpr::class.java).any { c ->
+                                    c.nameAsString == regName && c.scope.map { it.toString() == "this" }.orElse(true)
+                                }
+                            }
+                            val hasLaterInitWork = "EntityRegistry" in mBodyText || "getRenderManager(" in mBodyText ||
+                                "getRenderItem(" in mBodyText || "addRecipe(" in mBodyText
+                            if ((hasDirectReg || callsDirectReg) && !hasLaterInitWork) {
+                                itemBlockRegMethods += cls.nameAsString to m.nameAsString
+                            }
+                        }
                         for (es in m.body.get().findAll(ExpressionStmt::class.java)) {
                             val call = es.expression as? MethodCallExpr ?: continue
                             if (call.nameAsString == "register" && call.arguments.size == 1 &&
@@ -159,10 +185,13 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                 methodName in source && clsName in source
             }
             val hasDeferredRenderTarget = legacyModelsFqn != null && modelRegMethods.isNotEmpty() &&
-                ("getRenderManager(" in source || "entityRenderMap" in source)
+                ("getRenderManager(" in source || "entityRenderMap" in source ||
+                    "getModelManager(" in source || "getBlockModelShapes(" in source)
+            val hasIModelDefaultNull = "IModel" in source && "getDefaultState" in source && "return null" in source
+            val hasRemovedGuiTexture = "textures/gui/achievement/achievement_background.png" in source
             if ("@Mod" !in source && "@SubscribeEvent" !in source && "EventHandler" !in source &&
                 "Optional." !in source && "fml.common.Optional" !in source && !hasConstTarget && "EVENT_BUS" !in source &&
-                !hasEarlyRegTarget && !hasDeferredRenderTarget) continue
+                !hasEarlyRegTarget && !hasDeferredRenderTarget && !hasIModelDefaultNull && !hasRemovedGuiTexture) continue
             val parsed = parser.parse(source)
             val cu = parsed.result.orElse(null) ?: continue
             val rightShift = cu.findAll(BinaryExpr::class.java).any {
@@ -323,6 +352,42 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                     } else {
                         method
                     }
+                    val hasSideOnly = cls.annotations.any {
+                        it.nameAsString == "SideOnly" || it.nameAsString.endsWith(".SideOnly")
+                    } || handlerMethod.annotations.any {
+                        it.nameAsString == "SideOnly" || it.nameAsString.endsWith(".SideOnly")
+                    }
+                    if (!hasSideOnly && handlerMethod.parameters.size == 1) {
+                        val rawParamType = handlerMethod.getParameter(0).type.asString().substringBefore('<')
+                        val hasNonForgeTooltipImport = cu.imports.any {
+                            !it.isStatic && !it.isAsterisk &&
+                                it.nameAsString.endsWith(".ItemTooltipEvent") &&
+                                it.nameAsString != "net.minecraftforge.event.entity.player.ItemTooltipEvent"
+                        }
+                        val isClientOnlyEvent =
+                            ((rawParamType == "ItemTooltipEvent" && !hasNonForgeTooltipImport) ||
+                                rawParamType == "net.minecraftforge.event.entity.player.ItemTooltipEvent") ||
+                                rawParamType.startsWith("net.minecraftforge.client.event.") ||
+                                cu.imports.any {
+                                    !it.isStatic && it.nameAsString.startsWith("net.minecraftforge.client.event.") &&
+                                        (it.isAsterisk || it.nameAsString.endsWith("." + rawParamType.substringBefore('.')))
+                                }
+                        if (isClientOnlyEvent) {
+                            handlerMethod.addAnnotation(
+                                StaticJavaParser.parseAnnotation("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)")
+                            )
+                            changes += Change(
+                                relative,
+                                handlerMethod.begin.map { it.line }.orElse(1),
+                                "Annotate client-only @SubscribeEvent handler with @SideOnly(Side.CLIENT)",
+                                handlerMethod.nameAsString,
+                                "@SideOnly(Side.CLIENT) ${handlerMethod.nameAsString}",
+                                Confidence.HIGH,
+                                "forge189-1122-client-event-sideonly"
+                            )
+                            modified = true
+                        }
+                    }
                     if (handlerMethod.type.isVoidType && handlerMethod.parameters.size == 1 && handlerMethod.body.isPresent) {
                         val p = handlerMethod.getParameter(0)
                         val pType = p.type.asString()
@@ -401,7 +466,8 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                             val initLocals = HashSet<String>()
                             initLocals.add(initMethod.getParameter(0).nameAsString)
                             initBody.findAll(VariableDeclarator::class.java).forEach { initLocals.add(it.nameAsString) }
-                            for (stmt in initBody.statements.toList()) {
+                            val toPromoteModels = mutableListOf<Pair<Int, ExpressionStmt>>()
+                            for ((idx, stmt) in initBody.statements.withIndex()) {
                                 val exprStmt = stmt as? ExpressionStmt ?: continue
                                 val call = exprStmt.expression as? MethodCallExpr ?: continue
                                 if (call.nameAsString !in modelRegMethods || !call.arguments.isEmpty()) continue
@@ -409,33 +475,79 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                                     generateSequence(s) { (it as? FieldAccessExpr)?.scope }.lastOrNull()
                                 }
                                 if (scopeRoot is NameExpr && scopeRoot.nameAsString in initLocals) continue
-                                val callText = call.toString()
-                                val lineNum = call.begin.map { it.line }.orElse(1)
-                                stmt.remove()
-                                val hookStmt = StaticJavaParser.parseStatement(
-                                    """
-                                    if ($preParam.getSide().isClient()) {
-                                        $legacyModelsFqn.onModelRegistry(new Runnable() {
-                                            @Override
-                                            public void run() {
-                                                $callText;
-                                            }
-                                        });
+                                toPromoteModels += idx to exprStmt
+                            }
+                            if (toPromoteModels.isNotEmpty()) {
+                                val lastModelIdx = toPromoteModels.maxOf { it.first }
+                                val toPromoteItemRegs = mutableListOf<ExpressionStmt>()
+                                for (idx in 0 until lastModelIdx) {
+                                    val exprStmt = initBody.statements[idx] as? ExpressionStmt ?: continue
+                                    val call = exprStmt.expression as? MethodCallExpr ?: continue
+                                    if (!call.arguments.isEmpty()) continue
+                                    val scopeExpr = call.scope.orElse(null)
+                                    val scopeRoot = scopeExpr?.let { s ->
+                                        generateSequence(s) { (it as? FieldAccessExpr)?.scope }.lastOrNull()
                                     }
-                                    """.trimIndent()
-                                )
-                                preBody.addStatement(hookStmt)
-                                changes += Change(relative, lineNum,
-                                    "Promote init-phase item model/variant registration into ModelRegistryEvent",
-                                    callText, hookStmt.toString(), Confidence.HIGH, "forge189-1122-model-registry-event")
-                                modified = true
+                                    if (scopeRoot is NameExpr && scopeRoot.nameAsString in initLocals) continue
+                                    val ownerSimple = when (scopeExpr) {
+                                        is NameExpr -> scopeExpr.nameAsString
+                                        is FieldAccessExpr -> scopeExpr.nameAsString
+                                        null -> cls.nameAsString
+                                        else -> continue
+                                    }
+                                    if ((ownerSimple to call.nameAsString) in itemBlockRegMethods) {
+                                        toPromoteItemRegs += exprStmt
+                                    }
+                                }
+                                for (exprStmt in toPromoteItemRegs) {
+                                    val stmtText = exprStmt.toString().trim()
+                                    val lineNum = exprStmt.begin.map { it.line }.orElse(1)
+                                    val cloned = exprStmt.clone()
+                                    exprStmt.remove()
+                                    if (stmtText !in preBody.toString()) {
+                                        preBody.addStatement(cloned)
+                                    }
+                                    changes += Change(
+                                        relative,
+                                        lineNum,
+                                        "Promote init-phase item/block registration before ModelRegistryEvent",
+                                        stmtText,
+                                        stmtText,
+                                        Confidence.HIGH,
+                                        "forge189-1122-promote-init-item-reg"
+                                    )
+                                    modified = true
+                                }
+                                for ((_, exprStmt) in toPromoteModels) {
+                                    val callText = exprStmt.expression.toString()
+                                    val lineNum = exprStmt.expression.begin.map { it.line }.orElse(1)
+                                    exprStmt.remove()
+                                    val hookStmt = StaticJavaParser.parseStatement(
+                                        """
+                                        if ($preParam.getSide().isClient()) {
+                                            $legacyModelsFqn.onModelRegistry(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    $callText;
+                                                }
+                                            });
+                                        }
+                                        """.trimIndent()
+                                    )
+                                    preBody.addStatement(hookStmt)
+                                    changes += Change(relative, lineNum,
+                                        "Promote init-phase item model/variant registration into ModelRegistryEvent",
+                                        callText, hookStmt.toString(), Confidence.HIGH, "forge189-1122-model-registry-event")
+                                    modified = true
+                                }
                             }
                         }
                     }
                 }
 
-                // 3b. Inside promoted ModelRegistryEvent helpers, defer RenderManager / entityRenderMap statements until RenderManager is initialized
+                // 3b. Inside promoted ModelRegistryEvent helpers (and their transitive 0-arg helpers), defer RenderManager / ModelManager statements
                 if (legacyModelsFqn != null && modelRegMethods.isNotEmpty()) {
+                    val deferredTargetMethods = linkedSetOf<MethodDeclaration>()
                     for (m in cls.methods) {
                         if (!m.parameters.isEmpty() || !m.body.isPresent || m.thrownExceptions.isNotEmpty()) continue
                         if (m.nameAsString !in modelRegMethods) continue
@@ -443,7 +555,31 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                             it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler") ||
                                 it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent")
                         }
-                        if (isAnnotatedHandler) continue
+                        if (!isAnnotatedHandler) deferredTargetMethods += m
+                    }
+                    var addedDeferredHelper = true
+                    while (addedDeferredHelper) {
+                        addedDeferredHelper = false
+                        for (dm in deferredTargetMethods.toList()) {
+                            for (c in dm.body.get().findAll(MethodCallExpr::class.java)) {
+                                val s = c.scope.orElse(null)
+                                if (!c.arguments.isEmpty() || (s != null && s.toString() != "this")) continue
+                                val helper = cls.methods.firstOrNull { cand ->
+                                    cand !in deferredTargetMethods && cand.parameters.isEmpty() &&
+                                        cand.body.isPresent && cand.thrownExceptions.isEmpty() &&
+                                        cand.nameAsString == c.nameAsString &&
+                                        cand.annotations.none { a ->
+                                            a.nameAsString == "SubscribeEvent" || a.nameAsString.endsWith(".SubscribeEvent") ||
+                                                a.nameAsString == "EventHandler" || a.nameAsString.endsWith(".EventHandler")
+                                        }
+                                }
+                                if (helper != null && deferredTargetMethods.add(helper)) {
+                                    addedDeferredHelper = true
+                                }
+                            }
+                        }
+                    }
+                    for (m in deferredTargetMethods) {
                         val body = m.body.get()
                         val stmts = body.statements
                         val renderItemLocals = LinkedHashSet<String>()
@@ -475,7 +611,8 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                             val usesDeferredVar = deferredVars.any { dv ->
                                 stmt.findAll(NameExpr::class.java).any { it.nameAsString == dv }
                             }
-                            if ("getRenderManager(" in stmtText || "entityRenderMap" in stmtText || usesDeferredVar) {
+                            if ("getRenderManager(" in stmtText || "entityRenderMap" in stmtText ||
+                                "getModelManager(" in stmtText || "getBlockModelShapes(" in stmtText || usesDeferredVar) {
                                 deferIndices += idx
                                 if (stmt is ExpressionStmt && stmt.expression is VariableDeclarationExpr) {
                                     (stmt.expression as VariableDeclarationExpr).variables.forEach {
@@ -630,6 +767,62 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                         }
                     }
                 }
+            }
+
+            // 5. Rewrite 1.8.9 IModel#getDefaultState() returning null to TRSRTransformation.identity() (1.12.2 checkNotNull)
+            val importsIModel = cu.imports.any {
+                it.nameAsString == "net.minecraftforge.client.model.IModel" ||
+                    (it.isAsterisk && it.nameAsString == "net.minecraftforge.client.model")
+            }
+            for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
+                val implementsIModel = cls.implementedTypes.any {
+                    val tName = it.nameAsString
+                    tName == "net.minecraftforge.client.model.IModel" || (importsIModel && tName == "IModel")
+                }
+                if (!implementsIModel) continue
+                for (method in cls.methods) {
+                    if (method.isAbstract || method.nameAsString != "getDefaultState" || !method.parameters.isEmpty()) continue
+                    if (!method.type.asString().endsWith("IModelState")) continue
+                    for (ret in method.findAll(ReturnStmt::class.java)) {
+                        val expr = ret.expression.orElse(null)
+                        if (expr is NullLiteralExpr) {
+                            val lineNum = ret.begin.map { it.line }.orElse(1)
+                            expr.replace(StaticJavaParser.parseExpression("net.minecraftforge.common.model.TRSRTransformation.identity()"))
+                            changes += Change(
+                                relative,
+                                lineNum,
+                                "Return TRSRTransformation.identity() instead of null from IModel.getDefaultState() for 1.12.2",
+                                "return null;",
+                                "return net.minecraftforge.common.model.TRSRTransformation.identity();",
+                                Confidence.HIGH,
+                                "forge189-1122-imodel-default-state"
+                            )
+                            modified = true
+                        }
+                    }
+                }
+            }
+
+            // 6. Rewrite vanilla 1.8.9 GUI textures removed in 1.12.2 to their 1.12.2 equivalents
+            for (lit in cu.findAll(StringLiteralExpr::class.java)) {
+                val targetTex = when (lit.asString()) {
+                    "textures/gui/achievement/achievement_background.png" -> "textures/gui/toasts.png"
+                    "minecraft:textures/gui/achievement/achievement_background.png" -> "minecraft:textures/gui/toasts.png"
+                    else -> continue
+                }
+                val lineNum = lit.begin.map { it.line }.orElse(1)
+                val beforeStr = lit.toString()
+                lit.replace(StringLiteralExpr(targetTex))
+                changes += Change(
+                    relative,
+                    lineNum,
+                    "Rewrite removed 1.8.9 vanilla GUI texture '$beforeStr' to '$targetTex' for 1.12.2",
+                    beforeStr,
+                    "\"$targetTex\"",
+                    Confidence.HIGH,
+                    "forge189-1122-vanilla-gui-texture"
+                )
+                modified = true
             }
 
             if (modified) {

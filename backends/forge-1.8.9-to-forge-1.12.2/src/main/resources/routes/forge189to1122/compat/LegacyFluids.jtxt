@@ -310,4 +310,23 @@ public final class LegacyFluids {
             return !template.hasTagCompound() || ItemStack.areItemStackTagsEqual(template, candidate);
         }
     }
+
+    private static final java.util.Map<String, Integer> FLUID_IDS =
+        java.util.Collections.synchronizedMap(new java.util.HashMap<String, Integer>());
+    private static int nextFluidId = 1;
+
+    public static int getFluidId(Fluid fluid) {
+        if (fluid == null || fluid.getName() == null) {
+            return -1;
+        }
+        String name = fluid.getName();
+        synchronized (FLUID_IDS) {
+            Integer id = FLUID_IDS.get(name);
+            if (id == null) {
+                id = Integer.valueOf(nextFluidId++);
+                FLUID_IDS.put(name, id);
+            }
+            return id.intValue();
+        }
+    }
 }

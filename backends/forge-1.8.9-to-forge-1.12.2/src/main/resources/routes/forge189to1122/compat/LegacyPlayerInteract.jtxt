@@ -125,4 +125,42 @@ public final class LegacyPlayerInteract {
             event.setAction(new ActionResult<ItemStack>(EnumActionResult.SUCCESS, LegacyItemStacks.nonNull(event.getBow())));
         }
     }
+
+    public static ItemStack onBucketUse(
+        EntityPlayer player,
+        World world,
+        ItemStack stack,
+        net.minecraft.util.math.RayTraceResult target
+    ) {
+        ActionResult<ItemStack> res = net.minecraftforge.event.ForgeEventFactory.onBucketUse(
+            player,
+            world,
+            LegacyItemStacks.nonNull(stack),
+            target
+        );
+        return res != null && res.getType() == EnumActionResult.SUCCESS ? res.getResult() : null;
+    }
+
+    public static PlayerInteractEvent firePlayerInteract(
+        EntityPlayer player,
+        Action action,
+        World world,
+        BlockPos pos,
+        EnumFacing face
+    ) {
+        return firePlayerInteract(player, action, world, pos, face, new Vec3d(0.5D, 0.5D, 0.5D));
+    }
+
+    public static PlayerInteractEvent firePlayerInteract(
+        EntityPlayer player,
+        Action action,
+        World world,
+        BlockPos pos,
+        EnumFacing face,
+        Vec3d localPos
+    ) {
+        PlayerInteractEvent evt = create(player, action, pos, face, world, localPos);
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(evt);
+        return evt;
+    }
 }

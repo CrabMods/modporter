@@ -135,7 +135,7 @@ class Forge189To1122TypedApiPassTest {
             assertTrue("net.minecraft.util.math.BlockPos" in ported || "import net.minecraft.util.math.BlockPos;" in ported)
             assertTrue("MathHelper.floor(" in ported)
             assertTrue("Biomes.BIRCH_FOREST" in ported)
-            assertTrue("Biome.getIdForBiome(" in ported)
+            assertTrue("LegacyBiomes.getBiomeId(" in ported)
             assertTrue("getName()" in ported)
             assertTrue("(net.minecraft.world.chunk.IChunkProvider) null" in ported)
             assertTrue("e.getPos()" in ported)
@@ -640,7 +640,7 @@ class Forge189To1122TypedApiPassTest {
             assertTrue("LegacyInventory.hasItem(this, item)" in ported, ported)
             assertTrue("LegacyInventory.consumeInventoryItem(this, item)" in ported, ported)
             assertTrue("LegacyInventory.setCurrentItem(this, item, meta, match, creative)" in ported, ported)
-            assertTrue("public float getDestroySpeed(" in ported && "super.getDestroySpeed(block.getDefaultState())" in ported, ported)
+            assertTrue("public float getDestroySpeed(" in ported && "super.getDestroySpeed(com.modporter1122.LegacyWorlds.defaultStateOrAir(block))" in ported, ported)
             assertTrue("LegacyPlayerInteract.Action" in ported, ported)
             assertTrue("LegacyPlayerInteract.getAction(event) == LegacyPlayerInteract.Action.RIGHT_CLICK_BLOCK" in ported || "LegacyPlayerInteract.Action.RIGHT_CLICK_BLOCK" in ported, ported)
             assertTrue("LegacyPlayerInteract.create(player, LegacyPlayerInteract.getAction(interact), pos, face, interact.getWorld(), LegacyPlayerInteract.getLocalPos(interact))" in ported || "LegacyPlayerInteract.create(" in ported, ported)
@@ -2233,6 +2233,8 @@ class Forge189To1122TypedApiPassTest {
             Files.writeString(pkg.resolve("Phase4Sample.java"), """
                 package com.example.mod;
                 import java.util.List;
+                import java.util.Random;
+                import java.util.jar.JarFile;
                 import net.minecraft.block.Block;
                 import net.minecraft.block.BlockDirectional;
                 import net.minecraft.block.Block.SoundType;
@@ -2243,7 +2245,9 @@ class Forge189To1122TypedApiPassTest {
                 import net.minecraft.client.entity.AbstractClientPlayer;
                 import net.minecraft.client.entity.EntityPlayerSP;
                 import net.minecraft.client.model.ModelBiped;
+                import net.minecraft.client.particle.EntityBreakingFX;
                 import net.minecraft.client.particle.EntityFX;
+                import net.minecraft.client.particle.EntityLavaFX;
                 import net.minecraft.client.renderer.ActiveRenderInfo;
                 import net.minecraft.client.renderer.ItemRenderer;
                 import net.minecraft.client.renderer.entity.RenderLiving;
@@ -2278,16 +2282,22 @@ class Forge189To1122TypedApiPassTest {
                 import net.minecraft.util.BlockPos;
                 import net.minecraft.util.DamageSource;
                 import net.minecraft.util.EnumFacing;
+                import net.minecraft.util.IRegistry;
+                import net.minecraft.util.LongHashMap;
                 import net.minecraft.util.ResourceLocation;
                 import net.minecraft.util.Vec3;
                 import net.minecraft.world.World;
                 import net.minecraft.world.WorldProvider;
+                import net.minecraft.world.biome.BiomeGenBase;
                 import net.minecraft.world.chunk.IChunkProvider;
                 import net.minecraft.world.gen.ChunkProviderFlat;
                 import net.minecraft.world.gen.ChunkProviderGenerate;
                 import net.minecraft.world.gen.ChunkProviderServer;
+                import net.minecraft.world.gen.feature.WorldGenAbstractTree;
                 import net.minecraft.world.gen.structure.MapGenVillage;
                 import net.minecraftforge.client.model.IFlexibleBakedModel;
+                import net.minecraftforge.common.BiomeDictionary;
+                import net.minecraftforge.fml.common.asm.transformers.ModAccessTransformer;
                 import net.minecraftforge.fml.common.registry.GameRegistry;
 
                 public class Phase4Sample {
@@ -2376,14 +2386,37 @@ class Forge189To1122TypedApiPassTest {
                         GameRegistry.registerBlock(b, cls, name);
                     }
 
+                    public static class CustomBreakingFx extends EntityBreakingFX {
+                        protected CustomBreakingFx(World w, double x, double y, double z, net.minecraft.item.Item item) {
+                            super(w, x, y, z, item);
+                        }
+                    }
+
+                    public static class CustomBiome extends BiomeGenBase {
+                        public CustomBiome(int id) {
+                            super(id);
+                            this.setHeight(new Height(0.2F, 0.2F));
+                            this.setTemperatureRainfall(0.7F, 0.6F);
+                            this.setBiomeName("Arcane Grove");
+                            this.setColor(0x112233);
+                            this.setDisableRain();
+                        }
+
+                        @Override
+                        public WorldGenAbstractTree genBigTreeChance(Random rand) {
+                            return null;
+                        }
+                    }
+
                     public void exerciseApis(
                         World world, BlockPos pos, IBlockState state, EntityPlayer player,
                         EntitySlime slime, PathNavigateGround nav, InventoryCrafting inv,
                         ShapedRecipes shaped, ShapelessRecipes shapeless, ItemStack stack,
                         WorldProvider provider, Minecraft mc, ItemRenderer ir,
                         AbstractClientPlayer clientPlayer, EntityPlayerSP sp, LayerBipedArmor armorLayer,
-                        ModelBiped biped, BlockFalling falling, TileEntity tile
-                    ) {
+                        ModelBiped biped, BlockFalling falling, TileEntity tile,
+                        IRegistry<ResourceLocation, Object> registry, JarFile jarFile
+                    ) throws Exception {
                         world.playSound(0.0, 64.0, 0.0, "example:sound", 1.0F, 1.0F, false);
                         Object pkt = new S29PacketSoundEffect("example:sound", 0.0, 64.0, 0.0, 1.0F, 1.0F);
                         boolean push = BlockPistonBase.canPush(Blocks.stone, world, pos, EnumFacing.UP, false);
@@ -2432,6 +2465,12 @@ class Forge189To1122TypedApiPassTest {
                         stack.onBlockDestroyed(world, Blocks.stone, pos, player);
                         Object dp = tile.getDescriptionPacket();
                         Class<?> cls = EntityList.getClassFromID(99);
+                        LongHashMap<String> lhm = new LongHashMap<String>();
+                        lhm.add(1L, "ok");
+                        EntityFX lava = new EntityLavaFX.Factory().getEntityFX(0, world, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                        CustomBiome biome = new CustomBiome(192);
+                        BiomeDictionary.registerBiomeType(biome, BiomeDictionary.Type.FROZEN, BiomeDictionary.Type.DESERT);
+                        ModAccessTransformer.addJar(jarFile);
                     }
                 }
             """.trimIndent())
@@ -2449,7 +2488,7 @@ class Forge189To1122TypedApiPassTest {
             assertFalse("getServer()" in out, "EntityFX subclass must not inherit ICommandSender#getServer: $out")
             assertTrue("getOverrides()" in out, "Anonymous IBakedModel missing getOverrides(): $out")
             assertTrue("((Object) this) instanceof" in out, out)
-            assertTrue("this.canCollide = !((" in out && "true));" in out, out)
+            assertTrue("LegacyParticles.setNoClip(this, true)" in out, out)
             assertTrue("this.isAlive()" in out, out)
             assertTrue("super.playSound(" in out, out)
             assertTrue("legacyNameOf(" in out, out)
@@ -2476,6 +2515,19 @@ class Forge189To1122TypedApiPassTest {
             assertTrue("getMaxRenderHeightMeta__modporter189()" in out, out)
             assertTrue("m > 15 ? 15 : m" in out, out)
             assertTrue("LegacyEntities.getClassFromId(99)" in out, out)
+            assertTrue("net.minecraft.util.registry.IRegistry" in out, out)
+            assertTrue("extends ParticleBreaking" in out, out)
+            assertTrue("new ParticleLava.Factory().createParticle(" in out, out)
+            assertTrue("LegacyLongHashMap<String>" in out, out)
+            assertTrue("extends Biome" in out, out)
+            assertTrue("LegacyBiomes.createProperties(id)" in out, out)
+            assertTrue("LegacyBiomes.initBiome(this, id, true)" in out, out)
+            assertTrue("LegacyBiomes.setHeight(this, new com.example.mod.modporter1122.LegacyBiomes.Height(0.2F, 0.2F))" in out, out)
+            assertTrue("LegacyBiomes.setBiomeName(this, \"Arcane Grove\")" in out, out)
+            assertTrue("LegacyBiomes.setDisableRain(this)" in out, out)
+            assertTrue("getRandomTreeFeature(java.util.Random a0)" in out, out)
+            assertTrue("LegacyBiomeDictionary.registerBiomeType(biome, net.minecraftforge.common.BiomeDictionary.Type.SNOWY, net.minecraftforge.common.BiomeDictionary.Type.SANDY)" in out, out)
+            assertTrue("LegacyWorlds.addModAccessTransformerJar(jarFile)" in out, out)
 
             // Verify zero duplicate rotateCorpse->applyRotations bridge in CustomRender
             assertTrue(Regex("""protected void applyRotations\(""").findAll(out).count() == 1, out)
@@ -2485,6 +2537,8 @@ class Forge189To1122TypedApiPassTest {
             assertTrue("func_187456_a" in atCfg, atCfg)
             assertTrue("func_70799_a(IZ)V" in atCfg, atCfg)
             assertTrue("field_186005_x" in atCfg, atCfg)
+            assertTrue("field_76791_y" in atCfg, atCfg)
+            assertTrue("field_190017_n" in atCfg, atCfg)
 
             val compatDir = pkg.resolve("modporter1122")
             val regText = Files.readString(compatDir.resolve("LegacyGameRegistry.java"))
@@ -2495,6 +2549,12 @@ class Forge189To1122TypedApiPassTest {
             assertFalse("EntityList.getID(" in entitiesCompat, entitiesCompat)
             val soundsCompat = Files.readString(compatDir.resolve("LegacySounds.java"))
             assertFalse(".getSoundName()" in soundsCompat, soundsCompat)
+            assertTrue("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)" in soundsCompat, soundsCompat)
+            val biomesCompat = Files.readString(compatDir.resolve("LegacyBiomes.java"))
+            assertFalse(".getBiomeName()" in biomesCompat, biomesCompat)
+            assertTrue("biome.biomeName" in biomesCompat, biomesCompat)
+            val worldsCompat = Files.readString(compatDir.resolve("LegacyWorlds.java"))
+            assertTrue("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)" in worldsCompat, worldsCompat)
             Files.walk(compatDir).use { stream ->
                 stream.filter { Files.isRegularFile(it) }.forEach { f ->
                     val txt = Files.readString(f)
@@ -2505,6 +2565,619 @@ class Forge189To1122TypedApiPassTest {
                     assertFalse("Unsafe" in txt, "Unsafe found in $f")
                     assertFalse("setAccessible" in txt, "setAccessible found in $f")
                 }
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migrates stage 7c particles interface bridges inventory assign dynamic lookup dimensions and structures`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-stage7c-stepb")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("ExampleMod.java"), """
+                package com.example.mod;
+                import net.minecraftforge.fml.common.Mod;
+                @Mod(modid = "example", version = "1.0")
+                public class ExampleMod {}
+            """.trimIndent())
+            Files.writeString(pkg.resolve("Stage7cSample.java"), """
+                package com.example.mod;
+
+                import java.io.IOException;
+                import java.lang.reflect.Method;
+                import java.util.Collections;
+                import java.util.EnumSet;
+                import java.util.List;
+                import java.util.Random;
+                import net.minecraft.block.Block;
+                import net.minecraft.block.BlockPistonBase;
+                import net.minecraft.block.BlockRedstoneDiode;
+                import net.minecraft.block.material.MapColor;
+                import net.minecraft.block.material.Material;
+                import net.minecraft.block.properties.PropertyEnum;
+                import net.minecraft.block.state.IBlockState;
+                import net.minecraft.client.particle.EntityFX;
+                import net.minecraft.client.renderer.BlockRendererDispatcher;
+                import net.minecraft.client.renderer.entity.RenderManager;
+                import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+                import net.minecraft.enchantment.EnchantmentHelper;
+                import net.minecraft.entity.Entity;
+                import net.minecraft.entity.EntityLiving;
+                import net.minecraft.entity.EntityLivingBase;
+                import net.minecraft.entity.EnumCreatureType;
+                import net.minecraft.entity.ai.EntityMoveHelper;
+                import net.minecraft.entity.monster.EntityMob;
+                import net.minecraft.entity.monster.EntitySlime;
+                import net.minecraft.entity.player.EntityPlayer;
+                import net.minecraft.init.Blocks;
+                import net.minecraft.inventory.InventoryCrafting;
+                import net.minecraft.item.EnumDyeColor;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.item.crafting.IRecipe;
+                import net.minecraft.nbt.NBTTagCompound;
+                import net.minecraft.pathfinding.PathPoint;
+                import net.minecraft.util.AxisAlignedBB;
+                import net.minecraft.util.BlockPos;
+                import net.minecraft.util.EnumFacing;
+                import net.minecraft.util.IProgressUpdate;
+                import net.minecraft.util.MovingObjectPosition;
+                import net.minecraft.util.ResourceLocation;
+                import net.minecraft.world.IBlockAccess;
+                import net.minecraft.world.World;
+                import net.minecraft.world.WorldProvider;
+                import net.minecraft.world.biome.BiomeGenBase;
+                import net.minecraft.world.biome.WorldChunkManagerHell;
+                import net.minecraft.world.chunk.Chunk;
+                import net.minecraft.world.chunk.IChunkProvider;
+                import net.minecraft.world.gen.structure.StructureBoundingBox;
+                import net.minecraft.world.gen.structure.StructureComponent;
+                import net.minecraft.world.pathfinder.NodeProcessor;
+                import net.minecraftforge.client.model.IModel;
+                import net.minecraftforge.client.model.ModelLoaderRegistry;
+                import net.minecraftforge.common.DimensionManager;
+                import net.minecraftforge.event.ForgeEventFactory;
+                import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+                import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+                public class Stage7cSample {
+                    public interface SubRecipe extends IRecipe {
+                        @Override
+                        ItemStack[] getRemainingItems(InventoryCrafting inv);
+                    }
+
+                    public static class ClassFx extends EntityFX {
+                        public static ClassFx make(World w) { return new ClassFx(w, 0, 0, 0); }
+                        protected ClassFx(World w, double x, double y, double z) {
+                            super(w, x, y, z);
+                        }
+                        public void tickFx(TextureAtlasSprite sprite, Entity e, BlockPos pos) {
+                            this.noClip = true;
+                            boolean nc = this.noClip;
+                            this.particleIcon = sprite;
+                            TextureAtlasSprite cur = this.particleIcon;
+                            this.isDead = false;
+                            boolean dead = this.isDead;
+                            this.lastTickPosX = 1.0;
+                            double lx = this.lastTickPosX;
+                            this.rotationYaw = 90.0F;
+                            float ry = this.rotationYaw;
+                            this.rotationPitch = 45.0F;
+                            float rp = this.rotationPitch;
+                            this.pushOutOfBlocks(posX, posY, posZ);
+                            AxisAlignedBB box = this.getEntityBoundingBox();
+                            double d1 = this.getDistanceSqToEntity(e);
+                            double d2 = this.getDistanceSq(1.0, 2.0, 3.0);
+                            double d3 = this.getDistanceSqToCenter(pos);
+                            EntityPlayer p = this.worldObj.getClosestPlayerToEntity(this, 8.0);
+                            this.worldObj.playSoundAtEntity(this, "random.orb", 1.0F, 1.0F);
+                            this.setAngles(10.0F, 20.0F);
+                        }
+                    }
+
+                    public static class AngledFx extends EntityFX {
+                        protected AngledFx(World w, double x, double y, double z) { super(w, x, y, z); }
+                        @Override public void setAngles(float yaw, float pitch) {}
+                    }
+
+                    public static class CustomDimProvider extends WorldProvider {
+                        @Override
+                        public void registerWorldChunkManager() {
+                            this.worldChunkMgr = new WorldChunkManagerHell(BiomeGenBase.plains, 0.0F);
+                            this.dimensionId = 7;
+                        }
+                        @Override
+                        public IChunkProvider createChunkGenerator() {
+                            return new CustomChunkProvider();
+                        }
+                        @Override
+                        public String getDimensionName() { return "Arcane"; }
+                    }
+
+                    public static class CustomChunkProvider implements IChunkProvider {
+                        @Override public boolean chunkExists(int x, int z) { return true; }
+                        @Override public Chunk provideChunk(int x, int z) { return null; }
+                        @Override public Chunk provideChunk(BlockPos pos) { return null; }
+                        @Override public void populate(IChunkProvider p, int x, int z) {}
+                        @Override public boolean populateChunk(IChunkProvider p, Chunk c, int x, int z) { return false; }
+                        @Override public boolean saveChunks(boolean b, IProgressUpdate u) { return false; }
+                        @Override public boolean unloadQueuedChunks() { return false; }
+                        @Override public boolean canSave() { return false; }
+                        @Override public String makeString() { return "Custom"; }
+                        @Override public List<BiomeGenBase.SpawnListEntry> getPossibleCreatures(EnumCreatureType c, BlockPos p) { return Collections.emptyList(); }
+                        @Override public BlockPos getStrongholdGen(World w, String s, BlockPos p) { return null; }
+                        @Override public int getLoadedChunkCount() { return 0; }
+                        @Override public void recreateStructures(Chunk c, int x, int z) {}
+                        @Override public void saveExtraData() {}
+                    }
+
+                    public static class CustomNodeProcessor extends NodeProcessor {
+                        @Override public void initProcessor(IBlockAccess access, Entity ent) { super.initProcessor(access, ent); }
+                        @Override public PathPoint getPathPointTo(Entity ent) { return null; }
+                        @Override public PathPoint getPathPointToCoords(Entity ent, double x, double y, double z) { return null; }
+                        @Override public int findPathOptions(PathPoint[] opts, Entity ent, PathPoint cur, PathPoint target, float maxDist) { return 0; }
+                    }
+
+                    public static class CustomStructure extends StructureComponent {
+                        @Override protected void writeStructureToNBT(NBTTagCompound tagCompound) {}
+                        @Override protected void readStructureFromNBT(NBTTagCompound tagCompound) {}
+                        @Override public boolean addComponentParts(World worldIn, Random randomIn, StructureBoundingBox structureBoundingBoxIn) {
+                            int m = this.getMetadataWithOffset(Blocks.oak_stairs, 2);
+                            this.placeDoorCurrentPosition(worldIn, structureBoundingBoxIn, randomIn, 1, 1, 0, EnumFacing.NORTH);
+                            return this.generateChestContents(worldIn, structureBoundingBoxIn, randomIn, 0, 0, 0, Collections.emptyList(), 1);
+                        }
+                    }
+
+                    public static class CustomSlime extends EntitySlime {
+                        public CustomSlime(World w) { super(w); }
+                        @Override public void setSlimeSize(int size) { super.setSlimeSize(size); }
+                        @Override public void moveFlying(float strafe, float forward, float friction) { super.moveFlying(strafe, forward, friction); }
+                    }
+
+                    public static class CustomMob extends EntityMob {
+                        public CustomMob(World w) { super(w); }
+                        @Override protected float updateRotation(float a, float b, float c) { return a; }
+                    }
+
+                    public static class CustomBlock extends Block {
+                        public static final PropertyEnum<EnumDyeColor> COLOR = PropertyEnum.create("color", EnumDyeColor.class);
+                        public CustomBlock() { super(Material.rock); }
+                        @Override public int getMixedBrightnessForBlock(IBlockAccess w, BlockPos p) { return 0; }
+                        @Override public int getExpDrop(IBlockAccess w, BlockPos p, int fortune) { return 1; }
+                        @Override public boolean canBeReplacedByLeaves(IBlockAccess w, BlockPos p) { return true; }
+                        @Override public boolean isAir(IBlockAccess w, BlockPos p) { return false; }
+                        @Override public int getLightOpacity(IBlockAccess w, BlockPos p) { return 0; }
+                        @Override public int getComparatorInputOverride(World w, BlockPos p) { return 0; }
+                        @Override protected ItemStack createStackedBlock(IBlockState state) { return null; }
+                    }
+
+                    public static class CustomMaterial extends Material {
+                        public CustomMaterial(MapColor c) { super(c); }
+                        @Override public int getMaterialMobility() { return 1; }
+                    }
+
+                    public static ItemStack createStacked(IBlockState state) throws Exception {
+                        Method m = ReflectionHelper.findMethod(Block.class, state.getBlock(), new String[] { "createStackedBlock", "func_180643_i", "i" }, IBlockState.class);
+                        return (ItemStack) m.invoke(state.getBlock(), state);
+                    }
+
+                    public static void exerciseMore(
+                        World world, BlockPos pos, IBlockState state, EntityPlayer player,
+                        Item item, ItemStack stack, EntityLivingBase elb, EntityMoveHelper mh,
+                        RenderManager rm, BlockRendererDispatcher brd, BlockRedstoneDiode diode,
+                        MovingObjectPosition mop, AxisAlignedBB bb, AngledFx angledFx
+                    ) {
+                        ItemStack[] backup = null;
+                        backup = player.inventory.armorInventory;
+                        DimensionManager.registerProviderType(7, CustomDimProvider.class, false);
+                        DimensionManager.registerDimension(7, 7);
+                        double minX = state.getBlock().getBlockBoundsMinX();
+                        int bright = state.getBlock().getMixedBrightnessForBlock(world, pos);
+                        boolean solid = state.getBlock().isBlockSolid(world, pos, EnumFacing.UP);
+                        EnumFacing face = BlockPistonBase.getFacingFromEntity(world, pos, elb);
+                        boolean sameDiode = diode.isAssociated(Blocks.unpowered_repeater);
+                        MapColor dyeColor = EnumDyeColor.BLUE.getMapColor();
+                        MapColor propColor = state.getValue(CustomBlock.COLOR).getMapColor();
+                        boolean mhUpd = mh.isUpdating();
+                        rm.renderEntityWithPosYaw(player, 0.0, 0.0, 0.0, 0.0F, 0.0F);
+                        brd.getModelFromBlockState(state, world, pos);
+                        float str = item.getStrVsBlock(stack, null);
+                        boolean silk = EnchantmentHelper.getSilkTouchModifier(elb);
+                        ItemStack bkt = ForgeEventFactory.onBucketUse(player, world, stack, mop);
+                        ForgeEventFactory.onPlayerInteract(player, PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK, world, pos, EnumFacing.UP);
+                        ForgeEventFactory.onNeighborNotify(world, pos, state, EnumSet.of(EnumFacing.UP));
+                        List<AxisAlignedBB> boxes = world.getCollisionBoxes(bb);
+                        Block ground = world.getGroundAboveSeaLevel(pos);
+                        angledFx.setAngles(30.0F, 60.0F);
+                        try { IModel im = ModelLoaderRegistry.getModel(new ResourceLocation("example:block/test")); } catch (IOException ignored) {}
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val cp = realSourceClasspath()
+            if (cp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", cp)
+
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val out = Files.readString(pkg.resolve("Stage7cSample.java"))
+            assertTrue("default net.minecraft.util.NonNullList<net.minecraft.item.ItemStack> getRemainingItems(" in out, out)
+            assertFalse("abstract default" in out, out)
+            assertTrue("LegacyParticles.setNoClip(this, true)" in out, out)
+            assertTrue("LegacyParticles.setParticleIcon(this, sprite)" in out, out)
+            assertTrue("LegacyParticles.distanceSq(this, e)" in out, out)
+            assertTrue("LegacyWorlds.getClosestPlayer(this.world, this, 8.0)" in out, out)
+            assertTrue("LegacySounds.playAtEntity(this.world, this, \"random.orb\", 1.0F, 1.0F)" in out, out)
+            assertTrue("LegacyItemStacks.toArray(player.inventory.armorInventory)" in out, out)
+            assertFalse("findMethod" in out, "Expected reflection findMethod removal: $out")
+            assertFalse(".invoke(" in out, "Expected reflection invoke removal: $out")
+            assertTrue(".getSilkTouchDrop(state)" in out, out)
+            assertTrue("this.setDimension(7)" in out, out)
+            assertTrue("BiomeProviderSingle(" in out, out)
+            assertTrue("LegacyWorlds.asChunkGenerator(" in out, out)
+            assertTrue("getDimensionType()" in out, out)
+            assertTrue("isChunkGeneratedAt(int a0, int a1)" in out, out)
+            assertTrue("getPathNodeType(" in out, out)
+            assertTrue("getStart()" in out, out)
+            assertTrue("LegacyChestGenHooks.generateChestContents(this," in out, out)
+            assertTrue("LegacyWorlds.getMetadataWithOffset(this, Blocks.OAK_STAIRS, 2)" in out, out)
+            assertTrue("public void setSlimeSize(int a0, boolean a1)" in out, out)
+            assertTrue("super.moveRelative(strafe, 0.0F, forward, friction)" in out, out)
+            assertTrue("LegacyModels.renderEntityWithPosYaw(rm, player, 0.0, 0.0, 0.0, 0.0F, 0.0F)" in out, out)
+            assertTrue("brd.getModelForState(state)" in out, out)
+            assertTrue("item.getDestroySpeed(stack," in out && "LegacyWorlds.defaultStateOrAir(null)" in out, out)
+            assertTrue("EnchantmentHelper.getMaxEnchantmentLevel(net.minecraft.init.Enchantments.SILK_TOUCH, elb) > 0" in out, out)
+            assertTrue("LegacyPlayerInteract.onBucketUse(" in out, out)
+            assertTrue("LegacyPlayerInteract.firePlayerInteract(" in out, out)
+            assertTrue("ForgeEventFactory.onNeighborNotify(world, pos, state, EnumSet.of(EnumFacing.UP), false)" in out, out)
+            assertTrue("world.getCollisionBoxes(null, bb)" in out, out)
+            assertTrue("world.getGroundAboveSeaLevel(pos).getBlock()" in out, out)
+            assertTrue("LegacyEntities.noop()" in out, out)
+            assertFalse(".turn(" in out, out)
+            assertTrue("MapColor.getBlockColor(state.getValue(CustomBlock.COLOR))" in out, out)
+            assertFalse(".getMapColor()" in out, out)
+            assertTrue("public net.minecraft.item.ItemStack getSilkTouchDrop(" in out, out)
+            assertFalse("protected net.minecraft.item.ItemStack getSilkTouchDrop(" in out, out)
+            assertTrue("this.generateDoor(worldIn, structureBoundingBoxIn, randomIn, 1, 1, 0, EnumFacing.NORTH, (net.minecraft.block.BlockDoor) net.minecraft.init.Blocks.OAK_DOOR)" in out, out)
+            assertFalse("@Override\n        protected float updateRotation" in out.replace("\r\n", "\n"), out)
+            assertTrue("angledFx.setAngles(30.0F, 60.0F)" in out, out)
+            assertTrue("LegacyModels.getModel(new ResourceLocation(\"example:block/test\"))" in out, out)
+            assertFalse("ModelLoaderRegistry.getModel(" in out, out)
+
+            val atCfg = Files.readString(dir.resolve("src/main/resources/META-INF/modporter_at.cfg"))
+            listOf(
+                "field_190017_n",
+                "field_187119_C",
+                "field_187133_m",
+                "field_74885_f",
+                "func_74865_a",
+                "func_180643_i"
+            ).forEach { expectedAt ->
+                assertTrue(expectedAt in atCfg, "Missing AT $expectedAt in:\n$atCfg")
+            }
+
+            val compatDir = pkg.resolve("modporter1122")
+            assertTrue(Files.isRegularFile(compatDir.resolve("LegacyParticles.java")))
+            val particlesCompat = Files.readString(compatDir.resolve("LegacyParticles.java"))
+            assertTrue("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)" in particlesCompat, particlesCompat)
+            Files.walk(compatDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { f ->
+                    val txt = Files.readString(f)
+                    assertFalse("java.lang.reflect" in txt, "Reflection found in $f")
+                    assertFalse("Class.forName" in txt, "Class.forName found in $f")
+                    assertFalse("ReflectionHelper" in txt, "ReflectionHelper found in $f")
+                    assertFalse("ObfuscationReflectionHelper" in txt, "ObfuscationReflectionHelper found in $f")
+                    assertFalse("Unsafe" in txt, "Unsafe found in $f")
+                    assertFalse("setAccessible" in txt, "setAccessible found in $f")
+                }
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `guards client-only events, avoids client-only player or sheep methods, promotes init item reg, and defers transitive model or render helpers`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = Files.createTempDirectory("modporter-1122-sideonly-fml-")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("ModItems.java"), """
+                package com.example.mod;
+                import net.minecraft.item.Item;
+                import net.minecraftforge.fml.common.registry.GameRegistry;
+                public class ModItems {
+                    public static Item MY_ITEM;
+                    public static void init() {
+                        MY_ITEM = new Item();
+                        GameRegistry.registerItem(MY_ITEM, "my_item");
+                    }
+                }
+            """.trimIndent())
+            Files.writeString(pkg.resolve("ClientRenderers.java"), """
+                package com.example.mod;
+                import net.minecraft.client.Minecraft;
+                import net.minecraft.entity.monster.EntityZombie;
+                import net.minecraft.client.renderer.entity.Render;
+                import net.minecraft.init.Blocks;
+                import net.minecraftforge.fml.client.registry.RenderingRegistry;
+                public class ClientRenderers {
+                    public void registerAllModels() {
+                        Minecraft.getMinecraft().getRenderItem().getItemModelMesher();
+                        this.setupSubModels();
+                        this.setupEntities();
+                    }
+                    public void setupSubModels() {
+                        Minecraft.getMinecraft().getRenderItem().getItemModelMesher().getModelManager().getBlockModelShapes().registerBuiltInBlocks(Blocks.chest);
+                    }
+                    public void setupEntities() {
+                        RenderingRegistry.registerEntityRenderingHandler(EntityZombie.class, (Render) null);
+                        Minecraft.getMinecraft().getRenderManager();
+                    }
+                }
+            """.trimIndent())
+            Files.writeString(pkg.resolve("SideSafetyMod.java"), """
+                package com.example.mod;
+                import net.minecraft.entity.passive.EntitySheep;
+                import net.minecraft.entity.player.EntityPlayer;
+                import net.minecraft.item.EnumDyeColor;
+                import net.minecraft.item.ItemStack;
+                import net.minecraftforge.event.entity.player.ItemTooltipEvent;
+                import net.minecraftforge.fml.common.Mod;
+                import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+                import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
+                import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+                @Mod(modid = "sidesafetymod", version = "1.0")
+                public class SideSafetyMod {
+                    public static ClientRenderers proxy = new ClientRenderers();
+                    @Mod.EventHandler
+                    public void preInit(FMLPreInitializationEvent event) {}
+                    @Mod.EventHandler
+                    public void init(FMLInitializationEvent event) {
+                        ModItems.init();
+                        proxy.registerAllModels();
+                    }
+                    @SubscribeEvent
+                    public void onTooltip(ItemTooltipEvent event) {
+                        ItemStack stack = event.entityPlayer.inventory.armorItemInSlot(0);
+                        float[] rgb = EntitySheep.getDyeRgb(EnumDyeColor.RED);
+                        if (stack != null && rgb.length > 0) {}
+                    }
+                    public static class CustomAxe extends net.minecraft.item.ItemAxe {
+                        public CustomAxe(net.minecraft.item.Item.ToolMaterial mat) {
+                            super(mat);
+                        }
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val cp = realSourceClasspath()
+            if (cp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", cp)
+
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+            val fmlRes = Forge189To1122FmlPass().apply(dir)
+            assertTrue(fmlRes.errors.isEmpty(), fmlRes.errors.toString())
+
+            val modText = Files.readString(pkg.resolve("SideSafetyMod.java"))
+            assertTrue("@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)" in modText, modText)
+            assertTrue("LegacyInventory.armorItemInSlot(event.getEntityPlayer().inventory, 0)" in modText, modText)
+            assertTrue(".getColorComponentValues()" in modText, modText)
+            assertFalse("armorItemInSlot(0)" in modText, modText)
+            assertFalse("EntitySheep.getDyeRgb" in modText, modText)
+            assertTrue("LegacyItemStacks.axeDamage(mat)" in modText, modText)
+            assertTrue("LegacyItemStacks.axeSpeed(mat)" in modText, modText)
+
+            val preSlice = modText.substringAfter("void preInit(").substringBefore("void init(")
+            val initSlice = modText.substringAfter("void init(").substringBefore("@SubscribeEvent")
+            assertTrue("ModItems.init();" in preSlice, preSlice)
+            assertTrue(preSlice.indexOf("ModItems.init();") < preSlice.indexOf("onModelRegistry("), preSlice)
+            assertFalse("ModItems.init();" in initSlice, initSlice)
+
+            val clientText = Files.readString(pkg.resolve("ClientRenderers.java"))
+            val subSlice = clientText.substringAfter("void setupSubModels(").substringBefore("void setupEntities(")
+            val entSlice = clientText.substringAfter("void setupEntities(")
+            assertTrue("LegacyModels.onRenderManagerReady(" in subSlice, subSlice)
+            assertTrue("LegacyModels.onRenderManagerReady(" in entSlice, entSlice)
+
+            val compatDir = pkg.resolve("modporter1122")
+            val invCompat = Files.readString(compatDir.resolve("LegacyInventory.java"))
+            assertTrue("inv.timesChanged" in invCompat, invCompat)
+            assertFalse("inv.getTimesChanged()" in invCompat, invCompat)
+            assertTrue("armorItemInSlot(InventoryPlayer inv, int slot)" in invCompat, invCompat)
+
+            val modelsCompat = Files.readString(compatDir.resolve("LegacyModels.java"))
+            assertTrue("RenderingRegistry.loadEntityRenderers(mc.getRenderManager().entityRenderMap)" in modelsCompat, modelsCompat)
+            val stacksCompat = Files.readString(compatDir.resolve("LegacyItemStacks.java"))
+            assertTrue("axeDamage(" in stacksCompat && "axeSpeed(" in stacksCompat, stacksCompat)
+
+            val atCfg = Files.readString(dir.resolve("src/main/resources/META-INF/modporter_at.cfg"))
+            assertTrue("field_194017_h" in atCfg, atCfg)
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `rewrites IModel null getDefaultState to identity and guards ISmartBlockModel handleBlockState nulls`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = Files.createTempDirectory("modporter-1122-imodel-state-")
+        try {
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("CustomSampleModel.java"), """
+                package com.example.mod;
+                import java.util.Collection;
+                import java.util.Collections;
+                import java.util.List;
+                import com.google.common.base.Function;
+                import net.minecraft.block.state.IBlockState;
+                import net.minecraft.client.renderer.block.model.BakedQuad;
+                import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
+                import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+                import net.minecraft.client.renderer.vertex.VertexFormat;
+                import net.minecraft.client.resources.model.IBakedModel;
+                import net.minecraft.util.EnumFacing;
+                import net.minecraft.util.ResourceLocation;
+                import net.minecraftforge.client.model.IModel;
+                import net.minecraftforge.client.model.IModelState;
+                import net.minecraftforge.client.model.ISmartBlockModel;
+                public class CustomSampleModel implements IModel {
+                    private static final ResourceLocation ACHIEVEMENT_BG = new ResourceLocation("textures/gui/achievement/achievement_background.png");
+                    private static final ResourceLocation ACHIEVEMENT_BG_NS = new ResourceLocation("minecraft:textures/gui/achievement/achievement_background.png");
+                    @Override public Collection<ResourceLocation> getDependencies() { return Collections.emptyList(); }
+                    @Override public Collection<ResourceLocation> getTextures() { return Collections.emptyList(); }
+                    @Override public IBakedModel bake(IModelState state, VertexFormat format, Function<ResourceLocation, TextureAtlasSprite> bakedTextureGetter) { return new SampleBaked(); }
+                    @Override public IModelState getDefaultState() { return null; }
+                    public static class SampleBaked implements ISmartBlockModel {
+                        @Override public IBakedModel handleBlockState(IBlockState state) { return this; }
+                        @Override public List<BakedQuad> getFaceQuads(EnumFacing f) { return Collections.emptyList(); }
+                        @Override public List<BakedQuad> getGeneralQuads() { return Collections.emptyList(); }
+                        @Override public boolean isAmbientOcclusion() { return false; }
+                        @Override public boolean isGui3d() { return false; }
+                        @Override public boolean isBuiltInRenderer() { return false; }
+                        @Override public TextureAtlasSprite getParticleTexture() { return null; }
+                        @Override public ItemCameraTransforms getItemCameraTransforms() { return ItemCameraTransforms.DEFAULT; }
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val cp = realSourceClasspath()
+            if (cp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", cp)
+
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+            val fmlRes = Forge189To1122FmlPass().apply(dir)
+            assertTrue(fmlRes.errors.isEmpty(), fmlRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("CustomSampleModel.java"))
+            assertTrue("return net.minecraftforge.common.model.TRSRTransformation.identity();" in ported, ported)
+            assertTrue("LegacyModels.invokeSmartBlockModel(this::handleBlockState, this, a0, a1, a2)" in ported, ported)
+            assertTrue("\"textures/gui/toasts.png\"" in ported, ported)
+            assertTrue("\"minecraft:textures/gui/toasts.png\"" in ported, ported)
+            assertTrue("achievement_background.png" !in ported, ported)
+
+            val modelsCompat = Files.readString(dir.resolve("src/main/java/com/modporter1122/LegacyModels.java"))
+            assertTrue("Function<IBlockState, IBakedModel> handler" in modelsCompat, modelsCompat)
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bridges Entity casts on non-EntityFX receivers to LegacyEntities and compiles`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = Files.createTempDirectory("modporter-1122-entity-cast-particle-")
+        try {
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("SampleEntityCast.java"), """
+                package com.example.mod;
+                import java.util.ArrayList;
+                import net.minecraft.entity.Entity;
+                public class SampleEntityCast {
+                    private final ArrayList rawList = new ArrayList();
+                    public boolean checkDead(Object rawObj, Entity realEntity) {
+                        if (((Entity) rawObj).isDead) {
+                            ((Entity) rawObj).setDead();
+                            return ((Entity) rawObj).isEntityAlive();
+                        }
+                        if (((Entity) realEntity).isDead) {
+                            ((Entity) rawObj).isDead = true;
+                        }
+                        return ((Entity) rawList.get(0)).isDead;
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val cp = realSourceClasspath()
+            if (cp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", cp)
+
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("SampleEntityCast.java"))
+            assertTrue("LegacyEntities.isDead(rawList.get(0))" in ported, ported)
+            assertTrue("LegacyEntities.isDead(rawObj)" in ported, ported)
+            assertTrue("LegacyEntities.setDead(rawObj)" in ported, ported)
+            assertTrue("LegacyEntities.isEntityAlive(rawObj)" in ported, ported)
+            assertTrue("LegacyEntities.setDead(rawObj, true)" in ported, ported)
+            assertTrue("((Entity) realEntity).isDead" in ported, ported)
+
+            val compatDir = dir.resolve("src/main/java/com/modporter1122")
+            val compatFile = compatDir.resolve("LegacyEntities.java")
+            val compatCode = Files.readString(compatFile)
+            assertTrue("ClientParticles" in compatCode && "Particle" in compatCode, compatCode)
+            assertTrue("import net.minecraft.client.particle.Particle;" !in compatCode, compatCode)
+
+            val sliceIdx = compatCode.indexOf("public static boolean isDead(Object obj)")
+            assertTrue(sliceIdx > 0, compatCode)
+
+            val javac = ToolProvider.getSystemJavaCompiler()
+            val outDir = Files.createTempDirectory("modporter-1122-entity-cast-compile-")
+            val compileSrcDir = Files.createTempDirectory("modporter-1122-entity-cast-src-")
+            try {
+                val slicedEntities = compileSrcDir.resolve("LegacyEntities.java")
+                Files.writeString(
+                    slicedEntities,
+                    "package com.modporter1122;\nimport net.minecraft.entity.Entity;\npublic final class LegacyEntities {\n" +
+                        compatCode.substring(sliceIdx)
+                )
+                val errBuf = java.io.ByteArrayOutputStream()
+                val rc = javac.run(
+                    null, System.out, errBuf,
+                    "-cp", tgtSdk.toString(),
+                    "-d", outDir.toString(),
+                    pkg.resolve("SampleEntityCast.java").toString(),
+                    slicedEntities.toString()
+                )
+                assertTrue(rc == 0, "SampleEntityCast + LegacyEntities slice failed to compile (rc=$rc): ${errBuf.toString(StandardCharsets.UTF_8)}")
+            } finally {
+                outDir.toFile().deleteRecursively()
+                compileSrcDir.toFile().deleteRecursively()
             }
         } finally {
             System.clearProperty("modporter.forge189.sourceSdk")

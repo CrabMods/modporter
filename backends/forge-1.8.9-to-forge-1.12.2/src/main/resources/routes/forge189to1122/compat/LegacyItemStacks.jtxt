@@ -1,6 +1,7 @@
 // AT: public-f net.minecraft.item.ItemStack field_151002_e # item
 // AT: public-f net.minecraft.item.ItemStack delegate # delegate
 // AT: public net.minecraft.item.ItemStack func_190923_F()V # updateEmptyState
+// AT: public net.minecraft.item.ItemTool field_77862_b # toolMaterial
 package $C;
 
 import java.util.List;
@@ -215,5 +216,50 @@ public final class LegacyItemStacks {
 
     public static NonNullList<ItemStack> asList(ItemStack[] stacks) {
         return toNonNullList(stacks);
+    }
+
+    public static Item.ToolMaterial getToolMaterial(net.minecraft.item.ItemTool tool) {
+        return tool == null ? null : tool.toolMaterial;
+    }
+
+    public static void readFromNBT(ItemStack target, NBTTagCompound nbt) {
+        if (target == null || target == ItemStack.EMPTY || nbt == null) {
+            return;
+        }
+        ItemStack parsed = new ItemStack(nbt);
+        target.item = parsed.getItem();
+        target.delegate = target.item == null ? null : target.item.delegate;
+        target.setCount(parsed.getCount());
+        target.setItemDamage(parsed.getItemDamage());
+        target.setTagCompound(parsed.getTagCompound());
+        target.updateEmptyState();
+    }
+
+    public static float axeDamage(Item.ToolMaterial material) {
+        if (material == null) {
+            return 6.0F;
+        }
+        switch (material.ordinal()) {
+            case 0: return 6.0F;
+            case 1: return 8.0F;
+            case 2: return 8.0F;
+            case 3: return 8.0F;
+            case 4: return 6.0F;
+            default: return Math.max(6.0F, material.getAttackDamage() + 5.0F);
+        }
+    }
+
+    public static float axeSpeed(Item.ToolMaterial material) {
+        if (material == null) {
+            return -3.0F;
+        }
+        switch (material.ordinal()) {
+            case 0: return -3.2F;
+            case 1: return -3.2F;
+            case 2: return -3.1F;
+            case 3: return -3.0F;
+            case 4: return -3.0F;
+            default: return -3.0F;
+        }
     }
 }

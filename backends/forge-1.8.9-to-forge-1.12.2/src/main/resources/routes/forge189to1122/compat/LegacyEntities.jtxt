@@ -238,6 +238,11 @@ public final class LegacyEntities {
         return id == null ? "" : id.toString();
     }
 
+    public static String getOwnerIdString(net.minecraft.entity.IEntityOwnable ownable) {
+        UUID id = ownable == null ? null : ownable.getOwnerId();
+        return id == null ? "" : id.toString();
+    }
+
     public static UUID parseUuidOrNull(String id) {
         if (id == null || id.trim().isEmpty()) {
             return null;
@@ -481,5 +486,92 @@ public final class LegacyEntities {
         Class<? extends Entity> cls = getClassFromId(id);
         ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
         return key != null ? net.minecraft.item.ItemMonsterPlacer.spawnCreature(world, key, x, y, z) : null;
+    }
+
+    public static void setSpawnerEntity(net.minecraft.tileentity.MobSpawnerBaseLogic logic, String legacyName) {
+        if (logic == null || legacyName == null || legacyName.trim().isEmpty()) {
+            return;
+        }
+        String trimmed = legacyName.trim();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            String trans = EntityList.getTranslationName(rl);
+            if (trimmed.equals(trans) || trimmed.equalsIgnoreCase(rl.toString()) || trimmed.equalsIgnoreCase(rl.getResourcePath())) {
+                logic.setEntityId(rl);
+                return;
+            }
+        }
+        String dotted = trimmed.toLowerCase(java.util.Locale.ROOT);
+        int dot = dotted.indexOf('.');
+        ResourceLocation fallback = dot > 0
+            ? new ResourceLocation(dotted.substring(0, dot), dotted.substring(dot + 1))
+            : new ResourceLocation(dotted);
+        logic.setEntityId(fallback);
+    }
+
+    public static boolean isDead(Object obj) {
+        if (obj instanceof Entity) {
+            return ((Entity) obj).isDead;
+        }
+        if (obj != null && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()) {
+            Boolean alive = ClientParticles.tryIsAlive(obj);
+            if (alive != null) {
+                return !alive.booleanValue();
+            }
+        }
+        return ((Entity) obj).isDead;
+    }
+
+    public static boolean setDead(Object obj, boolean dead) {
+        if (obj instanceof Entity) {
+            return ((Entity) obj).isDead = dead;
+        }
+        if (obj != null && dead && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()
+                && ClientParticles.trySetExpired(obj)) {
+            return true;
+        }
+        return ((Entity) obj).isDead = dead;
+    }
+
+    public static void setDead(Object obj) {
+        if (obj instanceof Entity) {
+            ((Entity) obj).setDead();
+            return;
+        }
+        if (obj != null && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()
+                && ClientParticles.trySetExpired(obj)) {
+            return;
+        }
+        ((Entity) obj).setDead();
+    }
+
+    public static boolean isEntityAlive(Object obj) {
+        if (obj instanceof Entity) {
+            return ((Entity) obj).isEntityAlive();
+        }
+        if (obj != null && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()) {
+            Boolean alive = ClientParticles.tryIsAlive(obj);
+            if (alive != null) {
+                return alive.booleanValue();
+            }
+        }
+        return ((Entity) obj).isEntityAlive();
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    private static final class ClientParticles {
+        static Boolean tryIsAlive(Object obj) {
+            if (obj instanceof net.minecraft.client.particle.Particle) {
+                return Boolean.valueOf(((net.minecraft.client.particle.Particle) obj).isAlive());
+            }
+            return null;
+        }
+
+        static boolean trySetExpired(Object obj) {
+            if (obj instanceof net.minecraft.client.particle.Particle) {
+                ((net.minecraft.client.particle.Particle) obj).setExpired();
+                return true;
+            }
+            return false;
+        }
     }
 }

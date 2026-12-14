@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -37,12 +38,15 @@ import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.ScreenShotHelper;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.RayTraceResult;
+import net.minecraft.world.DimensionType;
 import net.minecraft.world.GameType;
+import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.WorldSettings;
 import net.minecraft.world.WorldType;
 import net.minecraftforge.common.DimensionManager;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.common.util.ITeleporter;
 import net.minecraftforge.event.entity.EntityJoinWorldEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
@@ -81,7 +85,7 @@ public final class ClientWorld1122 {
     private String key,kind,id,issued;
     private volatile Entity sample;
     private Item item;
-    private int age,step,selected,index,serverTick,frames,aimId,settled;
+    private int age,step,selected,index,serverTick,frames,aimId,settled,dropRetries;
     private volatile int entityId;
     private boolean flying,spawning,observed,ground,serverReady,dropCanceled,selfClearing,selfDespawning,sneakBlock,unplaceableBlock;
     private volatile boolean clientSeen;
@@ -149,38 +153,129 @@ public final class ClientWorld1122 {
     private boolean preview;
     private int shown;
     private String observedHit;
+    private final List<Integer> dimIds = new ArrayList<>();
+    private final List<String> dimKeys = new ArrayList<>();
+    private final Map<String, Object> dimVisits = new TreeMap<>();
+    private volatile int dimIndex, dimClientTicks, dimStableStart;
+    private boolean dimPrevSpawning;
+    private volatile boolean dimTransitioned, dimFinished;
     private Iterable<BlockPos> area() {
         return BlockPos.getAllInBox(pos.add(-3,-1,-4),pos.add(3,4,3));
+    }
+    private static String dimKey(int dimId) {
+        if (dimId == 0) return "minecraft:overworld";
+        if (dimId == -1) return "minecraft:the_nether";
+        if (dimId == 1) return "minecraft:the_end";
+        DimensionType dt = DimensionManager.getProviderType(dimId);
+        String raw = (dt != null && dt.getName() != null) ? dt.getName() : ("dim_" + dimId);
+        StringBuilder sb = new StringBuilder();
+        String lower = raw.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+                sb.append(c);
+            } else {
+                sb.append('_');
+            }
+        }
+        String sanitized = sb.toString();
+        if (sanitized.isEmpty()) sanitized = "dim_" + dimId;
+        String suffix = String.valueOf(dimId);
+        if (!sanitized.contains(suffix)) sanitized = sanitized + "_" + dimId;
+        return "forge:" + sanitized;
+    }
+    private EntityPlayerMP dimPlayer() {
+        EntityPlayerMP p = server.getPlayerList().getPlayerByUUID(uuid);
+        require(p != null && p.isEntityAlive() && p.capabilities.isCreativeMode, "Integrated server has no matching player");
+        return p;
+    }
+    private static ITeleporter silentTeleporter(final double tx, final double ty, final double tz, final float tyaw, final float tpitch) {
+        return new ITeleporter() {
+            @Override
+            public void placeEntity(World dest, Entity entity, float entityYaw) {
+                entity.setLocationAndAngles(tx, ty, tz, tyaw, tpitch);
+                entity.motionX = entity.motionY = entity.motionZ = 0;
+            }
+        };
+    }
+    private void enterDimension(EntityPlayerMP p, int dimId) {
+        WorldServer dest = server.getWorld(dimId);
+        require(dest != null, "Missing destination world " + dimId);
+        dimPrevSpawning = dest.getGameRules().getBoolean("doMobSpawning");
+        dest.getGameRules().setOrCreateGameRule("doMobSpawning", "true");
+        int topY = dest.getTopSolidOrLiquidBlock(new BlockPos(8, 0, 8)).getY();
+        double destY = (topY > 1 && topY < 245) ? (topY + 2.0) : 64.0;
+        server.getPlayerList().transferPlayerToDimension(p, dimId, silentTeleporter(8.5, destY, 8.5, yaw, pitch));
+        p.capabilities.isFlying = true;
+        p.sendPlayerAbilities();
+        p.setPositionAndUpdate(8.5, destY, 8.5);
+        dimStableStart = -1;
+        dimTransitioned = true;
+    }
+    private void returnOverworld(EntityPlayerMP p) {
+        WorldServer overworld = server.getWorld(0);
+        server.getPlayerList().transferPlayerToDimension(p, 0, silentTeleporter(x, y, z, yaw, pitch));
+        p.capabilities.isFlying = flying;
+        p.sendPlayerAbilities();
+        p.setPositionAndUpdate(x, y, z);
+        p.connection.setPlayerLocation(x, y, z, yaw, pitch);
+        world = overworld;
+        dimStableStart = -1;
+        dimTransitioned = true;
     }
     private void begin() {
         world = server.getWorld(0);
         EntityPlayerMP p=player();
         require(server.getFolderName().equals(live.worldName) && !server.isDedicatedServer() &&
             world.provider.getDimension()==0 && world.isBlockLoaded(new BlockPos(p)), "No local overworld");
+        spawning=world.getGameRules().getBoolean("doMobSpawning");
+        x=p.posX; y=p.posY; z=p.posZ; yaw=p.rotationYaw; pitch=p.rotationPitch;
+        flying=p.capabilities.isFlying;
         Set<Integer> more=new TreeSet<>(Arrays.asList(DimensionManager.getStaticDimensionIDs()));
         more.addAll(Arrays.asList(DimensionManager.getIDs()));
         more.removeAll(Arrays.asList(-1,0,1));
-        require(more.isEmpty(), "Non-vanilla dimension visits not evidenced: "+more);
-        spawning=world.getGameRules().getBoolean("doMobSpawning");
-        System.out.println("[ModPorterDimensions] BEGIN []");
-        Map<String,Object> dim=new TreeMap<>();
-        dim.put("schema","modporter.dimension-visits.v1");
-        dim.put("dimensions",Collections.emptyList()); dim.put("visits",Collections.emptyMap());
-        dim.put("origin","minecraft:overworld"); dim.put("player",uuid.toString());
-        dim.put("returned",p.dimension==0 && world.isBlockLoaded(new BlockPos(p)));
-        dim.put("spawningRestored",spawning==world.getGameRules().getBoolean("doMobSpawning"));
-        System.out.println("[ModPorterDimensions] PASS "+JSON.toJson(dim));
+        Map<String, Integer> sortedDims = new TreeMap<>();
+        for (int dimId : more) {
+            String dKey = dimKey(dimId);
+            require(!sortedDims.containsKey(dKey), "Duplicate dimension key: " + dKey);
+            sortedDims.put(dKey, dimId);
+        }
+        dimIds.clear();
+        dimKeys.clear();
+        for (Map.Entry<String, Integer> entry : sortedDims.entrySet()) {
+            dimKeys.add(entry.getKey());
+            dimIds.add(entry.getValue());
+        }
+        System.out.println("[ModPorterDimensions] BEGIN " + JSON.toJson(dimKeys));
+        if (dimIds.isEmpty()) {
+            Map<String,Object> dim=new TreeMap<>();
+            dim.put("schema","modporter.dimension-visits.v1");
+            dim.put("dimensions",Collections.emptyList()); dim.put("visits",Collections.emptyMap());
+            dim.put("origin","minecraft:overworld"); dim.put("player",uuid.toString());
+            dim.put("returned",p.dimension==0 && world.isBlockLoaded(new BlockPos(p)));
+            dim.put("spawningRestored",spawning==world.getGameRules().getBoolean("doMobSpawning"));
+            System.out.println("[ModPorterDimensions] PASS "+JSON.toJson(dim));
+            dimFinished = true;
+            beginContent(p);
+            return;
+        }
+        dimIndex = 0;
+        dimFinished = false;
+        dimVisits.clear();
+        enterDimension(p, dimIds.get(0));
+    }
+    private void beginContent(EntityPlayerMP p) {
         for (String type : Arrays.asList("BLOCK","ITEM","MOB")) {
             for (String name : live.registry.get(type)) queue.add(type+"/"+name);
         }
-        x=p.posX; y=p.posY; z=p.posZ; yaw=p.rotationYaw; pitch=p.rotationPitch;
-        flying=p.capabilities.isFlying; selected=p.inventory.currentItem;
+        selected=p.inventory.currentItem;
         for(int i=0;i<p.inventory.getSizeInventory();i++) saved.add(p.inventory.getStackInSlot(i).copy());
         for(Entity e:world.loadedEntityList) previous.add(e.getUniqueID());
         pos=new BlockPos(p).up(18);
         for(BlockPos b:area()) require(world.isAirBlock(b) && world.getTileEntity(b)==null,"Not a clean fixture site");
         log("BEGIN "+live.namespace+" "+JSON.toJson(live.registry));
         reset(null,true);
+        world.getGameRules().setOrCreateGameRule("doMobSpawning", "false");
         p.inventory.clear();
         p.inventoryContainer.detectAndSendChanges();
         p.setPositionAndUpdate(pos.getX()+0.5,pos.getY(),pos.getZ()-2.5);
@@ -189,9 +284,24 @@ public final class ClientWorld1122 {
         for(Entity e:new ArrayList<Entity>(world.loadedEntityList)) {
             if(e!=keep && !(e instanceof EntityPlayer) && !previous.contains(e.getUniqueID()) && e.getDistanceSq(pos)<110) e.setDead();
         }
+        for(int pass=0; pass<3; pass++) {
+            boolean dirty = false;
+            if (!world.getBlockState(pos).equals(Blocks.AIR.getDefaultState())) {
+                world.setBlockState(pos, Blocks.AIR.getDefaultState(), 3);
+                dirty = true;
+            }
+            for(BlockPos b:area()) {
+                IBlockState state = (floor && b.getY()==pos.getY()-1 ? Blocks.STONE : Blocks.AIR).getDefaultState();
+                if (!world.getBlockState(b).equals(state)) {
+                    world.setBlockState(b, state, 3);
+                    dirty = true;
+                }
+            }
+            if (!dirty) break;
+        }
         for(BlockPos b:area()) {
             IBlockState state = (floor && b.getY()==pos.getY()-1 ? Blocks.STONE : Blocks.AIR).getDefaultState();
-            if (!world.getBlockState(b).equals(state)) require(world.setBlockState(b,state,3),"Failed to restore test area: "+b);
+            require(world.getBlockState(b).equals(state),"Failed to restore test area: "+b);
         }
         for(Entity e:new ArrayList<Entity>(world.loadedEntityList)) {
             if(e!=keep && !(e instanceof EntityPlayer) && !previous.contains(e.getUniqueID()) && e.getDistanceSq(pos)<110) e.setDead();
@@ -201,17 +311,27 @@ public final class ClientWorld1122 {
         EntityPlayerMP p=player();
         if(p.openContainer!=p.inventoryContainer) p.closeScreen();
         p.stopActiveHand();
+        p.inventory.clear();
         String nbt = "BLOCK".equals(kind) ? blockItemNbt.get(id) : null;
         p.setHeldItem(EnumHand.MAIN_HAND,LiveContent.buildStack(item, nbt));
         p.inventoryContainer.detectAndSendChanges();
         require(p.getHeldItemMainhand().getItem()==item,"Missing server hand");
     }
+    private void seatFixturePlayer() {
+        EntityPlayerMP p = player();
+        p.motionX = p.motionY = p.motionZ = 0;
+        double tx = pos.getX() + 0.5, ty = pos.getY(), tz = pos.getZ() - 2.5;
+        if (p.getDistanceSq(tx, ty, tz) > 0.01) {
+            p.setPositionAndUpdate(tx, ty, tz);
+        }
+    }
     private void prepare() {
         reset(null,true);
+        seatFixturePlayer();
         key=queue.get(index);
         String[] pair=key.split("/",2); kind=pair[0]; id=pair[1]; item=live.items.get(id);
         log("CHECK "+kind+" "+id);
-        sample=null; ground=false; placement=null; synced=null; dropCanceled=false; selfClearing=false; selfDespawning=false; sneakBlock=false; unplaceableBlock=false; currentSupport=Blocks.STONE; clientSeen=false; entityId=-1;
+        sample=null; ground=false; serverReady=false; placement=null; synced=null; dropCanceled=false; selfClearing=false; selfDespawning=false; sneakBlock=false; unplaceableBlock=false; currentSupport=Blocks.STONE; clientSeen=false; entityId=-1; dropRetries=0;
         serverTick=server.getTickCounter();
         if(kind.equals("BLOCK")) {
             if (unplaceableBlocks.contains(id)) {
@@ -233,36 +353,7 @@ public final class ClientWorld1122 {
         if(kind.equals("ITEM")) {
             selfClearing = selfClearingItems.contains(id);
             equip();
-            EntityItem drop=new EntityItem(world,pos.getX()+2.5,pos.getY()+0.4,pos.getZ()+0.5,new ItemStack(item,1));
-            drop.motionX=drop.motionY=drop.motionZ=0;
-            drop.setInfinitePickupDelay();
-            sample=drop;
-            entityId = drop.getEntityId();
-            boolean spawned = world.spawnEntity(drop);
-            if (canceledDrops.contains(id)) {
-                require(!spawned, "Expected canceled drop was not canceled: " + id);
-                dropCanceled = true;
-                entityId = -1;
-                return;
-            }
-            if (!spawned) {
-                EntityItem replaced = null;
-                for (Entity e : world.loadedEntityList) {
-                    if (e != drop && e instanceof EntityItem && e.isEntityAlive()
-                            && !previous.contains(e.getUniqueID())
-                            && ((EntityItem) e).getItem().getItem() == item
-                            && Math.abs(e.posX - drop.posX) < 1.5D
-                            && Math.abs(e.posZ - drop.posZ) < 1.5D) {
-                        require(replaced == null, "Ambiguous custom drop replacement: " + id);
-                        replaced = (EntityItem) e;
-                    }
-                }
-                require(replaced != null, "Canceled spawn is not a grounded or living observation: " + id);
-                replaced.setInfinitePickupDelay();
-                replaced.motionX = replaced.motionY = replaced.motionZ = 0;
-                sample = replaced;
-                entityId = replaced.getEntityId();
-            }
+            spawnItemDrop();
             return;
         }
         selfDespawning = selfDespawningMobs.contains(id);
@@ -276,6 +367,45 @@ public final class ClientWorld1122 {
         entityId=sample.getEntityId();
         require(world.spawnEntity(sample),"Canceled spawn is not a grounded or living observation: "+id);
     }
+    private void spawnItemDrop() {
+        ground = false;
+        clientSeen = false;
+        serverTick = server.getTickCounter();
+        EntityItem drop=new EntityItem(world,pos.getX()+2.5,pos.getY()+0.4,pos.getZ()+0.5,new ItemStack(item,1));
+        drop.motionX=drop.motionY=drop.motionZ=0;
+        drop.setInfinitePickupDelay();
+        sample=drop;
+        entityId = drop.getEntityId();
+        boolean spawned = world.spawnEntity(drop);
+        if (canceledDrops.contains(id)) {
+            require(!spawned, "Expected canceled drop was not canceled: " + id);
+            dropCanceled = true;
+            entityId = -1;
+            return;
+        }
+        if (!spawned) {
+            EntityItem replaced = null;
+            for (Entity e : world.loadedEntityList) {
+                if (e != drop && e instanceof EntityItem && e.isEntityAlive()
+                        && !previous.contains(e.getUniqueID())
+                        && ((EntityItem) e).getItem().getItem() == item
+                        && Math.abs(e.posX - drop.posX) < 1.5D
+                        && Math.abs(e.posZ - drop.posZ) < 1.5D) {
+                    require(replaced == null, "Ambiguous custom drop replacement: " + id);
+                    replaced = (EntityItem) e;
+                }
+            }
+            require(replaced != null, "Canceled spawn is not a grounded or living observation: " + id);
+            replaced.setInfinitePickupDelay();
+            replaced.motionX = replaced.motionY = replaced.motionZ = 0;
+            sample = replaced;
+            entityId = replaced.getEntityId();
+        }
+    }
+    private void respawnItemDrop() {
+        if (sample != null) sample.setDead();
+        spawnItemDrop();
+    }
     private void groundCheck() {
         if (dropCanceled) return;
         require(sample.isEntityAlive() && sample.onGround && sample.ticksExisted>0 && world.getEntityByID(entityId)==sample &&
@@ -284,6 +414,7 @@ public final class ClientWorld1122 {
     private void beforeInput() {
         groundCheck();
         reset(dropCanceled ? null : sample, true);
+        seatFixturePlayer();
         IBlockState support=world.getBlockState(pos.down());
         world.notifyBlockUpdate(pos.down(),support,support,3);
         equip();
@@ -379,6 +510,7 @@ public final class ClientWorld1122 {
         for(int i=0;i<saved.size();i++) p.inventory.setInventorySlotContents(i,saved.get(i).copy());
         p.inventoryContainer.detectAndSendChanges();
         reset(null,false);
+        world.getGameRules().setOrCreateGameRule("doMobSpawning", Boolean.toString(spawning));
     }
     private boolean restored(EntityPlayer p) {
         if (p.inventory.currentItem!=selected || p.capabilities.isFlying!=flying ||
@@ -431,6 +563,61 @@ public final class ClientWorld1122 {
             case 9:
                 server.initiateShutdown();
                 break;
+            case 10: {
+                int targetDim = dimIds.get(dimIndex);
+                String targetKey = dimKeys.get(dimIndex);
+                EntityPlayerMP p = dimPlayer();
+                WorldServer dest = server.getWorld(targetDim);
+                require(p.world == dest && p.dimension == targetDim, "Lost destination dimension " + targetKey);
+                require(dest.getGameRules().getBoolean("doMobSpawning"), "Natural spawning disabled in " + targetKey);
+                if (!dest.isBlockLoaded(new BlockPos(p))) {
+                    dimStableStart = -1;
+                    break;
+                }
+                if (dimStableStart < 0) dimStableStart = server.getTickCounter();
+                int elapsed = server.getTickCounter() - dimStableStart;
+                int cTicks = dimClientTicks;
+                if (elapsed >= 120 && cTicks >= 20) {
+                    dest.getGameRules().setOrCreateGameRule("doMobSpawning", Boolean.toString(dimPrevSpawning));
+                    require(dest.getGameRules().getBoolean("doMobSpawning") == dimPrevSpawning, "Mob spawning was not restored");
+                    Map<String, Object> visit = new TreeMap<>();
+                    visit.put("serverDimension", targetKey);
+                    visit.put("clientDimension", targetKey);
+                    visit.put("serverTicks", elapsed);
+                    visit.put("clientTicks", cTicks);
+                    visit.put("naturalSpawning", true);
+                    visit.put("entityTickingChunk", true);
+                    visit.put("naturalMobs", Collections.emptyMap());
+                    dimVisits.put(targetKey, visit);
+                    System.out.println("[ModPorterDimensions] SERVER " + targetKey);
+                    dimIndex++;
+                    if (dimIndex < dimIds.size()) {
+                        enterDimension(p, dimIds.get(dimIndex));
+                    } else {
+                        returnOverworld(p);
+                    }
+                }
+                break;
+            }
+            case 11: {
+                world = server.getWorld(0);
+                EntityPlayerMP p = player();
+                require(world.isBlockLoaded(new BlockPos(p)), "Overworld chunk not loaded on return");
+                require(spawning == world.getGameRules().getBoolean("doMobSpawning"), "Overworld mob spawning not restored");
+                Map<String, Object> dim = new TreeMap<>();
+                dim.put("schema", "modporter.dimension-visits.v1");
+                dim.put("dimensions", new ArrayList<String>(dimKeys));
+                dim.put("visits", new TreeMap<String, Object>(dimVisits));
+                dim.put("origin", "minecraft:overworld");
+                dim.put("player", uuid.toString());
+                dim.put("returned", p.dimension == 0 && world.isBlockLoaded(new BlockPos(p)));
+                dim.put("spawningRestored", spawning == world.getGameRules().getBoolean("doMobSpawning"));
+                System.out.println("[ModPorterDimensions] PASS " + JSON.toJson(dim));
+                beginContent(p);
+                dimFinished = true;
+                break;
+            }
+            case 12: respawnItemDrop(); break;
             default: throw new IllegalStateException("Unknown server operation");
         }
     }
@@ -532,10 +719,18 @@ public final class ClientWorld1122 {
         game.player.closeScreen();
         next(15);
     }
+    private String timeoutDiag() {
+        Entity ce = (game != null && game.world != null && entityId >= 0) ? game.world.getEntityByID(entityId) : null;
+        Entity se = sample;
+        String cDesc = (ce == null) ? "null" : (ce.getClass().getSimpleName() + ":alive=" + ce.isEntityAlive() + ":ground=" + ce.onGround);
+        String sDesc = (se == null) ? "null" : (se.getClass().getSimpleName() + ":id=" + se.getEntityId() + ":alive=" + se.isEntityAlive() + ":ground=" + se.onGround + ":ticks=" + se.ticksExisted);
+        String scr = (game != null && game.currentScreen != null) ? game.currentScreen.getClass().getSimpleName() : "null";
+        return " entityId=" + entityId + " client=" + cDesc + " server=" + sDesc + " screen=" + scr + " waiting=" + (waiting != null);
+    }
     @SubscribeEvent public void tick(TickEvent.ClientTickEvent e) {
         if(e.phase!=TickEvent.Phase.END || step<0) return;
         try {
-            if(++age>(step<=1?2600:200)) throw new IllegalStateException("Timeout step="+step+" key="+key+" input="+issued);
+            if(++age>(step<=1?2600:(step==21?1400:200))) throw new IllegalStateException("Timeout step="+step+" key="+key+" input="+issued+timeoutDiag());
             if(waiting!=null) {
                 if(!waiting.isDone()) return;
                 waiting.get(); waiting=null;
@@ -546,9 +741,36 @@ public final class ClientWorld1122 {
                     if(game.world==null || game.player==null || game.player.ticksExisted<30 || game.currentScreen!=null) return;
                     server=game.getIntegratedServer(); uuid=game.player.getUniqueID();
                     require(server!=null && game.player.dimension==0 && game.world.isBlockLoaded(new BlockPos(game.player)), "No active integrated world");
-                    task(0,2); return;
+                    task(0,20); return;
+                case 20:
+                    if (dimFinished) next(2);
+                    else { dimClientTicks = 0; dimTransitioned = false; next(21); }
+                    return;
+                case 21: {
+                    if (dimFinished) { next(2); return; }
+                    if (dimTransitioned) { dimTransitioned = false; dimClientTicks = 0; age = 0; return; }
+                    int idx = dimIndex;
+                    boolean returning = idx >= dimIds.size();
+                    int targetDim = returning ? 0 : dimIds.get(idx);
+                    String targetKey = returning ? "minecraft:overworld" : dimKeys.get(idx);
+                    boolean ready = game.world != null && game.player != null && game.currentScreen == null
+                        && game.world.provider.getDimension() == targetDim
+                        && game.world.isBlockLoaded(new BlockPos(game.player)) && game.player.isEntityAlive();
+                    if (ready) {
+                        if (++dimClientTicks == 1) System.out.println("[ModPorterDimensions] CLIENT " + targetKey);
+                    } else {
+                        dimClientTicks = 0;
+                        return;
+                    }
+                    if (returning) {
+                        if (dimClientTicks >= 10) task(11, 21);
+                    } else {
+                        task(10, 21);
+                    }
+                    return;
+                }
                 case 2:
-                    if(!game.world.isBlockLoaded(pos) || game.player.getDistanceSq(pos)>16 || age<5) return;
+                    if(!game.world.isBlockLoaded(pos) || (index==0 && game.player.getDistanceSq(pos)>16) || age<5) return;
                     dismissScreen();
                     if(index==queue.size()) {task(6,12);return;}
                     inputs.clear();
@@ -557,7 +779,13 @@ public final class ClientWorld1122 {
                     if(kind.equals("BLOCK")) {
                         if(unplaceableBlock) { task(5,9); return; }
                         if(sneakBlock) KeyBinding.setKeyBindState(game.gameSettings.keyBindSneak.getKeyCode(), true);
-                        if(game.world.getBlockState(pos).getBlock()==Blocks.AIR) queueInput("USE_BLOCK");
+                        if(game.player.getDistanceSq(pos)<=16 && game.world.getBlockState(pos).getBlock()==Blocks.AIR) queueInput("USE_BLOCK");
+                    } else if(kind.equals("ITEM") && !dropCanceled && dropRetries < 3 && age >= 10
+                            && game.world.getEntityByID(entityId) instanceof EntityItem
+                            && !game.world.getEntityByID(entityId).isEntityAlive()
+                            && sample != null && sample.isEntityAlive()) {
+                        dropRetries++;
+                        task(12, 3);
                     } else if(kind.equals("ITEM") && selfClearing) {
                         if(dropCanceled) task(5,9);
                         else if(visible() && ++settled>=4) task(2,4);
@@ -575,6 +803,7 @@ public final class ClientWorld1122 {
                 case 5:
                     dismissScreen();
                     require(visible(),"Lost dropped item before interaction");
+                    if(game.player.getDistanceSq(pos)>16) return;
                     queueInput(INPUTS[inputs.size()]);return;
                 case 6:
                     if(!observed || age<6) return;

@@ -57,6 +57,17 @@ public final class LegacyEnchantments {
             return;
         }
         if (name != null && enchantment.getRegistryName() == null) {
+            if ("minecraft".equals(name.getResourceDomain())) {
+                net.minecraftforge.fml.common.ModContainer active =
+                    net.minecraftforge.fml.common.Loader.instance().activeModContainer();
+                if (active != null && active.getModId() != null && !active.getModId().isEmpty()
+                    && !"minecraft".equalsIgnoreCase(active.getModId())) {
+                    name = new ResourceLocation(
+                        active.getModId().toLowerCase(java.util.Locale.ENGLISH),
+                        name.getResourcePath()
+                    );
+                }
+            }
             enchantment.setRegistryName(name);
         }
         if (enchantment.getRegistryName() != null && !ForgeRegistries.ENCHANTMENTS.containsKey(enchantment.getRegistryName())) {

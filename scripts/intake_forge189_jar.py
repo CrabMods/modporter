@@ -20,9 +20,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import struct
 import subprocess
 import tempfile
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 DEFAULT_JAVA = Path(r"C:\Program Files\Java\jdk-21\bin\java.exe")
 MANIFEST_ATTR_ALLOWLIST = (
@@ -221,6 +223,74 @@ def _is_skipped_resource(entry_name: str) -> bool:
     return False
 
 
+def _is_enum_class(class_bytes: bytes) -> bool:
+    if len(class_bytes) < 10 or class_bytes[:4] != b"\xca\xfe\xba\xbe":
+        return False
+    offset = 8
+    cp_count = struct.unpack_from(">H", class_bytes, offset)[0]
+    offset += 2
+    idx = 1
+    while idx < cp_count:
+        if offset >= len(class_bytes):
+            return False
+        tag = class_bytes[offset]
+        offset += 1
+        if tag == 1:
+            if offset + 2 > len(class_bytes):
+                return False
+            length = struct.unpack_from(">H", class_bytes, offset)[0]
+            offset += 2 + length
+        elif tag in (3, 4, 9, 10, 11, 12, 17, 18):
+            offset += 4
+        elif tag in (5, 6):
+            offset += 8
+            idx += 1
+        elif tag in (7, 8, 16, 19, 20):
+            offset += 2
+        elif tag == 15:
+            offset += 3
+        else:
+            return False
+        idx += 1
+    if offset + 2 > len(class_bytes):
+        return False
+    access_flags = struct.unpack_from(">H", class_bytes, offset)[0]
+    return (access_flags & 0x4000) != 0
+
+
+def _collect_external_enum_entries(
+    ordinal_owners: list[str],
+    external_libs: list[Path],
+) -> tuple[list[str], dict[str, bytes]]:
+    if not ordinal_owners or not external_libs:
+        return [], {}
+    wanted = set(ordinal_owners)
+    staged_enums: list[str] = []
+    staged_entries: dict[str, bytes] = {}
+    for lib in external_libs:
+        if not wanted:
+            break
+        if not lib.is_file() or lib.suffix.lower() != ".jar":
+            continue
+        with ZipFile(lib) as lib_zf:
+            all_names = lib_zf.namelist()
+            for owner in sorted(wanted):
+                cls_entry = f"{owner}.class"
+                if cls_entry not in all_names:
+                    continue
+                raw = lib_zf.read(cls_entry)
+                if not _is_enum_class(raw):
+                    continue
+                wanted.remove(owner)
+                staged_enums.append(owner)
+                staged_entries.setdefault(cls_entry, raw)
+                inner_prefix = f"{owner}$"
+                for name in all_names:
+                    if name.startswith(inner_prefix) and name.endswith(".class"):
+                        staged_entries.setdefault(name, lib_zf.read(name))
+    return staged_enums, staged_entries
+
+
 def intake_jar(
     jar_path: Path,
     out_dir: Path,
@@ -276,6 +346,7 @@ def intake_jar(
 
         fields_tsv, methods_tsv, params_tsv = export_mcp_tsvs(mcp_zip, tmp_path)
         remapped_jar = tmp_path / "remapped.jar"
+        ordinal_owners_file = tmp_path / "ordinal_owners.txt"
         remap_proc = subprocess.run(
             [
                 str(java_exe),
@@ -287,6 +358,7 @@ def intake_jar(
                 str(fields_tsv),
                 str(methods_tsv),
                 str(params_tsv),
+                str(ordinal_owners_file),
             ],
             check=True,
             capture_output=True,
@@ -301,6 +373,33 @@ def intake_jar(
                     remap_stats[k] = int(v)
                 except ValueError:
                     pass
+
+        ordinal_owners = (
+            [line.strip() for line in ordinal_owners_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            if ordinal_owners_file.is_file()
+            else []
+        )
+        staged_enums, staged_enum_entries = _collect_external_enum_entries(ordinal_owners, expanded_libs)
+        vf_input_jar = remapped_jar
+        vf_target_dir = java_out
+        mod_java_rels: set[str] = set()
+        if staged_enum_entries:
+            vf_input_jar = tmp_path / "decompile_input.jar"
+            vf_target_dir = tmp_path / "vf_out"
+            vf_target_dir.mkdir(parents=True, exist_ok=True)
+            with ZipFile(remapped_jar) as src_zf, ZipFile(vf_input_jar, "w") as dst_zf:
+                for info in src_zf.infolist():
+                    if info.is_dir():
+                        continue
+                    name = info.filename.replace("\\", "/")
+                    if name.endswith(".class") and "$" not in name:
+                        mod_java_rels.add(name[:-6] + ".java")
+                    dst_info = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                    dst_zf.writestr(dst_info, src_zf.read(info))
+                for entry_name, raw in staged_enum_entries.items():
+                    if entry_name not in src_zf.namelist():
+                        dst_info = ZipInfo(entry_name, date_time=(1980, 1, 1, 0, 0, 0))
+                        dst_zf.writestr(dst_info, raw)
 
         vf_cmd = [
             str(java_exe),
@@ -320,10 +419,17 @@ def intake_jar(
             "--use-method-parameters=true",
             "--log-level=warn",
             *[f"-e={lib}" for lib in expanded_libs],
-            str(remapped_jar),
-            str(java_out),
+            str(vf_input_jar),
+            str(vf_target_dir),
         ]
         subprocess.run(vf_cmd, check=True, env=env)
+        if staged_enum_entries:
+            for src_file in vf_target_dir.rglob("*.java"):
+                rel_posix = src_file.relative_to(vf_target_dir).as_posix()
+                if rel_posix in mod_java_rels:
+                    dest_file = java_out / rel_posix
+                    dest_file.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src_file, dest_file)
         remapped_sha256 = sha256_file(remapped_jar)
 
         normalize_stats = {}
@@ -422,6 +528,7 @@ def intake_jar(
             {"path": str(lib), "sha256": sha256_file(lib)} for lib in expanded_libs
         ],
         "remapStats": remap_stats,
+        "stagedExternalEnums": sorted(staged_enums),
         "normalizeStats": normalize_stats,
         "decompiledJavaCount": len(java_files),
         "resourceCount": resource_count,

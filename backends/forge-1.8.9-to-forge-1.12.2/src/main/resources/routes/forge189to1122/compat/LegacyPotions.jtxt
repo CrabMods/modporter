@@ -109,4 +109,8 @@ public final class LegacyPotions {
         }
         return result;
     }
+
+    public static List<PotionEffect> getPotionEffects(int meta, boolean includeUnusable) {
+        return new java.util.ArrayList<PotionEffect>(potionTypeFromMeta(meta).getEffects());
+    }
 }

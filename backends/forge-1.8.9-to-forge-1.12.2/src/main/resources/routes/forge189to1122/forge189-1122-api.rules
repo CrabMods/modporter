@@ -1153,11 +1153,8 @@ public net.minecraft.client.renderer.block.model.ItemOverrideList getOverrides()
 == override net.minecraftforge.client.model.ISmartBlockModel#handleBlockState(net.minecraft.block.state.IBlockState) retain
 @Override
 public java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> getQuads(net.minecraft.block.state.IBlockState a0, net.minecraft.util.EnumFacing a1, long a2) {
-    net.minecraft.client.renderer.block.model.IBakedModel m = this.$self(a0);
-    if (m != null && m != this) {
-        return m.getQuads(a0, a1, a2);
-    }
-    return java.util.Collections.emptyList();
+    java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> delegated = $C.LegacyModels.invokeSmartBlockModel(this::$self, this, a0, a1, a2);
+    return delegated != null ? delegated : java.util.Collections.emptyList();
 }
 
 == override net.minecraft.client.resources.model.IBakedModel#getFaceQuads(net.minecraft.util.EnumFacing) retain
@@ -1481,13 +1478,13 @@ public float getDestroySpeed(net.minecraft.block.state.IBlockState a0) {
 }
 
 == call net.minecraft.entity.player.InventoryPlayer#getStrVsBlock(net.minecraft.block.Block) super
-super.getDestroySpeed($0.getDefaultState())
+super.getDestroySpeed($C.LegacyWorlds.defaultStateOrAir($0))
 
 == call net.minecraft.entity.player.InventoryPlayer#getStrVsBlock(net.minecraft.block.Block) nonsuper
-$r.getDestroySpeed($0.getDefaultState())
+$r.getDestroySpeed($C.LegacyWorlds.defaultStateOrAir($0))
 
 == call net.minecraft.item.ItemStack#getStrVsBlock(net.minecraft.block.Block)
-$r.getDestroySpeed($0.getDefaultState())
+$r.getDestroySpeed($C.LegacyWorlds.defaultStateOrAir($0))
 
 == call net.minecraft.item.ItemStack#getAttributeModifiers()
 $r.getAttributeModifiers(net.minecraft.inventory.EntityEquipmentSlot.MAINHAND)
@@ -2283,7 +2280,7 @@ $C.LegacyEntities.setSlimeSize($r, $0)
 
 == override net.minecraft.entity.monster.EntitySlime#setSlimeSize(int) retain
 @Override
-protected void setSlimeSize(int a0, boolean a1) {
+public void setSlimeSize(int a0, boolean a1) {
     this.$self(a0);
 }
 
@@ -2961,10 +2958,10 @@ public float getDestroySpeed(net.minecraft.item.ItemStack a0, net.minecraft.bloc
 }
 
 == call net.minecraft.item.Item#getStrVsBlock(net.minecraft.item.ItemStack,net.minecraft.block.Block) super
-super.getDestroySpeed($0, $1.getDefaultState())
+super.getDestroySpeed($0, $C.LegacyWorlds.defaultStateOrAir($1))
 
 == call net.minecraft.item.Item#getStrVsBlock(net.minecraft.item.ItemStack,net.minecraft.block.Block) nonsuper
-$r.getDestroySpeed($0, $1.getDefaultState())
+$r.getDestroySpeed($0, $C.LegacyWorlds.defaultStateOrAir($1))
 
 == override net.minecraft.item.Item#getDigSpeed(net.minecraft.item.ItemStack,net.minecraft.block.state.IBlockState) retain
 @Override
@@ -3341,10 +3338,10 @@ $r.getNearestStructurePos($0, $1, false)
 $C.LegacyModels.renderWorldDirections($r, $0)
 
 == set net.minecraft.client.particle.EntityFX#noClip
-$r.canCollide = !($v)
+$C.LegacyParticles.setNoClip($r, $v)
 
 == get net.minecraft.client.particle.EntityFX#noClip
-(!$r.canCollide)
+$C.LegacyParticles.isNoClip($r)
 
 == call net.minecraft.client.particle.EntityFX#isEntityAlive()
 $r.isAlive()
@@ -3448,3 +3445,616 @@ public int getMaxRenderHeightMeta() {
 
 == call net.minecraft.entity.EntityList#getClassFromID(int)
 $C.LegacyEntities.getClassFromId($0)
+
+# ---- Stage 7C generic migrations (Biomes, LongHashMap, CoreMod AT) ----
+
+== type net.minecraft.util.LongHashMap
+$C.LegacyLongHashMap
+
+== type net.minecraft.world.biome.BiomeGenBase$Height
+$C.LegacyBiomes.Height
+
+== new net.minecraft.world.biome.BiomeGenBase(int) super
+super($C.LegacyBiomes.createProperties($0));
+$C.LegacyBiomes.initBiome(this, $0, true);
+
+== new net.minecraft.world.biome.BiomeGenBase(int,boolean) super
+super($C.LegacyBiomes.createProperties($0));
+$C.LegacyBiomes.initBiome(this, $0, $1);
+
+== get net.minecraft.world.biome.BiomeGenBase#biomeID
+$C.LegacyBiomes.getBiomeId($r)
+
+== call net.minecraft.world.biome.BiomeGenBase#setBiomeName(java.lang.String)
+$C.LegacyBiomes.setBiomeName($r, $0)
+
+== call net.minecraft.world.biome.BiomeGenBase#setHeight(net.minecraft.world.biome.BiomeGenBase$Height)
+$C.LegacyBiomes.setHeight($r, $0)
+
+== call net.minecraft.world.biome.BiomeGenBase#setTemperatureRainfall(float,float)
+$C.LegacyBiomes.setTemperatureRainfall($r, $0, $1)
+
+== call net.minecraft.world.biome.BiomeGenBase#setColor(int)
+$C.LegacyBiomes.setColor($r, $0)
+
+== call net.minecraft.world.biome.BiomeGenBase#func_150563_c(int)
+$C.LegacyBiomes.setColor($r, $0)
+
+== call net.minecraft.world.biome.BiomeGenBase#func_150557_a(int,boolean)
+$C.LegacyBiomes.setColor($r, $0, $1)
+
+== call net.minecraft.world.biome.BiomeGenBase#setDisableRain()
+$C.LegacyBiomes.setDisableRain($r)
+
+== call net.minecraft.world.biome.BiomeGenBase#setEnableSnow()
+$C.LegacyBiomes.setEnableSnow($r)
+
+== call net.minecraft.world.biome.BiomeGenBase#setFillerBlockMetadata(int)
+$C.LegacyBiomes.setFillerBlockMetadata($r, $0)
+
+== call net.minecraftforge.common.BiomeDictionary#registerBiomeType(net.minecraft.world.biome.BiomeGenBase,net.minecraftforge.common.BiomeDictionary$Type[]) forward-tail
+$C.LegacyBiomeDictionary.registerBiomeType($0)
+
+== call net.minecraftforge.common.BiomeDictionary#getBiomesForType(net.minecraftforge.common.BiomeDictionary$Type)
+$C.LegacyBiomeDictionary.getBiomesForType($0)
+
+== call net.minecraftforge.common.BiomeDictionary#areBiomesEquivalent(net.minecraft.world.biome.BiomeGenBase,net.minecraft.world.biome.BiomeGenBase)
+net.minecraftforge.common.BiomeDictionary.areSimilar($0, $1)
+
+== call net.minecraftforge.common.BiomeDictionary#isBiomeRegistered(net.minecraft.world.biome.BiomeGenBase)
+net.minecraftforge.common.BiomeDictionary.hasAnyType($0)
+
+== call net.minecraftforge.common.BiomeDictionary#isBiomeRegistered(int)
+$C.LegacyBiomeDictionary.isBiomeRegistered($0)
+
+== get net.minecraftforge.common.BiomeDictionary$Type#DESERT
+net.minecraftforge.common.BiomeDictionary.Type.SANDY
+
+== get net.minecraftforge.common.BiomeDictionary$Type#FROZEN
+net.minecraftforge.common.BiomeDictionary.Type.SNOWY
+
+== call net.minecraftforge.common.BiomeDictionary$Type#values()
+$C.LegacyBiomeDictionary.allTypes()
+
+== call net.minecraftforge.fml.common.asm.transformers.ModAccessTransformer#addJar(java.util.jar.JarFile)
+$C.LegacyWorlds.addModAccessTransformerJar($0)
+
+# ---- Stage 7C Step B generic migrations (Particles, Blocks, Entities, NodeProcessor, Dimensions, Structures, Rendering, Recipes, Items, Forge Events) ----
+
+# Particle (EntityFX -> Particle)
+== get net.minecraft.client.particle.EntityFX#particleIcon
+$C.LegacyParticles.getParticleIcon($r)
+
+== set net.minecraft.client.particle.EntityFX#particleIcon
+$C.LegacyParticles.setParticleIcon($r, $v)
+
+== get net.minecraft.client.particle.EntityFX#isDead
+$C.LegacyParticles.isDead($r)
+
+== set net.minecraft.client.particle.EntityFX#isDead
+$C.LegacyParticles.setDead($r, $v)
+
+== get net.minecraft.client.particle.EntityFX#lastTickPosX
+$C.LegacyParticles.getPrevPosX($r)
+
+== set net.minecraft.client.particle.EntityFX#lastTickPosX
+$C.LegacyParticles.setPrevPosX($r, $v)
+
+== get net.minecraft.client.particle.EntityFX#lastTickPosY
+$C.LegacyParticles.getPrevPosY($r)
+
+== set net.minecraft.client.particle.EntityFX#lastTickPosY
+$C.LegacyParticles.setPrevPosY($r, $v)
+
+== get net.minecraft.client.particle.EntityFX#lastTickPosZ
+$C.LegacyParticles.getPrevPosZ($r)
+
+== set net.minecraft.client.particle.EntityFX#lastTickPosZ
+$C.LegacyParticles.setPrevPosZ($r, $v)
+
+== get net.minecraft.client.particle.EntityFX#rotationYaw
+$C.LegacyParticles.getRotationYaw($r)
+
+== set net.minecraft.client.particle.EntityFX#rotationYaw
+$C.LegacyParticles.setRotationYaw($r, $v)
+
+== get net.minecraft.client.particle.EntityFX#rotationPitch
+$C.LegacyParticles.getRotationPitch($r)
+
+== set net.minecraft.client.particle.EntityFX#rotationPitch
+$C.LegacyParticles.setRotationPitch($r, $v)
+
+== call net.minecraft.client.particle.EntityFX#pushOutOfBlocks(double,double,double)
+$C.LegacyParticles.pushOutOfBlocks($r, $0, $1, $2)
+
+== call net.minecraft.client.particle.EntityFX#getEntityBoundingBox()
+$r.getBoundingBox()
+
+== call net.minecraft.client.particle.EntityFX#getDistanceSqToEntity(net.minecraft.entity.Entity)
+$C.LegacyParticles.distanceSq($r, $0)
+
+== call net.minecraft.client.particle.EntityFX#getDistanceSq(double,double,double)
+$C.LegacyParticles.distanceSq($r, $0, $1, $2)
+
+== call net.minecraft.client.particle.EntityFX#getDistanceSq(net.minecraft.util.BlockPos)
+$C.LegacyParticles.distanceSq($r, $0.getX(), $0.getY(), $0.getZ())
+
+== call net.minecraft.client.particle.EntityFX#getDistanceSqToCenter(net.minecraft.util.BlockPos)
+$C.LegacyParticles.distanceSqToCenter($r, $0)
+
+== override net.minecraft.client.particle.EntityFX#getPosition() retain
+# Removed on Particle; strip @Override
+
+== override net.minecraft.client.particle.EntityFX#setAngles(float,float) retain
+# Removed on Particle; strip @Override
+
+== call net.minecraft.world.World#getClosestPlayerToEntity(net.minecraft.entity.Entity,double)
+$C.LegacyWorlds.getClosestPlayer($r, $0, $1)
+
+# Block, Material, Dye, Biome
+== call net.minecraft.block.Block#getBlockBoundsMinX()
+$C.LegacyWorlds.minX($r)
+
+== call net.minecraft.block.Block#getBlockBoundsMaxX()
+$C.LegacyWorlds.maxX($r)
+
+== call net.minecraft.block.Block#getBlockBoundsMinY()
+$C.LegacyWorlds.minY($r)
+
+== call net.minecraft.block.Block#getBlockBoundsMaxY()
+$C.LegacyWorlds.maxY($r)
+
+== call net.minecraft.block.Block#getBlockBoundsMinZ()
+$C.LegacyWorlds.minZ($r)
+
+== call net.minecraft.block.Block#getBlockBoundsMaxZ()
+$C.LegacyWorlds.maxZ($r)
+
+== call net.minecraft.block.Block#getMixedBrightnessForBlock(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos)
+$C.LegacyWorlds.getMixedBrightnessForBlock($r, $0, $1)
+
+== override net.minecraft.block.Block#getMixedBrightnessForBlock(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos) retain
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public int getPackedLightmapCoords(net.minecraft.block.state.IBlockState a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2) {
+    return this.$self(a1, a2);
+}
+
+== call net.minecraft.block.Block#getAmbientOcclusionLightValue() super
+super.getAmbientOcclusionLightValue(this.getDefaultState())
+
+== call net.minecraft.block.Block#getAmbientOcclusionLightValue() nonsuper
+$r.getAmbientOcclusionLightValue($r.getDefaultState())
+
+== call net.minecraft.block.Block#getComparatorInputOverride(net.minecraft.world.World,net.minecraft.util.BlockPos) super
+super.getComparatorInputOverride($0.getBlockState($1), $0, $1)
+
+== call net.minecraft.block.Block#getComparatorInputOverride(net.minecraft.world.World,net.minecraft.util.BlockPos) nonsuper
+$r.getComparatorInputOverride($0.getBlockState($1), $0, $1)
+
+== call net.minecraft.block.Block#isBlockSolid(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing)
+$C.LegacyWorlds.isBlockSolid($r, $0, $1, $2)
+
+== call net.minecraft.block.Block#getExpDrop(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos,int) super
+super.getExpDrop($0.getBlockState($1), $0, $1, $2)
+
+== call net.minecraft.block.Block#getExpDrop(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos,int) nonsuper
+$r.getExpDrop($0.getBlockState($1), $0, $1, $2)
+
+== call net.minecraft.block.Block#canBeReplacedByLeaves(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos) super
+super.canBeReplacedByLeaves($0.getBlockState($1), $0, $1)
+
+== call net.minecraft.block.Block#canBeReplacedByLeaves(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos) nonsuper
+$r.canBeReplacedByLeaves($0.getBlockState($1), $0, $1)
+
+== override net.minecraft.block.Block#canBeReplacedByLeaves(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos) retain
+@Override
+public boolean canBeReplacedByLeaves(net.minecraft.block.state.IBlockState a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2) {
+    return this.$self(a1, a2);
+}
+
+== override net.minecraft.block.Block#isAir(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos) retain
+@Override
+public boolean isAir(net.minecraft.block.state.IBlockState a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2) {
+    return this.$self(a1, a2);
+}
+
+== override net.minecraft.block.Block#getLightOpacity(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos) retain
+@Override
+public int getLightOpacity(net.minecraft.block.state.IBlockState a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2) {
+    return this.$self(a1, a2);
+}
+
+== override net.minecraft.block.Block#getRenderColor(net.minecraft.block.state.IBlockState) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.block.Block#getBlockColor() retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.block.Block#isVisuallyOpaque() retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.block.Block#getDamageValue(net.minecraft.world.World,net.minecraft.util.BlockPos) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.block.Block#canReplace(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,net.minecraft.item.ItemStack) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.biome.BiomeGenBase#createMutation() retain
+# Removed in 1.12.2; strip @Override
+
+== call net.minecraft.block.BlockPistonBase#getFacingFromEntity(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.entity.EntityLivingBase)
+net.minecraft.util.EnumFacing.getDirectionFromEntityLiving($1, $2)
+
+== call net.minecraft.block.BlockRedstoneDiode#isAssociated(net.minecraft.block.Block)
+$r.isSameDiode($0.getDefaultState())
+
+== override net.minecraft.block.material.Material#getMaterialMobility() retain
+@Override
+public net.minecraft.block.material.EnumPushReaction getMobilityFlag() {
+    return $C.LegacyWorlds.pushReaction(this.$self());
+}
+
+== call net.minecraft.item.EnumDyeColor#getMapColor()
+net.minecraft.block.material.MapColor.getBlockColor($r)
+
+# Entities, AI, NodeProcessor, Spawner, Dispenser, NetHandler
+== call net.minecraft.entity.EntityLivingBase#isOnTeam(net.minecraft.scoreboard.Team)
+$r.isOnScoreboardTeam($0)
+
+== override net.minecraft.entity.EntityLivingBase#isOnSameTeam(net.minecraft.entity.EntityLivingBase) retain
+@Override
+public boolean isOnSameTeam(net.minecraft.entity.Entity a0) {
+    return a0 instanceof net.minecraft.entity.EntityLivingBase && this.$self((net.minecraft.entity.EntityLivingBase) a0);
+}
+
+== call net.minecraft.entity.IEntityOwnable#getOwnerId()
+$C.LegacyEntities.getOwnerIdString($r)
+
+== call net.minecraft.entity.Entity#moveFlying(float,float,float) super
+super.moveRelative($0, 0.0F, $1, $2)
+
+== call net.minecraft.entity.Entity#moveFlying(float,float,float) nonsuper
+$r.moveRelative($0, 0.0F, $1, $2)
+
+== override net.minecraft.entity.Entity#moveFlying(float,float,float) retain
+@Override
+public void moveRelative(float a0, float a1, float a2, float a3) {
+    this.$self(a0, a2, a3);
+}
+
+== call net.minecraft.entity.Entity#travelToDimension(int)
+$r.changeDimension($0)
+
+== call net.minecraft.entity.player.EntityPlayer#removeExperienceLevel(int)
+$r.addExperienceLevel(-($0))
+
+== call net.minecraft.entity.monster.EntityZombie#isVillager()
+($r instanceof net.minecraft.entity.monster.EntityZombieVillager)
+
+== call net.minecraft.entity.projectile.EntityThrowable#getVelocity()
+1.5F
+
+== call net.minecraft.entity.monster.EntitySlime#makesSoundOnLand()
+$r.makesSoundOnJump()
+
+== override net.minecraft.pathfinding.PathNavigateGround#setAvoidsWater(boolean) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.pathfinding.PathNavigateGround#getAvoidsWater() retain
+# Removed in 1.12.2; strip @Override
+
+== get net.minecraft.entity.ai.EntityMoveHelper#update
+($r.action == net.minecraft.entity.ai.EntityMoveHelper.Action.MOVE_TO)
+
+== set net.minecraft.entity.ai.EntityMoveHelper#update
+$r.action = (($v) ? net.minecraft.entity.ai.EntityMoveHelper.Action.MOVE_TO : net.minecraft.entity.ai.EntityMoveHelper.Action.WAIT)
+
+== call net.minecraft.world.pathfinder.NodeProcessor#initProcessor(net.minecraft.world.IBlockAccess,net.minecraft.entity.Entity) super
+super.init($0, $1 instanceof net.minecraft.entity.EntityLiving ? (net.minecraft.entity.EntityLiving) $1 : null)
+
+== call net.minecraft.world.pathfinder.NodeProcessor#initProcessor(net.minecraft.world.IBlockAccess,net.minecraft.entity.Entity) nonsuper
+$r.init($0, $1 instanceof net.minecraft.entity.EntityLiving ? (net.minecraft.entity.EntityLiving) $1 : null)
+
+== override net.minecraft.world.pathfinder.NodeProcessor#initProcessor(net.minecraft.world.IBlockAccess,net.minecraft.entity.Entity) retain
+@Override
+public void init(net.minecraft.world.IBlockAccess a0, net.minecraft.entity.EntityLiving a1) {
+    this.$self(a0, a1);
+}
+
+== override net.minecraft.world.pathfinder.NodeProcessor#getPathPointTo(net.minecraft.entity.Entity) retain
+@Override
+public net.minecraft.pathfinding.PathPoint getStart() {
+    return this.$self(this.entity);
+}
+
+== override net.minecraft.world.pathfinder.NodeProcessor#getPathPointToCoords(net.minecraft.entity.Entity,double,double,double) retain
+@Override
+public net.minecraft.pathfinding.PathPoint getPathPointToCoords(double a0, double a1, double a2) {
+    return this.$self(this.entity, a0, a1, a2);
+}
+
+== override net.minecraft.world.pathfinder.NodeProcessor#findPathOptions(net.minecraft.pathfinding.PathPoint[],net.minecraft.entity.Entity,net.minecraft.pathfinding.PathPoint,net.minecraft.pathfinding.PathPoint,float) retain
+@Override
+public int findPathOptions(net.minecraft.pathfinding.PathPoint[] a0, net.minecraft.pathfinding.PathPoint a1, net.minecraft.pathfinding.PathPoint a2, float a3) {
+    return this.$self(a0, this.entity, a1, a2, a3);
+}
+
+== implements net.minecraft.world.pathfinder.NodeProcessor
+@Override
+public net.minecraft.pathfinding.PathNodeType getPathNodeType(net.minecraft.world.IBlockAccess a0, int a1, int a2, int a3, net.minecraft.entity.EntityLiving a4, int a5, int a6, int a7, boolean a8, boolean a9) {
+    return net.minecraft.pathfinding.PathNodeType.OPEN;
+}
+@Override
+public net.minecraft.pathfinding.PathNodeType getPathNodeType(net.minecraft.world.IBlockAccess a0, int a1, int a2, int a3) {
+    return net.minecraft.pathfinding.PathNodeType.OPEN;
+}
+
+== call net.minecraft.tileentity.MobSpawnerBaseLogic#setEntityName(java.lang.String)
+$C.LegacyEntities.setSpawnerEntity($r, $0)
+
+== override net.minecraft.dispenser.BehaviorProjectileDispense#getProjectileEntity(net.minecraft.world.World,net.minecraft.dispenser.IPosition) retain
+@Override
+protected net.minecraft.entity.IProjectile getProjectileEntity(net.minecraft.world.World a0, net.minecraft.dispenser.IPosition a1, net.minecraft.item.ItemStack a2) {
+    return this.$self(a0, a1);
+}
+
+== override net.minecraft.network.NetHandlerPlayServer#kickPlayerFromServer(java.lang.String) retain
+@Override
+public void disconnect(net.minecraft.util.text.ITextComponent a0) {
+    this.$self(a0 == null ? "" : a0.getUnformattedText());
+}
+
+# Rendering, Models, Recipes, Items, Inventory, Fluids, Forge Events
+== call net.minecraft.client.renderer.entity.RenderManager#renderEntityWithPosYaw(net.minecraft.entity.Entity,double,double,double,float,float)
+$C.LegacyModels.renderEntityWithPosYaw($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.client.renderer.BlockRendererDispatcher#getModelFromBlockState(net.minecraft.block.state.IBlockState,net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos)
+$r.getModelForState($0)
+
+== new net.minecraft.client.renderer.entity.RenderItem(net.minecraft.client.renderer.texture.TextureManager,net.minecraft.client.resources.model.ModelManager) super
+super($0, $1, net.minecraft.client.Minecraft.getMinecraft().getItemColors());
+
+== call net.minecraft.client.renderer.entity.RenderItem#isNotRenderingEffectsInGUI(boolean)
+$C.LegacyModels.setNotRenderingEffectsInGUI($r, $0)
+
+== override net.minecraft.client.renderer.entity.RenderItem#isNotRenderingEffectsInGUI(boolean) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.client.renderer.entity.RenderItem#renderItemModelForEntity(net.minecraft.item.ItemStack,net.minecraft.entity.EntityLivingBase,net.minecraft.client.renderer.block.model.ItemCameraTransforms$TransformType) retain
+@Override
+public void renderItem(net.minecraft.item.ItemStack a0, net.minecraft.entity.EntityLivingBase a1, net.minecraft.client.renderer.block.model.ItemCameraTransforms.TransformType a2, boolean a3) {
+    this.$self(a0, a1, a2);
+}
+
+== call net.minecraft.client.model.ModelBiped#postRenderArm(float)
+$r.postRenderArm($0, net.minecraft.util.EnumHandSide.RIGHT)
+
+== new net.minecraft.client.renderer.entity.RenderRabbit(net.minecraft.client.renderer.entity.RenderManager,net.minecraft.client.model.ModelBase,float) super
+super($0);
+
+== new net.minecraft.client.renderer.entity.RenderRabbit(net.minecraft.client.renderer.entity.RenderManager,net.minecraft.client.model.ModelBase,float)
+new net.minecraft.client.renderer.entity.RenderRabbit($0)
+
+== new net.minecraft.client.resources.model.SimpleBakedModel(java.util.List,java.util.List,boolean,boolean,net.minecraft.client.renderer.texture.TextureAtlasSprite,net.minecraft.client.renderer.block.model.ItemCameraTransforms)
+$C.LegacyModels.newSimpleBakedModel($0, $1, $2, $3, $4, $5)
+
+== get net.minecraftforge.client.event.ModelBakeEvent#modelBakery
+$r.getModelLoader()
+
+== call net.minecraft.item.crafting.CraftingManager#addRecipe(net.minecraft.item.ItemStack,java.lang.Object[]) forward-tail
+$C.LegacyGameRegistry.addShapedRecipe($0)
+
+== call net.minecraft.item.crafting.CraftingManager#addShapelessRecipe(net.minecraft.item.ItemStack,java.lang.Object[]) forward-tail
+$C.LegacyGameRegistry.addShapelessRecipe($0)
+
+== new net.minecraft.item.crafting.ShapedRecipes(int,int,net.minecraft.item.ItemStack[],net.minecraft.item.ItemStack)
+$C.LegacyGameRegistry.newShapedRecipes($0, $1, $2, $3)
+
+== call net.minecraft.item.crafting.IRecipe#getRecipeSize()
+$C.LegacyGameRegistry.getRecipeSize($r)
+
+== type net.minecraftforge.fml.common.registry.GameRegistry$UniqueIdentifier
+$C.LegacyGameRegistry.UniqueIdentifier
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#findUniqueIdentifierFor(net.minecraft.item.Item)
+$C.LegacyGameRegistry.findUniqueIdentifierFor($0)
+
+== call net.minecraftforge.fml.common.registry.GameRegistry#findUniqueIdentifierFor(net.minecraft.block.Block)
+$C.LegacyGameRegistry.findUniqueIdentifierFor($0)
+
+== call net.minecraftforge.fml.common.registry.FMLControlledNamespacedRegistry#typeSafeIterable()
+$r
+
+== call net.minecraft.util.RegistryNamespaced#typeSafeIterable()
+$r
+
+== call net.minecraft.item.ItemFood#setPotionEffect(int,int,int,float)
+$r.setPotionEffect($C.LegacyPotions.newEffect($0, ($1) * 20, $2), $3)
+
+== call net.minecraft.item.ItemStack#readFromNBT(net.minecraft.nbt.NBTTagCompound)
+$C.LegacyItemStacks.readFromNBT($r, $0)
+
+== call net.minecraft.item.Item#getModel(net.minecraft.item.ItemStack,net.minecraft.entity.player.EntityPlayer,int) super
+null
+
+== call net.minecraft.item.Item#getModel(net.minecraft.item.ItemStack,net.minecraft.entity.player.EntityPlayer,int) nonsuper
+null
+
+== call net.minecraft.item.ItemTool#getToolMaterial()
+$C.LegacyItemStacks.getToolMaterial($r)
+
+== call net.minecraft.enchantment.EnchantmentHelper#getSilkTouchModifier(net.minecraft.entity.EntityLivingBase)
+(net.minecraft.enchantment.EnchantmentHelper.getMaxEnchantmentLevel(net.minecraft.init.Enchantments.SILK_TOUCH, $0) > 0)
+
+== call net.minecraft.potion.PotionHelper#getPotionEffects(int,boolean)
+$C.LegacyPotions.getPotionEffects($0, $1)
+
+== get net.minecraft.entity.player.InventoryPlayer#inventoryChanged
+$C.LegacyInventory.isInventoryChanged($r)
+
+== set net.minecraft.entity.player.InventoryPlayer#inventoryChanged
+$C.LegacyInventory.setInventoryChanged($r, $v)
+
+== set net.minecraft.inventory.Container#inventoryItemStacks
+$C.LegacyInventory.setContainerStacks($r, $v)
+
+== call net.minecraftforge.fluids.Fluid#getID()
+$C.LegacyFluids.getFluidId($r)
+
+== call net.minecraftforge.fml.common.registry.VillagerRegistry#registerVillagerSkin(int,net.minecraft.util.ResourceLocation)
+$C.LegacyEntities.noop()
+
+== call net.minecraftforge.event.ForgeEventFactory#onBucketUse(net.minecraft.entity.player.EntityPlayer,net.minecraft.world.World,net.minecraft.item.ItemStack,net.minecraft.util.MovingObjectPosition)
+$C.LegacyPlayerInteract.onBucketUse($0, $1, $2, $3)
+
+== call net.minecraftforge.event.ForgeEventFactory#onPlayerInteract(net.minecraft.entity.player.EntityPlayer,net.minecraftforge.event.entity.player.PlayerInteractEvent$Action,net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing)
+$C.LegacyPlayerInteract.firePlayerInteract($0, $1, $2, $3, $4)
+
+== call net.minecraftforge.event.ForgeEventFactory#onPlayerInteract(net.minecraft.entity.player.EntityPlayer,net.minecraftforge.event.entity.player.PlayerInteractEvent$Action,net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,net.minecraft.util.Vec3)
+$C.LegacyPlayerInteract.firePlayerInteract($0, $1, $2, $3, $4, $5)
+
+== call net.minecraftforge.event.ForgeEventFactory#onNeighborNotify(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.block.state.IBlockState,java.util.EnumSet)
+net.minecraftforge.event.ForgeEventFactory.onNeighborNotify($0, $1, $2, $3, false)
+
+# World, Dimensions, Chunk Providers, Structures
+== call net.minecraft.world.World#getCollisionBoxes(net.minecraft.util.AxisAlignedBB)
+$r.getCollisionBoxes(null, $0)
+
+== call net.minecraft.world.World#getGroundAboveSeaLevel(net.minecraft.util.BlockPos)
+$r.getGroundAboveSeaLevel($0).getBlock()
+
+== set net.minecraft.world.WorldProvider#dimensionId
+$r.setDimension($v)
+
+== new net.minecraft.world.biome.WorldChunkManagerHell(net.minecraft.world.biome.BiomeGenBase,float)
+new net.minecraft.world.biome.BiomeProviderSingle($0)
+
+== call net.minecraftforge.common.DimensionManager#registerProviderType(int,java.lang.Class,boolean)
+$C.LegacyWorlds.registerProviderType($0, $1, $2)
+
+== call net.minecraftforge.common.DimensionManager#registerDimension(int,int)
+$C.LegacyWorlds.registerDimension($0, $1)
+
+== override net.minecraft.world.WorldProvider#getDimensionName() retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.WorldProvider#getWelcomeMessage() retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.WorldProvider#getDepartMessage() retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.WorldProvider#registerWorldChunkManager() retain
+@Override
+protected void init() {
+    this.$self();
+}
+
+== override net.minecraft.world.WorldProvider#createChunkGenerator() rename
+@Override
+public net.minecraft.world.gen.IChunkGenerator createChunkGenerator() {
+    return $C.LegacyWorlds.asChunkGenerator(this.$self());
+}
+
+== implements net.minecraft.world.WorldProvider
+@Override
+public net.minecraft.world.DimensionType getDimensionType() {
+    return $C.LegacyWorlds.dimensionTypeFor(this);
+}
+
+== override net.minecraft.world.chunk.IChunkProvider#chunkExists(int,int) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#provideChunk(net.minecraft.util.BlockPos) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#populate(net.minecraft.world.chunk.IChunkProvider,int,int) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#populateChunk(net.minecraft.world.chunk.IChunkProvider,net.minecraft.world.chunk.Chunk,int,int) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#saveChunks(boolean,net.minecraft.util.IProgressUpdate) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#unloadQueuedChunks() retain
+@Override
+public boolean tick() {
+    return this.$self();
+}
+
+== override net.minecraft.world.chunk.IChunkProvider#canSave() retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#getPossibleCreatures(net.minecraft.entity.EnumCreatureType,net.minecraft.util.BlockPos) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#getStrongholdGen(net.minecraft.world.World,java.lang.String,net.minecraft.util.BlockPos) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#getLoadedChunkCount() retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#recreateStructures(net.minecraft.world.chunk.Chunk,int,int) retain
+# Removed in 1.12.2; strip @Override
+
+== override net.minecraft.world.chunk.IChunkProvider#saveExtraData() retain
+# Removed in 1.12.2; strip @Override
+
+== implements net.minecraft.world.chunk.IChunkProvider
+@Override
+public net.minecraft.world.chunk.Chunk getLoadedChunk(int a0, int a1) {
+    return this.provideChunk(a0, a1);
+}
+@Override
+public boolean tick() {
+    return false;
+}
+@Override
+public boolean isChunkGeneratedAt(int a0, int a1) {
+    return true;
+}
+
+== new net.minecraftforge.event.terraingen.PopulateChunkEvent$Pre(net.minecraft.world.chunk.IChunkProvider,net.minecraft.world.World,java.util.Random,int,int,boolean)
+new net.minecraftforge.event.terraingen.PopulateChunkEvent.Pre($C.LegacyWorlds.asChunkGenerator($0), $1, $2, $3, $4, $5)
+
+== new net.minecraftforge.event.terraingen.PopulateChunkEvent$Post(net.minecraft.world.chunk.IChunkProvider,net.minecraft.world.World,java.util.Random,int,int,boolean)
+new net.minecraftforge.event.terraingen.PopulateChunkEvent.Post($C.LegacyWorlds.asChunkGenerator($0), $1, $2, $3, $4, $5)
+
+== override net.minecraft.world.gen.structure.StructureComponent#readStructureFromNBT(net.minecraft.nbt.NBTTagCompound) retain
+@Override
+protected void readStructureFromNBT(net.minecraft.nbt.NBTTagCompound a0, net.minecraft.world.gen.structure.template.TemplateManager a1) {
+    this.$self(a0);
+}
+
+== call net.minecraft.world.gen.structure.StructureComponent#readStructureFromNBT(net.minecraft.nbt.NBTTagCompound) super
+super.readStructureFromNBT($0, null)
+
+== call net.minecraft.world.gen.structure.StructureComponent#getMetadataWithOffset(net.minecraft.block.Block,int)
+$C.LegacyWorlds.getMetadataWithOffset($r, $0, $1)
+
+== call net.minecraft.world.gen.structure.StructureComponent#generateChestContents(net.minecraft.world.World,net.minecraft.world.gen.structure.StructureBoundingBox,java.util.Random,int,int,int,java.util.List,int)
+$C.LegacyChestGenHooks.generateChestContents($r, $0, $1, $2, $3, $4, $5, $6, $7)
+
+# Stage 7C Step C generic fixes
+== call net.minecraft.client.particle.EntityFX#setAngles(float,float)
+$C.LegacyEntities.noop()
+
+== call net.minecraft.world.gen.structure.StructureComponent#placeDoorCurrentPosition(net.minecraft.world.World,net.minecraft.world.gen.structure.StructureBoundingBox,java.util.Random,int,int,int,net.minecraft.util.EnumFacing) super
+super.generateDoor($0, $1, $2, $3, $4, $5, $6, (net.minecraft.block.BlockDoor) net.minecraft.init.Blocks.OAK_DOOR)
+
+== call net.minecraft.world.gen.structure.StructureComponent#placeDoorCurrentPosition(net.minecraft.world.World,net.minecraft.world.gen.structure.StructureBoundingBox,java.util.Random,int,int,int,net.minecraft.util.EnumFacing) nonsuper
+$r.generateDoor($0, $1, $2, $3, $4, $5, $6, (net.minecraft.block.BlockDoor) net.minecraft.init.Blocks.OAK_DOOR)
+
+== call net.minecraftforge.client.model.ModelLoaderRegistry#getModel(net.minecraft.util.ResourceLocation)
+$C.LegacyModels.getModel($0)
+
+== call net.minecraft.entity.player.InventoryPlayer#armorItemInSlot(int)
+$C.LegacyInventory.armorItemInSlot($r, $0)
+
+== call net.minecraft.entity.passive.EntitySheep#getDyeRgb(net.minecraft.item.EnumDyeColor)
+($0 != null ? $0.getColorComponentValues() : net.minecraft.item.EnumDyeColor.WHITE.getColorComponentValues())
+
+== new net.minecraft.item.ItemAxe(net.minecraft.item.Item$ToolMaterial) super
+super($0, $C.LegacyItemStacks.axeDamage($0), $C.LegacyItemStacks.axeSpeed($0));

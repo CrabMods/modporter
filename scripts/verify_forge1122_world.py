@@ -120,6 +120,11 @@ def _load_lenient_json(text):
                 i += 1
             seg = cleaned[start:i]
             seg = re.sub(r"(?<=[{,])(\s*)" + bare_key.pattern, lambda m: f'{m.group(1)}"{m.group(2)}"{m.group(3)}', seg)
+            seg = re.sub(
+                r"(?<=:)(\s*)([A-Za-z_][A-Za-z0-9_.:/-]*)(\s*(?=[,}\]]))",
+                lambda m: m.group(0) if m.group(2) in ("true", "false", "null") else f'{m.group(1)}"{m.group(2)}"{m.group(3)}',
+                seg,
+            )
             seg = re.sub(r",(\s*[}\]])", r"\1", seg)
             tokens.append(seg)
     return json.loads("".join(tokens))

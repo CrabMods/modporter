@@ -14,4 +14,31 @@ public final class LegacyBiomeDictionary {
         Set<BiomeDictionary.Type> types = BiomeDictionary.getTypes(biome);
         return types.toArray(new BiomeDictionary.Type[0]);
     }
+
+    public static boolean registerBiomeType(Biome biome, BiomeDictionary.Type... types) {
+        if (biome == null) {
+            return false;
+        }
+        LegacyBiomes.ensureRegisteredFallback(biome);
+        if (types != null && types.length > 0) {
+            BiomeDictionary.addTypes(biome, types);
+        }
+        return true;
+    }
+
+    public static Biome[] getBiomesForType(BiomeDictionary.Type type) {
+        if (type == null) {
+            return new Biome[0];
+        }
+        return BiomeDictionary.getBiomes(type).toArray(new Biome[0]);
+    }
+
+    public static boolean isBiomeRegistered(int id) {
+        Biome biome = Biome.getBiome(id);
+        return biome != null && BiomeDictionary.hasAnyType(biome);
+    }
+
+    public static BiomeDictionary.Type[] allTypes() {
+        return BiomeDictionary.Type.getAll().toArray(new BiomeDictionary.Type[0]);
+    }
 }

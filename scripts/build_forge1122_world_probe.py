@@ -139,7 +139,10 @@ def bind(sdk, named, compiled):
     names = read_mappings(sdk)
     with zipfile.ZipFile(sdk / "forge-1.12.2-14.23.5.2860-userdev3.jar") as patched:
         patch = patched.read("patches/net/minecraft/world/WorldProvider.java.patch").decode().splitlines()
+        player_list_patch = patched.read("patches/net/minecraft/server/management/PlayerList.java.patch").decode().splitlines()
     require("+    public int getDimension()" in patch, "Missing Forge dimension accessor")
+    require("+    public void transferPlayerToDimension(EntityPlayerMP p_187242_1_, int p_187242_2_, net.minecraftforge.common.util.ITeleporter teleporter)" in player_list_patch,
+            "Missing Forge PlayerList transferPlayerToDimension accessor")
     result = {}
     with zipfile.ZipFile(named) as classes:
         paths = set(classes.namelist())
@@ -179,6 +182,10 @@ def bind(sdk, named, compiled):
                       and lookup(owner).parent == "java/lang/Enum"):
                     result[key] = member
                 elif (key == ("net/minecraft/world/WorldProvider", "getDimension", "()I")
+                      and declaring == [owner]):
+                    result[key] = member
+                elif (key == ("net/minecraft/server/management/PlayerList", "transferPlayerToDimension",
+                              "(Lnet/minecraft/entity/player/EntityPlayerMP;ILnet/minecraftforge/common/util/ITeleporter;)V")
                       and declaring == [owner]):
                     result[key] = member
                 elif owner.startswith("net/minecraftforge/") and any(

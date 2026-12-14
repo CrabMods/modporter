@@ -618,6 +618,15 @@ class PlacementReaderTest(unittest.TestCase):
                 self.assertNotIn("DESKTOP=Default", output)
                 self.assertIn("ALSOFT=null", output)
 
+    def test_load_lenient_json_quotes_bareword_values_and_preserves_booleans(self):
+        parsed = reader._load_lenient_json(
+            '{"ambientocclusion": false, "flag": true, "extra": null, "faces": {"down": {"cullface": down}}}'
+        )
+        self.assertIs(parsed["ambientocclusion"], False)
+        self.assertIs(parsed["flag"], True)
+        self.assertIsNone(parsed["extra"])
+        self.assertEqual(parsed["faces"]["down"]["cullface"], "down")
+
 
 if __name__ == "__main__":
     unittest.main()

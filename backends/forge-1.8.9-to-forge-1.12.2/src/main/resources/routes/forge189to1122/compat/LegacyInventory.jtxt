@@ -1,6 +1,7 @@
 // AT: public-f net.minecraft.entity.player.InventoryPlayer field_70462_a # mainInventory
 // AT: public-f net.minecraft.entity.player.InventoryPlayer field_70460_b # armorInventory
 // AT: public-f net.minecraft.entity.player.InventoryPlayer field_184440_g # allInventories
+// AT: public net.minecraft.entity.player.InventoryPlayer field_194017_h # timesChanged
 package $C;
 
 import java.util.Arrays;
@@ -131,5 +132,44 @@ public final class LegacyInventory {
             inv.mainInventory.set(targetHotbar, new ItemStack(item, 1, matchMeta ? Math.max(0, meta) : 0));
             inv.currentItem = targetHotbar;
         }
+    }
+
+    private static final java.util.Map<InventoryPlayer, Integer> LAST_TIMES_CHANGED =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<InventoryPlayer, Integer>());
+
+    public static boolean isInventoryChanged(InventoryPlayer inv) {
+        if (inv == null) {
+            return false;
+        }
+        Integer prev = LAST_TIMES_CHANGED.get(inv);
+        int cur = inv.timesChanged;
+        return prev == null || prev.intValue() != cur;
+    }
+
+    public static boolean setInventoryChanged(InventoryPlayer inv, boolean changed) {
+        if (inv != null) {
+            LAST_TIMES_CHANGED.put(inv, Integer.valueOf(changed ? -1 : inv.timesChanged));
+        }
+        return changed;
+    }
+
+    public static ItemStack armorItemInSlot(InventoryPlayer inv, int slot) {
+        if (inv == null || slot < 0 || slot >= inv.armorInventory.size()) {
+            return ItemStack.EMPTY;
+        }
+        return LegacyItemStacks.nonNull(inv.armorInventory.get(slot));
+    }
+
+    public static NonNullList<ItemStack> setContainerStacks(net.minecraft.inventory.Container container, java.util.List<ItemStack> src) {
+        NonNullList<ItemStack> nl = NonNullList.<ItemStack>create();
+        if (src != null) {
+            for (ItemStack s : src) {
+                nl.add(LegacyItemStacks.nonNull(s));
+            }
+        }
+        if (container != null) {
+            container.inventoryItemStacks = nl;
+        }
+        return nl;
     }
 }

@@ -3,6 +3,7 @@
 // AT: public net.minecraft.client.renderer.ItemRenderer func_187464_b()V # setLightmap
 // AT: public net.minecraft.client.renderer.ItemRenderer func_187458_c(F)V # rotateArm
 // AT: public net.minecraft.client.renderer.ItemRenderer func_187456_a(FFLnet/minecraft/util/EnumHandSide;)V # renderArmFirstPerson
+// AT: public net.minecraft.client.renderer.RenderItem field_175058_l # notRenderingEffectsInGUI
 package $C;
 
 import com.google.common.base.Optional;
@@ -206,6 +207,7 @@ public final class LegacyModels {
                 ran = true;
                 MinecraftForge.EVENT_BUS.unregister(this);
                 task.run();
+                net.minecraftforge.fml.client.registry.RenderingRegistry.loadEntityRenderers(mc.getRenderManager().entityRenderMap);
             }
         }
 
@@ -227,6 +229,7 @@ public final class LegacyModels {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.getRenderManager() != null && mc.getRenderItem() != null) {
             task.run();
+            net.minecraftforge.fml.client.registry.RenderingRegistry.loadEntityRenderers(mc.getRenderManager().entityRenderMap);
             return;
         }
         MinecraftForge.EVENT_BUS.register(new RenderManagerReadyHandler(task));
@@ -281,6 +284,33 @@ public final class LegacyModels {
         }
         try {
             IBakedModel next = self.handleBlockState(state);
+            if (next != null && next != self) {
+                List<BakedQuad> quads = next.getQuads(state, side, rand);
+                return quads != null ? quads : Collections.<BakedQuad>emptyList();
+            }
+        } finally {
+            active.remove(cls);
+        }
+        return null;
+    }
+
+    public static List<BakedQuad> invokeSmartBlockModel(
+        java.util.function.Function<IBlockState, IBakedModel> handler,
+        IBakedModel self,
+        IBlockState state,
+        EnumFacing side,
+        long rand
+    ) {
+        if (handler == null || self == null || state == null) {
+            return null;
+        }
+        java.util.Set<Class<?>> active = ACTIVE_SMART_BLOCK_MODELS.get();
+        Class<?> cls = self.getClass();
+        if (!active.add(cls)) {
+            return null;
+        }
+        try {
+            IBakedModel next = handler.apply(state);
             if (next != null && next != self) {
                 List<BakedQuad> quads = next.getQuads(state, side, rand);
                 return quads != null ? quads : Collections.<BakedQuad>emptyList();
@@ -492,5 +522,54 @@ public final class LegacyModels {
             }
             return Pair.of(this, null);
         }
+    }
+
+    public static void setNotRenderingEffectsInGUI(RenderItem renderItem, boolean isNot) {
+        if (renderItem != null) {
+            renderItem.notRenderingEffectsInGUI = isNot;
+        }
+    }
+
+    public static net.minecraft.client.renderer.block.model.SimpleBakedModel newSimpleBakedModel(
+        List<BakedQuad> general,
+        List<List<BakedQuad>> faces,
+        boolean ao,
+        boolean gui3d,
+        TextureAtlasSprite tex,
+        ItemCameraTransforms transforms
+    ) {
+        Map<EnumFacing, List<BakedQuad>> faceMap = new java.util.EnumMap<EnumFacing, List<BakedQuad>>(EnumFacing.class);
+        EnumFacing[] values = EnumFacing.values();
+        for (int i = 0; i < values.length; i++) {
+            List<BakedQuad> q = (faces != null && i < faces.size() && faces.get(i) != null)
+                ? faces.get(i)
+                : Collections.<BakedQuad>emptyList();
+            faceMap.put(values[i], q);
+        }
+        return new net.minecraft.client.renderer.block.model.SimpleBakedModel(
+            general != null ? general : Collections.<BakedQuad>emptyList(),
+            faceMap,
+            ao,
+            gui3d,
+            tex,
+            transforms != null ? transforms : ItemCameraTransforms.DEFAULT,
+            ItemOverrideList.NONE
+        );
+    }
+
+    public static boolean renderEntityWithPosYaw(
+        net.minecraft.client.renderer.entity.RenderManager rm,
+        net.minecraft.entity.Entity entity,
+        double x,
+        double y,
+        double z,
+        float yaw,
+        float partialTicks
+    ) {
+        if (rm == null || entity == null) {
+            return false;
+        }
+        rm.renderEntity(entity, x, y, z, yaw, partialTicks, false);
+        return true;
     }
 }

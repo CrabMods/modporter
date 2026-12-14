@@ -4,10 +4,14 @@ import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
@@ -24,7 +28,11 @@ import com.github.javaparser.ast.stmt.SwitchStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
+import com.github.javaparser.resolution.declarations.ResolvedConstructorDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration;
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration;
+import com.github.javaparser.resolution.declarations.ResolvedTypeDeclaration;
+import com.github.javaparser.resolution.types.ResolvedPrimitiveType;
 import com.github.javaparser.resolution.types.ResolvedReferenceType;
 import com.github.javaparser.resolution.types.ResolvedType;
 import com.github.javaparser.symbolsolver.JavaSymbolSolver;
@@ -91,6 +99,11 @@ public final class NormalizeDecompiledJava {
         int narrowedLocals = 0;
         int emptyEnums = 0;
         int rawPropertyEnums = 0;
+        int genericLengths = 0;
+        int rawPrimitiveCasts = 0;
+        int narrowedAssigns = 0;
+        int wildcardArgs = 0;
+        int innerCtorScopes = 0;
 
         for (Path file : javaFiles) {
             String original = Files.readString(file, StandardCharsets.UTF_8);
@@ -106,8 +119,14 @@ public final class NormalizeDecompiledJava {
             int rCount = normalizeRawForEach(cu);
             int nCount = normalizeWidenedLocals(cu);
             int pCount = normalizeRawPropertyEnums(cu);
-            if (enumCounter[0] + sCount + rCount + nCount + pCount > 0) {
-                String updated = (sCount + rCount + nCount + pCount > 0) ? cu.toString() : preNormalized;
+            int gLenCount = normalizeGenericArrayLength(cu);
+            int primCount = normalizeRawPrimitiveCasts(cu);
+            int assignCount = normalizeNarrowedAssignments(cu);
+            int wildCount = normalizeWildcardMethodArgs(cu);
+            int innerCount = normalizeInnerCtorOuterThis(cu);
+            int astTotal = sCount + rCount + nCount + pCount + gLenCount + primCount + assignCount + wildCount + innerCount;
+            if (enumCounter[0] + astTotal > 0) {
+                String updated = astTotal > 0 ? cu.toString() : preNormalized;
                 if (!updated.equals(original)) {
                     Files.writeString(file, updated, StandardCharsets.UTF_8);
                     normalizedFiles++;
@@ -116,6 +135,11 @@ public final class NormalizeDecompiledJava {
                     rawForeach += rCount;
                     narrowedLocals += nCount;
                     rawPropertyEnums += pCount;
+                    genericLengths += gLenCount;
+                    rawPrimitiveCasts += primCount;
+                    narrowedAssigns += assignCount;
+                    wildcardArgs += wildCount;
+                    innerCtorScopes += innerCount;
                 }
             }
         }
@@ -127,6 +151,11 @@ public final class NormalizeDecompiledJava {
                 + " narrowed_locals=" + narrowedLocals
                 + " empty_enums=" + emptyEnums
                 + " raw_property_enums=" + rawPropertyEnums
+                + " generic_lengths=" + genericLengths
+                + " raw_primitive_casts=" + rawPrimitiveCasts
+                + " narrowed_assigns=" + narrowedAssigns
+                + " wildcard_args=" + wildcardArgs
+                + " inner_ctor_scopes=" + innerCtorScopes
         );
     }
 
@@ -407,12 +436,17 @@ public final class NormalizeDecompiledJava {
         int rewritten = 0;
         for (ForEachStmt fe : cu.findAll(ForEachStmt.class)) {
             Type varType = fe.getVariable().getCommonType();
-            if (varType.isPrimitiveType() || varType.isWildcardType() || varType.isVarType()) {
+            if (varType.isWildcardType() || varType.isVarType()) {
                 continue;
             }
-            String varTypeStr = varType.asString();
-            if ("Object".equals(varTypeStr) || "java.lang.Object".equals(varTypeStr)) {
-                continue;
+            String varTypeStr;
+            if (varType.isPrimitiveType()) {
+                varTypeStr = "java.lang." + varType.asPrimitiveType().toBoxedType().asString();
+            } else {
+                varTypeStr = varType.asString();
+                if ("Object".equals(varTypeStr) || "java.lang.Object".equals(varTypeStr)) {
+                    continue;
+                }
             }
             Expression iterable = fe.getIterable();
             ResolvedType resolvedIter;
@@ -425,15 +459,22 @@ public final class NormalizeDecompiledJava {
                 continue;
             }
             ResolvedReferenceType rrt = resolvedIter.asReferenceType();
-            if (!rrt.isRawType()) {
-                continue;
-            }
             Optional<ResolvedReferenceTypeDeclaration> declOpt = rrt.getTypeDeclaration();
             if (declOpt.isEmpty()) {
                 continue;
             }
             ResolvedReferenceTypeDeclaration decl = declOpt.get();
             if (decl.getTypeParameters().isEmpty() || !implementsIterable(decl)) {
+                continue;
+            }
+            boolean isErased = rrt.isRawType();
+            if (!isErased) {
+                List<ResolvedType> tpv = rrt.typeParametersValues();
+                if (tpv.size() == 1 && isJavaLangObject(tpv.get(0))) {
+                    isErased = true;
+                }
+            }
+            if (!isErased) {
                 continue;
             }
             try {
@@ -632,6 +673,379 @@ public final class NormalizeDecompiledJava {
                     }
                 }
             }
+        }
+        return count;
+    }
+
+    private static boolean isJavaLangObject(ResolvedType type) {
+        return type.isReferenceType() && "java.lang.Object".equals(type.asReferenceType().getQualifiedName());
+    }
+
+    private static String boxedName(ResolvedPrimitiveType pt) {
+        switch (pt) {
+            case INT: return "java.lang.Integer";
+            case LONG: return "java.lang.Long";
+            case FLOAT: return "java.lang.Float";
+            case DOUBLE: return "java.lang.Double";
+            case SHORT: return "java.lang.Short";
+            case BYTE: return "java.lang.Byte";
+            case CHAR: return "java.lang.Character";
+            case BOOLEAN: return "java.lang.Boolean";
+            default: return null;
+        }
+    }
+
+    private static int normalizeGenericArrayLength(CompilationUnit cu) {
+        int count = 0;
+        for (FieldAccessExpr fa : new ArrayList<>(cu.findAll(FieldAccessExpr.class))) {
+            if (!"length".equals(fa.getNameAsString())) {
+                continue;
+            }
+            ResolvedType scopeType;
+            try {
+                scopeType = fa.getScope().calculateResolvedType();
+            } catch (Exception ex) {
+                continue;
+            }
+            if (scopeType.isArray() || scopeType.isPrimitive()) {
+                continue;
+            }
+            boolean needsArrayCast = scopeType.isTypeVariable() || isJavaLangObject(scopeType);
+            if (!needsArrayCast) {
+                continue;
+            }
+            try {
+                Expression wrapped = StaticJavaParser.parseExpression("((java.lang.Object[]) (" + fa.getScope() + "))");
+                fa.setScope(wrapped);
+                count++;
+            } catch (Exception ignored) {
+            }
+        }
+        return count;
+    }
+
+    private static int normalizeRawPrimitiveCasts(CompilationUnit cu) {
+        int count = 0;
+        for (ArrayAccessExpr ae : new ArrayList<>(cu.findAll(ArrayAccessExpr.class))) {
+            Expression index = ae.getIndex();
+            try {
+                ResolvedType idxType = index.calculateResolvedType();
+                if (isJavaLangObject(idxType)) {
+                    ae.setIndex(StaticJavaParser.parseExpression("((java.lang.Integer) (" + index + "))"));
+                    count++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        for (AssignExpr assign : new ArrayList<>(cu.findAll(AssignExpr.class))) {
+            AssignExpr.Operator op = assign.getOperator();
+            if (op != AssignExpr.Operator.PLUS
+                && op != AssignExpr.Operator.MINUS
+                && op != AssignExpr.Operator.MULTIPLY
+                && op != AssignExpr.Operator.DIVIDE
+                && op != AssignExpr.Operator.REMAINDER) {
+                continue;
+            }
+            try {
+                ResolvedType lhs = assign.getTarget().calculateResolvedType();
+                ResolvedType rhs = assign.getValue().calculateResolvedType();
+                if (lhs.isPrimitive() && lhs.asPrimitive() != ResolvedPrimitiveType.BOOLEAN && isJavaLangObject(rhs)) {
+                    String boxed = boxedName(lhs.asPrimitive());
+                    if (boxed != null) {
+                        assign.setValue(StaticJavaParser.parseExpression("((" + boxed + ") (" + assign.getValue() + "))"));
+                        count++;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        for (BinaryExpr bin : new ArrayList<>(cu.findAll(BinaryExpr.class))) {
+            BinaryExpr.Operator op = bin.getOperator();
+            boolean isEquality = op == BinaryExpr.Operator.EQUALS || op == BinaryExpr.Operator.NOT_EQUALS;
+            boolean isOrdering = op == BinaryExpr.Operator.LESS
+                || op == BinaryExpr.Operator.GREATER
+                || op == BinaryExpr.Operator.LESS_EQUALS
+                || op == BinaryExpr.Operator.GREATER_EQUALS;
+            if (!isEquality && !isOrdering) {
+                continue;
+            }
+            try {
+                ResolvedType lt = bin.getLeft().calculateResolvedType();
+                ResolvedType rt = bin.getRight().calculateResolvedType();
+                if (lt.isPrimitive()
+                    && (isEquality || lt.asPrimitive() != ResolvedPrimitiveType.BOOLEAN)
+                    && !bin.getRight().isNullLiteralExpr()
+                    && isJavaLangObject(rt)) {
+                    String boxed = boxedName(lt.asPrimitive());
+                    if (boxed != null) {
+                        bin.setRight(StaticJavaParser.parseExpression("((" + boxed + ") (" + bin.getRight() + "))"));
+                        count++;
+                    }
+                } else if (rt.isPrimitive()
+                    && (isEquality || rt.asPrimitive() != ResolvedPrimitiveType.BOOLEAN)
+                    && !bin.getLeft().isNullLiteralExpr()
+                    && isJavaLangObject(lt)) {
+                    String boxed = boxedName(rt.asPrimitive());
+                    if (boxed != null) {
+                        bin.setLeft(StaticJavaParser.parseExpression("((" + boxed + ") (" + bin.getLeft() + "))"));
+                        count++;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return count;
+    }
+
+    private static int normalizeNarrowedAssignments(CompilationUnit cu) {
+        int count = 0;
+        for (AssignExpr assign : new ArrayList<>(cu.findAll(AssignExpr.class))) {
+            if (assign.getOperator() != AssignExpr.Operator.ASSIGN) {
+                continue;
+            }
+            Expression val = assign.getValue();
+            if (val.isNullLiteralExpr() || val.isCastExpr()) {
+                continue;
+            }
+            try {
+                ResolvedType targetType = assign.getTarget().calculateResolvedType();
+                ResolvedType valType = val.calculateResolvedType();
+                if (!targetType.isReferenceType()) {
+                    continue;
+                }
+                ResolvedReferenceType tRef = targetType.asReferenceType();
+                String tName = tRef.getQualifiedName();
+                if ("java.lang.Object".equals(tName) || "java.lang.Comparable".equals(tName)) {
+                    continue;
+                }
+                boolean assignableFromWide = false;
+                if (valType.isReferenceType()) {
+                    ResolvedReferenceType vRef = valType.asReferenceType();
+                    String vName = vRef.getQualifiedName();
+                    if (("java.lang.Object".equals(vName) || "java.lang.Comparable".equals(vName))
+                        && !tRef.isAssignableBy(vRef) && vRef.isAssignableBy(tRef)) {
+                        assignableFromWide = true;
+                    }
+                } else if (valType.isTypeVariable()) {
+                    if (!tRef.isAssignableBy(valType)) {
+                        assignableFromWide = true;
+                    }
+                }
+                if (assignableFromWide) {
+                    Optional<ResolvedReferenceTypeDeclaration> tDeclOpt = tRef.getTypeDeclaration();
+                    if (tDeclOpt.isEmpty() || tDeclOpt.get().isAnonymousClass()) {
+                        continue;
+                    }
+                    assign.setValue(StaticJavaParser.parseExpression("((" + tName + ") (" + val + "))"));
+                    count++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return count;
+    }
+
+    private static String extractFirstTypeVarName(ResolvedType t) {
+        if (t.isTypeVariable()) {
+            return t.asTypeParameter().getName();
+        }
+        if (t.isReferenceType()) {
+            for (ResolvedType arg : t.asReferenceType().typeParametersValues()) {
+                if (arg.isTypeVariable()) {
+                    return arg.asTypeParameter().getName();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int normalizeWildcardMethodArgs(CompilationUnit cu) {
+        int count = 0;
+        for (MethodCallExpr call : new ArrayList<>(cu.findAll(MethodCallExpr.class))) {
+            NodeList<Expression> args = call.getArguments();
+            if (args.size() < 2) {
+                continue;
+            }
+            List<ResolvedType> argTypes = new ArrayList<>(args.size());
+            boolean hasWildcardRef = false;
+            boolean hasObjectArg = false;
+            for (Expression arg : args) {
+                try {
+                    ResolvedType at = arg.calculateResolvedType();
+                    argTypes.add(at);
+                    if (at.isReferenceType()) {
+                        if ("java.lang.Object".equals(at.asReferenceType().getQualifiedName())) {
+                            hasObjectArg = true;
+                        }
+                        if (at.asReferenceType().typeParametersValues().stream().anyMatch(ResolvedType::isWildcard)) {
+                            hasWildcardRef = true;
+                        }
+                    }
+                } catch (Exception ex) {
+                    argTypes.add(null);
+                }
+            }
+            if (!hasWildcardRef || !hasObjectArg) {
+                continue;
+            }
+
+            Set<ResolvedMethodDeclaration> candidates = new HashSet<>();
+            try {
+                if (call.getScope().isPresent()) {
+                    ResolvedType sc = call.getScope().get().calculateResolvedType();
+                    if (sc.isReferenceType() && sc.asReferenceType().getTypeDeclaration().isPresent()) {
+                        for (ResolvedMethodDeclaration m : sc.asReferenceType().getTypeDeclaration().get().getDeclaredMethods()) {
+                            if (m.getName().equals(call.getNameAsString()) && m.getNumberOfParams() == args.size()) {
+                                candidates.add(m);
+                            }
+                        }
+                    }
+                } else {
+                    call.findAncestor(TypeDeclaration.class).ifPresent(td -> {
+                        try {
+                            for (ResolvedMethodDeclaration m : td.resolve().getDeclaredMethods()) {
+                                if (m.getName().equals(call.getNameAsString()) && m.getNumberOfParams() == args.size()) {
+                                    candidates.add(m);
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    });
+                }
+            } catch (Exception ignored) {
+            }
+            if (candidates.isEmpty()) {
+                continue;
+            }
+
+            for (int i = 0; i < args.size(); i++) {
+                ResolvedType at = argTypes.get(i);
+                if (at == null || !at.isReferenceType()) {
+                    continue;
+                }
+                ResolvedReferenceType art = at.asReferenceType();
+                if (art.typeParametersValues().stream().noneMatch(ResolvedType::isWildcard)) {
+                    continue;
+                }
+                final int wildIdx = i;
+                boolean pairsWithObject = candidates.stream().anyMatch(m -> {
+                    try {
+                        String wildTv = extractFirstTypeVarName(m.getParam(wildIdx).getType());
+                        if (wildTv == null) {
+                            return false;
+                        }
+                        for (int j = 0; j < args.size(); j++) {
+                            if (j == wildIdx) continue;
+                            ResolvedType jt = argTypes.get(j);
+                            if (jt != null && isJavaLangObject(jt)) {
+                                String otherTv = extractFirstTypeVarName(m.getParam(j).getType());
+                                if (wildTv.equals(otherTv)) {
+                                    return true;
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    return false;
+                });
+                if (pairsWithObject) {
+                    try {
+                        String rawQname = art.getQualifiedName();
+                        Expression argExpr = args.get(i);
+                        call.setArgument(i, StaticJavaParser.parseExpression("((" + rawQname + ") (" + argExpr + "))"));
+                        count++;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private static int normalizeInnerCtorOuterThis(CompilationUnit cu) {
+        int count = 0;
+        for (ObjectCreationExpr oce : new ArrayList<>(cu.findAll(ObjectCreationExpr.class))) {
+            if (oce.getScope().isPresent() || oce.getArguments().isEmpty()) {
+                continue;
+            }
+            ResolvedType innerType;
+            try {
+                innerType = oce.getType().resolve();
+            } catch (Exception ex) {
+                continue;
+            }
+            if (!innerType.isReferenceType()) {
+                continue;
+            }
+            Optional<ResolvedReferenceTypeDeclaration> innerDeclOpt = innerType.asReferenceType().getTypeDeclaration();
+            if (innerDeclOpt.isEmpty()) {
+                continue;
+            }
+            ResolvedReferenceTypeDeclaration innerDecl = innerDeclOpt.get();
+            if (!innerDecl.isClass() || innerDecl.isAnonymousClass()) {
+                continue;
+            }
+            Optional<ResolvedReferenceTypeDeclaration> outerDeclOpt;
+            try {
+                outerDeclOpt = innerDecl.containerType();
+            } catch (Exception ex) {
+                continue;
+            }
+            if (outerDeclOpt.isEmpty()) {
+                continue;
+            }
+            ResolvedReferenceTypeDeclaration outerDecl = outerDeclOpt.get();
+            Expression firstArg = oce.getArguments().get(0);
+            ResolvedType firstArgType;
+            try {
+                firstArgType = firstArg.calculateResolvedType();
+                if (!outerDecl.isAssignableBy(firstArgType)) {
+                    continue;
+                }
+            } catch (Exception ex) {
+                continue;
+            }
+            int argCount = oce.getArguments().size();
+            boolean hasSyntheticOuterField = false;
+            try {
+                String outerQName = outerDecl.getQualifiedName();
+                hasSyntheticOuterField = innerDecl.getDeclaredFields().stream().anyMatch(f -> {
+                    if (f.isStatic()) return false;
+                    String fn = f.getName();
+                    if (!fn.startsWith("this$") && !fn.startsWith("field_")) return false;
+                    try {
+                        ResolvedType ft = f.getType();
+                        return ft.isReferenceType() && ft.asReferenceType().getQualifiedName().equals(outerQName);
+                    } catch (Exception ex) {
+                        return false;
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+            boolean matchSourceInner = false;
+            boolean matchBytecodeInner = false;
+            try {
+                List<ResolvedConstructorDeclaration> ctors = innerDecl.getConstructors();
+                if (hasSyntheticOuterField) {
+                    matchBytecodeInner = ctors.stream().anyMatch(c ->
+                        c.getNumberOfParams() == argCount
+                            && c.getParam(0).getType().isReferenceType()
+                            && c.getParam(0).getType().asReferenceType().getQualifiedName().equals(outerDecl.getQualifiedName())
+                    );
+                } else {
+                    boolean hasExact = ctors.stream().anyMatch(c -> c.getNumberOfParams() == argCount);
+                    boolean hasMinusOne = ctors.stream().anyMatch(c -> c.getNumberOfParams() == argCount - 1);
+                    matchSourceInner = !hasExact && hasMinusOne;
+                }
+            } catch (Exception ignored) {
+            }
+            if (!matchSourceInner && !matchBytecodeInner) {
+                continue;
+            }
+            Expression scopeExpr = firstArg.clone();
+            oce.getArguments().remove(0);
+            oce.setScope(scopeExpr);
+            count++;
         }
         return count;
     }

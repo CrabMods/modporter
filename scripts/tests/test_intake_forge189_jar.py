@@ -192,6 +192,11 @@ class IntakeForge189JarTest(unittest.TestCase):
                 "        for (String s : raw) {\n"
                 "            total += s.length();\n"
                 "        }\n"
+                "        java.util.Map rawMap = new java.util.LinkedHashMap();\n"
+                "        rawMap.put(\"a\", 3);\n"
+                "        for (int v : rawMap.values()) {\n"
+                "            total += v;\n"
+                "        }\n"
                 "        return total;\n"
                 "    }\n"
                 "    public Sub narrowLocal() {\n"
@@ -241,9 +246,112 @@ class IntakeForge189JarTest(unittest.TestCase):
             )
             self.assertIn("normalized_files=2", proc.stdout)
             self.assertIn("switch_blocks=2", proc.stdout)
-            self.assertIn("raw_foreach=1", proc.stdout)
+            self.assertIn("raw_foreach=2", proc.stdout)
             self.assertIn("narrowed_locals=1", proc.stdout)
             self.assertIn("empty_enums=2", proc.stdout)
+
+            # Verify new Stage 7C decompiler normalizations on tricky raw/generic/inner-ctor cases
+            tc_src = root / "tc_norm_src"
+            tc_ext = root / "tc_norm_ext"
+            tc_ext_cls = root / "tc_norm_ext_cls"
+            tc_out_cls = root / "tc_norm_out_cls"
+            for d in (
+                tc_src / "com" / "example",
+                tc_ext / "com" / "ext",
+                tc_ext_cls,
+                tc_out_cls,
+            ):
+                d.mkdir(parents=True, exist_ok=True)
+            ext_outer = tc_ext / "com" / "ext" / "OuterHolder.java"
+            ext_outer.write_text(
+                "package com.ext;\n"
+                "public class OuterHolder {\n"
+                "    public class Entry {\n"
+                "        public final int value;\n"
+                "        public Entry(int value) { this.value = value; }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [str(JAVAC_EXE), "--release", "8", "-d", str(tc_ext_cls), str(ext_outer)],
+                check=True,
+                env=env,
+            )
+            ext_jar = root / "tc-ext-holder.jar"
+            with ZipFile(ext_jar, "w") as zf:
+                zf.write(tc_ext_cls / "com" / "ext" / "OuterHolder.class", "com/ext/OuterHolder.class")
+                zf.write(tc_ext_cls / "com" / "ext" / "OuterHolder$Entry.class", "com/ext/OuterHolder$Entry.class")
+
+            norm_sample = tc_src / "com" / "example" / "Stage7CNormSample.java"
+            norm_sample.write_text(
+                "package com.example;\n"
+                "import com.ext.OuterHolder;\n"
+                "import com.ext.OuterHolder.Entry;\n"
+                "import java.util.ArrayList;\n"
+                "import java.util.List;\n"
+                "public class Stage7CNormSample extends OuterHolder {\n"
+                "    public enum Axis { X, Y, Z }\n"
+                "    public static class Box<T> {}\n"
+                "    public static <T> T copyBox(Box<T> box, T src, int len) { return src; }\n"
+                "    public static Box<?> getWildBox() { return new Box<Object>(); }\n"
+                "    public <T> int arrayLen(T arr) { return arr.length; }\n"
+                "    public float useRawList(List raw) {\n"
+                "        int[] table = new int[]{10, 20};\n"
+                "        int k = 10;\n"
+                "        float f = 0.0F;\n"
+                "        if (raw.get(0) != k) {\n"
+                "            f += raw.get(1);\n"
+                "        }\n"
+                "        return f + table[raw.get(0)];\n"
+                "    }\n"
+                "    public Axis narrowComparable(Comparable c) {\n"
+                "        Axis ax = Axis.Y;\n"
+                "        ax = c;\n"
+                "        return ax;\n"
+                "    }\n"
+                "    public Object callWildcard(List raw) {\n"
+                "        return copyBox(getWildBox(), raw.get(0), 2);\n"
+                "    }\n"
+                "    public Entry makeEntry() {\n"
+                "        return new Entry(this, 42);\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            tc_proc = subprocess.run(
+                [
+                    str(JAVA_EXE),
+                    "-cp",
+                    f"{classes_dir}{os.pathsep}{MODPORTER_JAR}",
+                    "NormalizeDecompiledJava",
+                    str(tc_src),
+                    str(ext_jar),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertIn("generic_lengths=1", tc_proc.stdout)
+            self.assertIn("raw_primitive_casts=3", tc_proc.stdout)
+            self.assertIn("narrowed_assigns=1", tc_proc.stdout)
+            self.assertIn("wildcard_args=1", tc_proc.stdout)
+            self.assertIn("inner_ctor_scopes=1", tc_proc.stdout)
+            subprocess.run(
+                [
+                    str(JAVAC_EXE),
+                    "--release",
+                    "8",
+                    "-cp",
+                    str(ext_jar),
+                    "-d",
+                    str(tc_out_cls),
+                    str(norm_sample),
+                ],
+                check=True,
+                env=env,
+            )
 
             # Verify the normalized source now compiles cleanly under javac!
             subprocess.run(
@@ -314,6 +422,107 @@ class IntakeForge189JarTest(unittest.TestCase):
                     str(prop_cls),
                     str(prop_pkg / "PropertyEnum.java"),
                     str(prop_sample),
+                ],
+                check=True,
+                env=env,
+            )
+
+    def test_external_enum_ordinal_switch_recovers_cleanly(self):
+        for req in [JAVA_EXE, JAVAC_EXE, VINEFLOWER_JAR, MCP_ZIP, *ASM_JARS]:
+            if not req.is_file():
+                self.skipTest(f"External toolchain file unavailable: {req}")
+
+        env = intake.clean_java_env()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ext_src = root / "ext_src" / "net" / "minecraft" / "util"
+            ext_cls = root / "ext_cls"
+            mod_src = root / "mod_src" / "com" / "example"
+            mod_cls = root / "mod_cls"
+            verify_cls = root / "verify_cls"
+            for d in (ext_src, ext_cls, mod_src, mod_cls, verify_cls):
+                d.mkdir(parents=True, exist_ok=True)
+
+            ext_enum = ext_src / "EnumFacing.java"
+            ext_enum.write_text(
+                "package net.minecraft.util;\n"
+                "public enum EnumFacing {\n"
+                "    DOWN, UP, NORTH, SOUTH, WEST, EAST;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [str(JAVAC_EXE), "--release", "8", "-d", str(ext_cls), str(ext_enum)],
+                check=True,
+                env=env,
+            )
+            ext_jar = root / "ext-enum.jar"
+            with ZipFile(ext_jar, "w") as zf:
+                zf.write(
+                    ext_cls / "net" / "minecraft" / "util" / "EnumFacing.class",
+                    "net/minecraft/util/EnumFacing.class",
+                )
+
+            mod_file = mod_src / "OrdinalSwitchMod.java"
+            mod_file.write_text(
+                "package com.example;\n"
+                "import net.minecraft.util.EnumFacing;\n"
+                "public class OrdinalSwitchMod {\n"
+                "    public int sideCode(EnumFacing f) {\n"
+                "        switch (f.ordinal()) {\n"
+                "            case 0:\n"
+                "                return 10;\n"
+                "            case 2:\n"
+                "                return 20;\n"
+                "            case 5:\n"
+                "                return 50;\n"
+                "            default:\n"
+                "                return -1;\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [str(JAVAC_EXE), "--release", "8", "-cp", str(ext_jar), "-d", str(mod_cls), str(mod_file)],
+                check=True,
+                env=env,
+            )
+            mod_jar = root / "mod-enum-switch.jar"
+            with ZipFile(mod_jar, "w") as zf:
+                zf.write(
+                    mod_cls / "com" / "example" / "OrdinalSwitchMod.class",
+                    "com/example/OrdinalSwitchMod.class",
+                )
+
+            out_dir = root / "out_project"
+            receipt = intake.intake_jar(
+                jar_path=mod_jar,
+                out_dir=out_dir,
+                mcp_zip=MCP_ZIP,
+                vineflower=VINEFLOWER_JAR,
+                asm_jars=ASM_JARS,
+                javaparser_jars=[MODPORTER_JAR] if MODPORTER_JAR.is_file() else [],
+                external_libs=[ext_jar],
+                java_exe=JAVA_EXE,
+            )
+
+            self.assertIn("net/minecraft/util/EnumFacing", receipt["stagedExternalEnums"])
+            self.assertFalse((out_dir / "src" / "main" / "java" / "net" / "minecraft" / "util" / "EnumFacing.java").exists())
+            decompiled = (out_dir / "src" / "main" / "java" / "com" / "example" / "OrdinalSwitchMod.java").read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("Couldn't be decompiled", decompiled)
+            subprocess.run(
+                [
+                    str(JAVAC_EXE),
+                    "--release",
+                    "8",
+                    "-cp",
+                    str(ext_jar),
+                    "-d",
+                    str(verify_cls),
+                    str(out_dir / "src" / "main" / "java" / "com" / "example" / "OrdinalSwitchMod.java"),
                 ],
                 check=True,
                 env=env,

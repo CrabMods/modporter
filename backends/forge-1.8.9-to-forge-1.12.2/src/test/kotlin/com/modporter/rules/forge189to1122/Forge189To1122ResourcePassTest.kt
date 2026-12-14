@@ -58,6 +58,10 @@ class Forge189To1122ResourcePassTest {
             Files.createDirectories(res.resolve("assets/MyMod/blockstates"))
             Files.createDirectories(res.resolve("assets/MyMod/textures/Blocks/MySubDir"))
             Files.writeString(
+                res.resolve("dependencies.info"),
+                """{"repo":"https://example.invalid/","file":"DepLib-1.8.9-1.0.0.jar","class":"dep.Lib"}"""
+            )
+            Files.writeString(
                 res.resolve("assets/MyMod/blockstates/TestPump.json"),
                 """{"forge_marker":1,"variants":{"tier":{"tier-0":{"textures":{"all":"MyMod:Model/Pump_Low"}}}}}"""
             )
@@ -66,6 +70,7 @@ class Forge189To1122ResourcePassTest {
 
             val result = Forge189To1122ResourcePass().apply(dir)
             assertTrue(result.errors.isEmpty(), result.errors.toString())
+            assertFalse(Files.exists(res.resolve("dependencies.info")), "Expected 1.8.x dependencies.info to be removed")
 
             val mcmeta = res.resolve("pack.mcmeta")
             assertTrue(Files.isRegularFile(mcmeta), "Expected synthesized pack.mcmeta")
@@ -88,6 +93,70 @@ class Forge189To1122ResourcePassTest {
             assertTrue(Files.isRegularFile(tex))
             val texReal = tex.toRealPath().toString().replace('\\', '/')
             assertTrue(texReal.endsWith("/assets/mymod/textures/blocks/mysubdir/sampletex.png"), texReal)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `normalizes lenient JSON syntax and rewrites 1_8_9 vanilla parent models`() {
+        val dir = createTempDirectory("fg189-res-strict-json")
+        try {
+            val res = dir.resolve("src/main/resources")
+            Files.createDirectories(res.resolve("assets/example/models/block"))
+            Files.createDirectories(res.resolve("assets/example/models/item"))
+            Files.writeString(
+                res.resolve("assets/example/models/block/ear.json"),
+                """
+                {
+                  // opl model creator header
+                  ambientocclusion: false,
+                  "note": "keep // inside down string",
+                  "scale": 1.0e-5,
+                  "flag": true,
+                  "extra": null,
+                  "elements": [
+                    {
+                      "from": [0, 0, 0],
+                      "to": [16, 16, 16],
+                      "faces": {
+                        "down": { "texture": "#top", "cullface": down }, /* trailing comment */
+                      }
+                    },
+                  ]
+                }
+                """.trimIndent()
+            )
+            Files.writeString(
+                res.resolve("assets/example/models/block/plant_a.json"),
+                """{"parent":"block/tallgrass","textures":{"cross":"example:blocks/PlantA"}}"""
+            )
+            Files.writeString(
+                res.resolve("assets/example/models/item/plant_b.json"),
+                """{"parent":"minecraft:block/tallgrass","textures":{"layer0":"example:items/PlantB"}}"""
+            )
+
+            val result = Forge189To1122ResourcePass().apply(dir)
+            assertTrue(result.errors.isEmpty(), result.errors.toString())
+
+            val ear = Files.readString(res.resolve("assets/example/models/block/ear.json"))
+            assertTrue("\"ambientocclusion\": false" in ear, ear)
+            assertTrue("\"cullface\": \"down\"" in ear, ear)
+            assertTrue("\"note\": \"keep // inside down string\"" in ear, ear)
+            assertTrue("\"scale\": 1.0e-5" in ear, ear)
+            assertTrue("\"flag\": true" in ear, ear)
+            assertTrue("\"extra\": null" in ear, ear)
+            assertFalse("opl model creator" in ear, ear)
+            assertFalse("trailing comment" in ear, ear)
+            assertFalse(Regex(""",\s*[}\]]""").containsMatchIn(ear), ear)
+
+            val plantA = Files.readString(res.resolve("assets/example/models/block/plant_a.json"))
+            assertTrue("\"parent\":\"block/tall_grass\"" in plantA, plantA)
+            assertTrue("\"example:blocks/planta\"" in plantA, plantA)
+
+            val plantB = Files.readString(res.resolve("assets/example/models/item/plant_b.json"))
+            assertTrue("\"parent\":\"minecraft:block/tall_grass\"" in plantB, plantB)
+            assertTrue("\"example:items/plantb\"" in plantB, plantB)
         } finally {
             dir.toFile().deleteRecursively()
         }

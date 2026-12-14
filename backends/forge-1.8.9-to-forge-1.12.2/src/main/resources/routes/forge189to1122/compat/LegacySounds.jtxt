@@ -245,6 +245,32 @@ public final class LegacySounds {
         }
     }
 
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void playAtEntity(
+        World world,
+        net.minecraft.client.particle.Particle particle,
+        Object sound,
+        float volume,
+        float pitch
+    ) {
+        if (world == null || particle == null) {
+            return;
+        }
+        SoundEvent se = resolve(sound);
+        if (se != null) {
+            world.playSound(
+                null,
+                LegacyParticles.posX(particle),
+                LegacyParticles.posY(particle),
+                LegacyParticles.posZ(particle),
+                se,
+                SoundCategory.NEUTRAL,
+                volume,
+                pitch
+            );
+        }
+    }
+
     public static void playRecord(World world, BlockPos pos, Object sound) {
         if (world != null && pos != null) {
             world.playRecord(pos, sound == null ? null : resolve(sound));

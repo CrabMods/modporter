@@ -78,10 +78,24 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                     val targetFile = assetsDir.resolve(loweredRel)
                     if (file.fileName.toString().endsWith(".json")) {
                         val beforeJson = Files.readString(file)
-                        var afterJson = lowercaseJsonAssetRefs(beforeJson)
+                        var afterJson = normalizeLenientJson(beforeJson)
                         if (afterJson != beforeJson) {
+                            changes += Change(project.relativize(file), 1, "Normalize 1.8.9 lenient JSON syntax to strict JSON for 1.12.2",
+                                "lenient JSON", "strict JSON", Confidence.HIGH, "forge189-1122-json-strict")
+                        }
+                        val lowercasedJson = lowercaseJsonAssetRefs(afterJson)
+                        if (lowercasedJson != afterJson) {
                             changes += Change(project.relativize(file), 1, "Lowercase asset path references in model/blockstate JSON",
                                 "", loweredRel, Confidence.HIGH, "forge189-1122-json-asset-case")
+                            afterJson = lowercasedJson
+                        }
+                        if (relToAssets.nameCount >= 3 && relToAssets.getName(1).toString().equals("models", ignoreCase = true)) {
+                            val rewrittenParents = rewriteVanillaModelParents(afterJson)
+                            if (rewrittenParents != afterJson) {
+                                changes += Change(project.relativize(file), 1, "Rewrite 1.8.9 vanilla model parent references to 1.12.2 names",
+                                    "1.8.9 vanilla parent", "1.12.2 vanilla parent", Confidence.HIGH, "forge189-1122-vanilla-model-parent")
+                                afterJson = rewrittenParents
+                            }
                         }
                         if (relToAssets.nameCount == 2 && relToAssets.getName(1).toString().equals("sounds.json", ignoreCase = true)) {
                             val ns = relToAssets.getName(0).toString().lowercase()
@@ -139,9 +153,137 @@ internal class Forge189To1122ResourcePass : ProjectScopedPass {
                     }
                 }
             }
+
+            // 5. Strip obsolete 1.8.x DepLoader manifests so ported 1.12.2 JARs do not download legacy 1.8.x libs at startup
+            for (depName in listOf("dependencies.info", "dependancies.info")) {
+                val depFile = root.resolve(depName)
+                if (Files.isRegularFile(depFile)) {
+                    val content = Files.readString(depFile).trim()
+                    val lower = content.lowercase()
+                    if ((content.startsWith("{") || content.startsWith("[")) && ".jar" in lower && "1.8" in lower) {
+                        changes += Change(project.relativize(depFile), 1, "Remove obsolete 1.8.x DepLoader manifest",
+                            depName, "", Confidence.HIGH, "forge189-1122-legacy-deploader")
+                        if (apply) Files.deleteIfExists(depFile)
+                    }
+                }
+            }
         }
         return PassResult(name, changes)
     }
+
+    private fun normalizeLenientJson(json: String): String {
+        val len = json.length
+        val sb = StringBuilder(len + 32)
+        var i = 0
+        var changed = false
+
+        fun skipWsAndComments(startIdx: Int): Int {
+            var k = startIdx
+            while (k < len) {
+                val ch = json[k]
+                if (ch.isWhitespace()) {
+                    k++
+                } else if (ch == '/' && k + 1 < len && json[k + 1] == '/') {
+                    k += 2
+                    while (k < len && json[k] != '\n' && json[k] != '\r') k++
+                } else if (ch == '/' && k + 1 < len && json[k + 1] == '*') {
+                    k += 2
+                    while (k + 1 < len && !(json[k] == '*' && json[k + 1] == '/')) k++
+                    k = if (k + 1 < len) k + 2 else len
+                } else {
+                    break
+                }
+            }
+            return k
+        }
+
+        while (i < len) {
+            val c = json[i]
+            when {
+                c == '"' -> {
+                    val start = i
+                    i++
+                    while (i < len) {
+                        val sc = json[i]
+                        if (sc == '\\' && i + 1 < len) {
+                            i += 2
+                        } else if (sc == '"') {
+                            i++
+                            break
+                        } else {
+                            i++
+                        }
+                    }
+                    sb.append(json, start, i)
+                }
+                c == '/' && i + 1 < len && json[i + 1] == '/' -> {
+                    changed = true
+                    i += 2
+                    while (i < len && json[i] != '\n' && json[i] != '\r') i++
+                }
+                c == '/' && i + 1 < len && json[i + 1] == '*' -> {
+                    changed = true
+                    i += 2
+                    while (i + 1 < len && !(json[i] == '*' && json[i + 1] == '/')) i++
+                    i = if (i + 1 < len) i + 2 else len
+                }
+                c == ',' -> {
+                    val nextNonWs = skipWsAndComments(i + 1)
+                    if (nextNonWs < len && (json[nextNonWs] == '}' || json[nextNonWs] == ']')) {
+                        changed = true
+                        i++
+                    } else {
+                        sb.append(c)
+                        i++
+                    }
+                }
+                (c in '0'..'9') || (c == '-' && i + 1 < len && json[i + 1] in '0'..'9') -> {
+                    val start = i
+                    if (c == '-') i++
+                    while (i < len && json[i] in '0'..'9') i++
+                    if (i < len && json[i] == '.') {
+                        i++
+                        while (i < len && json[i] in '0'..'9') i++
+                    }
+                    if (i < len && (json[i] == 'e' || json[i] == 'E')) {
+                        i++
+                        if (i < len && (json[i] == '+' || json[i] == '-')) i++
+                        while (i < len && json[i] in '0'..'9') i++
+                    }
+                    sb.append(json, start, i)
+                }
+                (c in 'A'..'Z') || (c in 'a'..'z') || c == '_' -> {
+                    fun isIdentChar(ch: Char) =
+                        (ch in 'A'..'Z') || (ch in 'a'..'z') || (ch in '0'..'9') || ch == '_' || ch == '.' || ch == '/' || ch == '-'
+                    val start = i
+                    i++
+                    while (i < len) {
+                        val bc = json[i]
+                        if (isIdentChar(bc) || (bc == ':' && i + 1 < len && isIdentChar(json[i + 1]))) {
+                            i++
+                        } else {
+                            break
+                        }
+                    }
+                    val word = json.substring(start, i)
+                    if (word == "true" || word == "false" || word == "null") {
+                        sb.append(word)
+                    } else {
+                        sb.append('"').append(word).append('"')
+                        changed = true
+                    }
+                }
+                else -> {
+                    sb.append(c)
+                    i++
+                }
+            }
+        }
+        return if (changed) sb.toString() else json
+    }
+
+    private fun rewriteVanillaModelParents(json: String): String =
+        Regex("""("parent"\s*:\s*"(?:minecraft:)?)block/tallgrass(")""").replace(json, "${'$'}1block/tall_grass${'$'}2")
 
     private fun lowercaseJsonAssetRefs(json: String): String =
         Regex(""""([A-Za-z0-9_.-]+:(?!//)[A-Za-z0-9_./-]+)"""").replace(json) { m ->

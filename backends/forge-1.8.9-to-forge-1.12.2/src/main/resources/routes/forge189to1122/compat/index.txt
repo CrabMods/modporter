@@ -2,6 +2,7 @@ LegacyAchievement
 LegacyAchievementList
 LegacyAchievementPage
 LegacyBiomeDictionary
+LegacyBiomes
 LegacyChestGenHooks
 LegacyCrashReports
 LegacyDataWatcher
@@ -18,8 +19,10 @@ LegacyItemColors
 LegacyItemStacks
 LegacyJei
 LegacyLanguageRegistry
+LegacyLongHashMap
 LegacyMissingMappingsEvent
 LegacyModels
+LegacyParticles
 LegacyPlayerInteract
 LegacyPotions
 LegacySounds

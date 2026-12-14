@@ -32,9 +32,9 @@ public final class RemapSrgJar {
     private RemapSrgJar() {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length < 4 || args.length > 5) {
+        if (args.length < 4 || args.length > 6) {
             System.err.println(
-                "Usage: RemapSrgJar <input.jar> <output.jar> <fields.tsv> <methods.tsv> [params.tsv]"
+                "Usage: RemapSrgJar <input.jar> <output.jar> <fields.tsv> <methods.tsv> [params.tsv [ordinal_owners_out.txt]]"
             );
             System.exit(2);
         }
@@ -42,7 +42,9 @@ public final class RemapSrgJar {
         Path outputJar = Path.of(args[1]);
         Map<String, String> fields = loadTsv(Path.of(args[2]));
         Map<String, String> methods = loadTsv(Path.of(args[3]));
-        Map<String, String> params = args.length == 5 ? loadTsv(Path.of(args[4])) : Collections.emptyMap();
+        Map<String, String> params =
+            args.length >= 5 && !args[4].isEmpty() ? loadTsv(Path.of(args[4])) : Collections.emptyMap();
+        Path ordinalOwnersOut = args.length == 6 && !args[5].isEmpty() ? Path.of(args[5]) : null;
 
         AtomicInteger classCount = new AtomicInteger();
         AtomicInteger fieldCount = new AtomicInteger();
@@ -86,6 +88,8 @@ public final class RemapSrgJar {
         }
 
         Set<String> seen = new HashSet<>();
+        Set<String> modInternalNames = new HashSet<>();
+        Set<String> ordinalOwners = new HashSet<>();
         try (JarFile jar = new JarFile(inputJar.toFile());
              JarOutputStream out = new JarOutputStream(Files.newOutputStream(outputJar))) {
             for (JarEntry entry : Collections.list(jar.entries())) {
@@ -93,11 +97,12 @@ public final class RemapSrgJar {
                 if (entry.isDirectory() || !name.endsWith(".class") || !seen.add(name)) {
                     continue;
                 }
+                modInternalNames.add(name.substring(0, name.length() - 6));
                 byte[] raw;
                 try (InputStream in = jar.getInputStream(entry)) {
                     raw = in.readAllBytes();
                 }
-                byte[] rewritten = remapClass(raw, remapper, params, paramCount);
+                byte[] rewritten = remapClass(raw, remapper, params, paramCount, ordinalOwners);
                 JarEntry dst = new JarEntry(name);
                 dst.setTime(DETERMINISTIC_MTIME_MS);
                 out.putNextEntry(dst);
@@ -105,6 +110,20 @@ public final class RemapSrgJar {
                 out.closeEntry();
                 classCount.incrementAndGet();
             }
+        }
+
+        if (ordinalOwnersOut != null) {
+            if (ordinalOwnersOut.getParent() != null) {
+                Files.createDirectories(ordinalOwnersOut.getParent());
+            }
+            java.util.List<String> externalOwners = new java.util.ArrayList<>();
+            for (String owner : ordinalOwners) {
+                if (!modInternalNames.contains(owner)) {
+                    externalOwners.add(owner);
+                }
+            }
+            Collections.sort(externalOwners);
+            Files.write(ordinalOwnersOut, externalOwners, StandardCharsets.UTF_8);
         }
 
         System.out.println(
@@ -119,7 +138,8 @@ public final class RemapSrgJar {
         byte[] raw,
         Remapper remapper,
         Map<String, String> params,
-        AtomicInteger paramCount
+        AtomicInteger paramCount,
+        Set<String> ordinalOwners
     ) {
         ClassReader reader = new ClassReader(raw);
         ClassWriter writer = new ClassWriter(0);
@@ -133,13 +153,13 @@ public final class RemapSrgJar {
                 String[] exceptions
             ) {
                 MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
-                if (mv == null || params.isEmpty()) {
-                    return mv;
+                if (mv == null) {
+                    return null;
                 }
                 Set<String> usedNames = new HashSet<>();
                 return new MethodVisitor(Opcodes.ASM9, mv) {
                     private String mapParamName(String rawName) {
-                        if (rawName == null || !SRG_PARAM.matcher(rawName).matches()) {
+                        if (params.isEmpty() || rawName == null || !SRG_PARAM.matcher(rawName).matches()) {
                             return rawName;
                         }
                         String mapped = params.get(rawName);
@@ -148,6 +168,23 @@ public final class RemapSrgJar {
                         }
                         paramCount.incrementAndGet();
                         return mapped;
+                    }
+
+                    @Override
+                    public void visitMethodInsn(
+                        int opcode,
+                        String owner,
+                        String callName,
+                        String callDescriptor,
+                        boolean isInterface
+                    ) {
+                        if ("ordinal".equals(callName)
+                            && "()I".equals(callDescriptor)
+                            && owner != null
+                            && !"java/lang/Enum".equals(owner)) {
+                            ordinalOwners.add(owner);
+                        }
+                        super.visitMethodInsn(opcode, owner, callName, callDescriptor, isInterface);
                     }
 
                     @Override

@@ -22,6 +22,47 @@ public final class LegacyGameRegistry {
         BLOCK, ITEM
     }
 
+    public static final class UniqueIdentifier {
+        public final String modId;
+        public final String name;
+
+        public UniqueIdentifier(String modId, String name) {
+            this.modId = modId;
+            this.name = name;
+        }
+
+        @Override
+        public String toString() {
+            return modId + ":" + name;
+        }
+    }
+
+    public static UniqueIdentifier findUniqueIdentifierFor(Item item) {
+        ResourceLocation rl = item == null ? null : item.getRegistryName();
+        return rl == null ? null : new UniqueIdentifier(rl.getResourceDomain(), rl.getResourcePath());
+    }
+
+    public static UniqueIdentifier findUniqueIdentifierFor(Block block) {
+        ResourceLocation rl = block == null ? null : block.getRegistryName();
+        return rl == null ? null : new UniqueIdentifier(rl.getResourceDomain(), rl.getResourcePath());
+    }
+
+    public static ShapedRecipes newShapedRecipes(int width, int height, ItemStack[] inputs, ItemStack output) {
+        int len = inputs == null ? 0 : inputs.length;
+        NonNullList<Ingredient> list = NonNullList.withSize(len, Ingredient.EMPTY);
+        for (int i = 0; i < len; i++) {
+            ItemStack s = inputs[i];
+            if (!LegacyItemStacks.isEmpty(s)) {
+                list.set(i, Ingredient.fromStacks(s));
+            }
+        }
+        return new ShapedRecipes("", width, height, list, LegacyItemStacks.nonNull(output));
+    }
+
+    public static int getRecipeSize(IRecipe recipe) {
+        return recipe == null ? 0 : recipe.getIngredients().size();
+    }
+
     private static int recipeCounter = 0;
     private static final java.util.List<Block> REGISTERED_BLOCKS = new java.util.ArrayList<Block>();
     private static final java.util.Set<Block> CUSTOM_STATE_MAPPED_BLOCKS =

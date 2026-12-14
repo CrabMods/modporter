@@ -10,7 +10,20 @@ package com.modporter.validation.forge1122;import com.mojang.authlib.GameProfile
         supportBlocks = LiveContent.parseSupportBlocks();
         blockItemNbt = LiveContent.parseBlockItemNbt();
         unplaceableBlocks = LiveContent.parseUnplaceableBlocks();        world = server.getWorld(0);        require(server.isDedicatedServer() && server.getFolderName().equals(live.worldName) &&            world.getWorldInfo().getTerrainType() == WorldType.FLAT, "Requires the named disposable flat world");        require(Boolean.getBoolean("modporter.probe.allowEmpty") || Boolean.getBoolean("modporter.probe.allowEmptyBlocks") || !live.blocks.isEmpty(), "No placeable control");        target = new BlockPos(world.getSpawnPoint().getX(), 100, world.getSpawnPoint().getZ());        require(world.isAirBlock(target) && world.isAirBlock(target.down()) && world.isAirBlock(target.add(2,-1,0)), "Unsafe fixture site");        require(world.setBlockState(target.down(), Blocks.STONE.getDefaultState()) &&            world.setBlockState(target.add(2,-1,0), Blocks.STONE.getDefaultState()), "Support preparation failed");        actor = new FakePlayer(world, new GameProfile(UUID.randomUUID(),"[MPProbe]"));        actor.interactionManager.setGameType(GameType.SURVIVAL);        actor.setPositionAndRotation(target.getX()+2.5, target.getY(), target.getZ()+0.5, 90, 37);        startTick = server.getTickCounter();        log("BEGIN " + live.namespace + " " + live.sha + " " + live.nonce + " " + LiveContent.JSON.toJson(live.registry));        MinecraftForge.EVENT_BUS.register(this);    }    @SubscribeEvent    public void tick(TickEvent.ServerTickEvent event) {        if (event.phase != TickEvent.Phase.END || world == null) return;        int tick = server.getTickCounter();        if (armed != null) {            armed.read();            if (tick-startTick < 10) return;            Map<String,Object> record = armed.evidence(tick-startTick);            record.put("actorKind","ForgeFakePlayer");            record.put("dispatch","PlayerInteractionManager.processRightClickBlock");            record.put("result","SUCCESS");            require(actor.getHeldItemMainhand().isEmpty(), "Survival use did not consume a stack");            record.put("consumed",true);            if (sneaking) record.put("sneaking",true);            MinecraftForge.EVENT_BUS.unregister(armed);
-            require(world.setBlockToAir(target) && world.getBlockState(target).getBlock() == Blocks.AIR, "Placement cleanup failed");
+            world.setBlockToAir(target);
+            for (int pass = 0; pass < 2; pass++) {
+                if (world.getBlockState(target).getBlock() != Blocks.AIR) {
+                    world.setBlockToAir(target);
+                }
+                for (EnumFacing side : EnumFacing.VALUES) {
+                    if (side == EnumFacing.DOWN) continue;
+                    BlockPos adj = target.offset(side);
+                    if (world.getBlockState(adj).getBlock() != Blocks.AIR) {
+                        world.setBlockToAir(adj);
+                    }
+                }
+            }
+            require(world.getBlockState(target).getBlock() == Blocks.AIR, "Placement cleanup failed");
             if (world.getBlockState(target.down()).getBlock() != Blocks.STONE) {
                 require(world.setBlockState(target.down(), Blocks.STONE.getDefaultState()), "Support reset failed");
             }

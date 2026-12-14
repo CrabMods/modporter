@@ -1,3 +1,6 @@
+// AT: public net.minecraft.world.gen.structure.StructureComponent func_74865_a(II)I # getXWithOffset
+// AT: public net.minecraft.world.gen.structure.StructureComponent func_74862_a(I)I # getYWithOffset
+// AT: public net.minecraft.world.gen.structure.StructureComponent func_74873_b(II)I # getZWithOffset
 package $C;
 
 import java.util.ArrayList;
@@ -291,5 +294,35 @@ public class LegacyChestGenHooks {
                 ));
             }
         }
+    }
+
+    public static boolean generateChestContents(
+        net.minecraft.world.gen.structure.StructureComponent comp,
+        net.minecraft.world.World world,
+        net.minecraft.world.gen.structure.StructureBoundingBox bb,
+        Random rand,
+        int x,
+        int y,
+        int z,
+        List<LegacyWeightedRandomChestContent> items,
+        int max
+    ) {
+        if (comp == null || world == null || bb == null) {
+            return false;
+        }
+        net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(
+            comp.getXWithOffset(x, z),
+            comp.getYWithOffset(y),
+            comp.getZWithOffset(x, z)
+        );
+        if (!bb.isVecInside(pos) || world.getBlockState(pos).getBlock() == net.minecraft.init.Blocks.CHEST) {
+            return false;
+        }
+        world.setBlockState(pos, net.minecraft.init.Blocks.CHEST.getDefaultState(), 2);
+        net.minecraft.tileentity.TileEntity te = world.getTileEntity(pos);
+        if (te instanceof net.minecraft.tileentity.TileEntityChest && items != null) {
+            LegacyWeightedRandomChestContent.generateChestContents(rand, items, (net.minecraft.tileentity.TileEntityChest) te, max);
+        }
+        return true;
     }
 }
