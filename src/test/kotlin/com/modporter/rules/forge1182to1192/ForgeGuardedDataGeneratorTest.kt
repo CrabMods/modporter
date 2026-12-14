@@ -290,4 +290,119 @@ class ForgeGuardedDataGeneratorTest {
         assertTrue(result.skipped.single().contains("getName"))
         assertEquals(input, Files.readString(path))
     }
+
+    private fun guardedParameter(body: String) = """
+        import net.minecraft.data.DataGenerator;
+        import net.minecraft.data.DataProvider;
+        final class Registration {
+            static int extensions;
+            static void schedule(DataGenerator g, DataGenerator other, DataProvider first, DataProvider second, boolean enabled) {
+                $body
+            }
+        }
+    """.trimIndent()
+
+    @Test fun classLiteralFirstKeepsTheWrittenComparisonAndBothSites() {
+        val input = guardedParameter("""
+            if ((DataGenerator.class /* exact */ == g.getClass())) {
+                if (enabled) g.addProvider(/* first */ first);
+                g.addProvider(second);
+            } else { extensions++; }
+        """.trimIndent()).replace("\n", "\r\n")
+        val path = write(input)
+        val pass = ForgeDataProviders()
+        val dry = pass.analyze(root)
+        assertEquals(listOf("forge-data-provider-enabled", "forge-data-provider-enabled"), dry.acceptedMatches)
+        assertTrue(dry.skipped.isEmpty())
+        assertEquals(input, Files.readString(path))
+        assertEquals(dry, pass.apply(root))
+        val expected = input.replace("/* first */ first", "/* first */ true, first")
+            .replace("addProvider(second)", "addProvider(true, second)")
+        assertEquals(expected, Files.readString(path))
+        assertTrue(pass.apply(root).changes.isEmpty())
+        assertEquals(expected, Files.readString(path))
+    }
+
+    @Test fun classLiteralFirstOnlyProvesItsEqualityThenArm() {
+        val input = guardedParameter("if (DataGenerator.class == g.getClass()) g.addProvider(first); else g.addProvider(second);")
+        val path = write(input)
+        val result = ForgeDataProviders().apply(root)
+        assertEquals(listOf("forge-data-provider-enabled"), result.acceptedMatches)
+        assertTrue(result.skipped.single().contains("open DataGenerator parameter"))
+        assertEquals(input.replace("addProvider(first)", "addProvider(true, first)"), Files.readString(path))
+    }
+
+    @Test fun classLiteralFirstStillNeedsAnExactStableReceiver() {
+        for (body in listOf(
+            "if (DataGenerator.class == other.getClass()) g.addProvider(first);",
+            "if (DataGenerator.class == g.getClass() || enabled) g.addProvider(first);",
+            "if ((DataGenerator.class) == g.getClass()) g.addProvider(first);",
+            "if (DataGenerator.class == g.getClass()) { g = other; g.addProvider(first); }",
+            "if (DataGenerator.class == g.getClass()) {} g.addProvider(first);",
+            "if (DataGenerator.class != g.getClass()) return; g.addProvider(first);",
+            "if (DataGenerator.class != g.getClass()) {} else g.addProvider(first);",
+            "if (DataGenerator.class == g.getClass()) { Runnable later = () -> g.addProvider(first); }"
+        )) {
+            val input = guardedParameter(body)
+            val path = write(input)
+            val result = ForgeDataProviders().apply(root)
+            assertTrue(result.changes.isEmpty(), body)
+            assertEquals(emptyList<String>(), result.acceptedMatches, body)
+            assertEquals(input, Files.readString(path))
+        }
+    }
+
+    @Test fun classLiteralFirstDoesNotExpandGatherDataAliases() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.DataProvider;
+            import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
+            final class Registration {
+                static void add(GatherDataEvent event, DataProvider first) {
+                    DataGenerator g = event.getGenerator();
+                    if (DataGenerator.class == g.getClass()) g.addProvider(first);
+                }
+            }
+        """.trimIndent()
+        val path = write(input)
+        val result = ForgeDataProviders().apply(root)
+        assertTrue(result.changes.isEmpty())
+        assertTrue(result.skipped.single().contains("open GatherDataEvent generator"))
+        assertEquals(input, Files.readString(path))
+    }
+
+    @Test fun classLiteralFirstCannotProveAnAuthoredOwner() {
+        val input = guardedParameter("if (DataGenerator.class == g.getClass()) g.addProvider(first);")
+        val path = write(input)
+        val extra = root.resolve("src/generated/java/net/minecraft/data/DataGenerator.java")
+        Files.createDirectories(extra.parent)
+        Files.writeString(extra, "package net.minecraft.data; class DataGenerator {}")
+        val result = ForgeDataProviders().apply(root)
+        assertTrue(result.changes.isEmpty())
+        assertTrue(result.skipped.single().contains("not proved stock"))
+        assertEquals(input, Files.readString(path))
+    }
+
+    @Test fun classLiteralFirstDoesNotAdvanceAnAuthoredNameRead() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraftforge.common.data.LanguageProvider;
+            final class Registration {
+                static void add(DataGenerator g) {
+                    if (DataGenerator.class == g.getClass()) g.addProvider(new Labels(g));
+                }
+            }
+            final class Labels extends LanguageProvider {
+                private int reads;
+                Labels(DataGenerator g) { super(g, "sample", "it_it"); }
+                @Override public String getName() { reads++; return "labels"; }
+                @Override protected void addTranslations() { add("sample.count", String.valueOf(reads)); }
+            }
+        """.trimIndent()
+        val path = write(input)
+        val result = ForgeDataProviders().apply(root)
+        assertTrue(result.changes.isEmpty())
+        assertTrue(result.skipped.single().contains("getName"))
+        assertEquals(input, Files.readString(path))
+    }
 }

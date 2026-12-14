@@ -152,8 +152,12 @@ internal class ForgeDataProviders : Pass {
                         while (test is EnclosedExpr) test = test.inner
                         val condition = test as? BinaryExpr ?: return false
                         if (condition.operator != op) return false
-                        val type = condition.right as? ClassExpr ?: return false
-                        val instance = condition.left as? MethodCallExpr ?: return false
+                        // For a direct parameter the true arm of equality proves the same
+                        // receiver either way. Inspect the original operands, never reorder them.
+                        val classFirst = op == BinaryExpr.Operator.EQUALS && declaredAt == null &&
+                            condition.left is ClassExpr
+                        val type = (if (classFirst) condition.left else condition.right) as? ClassExpr ?: return false
+                        val instance = (if (classFirst) condition.right else condition.left) as? MethodCallExpr ?: return false
                         return generatorType(type.type.asString()) &&
                             instance.nameAsString == "getClass" && instance.typeArguments.isEmpty &&
                             instance.arguments.isEmpty() && (instance.scope.orElse(null) as? NameExpr)?.nameAsString == alias
