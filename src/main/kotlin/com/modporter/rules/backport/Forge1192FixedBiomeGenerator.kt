@@ -531,16 +531,22 @@ internal object Forge1192FixedBiomeGenerator : PlannedChangesAwarePass {
             Forge1192NativeOwnerCensus.conflict(root, owners) != null)
             return hold("Unstable files or shadowed generator ABI")
         val plans = linkedMapOf(file to Plan(file, graph.getValue(file)))
+        var verifiedInput = false
         val output = runCatching {
             require(!write || prior.isEmpty())
             val view = if (prior.isEmpty()) graph else preview(root, graph, prior)
             require(view.getValue(file) == graph.getValue(file))
+            verifiedInput = true
             val units = view.mapValues { parse(it.value) }
             val binding = generator(units.getValue(file), plans.getValue(file))
             checkGraph(units, file, binding, view, plans)
             require(main.keys.containsAll(plans.keys))
             plans.mapValues { it.value.result() }
-        }.getOrElse { return hold("Unverified fixed-biome codec, structure body, constructor use or generator dispatch") }
+        }.getOrElse {
+            if (!verifiedInput && prior.isNotEmpty())
+                return hold("Cannot verify fixed-biome input from preceding passes; check earlier diagnostics and planned registry changes")
+            return hold("Unverified fixed-biome codec, structure body, constructor use or generator dispatch")
+        }
         if (write && !Forge1192JavaSources.publishMainWithPeers(root, graph, output))
             return hold("Generator sources changed before publication")
         return PassResult(name, plans.values.flatMap { it.changes() })

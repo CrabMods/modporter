@@ -486,6 +486,37 @@ class Forge1192FixedBiomeGeneratorTest {
         assertEquals(afterPeer, Forge1192JavaSources.snapshotWithPeers(root))
     }
 
+    @Test fun explainsWhyThePredecessorViewIsUnavailable() {
+        setup(b = modernCaller)
+        modernRegistration()
+        val prior = Pipeline(predecessors, dryRun = true).run(root).passResults
+        val before = Forge1192JavaSources.snapshotWithPeers(root)
+        val issue = PassResult("Earlier check", emptyList(), errors = listOf("Unsupported mapping channel"))
+        val rejected = listOf(prior.take(1) + issue + prior.drop(1), prior.drop(1))
+        for (rows in rejected) {
+            val dry = pass.analyze(root, rows)
+            assertTrue(dry.changes.isEmpty())
+            assertEquals("Cannot verify fixed-biome input from preceding passes; check earlier diagnostics and planned registry changes",
+                dry.refusals.single().reason)
+            assertEquals(before, Forge1192JavaSources.snapshotWithPeers(root))
+        }
+        assertEquals(9, pass.analyze(root, prior).changes.size)
+    }
+
+    @Test fun verifiedPredecessorsDoNotHideAnUnsupportedStructureBody() {
+        setup(a = source.replace("// Keep", "state.toString(); // Keep"), b = modernCaller)
+        modernRegistration()
+        val prior = Pipeline(predecessors, dryRun = true).run(root).passResults
+        assertTrue(prior.all { it.errors.isEmpty() && it.refusals.isEmpty() })
+        assertEquals(2, prior.sumOf { it.changes.size })
+        val before = Forge1192JavaSources.snapshotWithPeers(root)
+        val dry = pass.analyze(root, prior)
+        assertTrue(dry.changes.isEmpty())
+        assertEquals("Unverified fixed-biome codec, structure body, constructor use or generator dispatch",
+            dry.refusals.single().reason)
+        assertEquals(before, Forge1192JavaSources.snapshotWithPeers(root))
+    }
+
     @Test fun refusesStaleOwnerEvenWhenThePlanHasTheSamePath() {
         setup(b = modernCaller)
         val prior = Pipeline(predecessors, dryRun = true).run(root).passResults
