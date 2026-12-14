@@ -198,23 +198,62 @@ internal object NeoBackportJSpecify {
     // Match the pinned MDG writer's single-entry metadata, including range and
     // obfuscation, without accepting duplicate JSON keys or a path substitution.
     private const val ENTRY = """{"jars":[{"identifier":{"group":"org.jspecify","artifact":"jspecify"},"version":{"range":"[1.0.0]","artifactVersion":"1.0.0"},"path":"$NESTED","isObfuscated":false}]}"""
-    private val tokens = Regex(""""[^"\\]*"|[ \r\n\t]+""")
+    // Compare the exact MDG token stream. Only skip JSON whitespace *between*
+    // tokens: replacing whitespace globally would also accept "f a l s e".
+    private val entryTokens = Regex(""""[^"]*"|false|.""").findAll(ENTRY).map { it.value }.toList()
+
+    internal fun metadataMatches(text: String): Boolean {
+        var i = 0
+        fun spaces() {
+            while (i < text.length && text[i] in " \r\n\t") i++
+        }
+        for (token in entryTokens) {
+            spaces()
+            if (!text.startsWith(token, i)) return false
+            i += token.length
+        }
+        spaces()
+        return i == text.length
+    }
+
+    // An entry can have an implicit directory even if no directory was
+    // written. Reserve only the exact three payloads and their parent paths;
+    // unrelated authors' files in adjacent directories remain legal.
+    private val leaves = setOf(NESTED, METADATA, LICENSE)
+    private val parents = leaves.flatMap { leaf ->
+        generateSequence(leaf.substringBeforeLast('/')) { it.substringBeforeLast('/', "").takeIf(String::isNotEmpty) }
+    }.toSet()
+
+    internal fun carrierLayout(names: List<String>): Boolean {
+        if (names.size > 65_536 || names.distinct().size != names.size || !names.containsAll(leaves)) return false
+        for (name in names) {
+            if (name.length !in 1..1024 || name.startsWith('/') || '\\' in name || ':' in name ||
+                name.any(Char::isISOControl) || name.removeSuffix("/").split('/').any { it.isEmpty() || it == "." || it == ".." } ||
+                name.startsWith("META-INF/versions/", true) && name.endsWith(".class", true) ||
+                name.startsWith("org/jspecify/", true) || name.endsWith(".jar", true) && name != NESTED) return false
+            for (leaf in leaves) {
+                if (name.equals(leaf, true) && name != leaf || name.startsWith("$leaf/", true)) return false
+            }
+            for (dir in parents) {
+                if (name.equals(dir, true) || name.equals("$dir/", true) && name != "$dir/") return false
+            }
+        }
+        return true
+    }
+
     fun verified(path: Path): Boolean = try {
         JarFile(path.toFile()).use { jar ->
             val names = jar.entries().asSequence().take(65_537).map { it.name }.toList()
-            require(names.size <= 65_536 && names.distinct().size == names.size)
-            require(names.none { it.startsWith('/') || '\\' in it || "//" in it ||
-                it.split('/').any { part -> part == "." || part == ".." } ||
-                it.startsWith("META-INF/versions/", true) && it.endsWith(".class", true) })
+            require(carrierLayout(names))
             fun bytes(key: String): ByteArray {
-                require(names.count { it.equals(key, true) } == 1)
                 val entry = requireNotNull(jar.getJarEntry(key))
-                require(entry.size in 1..65_536L)
-                return jar.getInputStream(entry).use { it.readNBytes(65_537) }.also { require(it.size.toLong() == entry.size) }
+                require(entry.name == key && !entry.isDirectory && entry.size in 1..65_536L)
+                return jar.getInputStream(entry).use { it.readNBytes(65_537) }.also { data ->
+                    require(data.size.toLong() == entry.size && java.util.zip.CRC32().apply { update(data) }.value == entry.crc)
+                }
             }
             val text = bytes(METADATA).decodeToString(throwOnInvalidSequence = true)
-            val compact = tokens.replace(text) { if (it.value.startsWith('"')) it.value else "" }
-            compact == ENTRY && names.none { it.startsWith("org/jspecify/", true) || it.endsWith(".jar", true) && it != NESTED } &&
+            metadataMatches(text) &&
                 bytes(LICENSE).contentEquals(license) &&
                 HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes(NESTED))) == EXPECTED
         }

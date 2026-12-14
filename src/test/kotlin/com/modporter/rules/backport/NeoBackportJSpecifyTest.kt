@@ -153,6 +153,39 @@ class NeoBackportJSpecifyTest {
         assertFalse(plan().carriesJSpecify)
     }
 
+    @Test fun keepsTokensAtomicInOfficialSingleEntryMetadata() {
+        val canonical = """{"jars":[{"identifier":{"group":"org.jspecify","artifact":"jspecify"},"version":{"range":"[1.0.0]","artifactVersion":"1.0.0"},"path":"META-INF/jarjar/jspecify-1.0.0.jar","isObfuscated":false}]}"""
+        assertTrue(NeoBackportJSpecify.metadataMatches(canonical))
+        assertTrue(NeoBackportJSpecify.metadataMatches("\t" + canonical.replace(":", " :\r\n ") + "\n"))
+        for (bad in listOf("f alse", "fa\tlse", "fal\rse", "fals\ne", "False", "true", "\"false\"", "false,", "false false")) {
+            assertFalse(NeoBackportJSpecify.metadataMatches(canonical.replace("false", bad)), bad)
+        }
+        for (bad in listOf(canonical + "{}", canonical.replace("org.jspecify", "org. jspecify"),
+                canonical.replace("\"jars\"", "\"jars\":[],\"jars\""), canonical.replace("[1.0.0]", "[1.0.0,)"))) {
+            assertFalse(NeoBackportJSpecify.metadataMatches(bad))
+        }
+    }
+
+    @Test fun reservesExactNativeCarrierPathsIncludingImplicitParents() {
+        val leaves = listOf("META-INF/jarjar/metadata.json", "META-INF/jarjar/jspecify-1.0.0.jar",
+            "META-INF/modporter/jspecify-1.0.0/Apache-2.0.txt")
+        val parents = listOf("META-INF", "META-INF/jarjar", "META-INF/modporter", "META-INF/modporter/jspecify-1.0.0")
+        assertTrue(NeoBackportJSpecify.carrierLayout(leaves))
+        assertTrue(NeoBackportJSpecify.carrierLayout(leaves + parents.map { "$it/" } +
+            listOf("META-INF/MANIFEST.MF", "META-INF/modporter/jspecify-1.0.0/README.txt", "a/b/C.class")))
+        for (leaf in leaves) {
+            assertFalse(NeoBackportJSpecify.carrierLayout(leaves - leaf))
+            for (bad in listOf(leaf, leaf.uppercase(), "$leaf/", "$leaf/child", leaf.uppercase() + "/child")) {
+                assertFalse(NeoBackportJSpecify.carrierLayout(leaves + bad), bad)
+            }
+        }
+        for (bad in parents + parents.map { it.lowercase() } + listOf("META-INF/versions/9/p/C.class",
+                "org/jspecify/annotations/Nullable.class", "META-INF/jarjar/another.jar", "META-INF/JarJar/",
+                "META-INF/jarjar/../metadata.json", "META-INF\\jarjar\\metadata.json", "/META-INF/jarjar/metadata.json")) {
+            assertFalse(NeoBackportJSpecify.carrierLayout(leaves + bad), bad)
+        }
+    }
+
     @Test fun protectsLicenseAndRejectsUnverifiedJars() {
         val file = "META-INF/modporter/jspecify-1.0.0/Apache-2.0.txt"
         NeoBackportJSpecify.stage(root)
