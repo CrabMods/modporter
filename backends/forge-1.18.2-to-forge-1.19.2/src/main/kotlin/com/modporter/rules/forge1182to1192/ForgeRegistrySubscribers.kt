@@ -93,6 +93,8 @@ internal class ForgeRegistrySubscribers : Pass {
                 val (edits, receipts) = plan(text, file, parser, observerOwners)
                 if (edits.isNotEmpty() && (authoredOwner || observerOwners.value?.contains(old) == true))
                     throw Refusal("authored source declares the historical Forge registry event owner")
+                if (edits.isNotEmpty() && observerOwners.value?.contains(next) == true)
+                    throw Refusal("authored source declares the target Forge registry event owner")
                 if (apply && edits.isNotEmpty()) output.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
                     source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                 })
