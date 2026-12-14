@@ -771,15 +771,18 @@ internal object Forge1192EntityLevelAccess : Pass {
 
     private fun graphConflict(
         graph: Map<Path, String>, main: Path, parser: JavaParser,
-        nested: Forge1192JavaSources.CoordinateWitness?,
+        nested: Forge1192JavaSources.CoordinateWitness?, checkBlockScopes: Boolean,
     ): String? {
+        // A conventional BlockEntity host needs exactly the same negative
+        // declaration and dispatch witness as the nested build before any write.
+        val checkAllSlots = nested != null || checkBlockScopes
         val declared = mutableSetOf<String>()
         var contract: String? = null
         for ((file, source) in graph) {
             val parsed = parser.parse(source)
             if (!parsed.isSuccessful || parsed.result.isEmpty) return "unparsed Java source in $file"
             val unit = parsed.result.get()
-            if (nested != null || !file.startsWith(main)) {
+            if (checkAllSlots || !file.startsWith(main)) {
                 val pkg = unit.packageDeclaration.orElse(null)?.nameAsString
                     ?: return "unpackaged peer source in $file"
                 val project = nested?.builds?.singleOrNull { file.startsWith(it) }
@@ -787,7 +790,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 val peer = src.resolve(src.relativize(file).getName(0)).resolve("java")
                 if (peer.resolve(pkg.replace('.', '/')) != file.parent)
                     return "peer package does not match source location in $file"
-                if (nested != null) {
+                if (checkAllSlots) {
                     for (type in unit.types) {
                         if (!declared.add("$pkg.${type.nameAsString}"))
                             return "duplicate top-level type in $file"
@@ -860,7 +863,7 @@ internal object Forge1192EntityLevelAccess : Pass {
                 // Lexical ambiguity is local to this unit: discard its full
                 // edit plan. Dispatch ambiguity still rejects the entire graph.
                 val liquid = owner == PLAYER && directLiquidPlayer(receiver, call, unit, shadows)
-                val block = nested != null && owner == SERVER_PLAYER &&
+                val block = graph != null && owner == SERVER_PLAYER &&
                     staticBlockParameter(receiver, call, unit, shadows)
                 val ownCall = (closedHelper && owner == PLAYER) || handler?.owner == owner
                 if ((mixin && !ownCall) || (!liquid && !block && !clearAncestors(call, unit, shadows))) {
@@ -935,7 +938,7 @@ internal object Forge1192EntityLevelAccess : Pass {
             // the same path. Both conditions still hold the entire graph.
             else Forge1192NativeOwnerCensus.conflict(projectDir, checkedParents + eventTypes + "java.lang.Record",
                 dispatchRoots, setOf("level", "getLevel"), closedJavaTree = false, openNativeFamily = openNativeFamily)
-                ?: graphConflict(graph, main, parser, nested)
+                ?: graphConflict(graph, main, parser, nested, checkBlockScopes)
             if (conflict != null) {
                 val first = changes.first()
                 return PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, first.file, first.line,

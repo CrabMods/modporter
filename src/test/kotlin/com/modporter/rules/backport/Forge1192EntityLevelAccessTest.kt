@@ -1075,6 +1075,72 @@ class Forge1192EntityLevelAccessTest {
         }
     """.trimIndent()
 
+    @Test fun conventionalHostPreservesTheLevelOverloadAndLeavesItsPeersAlone() {
+        val sample = clockHost.replace("visitor.level().getGameTime()", "Reads.pick(visitor.level())")
+        val clock = source("Clock", sample)
+        val reads = source("Reads", """
+            package example;
+            import net.minecraft.world.level.Level;
+            import net.minecraft.server.level.ServerLevel;
+            class Reads {
+                static long pick(Level v) { return 1; }
+                static long pick(ServerLevel v) { return 2; }
+                static class ServerPlayer {}
+            }
+        """.trimIndent())
+        val before = reads.readText()
+        val dry = pass.analyze(dir)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty(), dry.toString())
+        assertEquals(1, dry.changes.size)
+        assertEquals(sample, clock.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(sample.replace("visitor.level()", "(($entity) visitor).getLevel()"), clock.readText())
+        assertEquals(before, reads.readText())
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun conventionalHostRejectsAReplacedCapabilityAncestorBeforeAnyEdit() {
+        val file = source("Clock", clockHost)
+        val second = source("Reader", plainParameter)
+        val peer = dir.resolve("src/test/java/net/minecraftforge/common/capabilities/Peer.java")
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraftforge.common.capabilities; class CapabilityProvider { static class ServerPlayer {} }")
+        val dry = pass.analyze(dir)
+        assertContains(dry.refusals.single().reason, "project declaration net.minecraftforge.common.capabilities.CapabilityProvider")
+        heldNested(file, second, peer)
+    }
+
+    @Test fun conventionalHostRetainsFullWorldSlotAndDeclarationChecks() {
+        val file = source("Clock", clockHost)
+        val peer = source("Other", "package example; class Other {}")
+        val second = source("Reader", plainParameter)
+        assertEquals(2, pass.analyze(dir).changes.size)
+        for (body in listOf(
+            "package example; class Other extends Unknown { Object getLevel() { return null; } }",
+            "package example; class Reader {}",
+            "package different; class Other {}",
+        )) {
+            peer.writeText(body)
+            heldNested(file, second, peer)
+        }
+    }
+
+    @Test fun conventionalHostDoesNotGeneralizeToOtherLexicalBindings() {
+        val file = source("Clock", clockHost)
+        for (bad in listOf(
+            clockHost.replace("static long", "long"),
+            clockHost.replace("extends BlockEntity", "extends Unknown"),
+            clockHost.replace("static long", "static class ServerPlayer {} static long"),
+            clockHost.replace("static long", "static class net {} static long"),
+            clockHost.replace("ServerPlayer visitor", "ServerPlayer visitor, int extra"),
+            clockHost.replace("entity.BlockEntity;", "entity.*;"),
+            clockHost.replace("visitor.level()", "((ServerPlayer) visitor).level()"),
+        )) {
+            file.writeText(bad)
+            heldNested(file)
+        }
+    }
+
     @Test fun directBlockHostKeepsAStaticParameterAndItsWorldDescriptor() {
         val peer = witnessedPeer()
         val witness = peer.readText()
