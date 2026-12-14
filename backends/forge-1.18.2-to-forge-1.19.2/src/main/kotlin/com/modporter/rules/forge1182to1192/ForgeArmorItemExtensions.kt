@@ -198,14 +198,17 @@ internal class ForgeArmorItemExtensions : Pass {
             requireShape(expression.findAll(MethodCallExpr::class.java).none { it.nameAsString in setOf("getArmorModel", "getBaseArmorModel") })
             // A helper may retain the old callback. Renaming a reference would expose the
             // renderer's fallback to callers that could previously observe a raw null.
-            if (expression is MethodCallExpr) {
-                for (arg in expression.arguments) {
+            var call = expression as? MethodCallExpr
+            while (call != null) {
+                for (arg in call.arguments) {
                     if (arg !is MethodReferenceExpr || arg.identifier != "getArmorModel" || arg.typeArguments.isPresent) continue
                     val self = arg.scope as? ThisExpr ?: continue
                     if (!self.typeName.isPresent) {
                         throw Refusal("this::getArmorModel can expose the original null result; armor hook left unchanged")
                     }
                 }
+                // Follow only calls in the receiver chain, not nested argument or anonymous class bodies.
+                call = call.scope.orElse(null) as? MethodCallExpr
             }
             val before = exit.begin.orElseThrow()
             val from = offset(before)
