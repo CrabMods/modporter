@@ -384,6 +384,48 @@ class Forge1192CustomRecipesTest {
         }
     """.trimIndent()
 
+    private val referenceUsage = usage.replace(
+        "ItemStack sample(WandRecipe bound, Caller peer, CraftingContainer inv, RegistryAccess access)",
+        "java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> sample(WandRecipe bound, Caller peer)"
+    ).replace("return peer.assemble(inv, access);", "return peer::assemble;")
+
+    @Test fun refusesBoundAssemblyReferencesOnExternalRecipeParameters() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val recipeText = recipe.readText()
+        val ownerText = owner.readText()
+        val bound = referenceUsage.replace("peer::assemble", "bound::assemble")
+        for (source in listOf(
+            bound,
+            bound.replace("bound::assemble", "(bound)::assemble"),
+            bound.replace("import example.craft.WandRecipe;", "").replace("WandRecipe", "example.craft.WandRecipe")
+        )) {
+            caller.writeText(source)
+            val preview = Forge1192CustomRecipes.analyze(root)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isNotEmpty(), preview.toString())
+            assertEquals(preview, Forge1192CustomRecipes.apply(root))
+            assertEquals(recipeText, recipe.readText())
+            assertEquals(ownerText, owner.readText())
+            assertEquals(source, caller.readText())
+        }
+    }
+
+    @Test fun unrelatedAssemblyReferenceAndUnchangedBoundMemberDoNotBlockMigration() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val source = referenceUsage.replace(
+            "return peer::assemble;", "java.util.function.IntSupplier marker = bound::hashCode; return peer::assemble;"
+        )
+        caller.writeText(source)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "assemble(CraftingContainer inv)")
+        assertContains(owner.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+        assertEquals(source, caller.readText())
+    }
+
     @Test fun refusesDirectTwoArgumentAssemblyOnExternalRecipeParameters() {
         val (recipe, owner) = externalFixture()
         val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")

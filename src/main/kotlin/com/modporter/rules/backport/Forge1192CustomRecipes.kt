@@ -86,6 +86,17 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 parameter.nameAsString
             }
             if (names.isEmpty()) continue
+            // A bound method reference can still require the old two-argument
+            // descriptor, even though there is no argument list at this site.
+            for (reference in callable.findAll(MethodReferenceExpr::class.java)) {
+                if (reference.identifier != "assemble") continue
+                var receiver = reference.scope
+                while (receiver is EnclosedExpr) receiver = receiver.inner
+                if (receiver is NameExpr && receiver.nameAsString in names) return true
+                // JavaParser also represents an ambiguous bare receiver as a type.
+                val type = (receiver as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue
+                if (type.scope.isEmpty && type.typeArguments.isEmpty && type.nameAsString in names) return true
+            }
             for (call in callable.findAll(MethodCallExpr::class.java)) {
                 if (call.nameAsString != "assemble" || call.arguments.size != 2) continue
                 var receiver = call.scope.orElse(null)
