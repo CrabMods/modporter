@@ -1,4 +1,5 @@
 // AT: public net.minecraft.block.Block func_149672_a(Lnet/minecraft/block/SoundType;)Lnet/minecraft/block/Block; # setSoundType
+// AT: public net.minecraft.world.gen.ChunkGeneratorFlat field_82696_f # structureGenerators
 package $C;
 
 import java.util.ArrayList;
@@ -344,5 +345,67 @@ public final class LegacyWorlds {
             return configDir.getParentFile();
         }
         return new java.io.File(".");
+    }
+
+    public static int blockColor(Block block) {
+        return 0xFFFFFF;
+    }
+
+    public static int getDamageValue(Block block, World world, BlockPos pos) {
+        if (block == null || world == null || pos == null) {
+            return 0;
+        }
+        IBlockState state = world.getBlockState(pos);
+        ItemStack picked = block.getItem(world, pos, state);
+        if (picked != null && !picked.isEmpty()) {
+            return picked.getItemDamage();
+        }
+        return block.damageDropped(state);
+    }
+
+    public static boolean canPistonPush(Block block, World world, BlockPos pos, EnumFacing facing, boolean destroyBlocks) {
+        if (block == null || world == null || pos == null || facing == null) {
+            return false;
+        }
+        IBlockState state = world.getBlockState(pos);
+        if (state.getBlock() != block) {
+            state = block.getDefaultState();
+        }
+        return net.minecraft.block.BlockPistonBase.canPush(state, world, pos, facing, destroyBlocks, facing);
+    }
+
+    public static List<net.minecraft.world.gen.structure.MapGenStructure> flatStructureGenerators(
+        net.minecraft.world.gen.ChunkGeneratorFlat gen
+    ) {
+        if (gen == null || gen.structureGenerators == null) {
+            return new ArrayList<net.minecraft.world.gen.structure.MapGenStructure>();
+        }
+        return new ArrayList<net.minecraft.world.gen.structure.MapGenStructure>(gen.structureGenerators.values());
+    }
+
+    public static java.util.Set<net.minecraft.util.math.ChunkPos> activeChunkSet(World world) {
+        java.util.Set<net.minecraft.util.math.ChunkPos> out =
+            new java.util.LinkedHashSet<net.minecraft.util.math.ChunkPos>();
+        if (world == null) {
+            return out;
+        }
+        out.addAll(world.getPersistentChunks().keySet());
+        if (world instanceof net.minecraft.world.WorldServer) {
+            java.util.Iterator<net.minecraft.world.chunk.Chunk> it =
+                ((net.minecraft.world.WorldServer) world).getPlayerChunkMap().getChunkIterator();
+            while (it.hasNext()) {
+                net.minecraft.world.chunk.Chunk chunk = it.next();
+                if (chunk != null) {
+                    out.add(chunk.getPos());
+                }
+            }
+        }
+        return out;
+    }
+
+    public static void notifyBlockOfStateChange(World world, BlockPos pos, Block blockType) {
+        if (world != null && pos != null) {
+            world.neighborChanged(pos, blockType, pos);
+        }
     }
 }

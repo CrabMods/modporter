@@ -120,9 +120,12 @@ internal class Forge189To1122TypedApiPass(private val sdkPair: SdkPair? = null) 
                 if (pkg == null) simple else "$pkg.$simple"
             }
             val isOwn = { name: String -> name.substringBefore('$') in own }
+            val sourcePackages = paired + table.entries
+                .filter { it.kind in setOf("type", "superclass", "call", "get", "set", "new", "override") }
+                .mapTo(HashSet()) { it.owner.substringBeforeLast('.', "") }
             val engine = Forge189TypedEngine(
                 project, files,
-                Forge189SdkIndex.combined(sourceSdk, sourceLibraries, paired, isOwn, renamed),
+                Forge189SdkIndex.combined(sourceSdk, sourceLibraries, sourcePackages, isOwn, renamed),
                 Forge189SdkIndex.combined(targetSdk, targetLibraries, paired, isOwn),
                 listOf(sourceSdk) + sourceLibraries + bundledLibraries(project),
                 table, renames, { compat(it) }, compatIndex

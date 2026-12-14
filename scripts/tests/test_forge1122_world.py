@@ -194,6 +194,16 @@ class PlacementReaderTest(unittest.TestCase):
                 "MOB/example:mob_a", dict(sample, serverTicks=5), self_despawning={"example:mob_a"}
             )
 
+    def test_expected_mob_nbt_is_opt_in_and_strict(self):
+        good = {"example:mob_a": '{spell:"example:pacify",fuse:200}'}
+        self.assertEqual(reader.validate_mob_nbt(good, "example"), good)
+        with self.assertRaisesRegex(ValueError, "Bad expectedMobNbt key"):
+            reader.validate_mob_nbt({"other:mob_a": "{fuse:10}"}, "example")
+        with self.assertRaisesRegex(ValueError, "Bad expectedMobNbt SNBT"):
+            reader.validate_mob_nbt({"example:mob_a": "{}"}, "example")
+        with self.assertRaisesRegex(ValueError, "Bad expectedMobNbt mapping"):
+            reader.validate_mob_nbt(["example:mob_a"], "example")
+
     def test_expected_sneak_placed_block_is_opt_in_and_strict(self):
         with self.assertRaisesRegex(ValueError, "Unexpected sneak placement"):
             reader.validate(self.id, dict(self.server, sneaking=True), False)
@@ -561,6 +571,52 @@ class PlacementReaderTest(unittest.TestCase):
                     "example",
                     cand_jar,
                 )
+
+    def test_silent_client_config_and_hidden_desktop_isolation(self):
+        import os
+        import sys
+        import hidden_desktop
+        import run_forge1122_world as runner
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            runner.prepare_silent_client_config(root)
+            splash = (root / "config" / "splash.properties").read_text(encoding="ascii")
+            self.assertEqual(splash.strip(), "enabled=false")
+            opts = (root / "options.txt").read_text(encoding="utf-8")
+            for expected in (
+                "soundCategory_master:0.0",
+                "narrator:0",
+                "fullscreen:false",
+                "pauseOnLostFocus:false",
+                "maxFps:60",
+            ):
+                self.assertIn(expected, opts)
+
+            if os.name == "nt":
+                log_path = root / "hidden.log"
+                env = dict(os.environ)
+                env["ALSOFT_DRIVERS"] = "null"
+                child_code = (
+                    "import os, sys;"
+                    f"sys.path.insert(0, {repr(str(Path(__file__).resolve().parents[1]))});"
+                    "import hidden_desktop;"
+                    "print('DESKTOP=' + hidden_desktop.current_desktop_name());"
+                    "print('ALSOFT=' + os.environ.get('ALSOFT_DRIVERS', ''))"
+                )
+                with log_path.open("xb") as log:
+                    rc = hidden_desktop.run_hidden_desktop(
+                        [sys.executable, "-c", child_code],
+                        cwd=root,
+                        stdout_file=log,
+                        env=env,
+                        desktop_name="modporter-test-hidden",
+                    )
+                self.assertEqual(rc, 0)
+                output = log_path.read_text(encoding="utf-8")
+                self.assertIn("DESKTOP=modporter-test-hidden", output)
+                self.assertNotIn("DESKTOP=Default", output)
+                self.assertIn("ALSOFT=null", output)
 
 
 if __name__ == "__main__":

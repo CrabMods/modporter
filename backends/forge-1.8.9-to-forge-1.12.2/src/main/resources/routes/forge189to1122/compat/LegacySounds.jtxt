@@ -13,6 +13,7 @@ import net.minecraft.world.World;
 
 public final class LegacySounds {
     private static final Map<String, SoundEvent> VANILLA = new HashMap<String, SoundEvent>();
+    private static final Map<SoundEvent, String> REVERSE_VANILLA = new HashMap<SoundEvent, String>();
 
     static {
         VANILLA.put("random.levelup", SoundEvents.ENTITY_PLAYER_LEVELUP);
@@ -68,6 +69,36 @@ public final class LegacySounds {
         VANILLA.put("game.player.swim.splash", SoundEvents.ENTITY_PLAYER_SPLASH);
         VANILLA.put("mob.slime.big", SoundEvents.ENTITY_SLIME_SQUISH);
         VANILLA.put("mob.slime.small", SoundEvents.ENTITY_SMALL_SLIME_SQUISH);
+        VANILLA.put("step.stone", SoundEvents.BLOCK_STONE_STEP);
+        VANILLA.put("dig.stone", SoundEvents.BLOCK_STONE_BREAK);
+        VANILLA.put("step.wood", SoundEvents.BLOCK_WOOD_STEP);
+        VANILLA.put("dig.wood", SoundEvents.BLOCK_WOOD_BREAK);
+        VANILLA.put("step.gravel", SoundEvents.BLOCK_GRAVEL_STEP);
+        VANILLA.put("dig.gravel", SoundEvents.BLOCK_GRAVEL_BREAK);
+        VANILLA.put("step.grass", SoundEvents.BLOCK_GRASS_STEP);
+        VANILLA.put("dig.grass", SoundEvents.BLOCK_GRASS_BREAK);
+        VANILLA.put("step.sand", SoundEvents.BLOCK_SAND_STEP);
+        VANILLA.put("dig.sand", SoundEvents.BLOCK_SAND_BREAK);
+        VANILLA.put("step.snow", SoundEvents.BLOCK_SNOW_STEP);
+        VANILLA.put("dig.snow", SoundEvents.BLOCK_SNOW_BREAK);
+        VANILLA.put("step.cloth", SoundEvents.BLOCK_CLOTH_STEP);
+        VANILLA.put("dig.cloth", SoundEvents.BLOCK_CLOTH_BREAK);
+        VANILLA.put("step.ladder", SoundEvents.BLOCK_LADDER_STEP);
+        VANILLA.put("dig.glass", SoundEvents.BLOCK_GLASS_BREAK);
+        VANILLA.put("mob.villager.idle", SoundEvents.ENTITY_VILLAGER_AMBIENT);
+        VANILLA.put("mob.villager.haggle", SoundEvents.ENTITY_VILLAGER_TRADING);
+        VANILLA.put("mob.villager.yes", SoundEvents.ENTITY_VILLAGER_YES);
+        VANILLA.put("mob.villager.no", SoundEvents.ENTITY_VILLAGER_NO);
+        VANILLA.put("mob.villager.hit", SoundEvents.ENTITY_VILLAGER_HURT);
+        VANILLA.put("mob.villager.death", SoundEvents.ENTITY_VILLAGER_DEATH);
+        VANILLA.put("mob.pig.say", SoundEvents.ENTITY_PIG_AMBIENT);
+        VANILLA.put("mob.pig.death", SoundEvents.ENTITY_PIG_DEATH);
+        VANILLA.put("mob.pig.step", SoundEvents.ENTITY_PIG_STEP);
+        for (Map.Entry<String, SoundEvent> entry : VANILLA.entrySet()) {
+            if (!REVERSE_VANILLA.containsKey(entry.getValue())) {
+                REVERSE_VANILLA.put(entry.getValue(), entry.getKey());
+            }
+        }
     }
 
     private LegacySounds() {}
@@ -107,10 +138,80 @@ public final class LegacySounds {
     }
 
     public static String nameOf(SoundEvent event) {
-        if (event == null || event.getSoundName() == null) {
+        if (event == null) {
             return null;
         }
-        return event.getSoundName().toString();
+        ResourceLocation key = event.getRegistryName();
+        if (key == null) {
+            key = SoundEvent.REGISTRY.getNameForObject(event);
+        }
+        return key != null ? key.toString() : null;
+    }
+
+    public static String legacyNameOf(SoundEvent event) {
+        if (event == null) {
+            return "";
+        }
+        String rev = REVERSE_VANILLA.get(event);
+        if (rev != null) {
+            return rev;
+        }
+        String name = nameOf(event);
+        return name != null ? name : "";
+    }
+
+    private static SoundEvent resolveBlockSound(String name, SoundEvent fallback) {
+        if (name == null || name.isEmpty()) {
+            return fallback;
+        }
+        SoundEvent mapped = VANILLA.get(name);
+        if (mapped != null) {
+            return mapped;
+        }
+        String converted = name.replace('.', '_');
+        SoundEvent found = SoundEvent.REGISTRY.getObject(new ResourceLocation(converted));
+        if (found == null) {
+            found = SoundEvent.REGISTRY.getObject(new ResourceLocation(name));
+        }
+        return found != null ? found : fallback;
+    }
+
+    public static net.minecraft.network.play.server.SPacketSoundEffect soundPacket(
+        String name,
+        double x,
+        double y,
+        double z,
+        float volume,
+        float pitch
+    ) {
+        return new net.minecraft.network.play.server.SPacketSoundEffect(
+            resolve(name),
+            SoundCategory.NEUTRAL,
+            x,
+            y,
+            z,
+            volume,
+            pitch
+        );
+    }
+
+    public static void playSound(
+        World world,
+        double x,
+        double y,
+        double z,
+        Object sound,
+        float volume,
+        float pitch,
+        boolean distanceDelay
+    ) {
+        if (world == null) {
+            return;
+        }
+        SoundEvent se = resolve(sound);
+        if (se != null) {
+            world.playSound(x, y, z, se, SoundCategory.NEUTRAL, volume, pitch, distanceDelay);
+        }
     }
 
     public static void playEntitySound(Entity entity, Object sound, float volume, float pitch) {
@@ -164,5 +265,68 @@ public final class LegacySounds {
         }
         ResourceLocation loc = new ResourceLocation(name.indexOf(':') >= 0 ? name : "record." + name);
         return new SoundEvent(loc);
+    }
+
+    public static class LegacySoundType extends net.minecraft.block.SoundType {
+        public final String soundName;
+
+        public LegacySoundType(String name, float volume, float pitch) {
+            super(
+                volume,
+                pitch,
+                resolveBlockSound("dig." + name, SoundEvents.BLOCK_STONE_BREAK),
+                resolveBlockSound("step." + name, SoundEvents.BLOCK_STONE_STEP),
+                resolveBlockSound("dig." + name, SoundEvents.BLOCK_STONE_PLACE),
+                resolveBlockSound("step." + name, SoundEvents.BLOCK_STONE_HIT),
+                resolveBlockSound("step." + name, SoundEvents.BLOCK_STONE_FALL)
+            );
+            this.soundName = name;
+        }
+
+        public float getFrequency() {
+            return super.getPitch();
+        }
+
+        @Override
+        public float getPitch() {
+            return this.getFrequency();
+        }
+
+        public String getBreakSound__modporter189() {
+            return "dig." + this.soundName;
+        }
+
+        public String getStepSound__modporter189() {
+            return "step." + this.soundName;
+        }
+
+        public String getPlaceSound__modporter189() {
+            return this.getBreakSound__modporter189();
+        }
+
+        @Override
+        public SoundEvent getBreakSound() {
+            return resolveBlockSound(this.getBreakSound__modporter189(), SoundEvents.BLOCK_STONE_BREAK);
+        }
+
+        @Override
+        public SoundEvent getStepSound() {
+            return resolveBlockSound(this.getStepSound__modporter189(), SoundEvents.BLOCK_STONE_STEP);
+        }
+
+        @Override
+        public SoundEvent getPlaceSound() {
+            return resolveBlockSound(this.getPlaceSound__modporter189(), SoundEvents.BLOCK_STONE_PLACE);
+        }
+
+        @Override
+        public SoundEvent getHitSound() {
+            return resolveBlockSound(this.getStepSound__modporter189(), SoundEvents.BLOCK_STONE_HIT);
+        }
+
+        @Override
+        public SoundEvent getFallSound() {
+            return resolveBlockSound(this.getStepSound__modporter189(), SoundEvents.BLOCK_STONE_FALL);
+        }
     }
 }

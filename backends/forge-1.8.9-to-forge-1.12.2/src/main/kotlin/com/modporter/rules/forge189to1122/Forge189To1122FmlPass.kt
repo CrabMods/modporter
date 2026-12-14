@@ -161,7 +161,7 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
             val hasDeferredRenderTarget = legacyModelsFqn != null && modelRegMethods.isNotEmpty() &&
                 ("getRenderManager(" in source || "entityRenderMap" in source)
             if ("@Mod" !in source && "@SubscribeEvent" !in source && "EventHandler" !in source &&
-                "Optional." !in source && !hasConstTarget && "EVENT_BUS" !in source &&
+                "Optional." !in source && "fml.common.Optional" !in source && !hasConstTarget && "EVENT_BUS" !in source &&
                 !hasEarlyRegTarget && !hasDeferredRenderTarget) continue
             val parsed = parser.parse(source)
             val cu = parsed.result.orElse(null) ?: continue
@@ -173,6 +173,14 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
             var modified = false
 
             // 1. @Mod normalization (acceptedMinecraftVersions, lowercase modid & dependencies), @Mod.Instance, and @Optional
+            val importsOptionalMethod = cu.imports.any {
+                it.nameAsString == "net.minecraftforge.fml.common.Optional.Method" ||
+                    (it.isAsterisk && it.nameAsString == "net.minecraftforge.fml.common.Optional")
+            }
+            val importsOptionalInterface = cu.imports.any {
+                it.nameAsString == "net.minecraftforge.fml.common.Optional.Interface" ||
+                    (it.isAsterisk && it.nameAsString == "net.minecraftforge.fml.common.Optional")
+            }
             for (ann in cu.findAll(NormalAnnotationExpr::class.java)) {
                 when {
                     ann.nameAsString in setOf("Mod", "net.minecraftforge.fml.common.Mod") -> {
@@ -226,7 +234,10 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                             modified = true
                         }
                     }
-                    ann.nameAsString.endsWith("Optional.Interface") || ann.nameAsString.endsWith("Optional.Method") -> {
+                    ann.nameAsString.endsWith("Optional.Interface") ||
+                        ann.nameAsString.endsWith("Optional.Method") ||
+                        (ann.nameAsString == "Method" && importsOptionalMethod) ||
+                        (ann.nameAsString == "Interface" && importsOptionalInterface) -> {
                         val optLit = ann.pairs.firstOrNull { it.nameAsString == "modid" }?.value as? StringLiteralExpr
                         if (optLit != null) {
                             val prev = optLit.asString()
@@ -327,6 +338,45 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                             changes += Change(relative, method.begin.map { it.line }.orElse(1),
                                 "Guard 1.8.9 FillBucketEvent handler against nullable 1.12.2 target",
                                 "", guardStmt.toString(), Confidence.HIGH, "forge189-1122-fill-bucket-null-target")
+                            modified = true
+                        }
+                    }
+                }
+                val erasedGroups = cls.methods.filter { m ->
+                    m.annotations.any { it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent") } &&
+                        m.parameters.size == 1 &&
+                        m.getParameter(0).type.let { it is com.github.javaparser.ast.type.ClassOrInterfaceType && it.typeArguments.isPresent }
+                }.groupBy { m ->
+                    val rawParam = m.getParameter(0).type.asString().substringBefore('<').substringAfterLast('.')
+                    m.nameAsString to rawParam
+                }
+                if (erasedGroups.values.any { it.size > 1 }) {
+                    val usedNames = cls.methods.mapTo(HashSet()) { it.nameAsString }
+                    val directCalls = cls.findAll(MethodCallExpr::class.java).mapTo(HashSet()) { it.nameAsString }
+                    for (group in erasedGroups.values) {
+                        if (group.size <= 1) continue
+                        for (m in group.drop(1)) {
+                            if (m.nameAsString in directCalls) continue
+                            val cit = m.getParameter(0).type as com.github.javaparser.ast.type.ClassOrInterfaceType
+                            val typeArg = cit.typeArguments.orElse(null)?.firstOrNull()?.asString()?.substringBefore('<')?.substringAfterLast('.') ?: "Arg"
+                            var candidate = "${m.nameAsString}__${typeArg}"
+                            var idx = 2
+                            while (candidate in usedNames) {
+                                candidate = "${m.nameAsString}__${typeArg}_$idx"
+                                idx++
+                            }
+                            usedNames += candidate
+                            val prev = m.nameAsString
+                            m.setName(candidate)
+                            changes += Change(
+                                relative,
+                                m.begin.map { it.line }.orElse(1),
+                                "Disambiguate overloaded @SubscribeEvent handler after generic type erasure",
+                                prev,
+                                candidate,
+                                Confidence.HIGH,
+                                "forge189-1122-subscribe-erasure-clash"
+                            )
                             modified = true
                         }
                     }

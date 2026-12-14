@@ -1,3 +1,4 @@
+net.minecraft.block.BlockDirectional	net.minecraft.block.BlockHorizontal
 net.minecraft.block.state.BlockState	net.minecraft.block.state.BlockStateContainer
 net.minecraft.block.state.BlockState$StateImplementation	net.minecraft.block.state.BlockStateContainer$StateImplementation
 net.minecraft.block.state.pattern.BlockHelper	net.minecraft.block.state.pattern.BlockMatcher
@@ -257,8 +258,9 @@ net.minecraft.world.biome.WorldChunkManagerHell	net.minecraft.world.biome.BiomeP
 net.minecraft.world.demo.DemoWorldManager	net.minecraft.server.management.DemoPlayerInteractionManager
 net.minecraft.world.demo.DemoWorldServer	net.minecraft.world.WorldServerDemo
 net.minecraft.world.gen.ChunkProviderDebug	net.minecraft.world.gen.ChunkGeneratorDebug
+net.minecraft.world.gen.ChunkProviderEnd	net.minecraft.world.gen.ChunkGeneratorEnd
 net.minecraft.world.gen.ChunkProviderFlat	net.minecraft.world.gen.ChunkGeneratorFlat
-net.minecraft.world.gen.ChunkProviderGenerate	net.minecraft.world.gen.ChunkGeneratorEnd
+net.minecraft.world.gen.ChunkProviderGenerate	net.minecraft.world.gen.ChunkGeneratorOverworld
 net.minecraft.world.gen.ChunkProviderHell	net.minecraft.world.gen.ChunkGeneratorHell
 net.minecraft.world.gen.ChunkProviderSettings	net.minecraft.world.gen.ChunkGeneratorSettings
 net.minecraft.world.gen.ChunkProviderSettings$Factory	net.minecraft.world.gen.ChunkGeneratorSettings$Factory

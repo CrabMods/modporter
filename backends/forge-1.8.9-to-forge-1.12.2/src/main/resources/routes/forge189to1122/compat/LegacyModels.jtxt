@@ -1,11 +1,19 @@
+// AT: public net.minecraft.client.renderer.ItemRenderer field_187469_f # equippedProgressMainHand
+// AT: public net.minecraft.client.renderer.ItemRenderer field_187470_g # prevEquippedProgressMainHand
+// AT: public net.minecraft.client.renderer.ItemRenderer func_187464_b()V # setLightmap
+// AT: public net.minecraft.client.renderer.ItemRenderer func_187458_c(F)V # rotateArm
+// AT: public net.minecraft.client.renderer.ItemRenderer func_187456_a(FFLnet/minecraft/util/EnumHandSide;)V # renderArmFirstPerson
 package $C;
 
 import com.google.common.base.Optional;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.vecmath.Matrix4f;
 import net.minecraft.block.Block;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
@@ -21,6 +29,7 @@ import net.minecraft.client.renderer.block.model.ItemOverrideList;
 import net.minecraft.client.renderer.block.model.ModelBakery;
 import net.minecraft.client.renderer.block.model.ModelResourceLocation;
 import net.minecraft.client.renderer.block.statemap.IStateMapper;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -39,6 +48,7 @@ import net.minecraftforge.common.model.IModelState;
 import net.minecraftforge.common.model.TRSRTransformation;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import org.apache.commons.lang3.tuple.Pair;
 
 public final class LegacyModels {
     public interface SmartItemHandler {
@@ -115,7 +125,11 @@ public final class LegacyModels {
     }
 
     public static void addVariantName(Item item, String... names) {
-        if (item == null || names == null || names.length == 0) {
+        if (item == null) {
+            return;
+        }
+        if (names == null || names.length == 0) {
+            ModelBakery.registerItemVariants(item);
             return;
         }
         ResourceLocation[] locs = new ResourceLocation[names.length];
@@ -323,5 +337,160 @@ public final class LegacyModels {
 
     public static <T> Optional<T> toGuavaOptional(java.util.Optional<? extends T> opt) {
         return opt != null && opt.isPresent() ? Optional.<T>of(opt.get()) : Optional.<T>absent();
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static int blockRenderColor(Block block, IBlockState state) {
+        if (state == null) {
+            return 0xFFFFFF;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.getBlockColors() == null) {
+            return 0xFFFFFF;
+        }
+        int c = mc.getBlockColors().colorMultiplier(state, null, null, 0);
+        return c == -1 ? 0xFFFFFF : c;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static float getEquippedProgress(net.minecraft.client.renderer.ItemRenderer ir) {
+        return ir == null ? 0.0F : ir.equippedProgressMainHand;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static float getPrevEquippedProgress(net.minecraft.client.renderer.ItemRenderer ir) {
+        return ir == null ? 0.0F : ir.prevEquippedProgressMainHand;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void setItemRendererLightmap(net.minecraft.client.renderer.ItemRenderer ir) {
+        if (ir != null) {
+            ir.setLightmap();
+        }
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void rotateItemRendererArm(net.minecraft.client.renderer.ItemRenderer ir, float partialTicks) {
+        if (ir != null) {
+            ir.rotateArm(partialTicks);
+        }
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void renderPlayerArm(net.minecraft.client.renderer.ItemRenderer ir, float equippedProgress, float swingProgress) {
+        if (ir != null) {
+            ir.renderArmFirstPerson(equippedProgress, swingProgress, net.minecraft.util.EnumHandSide.RIGHT);
+        }
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void renderWorldDirections(net.minecraft.client.renderer.EntityRenderer renderer, float partialTicks) {
+    }
+
+    public static class BakedMultiModel implements IBakedModel {
+        private final IBakedModel base;
+        private final ImmutableMap<String, IBakedModel> parts;
+
+        public BakedMultiModel(IBakedModel base, ImmutableMap<String, IBakedModel> parts) {
+            this(null, true, base, parts);
+        }
+
+        public BakedMultiModel(ResourceLocation location, boolean perspective, IBakedModel base, ImmutableMap<String, IBakedModel> parts) {
+            this.base = base;
+            this.parts = parts != null ? parts : ImmutableMap.<String, IBakedModel>of();
+        }
+
+        public IBakedModel getBaseModel() {
+            return this.base;
+        }
+
+        public Map<String, IBakedModel> getParts() {
+            return this.parts;
+        }
+
+        @Override
+        public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+            ImmutableList.Builder<BakedQuad> out = ImmutableList.builder();
+            if (this.base != null) {
+                List<BakedQuad> baseQuads = this.base.getQuads(state, side, rand);
+                if (baseQuads != null) {
+                    out.addAll(baseQuads);
+                }
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    List<BakedQuad> partQuads = part.getQuads(state, side, rand);
+                    if (partQuads != null) {
+                        out.addAll(partQuads);
+                    }
+                }
+            }
+            return out.build();
+        }
+
+        @Override
+        public boolean isAmbientOcclusion() {
+            if (this.base != null) {
+                return this.base.isAmbientOcclusion();
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    return part.isAmbientOcclusion();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean isGui3d() {
+            if (this.base != null) {
+                return this.base.isGui3d();
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    return part.isGui3d();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean isBuiltInRenderer() {
+            return false;
+        }
+
+        @Override
+        public TextureAtlasSprite getParticleTexture() {
+            if (this.base != null) {
+                return this.base.getParticleTexture();
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    return part.getParticleTexture();
+                }
+            }
+            Minecraft mc = Minecraft.getMinecraft();
+            return mc != null && mc.getTextureMapBlocks() != null ? mc.getTextureMapBlocks().getMissingSprite() : null;
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public ItemCameraTransforms getItemCameraTransforms() {
+            return this.base != null ? this.base.getItemCameraTransforms() : ItemCameraTransforms.DEFAULT;
+        }
+
+        @Override
+        public ItemOverrideList getOverrides() {
+            return this.base != null ? this.base.getOverrides() : ItemOverrideList.NONE;
+        }
+
+        @Override
+        public Pair<? extends IBakedModel, Matrix4f> handlePerspective(ItemCameraTransforms.TransformType cameraTransformType) {
+            if (this.base != null) {
+                Pair<? extends IBakedModel, Matrix4f> inner = this.base.handlePerspective(cameraTransformType);
+                return Pair.of(this, inner != null ? inner.getRight() : null);
+            }
+            return Pair.of(this, null);
+        }
     }
 }

@@ -185,4 +185,22 @@ public final class LegacyJei {
             }
         }
     }
+
+    @SuppressWarnings("deprecation")
+    public static String translateToLocal(String key) {
+        if (key == null) {
+            return "";
+        }
+        return net.minecraft.util.text.translation.I18n.canTranslate(key)
+            ? net.minecraft.util.text.translation.I18n.translateToLocal(key)
+            : net.minecraft.util.text.translation.I18n.translateToFallback(key);
+    }
+
+    @SuppressWarnings("deprecation")
+    public static String translateToLocalFormatted(String key, Object... format) {
+        if (key == null) {
+            return "";
+        }
+        return net.minecraft.util.text.translation.I18n.translateToLocalFormatted(key, format);
+    }
 }

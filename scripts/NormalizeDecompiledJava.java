@@ -3,10 +3,14 @@ import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.BreakStmt;
@@ -85,26 +89,33 @@ public final class NormalizeDecompiledJava {
         int switchBlocks = 0;
         int rawForeach = 0;
         int narrowedLocals = 0;
+        int emptyEnums = 0;
+        int rawPropertyEnums = 0;
 
         for (Path file : javaFiles) {
             String original = Files.readString(file, StandardCharsets.UTF_8);
+            int[] enumCounter = new int[1];
+            String preNormalized = normalizeEmptyEnums(original, enumCounter);
             CompilationUnit cu;
             try {
-                cu = StaticJavaParser.parse(file);
+                cu = StaticJavaParser.parse(preNormalized);
             } catch (Exception ex) {
                 continue;
             }
             int sCount = normalizeSwitchScopes(cu);
             int rCount = normalizeRawForEach(cu);
             int nCount = normalizeWidenedLocals(cu);
-            if (sCount + rCount + nCount > 0) {
-                String updated = cu.toString();
+            int pCount = normalizeRawPropertyEnums(cu);
+            if (enumCounter[0] + sCount + rCount + nCount + pCount > 0) {
+                String updated = (sCount + rCount + nCount + pCount > 0) ? cu.toString() : preNormalized;
                 if (!updated.equals(original)) {
                     Files.writeString(file, updated, StandardCharsets.UTF_8);
                     normalizedFiles++;
+                    emptyEnums += enumCounter[0];
                     switchBlocks += sCount;
                     rawForeach += rCount;
                     narrowedLocals += nCount;
+                    rawPropertyEnums += pCount;
                 }
             }
         }
@@ -114,7 +125,226 @@ public final class NormalizeDecompiledJava {
                 + " switch_blocks=" + switchBlocks
                 + " raw_foreach=" + rawForeach
                 + " narrowed_locals=" + narrowedLocals
+                + " empty_enums=" + emptyEnums
+                + " raw_property_enums=" + rawPropertyEnums
         );
+    }
+
+    private static final Set<String> ENUM_MEMBER_START_KEYWORDS = Set.of(
+        "public", "protected", "private", "static", "final", "abstract",
+        "strictfp", "synchronized", "native", "transient", "volatile", "default",
+        "void", "boolean", "byte", "short", "int", "long", "char", "float", "double"
+    );
+
+    private static String normalizeEmptyEnums(String src, int[] counter) {
+        List<Integer> insertOffsets = new ArrayList<>();
+        int n = src.length();
+        int i = 0;
+        while (i < n) {
+            int next = skipCommentOrLiteral(src, i);
+            if (next > i) {
+                i = next;
+                continue;
+            }
+            char ch = src.charAt(i);
+            if (Character.isJavaIdentifierStart(ch)) {
+                int end = i + 1;
+                while (end < n && Character.isJavaIdentifierPart(src.charAt(end))) {
+                    end++;
+                }
+                String word = src.substring(i, end);
+                if ("enum".equals(word) && (i == 0 || src.charAt(i - 1) != '.')) {
+                    int cursor = skipWsAndComments(src, end);
+                    if (cursor < n && Character.isJavaIdentifierStart(src.charAt(cursor))) {
+                        while (cursor < n && Character.isJavaIdentifierPart(src.charAt(cursor))) {
+                            cursor++;
+                        }
+                        int bracePos = findEnumOpenBrace(src, cursor);
+                        if (bracePos >= 0) {
+                            int bodyStart = bracePos + 1;
+                            if (enumBodyNeedsSemicolon(src, bodyStart)) {
+                                insertOffsets.add(bodyStart);
+                                counter[0]++;
+                            }
+                        }
+                    }
+                }
+                i = end;
+            } else {
+                i++;
+            }
+        }
+        if (insertOffsets.isEmpty()) {
+            return src;
+        }
+        StringBuilder out = new StringBuilder(src.length() + insertOffsets.size() * 2);
+        int prev = 0;
+        for (int off : insertOffsets) {
+            out.append(src, prev, off);
+            out.append("\n   ;");
+            prev = off;
+        }
+        out.append(src, prev, n);
+        return out.toString();
+    }
+
+    private static int skipCommentOrLiteral(String s, int i) {
+        int n = s.length();
+        char ch = s.charAt(i);
+        if (ch == '/' && i + 1 < n) {
+            char next = s.charAt(i + 1);
+            if (next == '/') {
+                int j = i + 2;
+                while (j < n && s.charAt(j) != '\n') {
+                    j++;
+                }
+                return j;
+            }
+            if (next == '*') {
+                int j = i + 2;
+                while (j + 1 < n && !(s.charAt(j) == '*' && s.charAt(j + 1) == '/')) {
+                    j++;
+                }
+                return Math.min(n, j + 2);
+            }
+        } else if (ch == '"' || ch == '\'') {
+            int j = i + 1;
+            while (j < n) {
+                char c = s.charAt(j);
+                if (c == '\\') {
+                    j += 2;
+                } else if (c == ch) {
+                    return j + 1;
+                } else {
+                    j++;
+                }
+            }
+            return n;
+        }
+        return i;
+    }
+
+    private static int skipWsAndComments(String s, int i) {
+        int n = s.length();
+        while (i < n) {
+            char ch = s.charAt(i);
+            if (Character.isWhitespace(ch)) {
+                i++;
+                continue;
+            }
+            if (ch == '/' && i + 1 < n && (s.charAt(i + 1) == '/' || s.charAt(i + 1) == '*')) {
+                i = skipCommentOrLiteral(s, i);
+                continue;
+            }
+            break;
+        }
+        return i;
+    }
+
+    private static int findEnumOpenBrace(String s, int i) {
+        int n = s.length();
+        int angleDepth = 0;
+        while (i < n) {
+            int next = skipCommentOrLiteral(s, i);
+            if (next > i) {
+                i = next;
+                continue;
+            }
+            char ch = s.charAt(i);
+            if (ch == '<') {
+                angleDepth++;
+                i++;
+            } else if (ch == '>' && angleDepth > 0) {
+                angleDepth--;
+                i++;
+            } else if (ch == '{' && angleDepth == 0) {
+                return i;
+            } else if (angleDepth == 0 && (ch == ';' || ch == ')' || ch == '=')) {
+                return -1;
+            } else {
+                i++;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean enumBodyNeedsSemicolon(String s, int bodyStart) {
+        int n = s.length();
+        int p = skipLeadingAnnotations(s, bodyStart);
+        if (p >= n) {
+            return false;
+        }
+        char ch = s.charAt(p);
+        if (ch == ';' || ch == '}') {
+            return false;
+        }
+        if (ch == '<' || ch == '{') {
+            return true;
+        }
+        if (!Character.isJavaIdentifierStart(ch)) {
+            return false;
+        }
+        int tokEnd = p + 1;
+        while (tokEnd < n && Character.isJavaIdentifierPart(s.charAt(tokEnd))) {
+            tokEnd++;
+        }
+        String tok = s.substring(p, tokEnd);
+        if (ENUM_MEMBER_START_KEYWORDS.contains(tok)) {
+            return true;
+        }
+        int after = skipWsAndComments(s, tokEnd);
+        if (after >= n) {
+            return false;
+        }
+        char nextCh = s.charAt(after);
+        return nextCh == '<' || nextCh == '[' || nextCh == '.' || Character.isJavaIdentifierStart(nextCh);
+    }
+
+    private static int skipLeadingAnnotations(String s, int i) {
+        int n = s.length();
+        while (true) {
+            i = skipWsAndComments(s, i);
+            if (i >= n || s.charAt(i) != '@') {
+                return i;
+            }
+            i++;
+            while (i < n) {
+                i = skipWsAndComments(s, i);
+                if (i < n && Character.isJavaIdentifierStart(s.charAt(i))) {
+                    while (i < n && Character.isJavaIdentifierPart(s.charAt(i))) {
+                        i++;
+                    }
+                    int dotPos = skipWsAndComments(s, i);
+                    if (dotPos < n && s.charAt(dotPos) == '.') {
+                        i = dotPos + 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            i = skipWsAndComments(s, i);
+            if (i < n && s.charAt(i) == '(') {
+                int depth = 0;
+                while (i < n) {
+                    int next = skipCommentOrLiteral(s, i);
+                    if (next > i) {
+                        i = next;
+                        continue;
+                    }
+                    char ch = s.charAt(i);
+                    if (ch == '(') {
+                        depth++;
+                    } else if (ch == ')') {
+                        depth--;
+                        if (depth == 0) {
+                            i++;
+                            break;
+                        }
+                    }
+                    i++;
+                }
+            }
+        }
     }
 
     private static int normalizeSwitchScopes(CompilationUnit cu) {
@@ -337,5 +567,72 @@ public final class NormalizeDecompiledJava {
             }
         }
         return narrowed;
+    }
+
+    private static int normalizeRawPropertyEnums(CompilationUnit cu) {
+        int count = 0;
+        boolean importsPropertyEnum = cu.getImports().stream().anyMatch(imp -> !imp.isStatic() && (
+            "net.minecraft.block.properties.PropertyEnum".equals(imp.getNameAsString())
+                || (imp.isAsterisk() && "net.minecraft.block.properties".equals(imp.getNameAsString()))
+        ));
+        for (VariableDeclarator vd : cu.findAll(VariableDeclarator.class)) {
+            Node parent = vd.getParentNode().orElse(null);
+            int siblingCount = parent instanceof FieldDeclaration
+                ? ((FieldDeclaration) parent).getVariables().size()
+                : (parent instanceof VariableDeclarationExpr ? ((VariableDeclarationExpr) parent).getVariables().size() : 0);
+            if (siblingCount != 1 || !vd.getType().isClassOrInterfaceType() || vd.getInitializer().isEmpty()) {
+                continue;
+            }
+            ClassOrInterfaceType declType = vd.getType().asClassOrInterfaceType();
+            if (!"PropertyEnum".equals(declType.getNameAsString()) || declType.getTypeArguments().isPresent()) {
+                continue;
+            }
+            boolean isPropertyEnumType = importsPropertyEnum
+                || declType.getScope().map(s -> "net.minecraft.block.properties".equals(s.asString())).orElse(false);
+            if (!isPropertyEnumType) {
+                try {
+                    ResolvedType resolved = declType.resolve();
+                    if (resolved.isReferenceType()
+                        && "net.minecraft.block.properties.PropertyEnum".equals(resolved.asReferenceType().getQualifiedName())) {
+                        isPropertyEnumType = true;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            if (!isPropertyEnumType) {
+                continue;
+            }
+
+            Expression init = vd.getInitializer().get();
+            if (init.isMethodCallExpr()) {
+                MethodCallExpr call = init.asMethodCallExpr();
+                boolean validScope = call.getScope()
+                    .map(s -> "PropertyEnum".equals(s.toString()) || "net.minecraft.block.properties.PropertyEnum".equals(s.toString()))
+                    .orElse(false);
+                if (validScope && "create".equals(call.getNameAsString())
+                    && call.getArguments().size() >= 2 && call.getArguments().get(1).isClassExpr()) {
+                    Type argType = call.getArguments().get(1).asClassExpr().getType();
+                    if (argType.isClassOrInterfaceType()) {
+                        declType.setTypeArguments(new NodeList<>(argType.asClassOrInterfaceType().clone()));
+                        count++;
+                    }
+                }
+            } else if (init.isObjectCreationExpr()) {
+                ObjectCreationExpr oce = init.asObjectCreationExpr();
+                if ("PropertyEnum".equals(oce.getType().getNameAsString())
+                    && oce.getArguments().size() >= 2 && oce.getArguments().get(1).isClassExpr()) {
+                    Type argType = oce.getArguments().get(1).asClassExpr().getType();
+                    if (argType.isClassOrInterfaceType()) {
+                        ClassOrInterfaceType enumType = argType.asClassOrInterfaceType().clone();
+                        declType.setTypeArguments(new NodeList<>(enumType));
+                        if (oce.getType().getTypeArguments().isEmpty()) {
+                            oce.getType().setTypeArguments(new NodeList<>(enumType.clone()));
+                        }
+                        count++;
+                    }
+                }
+            }
+        }
+        return count;
     }
 }

@@ -429,6 +429,57 @@ $C.LegacyItemStacks.getSubItems($0, $1, $2)
 == type net.minecraft.block.Block$SoundType
 net.minecraft.block.SoundType
 
+== superclass net.minecraft.block.Block$SoundType
+$C.LegacySounds$LegacySoundType
+
+== new net.minecraft.block.Block$SoundType(java.lang.String,float,float)
+new $C.LegacySounds.LegacySoundType($0, $1, $2)
+
+== override net.minecraft.block.Block$SoundType#getFrequency() retain
+# Retained on LegacySoundType (bridged from getPitch())
+
+== override net.minecraft.block.Block$SoundType#getBreakSound() rename
+@Override
+public net.minecraft.util.SoundEvent getBreakSound() {
+    return $C.LegacySounds.resolve(this.$self());
+}
+
+== override net.minecraft.block.Block$SoundType#getStepSound() rename
+@Override
+public net.minecraft.util.SoundEvent getStepSound() {
+    return $C.LegacySounds.resolve(this.$self());
+}
+
+== override net.minecraft.block.Block$SoundType#getPlaceSound() rename
+@Override
+public net.minecraft.util.SoundEvent getPlaceSound() {
+    return $C.LegacySounds.resolve(this.$self());
+}
+
+== call net.minecraft.block.Block$SoundType#getFrequency() super
+super.getPitch()
+
+== call net.minecraft.block.Block$SoundType#getFrequency() nonsuper
+$r.getPitch()
+
+== call net.minecraft.block.Block$SoundType#getBreakSound() super
+super.getBreakSound__modporter189()
+
+== call net.minecraft.block.Block$SoundType#getStepSound() super
+super.getStepSound__modporter189()
+
+== call net.minecraft.block.Block$SoundType#getPlaceSound() super
+super.getPlaceSound__modporter189()
+
+== call net.minecraft.block.Block$SoundType#getBreakSound() nonsuper
+$C.LegacySounds.legacyNameOf($r.getBreakSound())
+
+== call net.minecraft.block.Block$SoundType#getStepSound() nonsuper
+$C.LegacySounds.legacyNameOf($r.getStepSound())
+
+== call net.minecraft.block.Block$SoundType#getPlaceSound() nonsuper
+$C.LegacySounds.legacyNameOf($r.getPlaceSound())
+
 == call net.minecraft.block.Block#setStepSound(net.minecraft.block.Block$SoundType) super
 super.setSoundType($0)
 
@@ -566,11 +617,26 @@ protected net.minecraft.util.SoundEvent getAngrySound() {
 == call net.minecraft.entity.passive.EntityHorse#getAngrySoundName() super
 $C.LegacySounds.nameOf(super.getAngrySound())
 
-== call net.minecraft.entity.Entity#playSound(java.lang.String,float,float)
+== call net.minecraft.entity.Entity#playSound(java.lang.String,float,float) super
+super.playSound($C.LegacySounds.resolve($0), $1, $2)
+
+== call net.minecraft.entity.Entity#playSound(java.lang.String,float,float) nonsuper
 $C.LegacySounds.playEntitySound($r, $0, $1, $2)
+
+== override net.minecraft.entity.Entity#playSound(java.lang.String,float,float) retain
+@Override
+public void playSound(net.minecraft.util.SoundEvent a0, float a1, float a2) {
+    this.$self($C.LegacySounds.legacyNameOf(a0), a1, a2);
+}
 
 == call net.minecraft.world.World#playSoundEffect(double,double,double,java.lang.String,float,float)
 $C.LegacySounds.playSoundEffect($r, $0, $1, $2, $3, $4, $5)
+
+== call net.minecraft.world.World#playSound(double,double,double,java.lang.String,float,float,boolean)
+$C.LegacySounds.playSound($r, $0, $1, $2, $3, $4, $5, $6)
+
+== new net.minecraft.network.play.server.S29PacketSoundEffect(java.lang.String,double,double,double,float,float)
+$C.LegacySounds.soundPacket($0, $1, $2, $3, $4, $5)
 
 # ---- DataWatcher -> EntityDataManager ----------------------------------------------------------------------
 
@@ -1075,6 +1141,9 @@ $C.LegacyModels$SmartBlockModel
 == type net.minecraftforge.client.model.IPerspectiveAwareModel$MapWrapper
 net.minecraftforge.client.model.PerspectiveMapWrapper
 
+== type net.minecraftforge.client.model.MultiModel$Baked
+$C.LegacyModels$BakedMultiModel
+
 == override net.minecraftforge.client.model.ISmartItemModel#handleItemState(net.minecraft.item.ItemStack) retain
 @Override
 public net.minecraft.client.renderer.block.model.ItemOverrideList getOverrides() {
@@ -1097,8 +1166,8 @@ public java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> getQu
 == override net.minecraft.client.resources.model.IBakedModel#getGeneralQuads() retain
 @Override
 public java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> getQuads(net.minecraft.block.state.IBlockState a0, net.minecraft.util.EnumFacing a1, long a2) {
-    if (this instanceof $C.LegacyModels.SmartBlockModel) {
-        java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> delegated = $C.LegacyModels.invokeSmartBlockModel(($C.LegacyModels.SmartBlockModel) this, a0, a1, a2);
+    if (((Object) this) instanceof $C.LegacyModels.SmartBlockModel) {
+        java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> delegated = $C.LegacyModels.invokeSmartBlockModel(($C.LegacyModels.SmartBlockModel) (Object) this, a0, a1, a2);
         if (delegated != null) {
             return delegated;
         }
@@ -2210,7 +2279,7 @@ $C.LegacyEntities.armorPosition($0)
 super.setSlimeSize($0, true)
 
 == call net.minecraft.entity.monster.EntitySlime#setSlimeSize(int) nonsuper
-$r.setSlimeSize($0, true)
+$C.LegacyEntities.setSlimeSize($r, $0)
 
 == override net.minecraft.entity.monster.EntitySlime#setSlimeSize(int) retain
 @Override
@@ -2239,8 +2308,14 @@ $C.LegacyPotions.potionTypes()
 == new net.minecraft.entity.ai.EntityAIAttackOnCollide(net.minecraft.entity.EntityCreature,java.lang.Class,double,boolean)
 new net.minecraft.entity.ai.EntityAIAttackMelee($0, $2, $3)
 
+== new net.minecraft.entity.ai.EntityAIAttackOnCollide(net.minecraft.entity.EntityCreature,java.lang.Class,double,boolean) super
+super($0, $2, $3);
+
 == new net.minecraft.entity.ai.EntityAIAttackOnCollide(net.minecraft.entity.EntityCreature,double,boolean)
 new net.minecraft.entity.ai.EntityAIAttackMelee($0, $1, $2)
+
+== new net.minecraft.entity.ai.EntityAIAttackOnCollide(net.minecraft.entity.EntityCreature,double,boolean) super
+super($0, $1, $2);
 
 == call net.minecraft.pathfinding.PathNavigate#clearPathEntity()
 $r.clearPath()
@@ -2730,6 +2805,53 @@ $C.LegacyJei.setItemFromRecipe($r, $0, $1)
 == call mezz.jei.api.gui.IGuiItemStackGroup#setFromRecipe(int,java.lang.Object)
 $C.LegacyJei.setItemFromRecipe($r, $0, $1)
 
+== type mezz.jei.util.Translator
+$C.LegacyJei
+
+== call mezz.jei.util.Translator#translateToLocal(java.lang.String)
+$C.LegacyJei.translateToLocal($0)
+
+== call mezz.jei.util.Translator#translateToLocalFormatted(java.lang.String,java.lang.Object[]) forward-tail
+$C.LegacyJei.translateToLocalFormatted($0)
+
+== type net.minecraft.inventory.AnimalChest
+net.minecraft.inventory.ContainerHorseChest
+
+== type net.minecraft.inventory.IInvBasic
+net.minecraft.inventory.IInventoryChangedListener
+
+== override net.minecraft.inventory.IInvBasic#onInventoryChanged(net.minecraft.inventory.InventoryBasic) retain
+@Override
+public void onInventoryChanged(net.minecraft.inventory.IInventory a0) {
+    if (a0 instanceof net.minecraft.inventory.InventoryBasic) {
+        onInventoryChanged((net.minecraft.inventory.InventoryBasic) a0);
+    }
+}
+
+== type net.minecraft.pathfinding.PathEntity
+net.minecraft.pathfinding.Path
+
+== type net.minecraftforge.event.AttachCapabilitiesEvent$Entity
+net.minecraftforge.event.AttachCapabilitiesEvent<net.minecraft.entity.Entity>
+
+== type net.minecraftforge.event.AttachCapabilitiesEvent$Item
+net.minecraftforge.event.AttachCapabilitiesEvent<net.minecraft.item.ItemStack>
+
+== type net.minecraftforge.event.AttachCapabilitiesEvent$TileEntity
+net.minecraftforge.event.AttachCapabilitiesEvent<net.minecraft.tileentity.TileEntity>
+
+== call net.minecraftforge.event.AttachCapabilitiesEvent$Entity#getEntity()
+$r.getObject()
+
+== call net.minecraftforge.event.AttachCapabilitiesEvent$Item#getItemStack()
+$r.getObject()
+
+== call net.minecraftforge.event.AttachCapabilitiesEvent$Item#getItem()
+($r.getObject() != null ? $r.getObject().getItem() : null)
+
+== call net.minecraftforge.event.AttachCapabilitiesEvent$TileEntity#getTileEntity()
+$r.getObject()
+
 # ---- OreRecipe, Block, World & Item 1.8.9 -> 1.12.2 Compatibility ---------------------------------------------
 
 == call net.minecraftforge.oredict.ShapedOreRecipe#getInput() super
@@ -3155,3 +3277,174 @@ $C.LegacyGameRegistry.getOreRecipeInputList($r.getIngredients())
 == override net.minecraftforge.oredict.ShapedOreRecipe#getInput() retain
 
 == override net.minecraftforge.oredict.ShapelessOreRecipe#getInput() retain
+
+# ---- Stage 7B generic migrations (Particle, ChunkGen, ItemRenderer, Recipes, Blocks, Entities) ----
+
+== call net.minecraft.block.BlockPistonBase#canPush(net.minecraft.block.Block,net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,boolean)
+$C.LegacyWorlds.canPistonPush($0, $1, $2, $3, $4)
+
+== call net.minecraft.client.renderer.ActiveRenderInfo#getPosition()
+net.minecraft.client.renderer.ActiveRenderInfo.getCameraPosition()
+
+== call net.minecraft.block.Block#getBlockColor()
+$C.LegacyWorlds.blockColor($r)
+
+== call net.minecraft.block.Block#getRenderColor(net.minecraft.block.state.IBlockState)
+$C.LegacyModels.blockRenderColor($r, $0)
+
+== call net.minecraft.block.Block#getDamageValue(net.minecraft.world.World,net.minecraft.util.BlockPos)
+$C.LegacyWorlds.getDamageValue($r, $0, $1)
+
+== call net.minecraft.block.Block#canCreatureSpawn(net.minecraft.world.IBlockAccess,net.minecraft.util.BlockPos,net.minecraft.entity.EntityLiving$SpawnPlacementType)
+$r.canCreatureSpawn($0.getBlockState($1), $0, $1, $2)
+
+== call net.minecraft.enchantment.EnchantmentHelper#getFortuneModifier(net.minecraft.entity.EntityLivingBase)
+net.minecraft.enchantment.EnchantmentHelper.getMaxEnchantmentLevel(net.minecraft.init.Enchantments.FORTUNE, $0)
+
+== call net.minecraft.enchantment.EnchantmentHelper#getEnchantmentModifierDamage(net.minecraft.item.ItemStack[],net.minecraft.util.DamageSource)
+net.minecraft.enchantment.EnchantmentHelper.getEnchantmentModifierDamage($C.LegacyItemStacks.asList($0), $1)
+
+== call net.minecraft.world.WorldProvider#getInternalNameSuffix()
+$r.getDimensionType().getSuffix()
+
+== override net.minecraft.world.WorldProvider#getInternalNameSuffix() retain
+# Removed in 1.12.2
+
+== call net.minecraft.item.crafting.CraftingManager#findMatchingRecipe(net.minecraft.inventory.InventoryCrafting,net.minecraft.world.World)
+net.minecraft.item.crafting.CraftingManager.findMatchingResult($0, $1)
+
+== call net.minecraft.item.crafting.CraftingManager#func_180303_b(net.minecraft.inventory.InventoryCrafting,net.minecraft.world.World)
+$C.LegacyItemStacks.toArray(net.minecraft.item.crafting.CraftingManager.getRemainingItems($0, $1))
+
+== call net.minecraft.item.crafting.CraftingManager#getRemainingItems(net.minecraft.inventory.InventoryCrafting,net.minecraft.world.World)
+$C.LegacyItemStacks.toArray(net.minecraft.item.crafting.CraftingManager.getRemainingItems($0, $1))
+
+== call net.minecraft.item.crafting.CraftingManager#addRecipe(net.minecraft.item.crafting.IRecipe)
+$C.LegacyGameRegistry.addRecipe($0)
+
+== get net.minecraft.item.crafting.ShapedRecipes#recipeItems
+$C.LegacyGameRegistry.getRecipeItemStackArray($r.recipeItems)
+
+== get net.minecraft.item.crafting.ShapelessRecipes#recipeItems
+$C.LegacyGameRegistry.getRecipeItemStackList($r.recipeItems)
+
+== get net.minecraft.world.gen.ChunkProviderServer#serverChunkGenerator
+$r.chunkGenerator
+
+== get net.minecraft.world.gen.ChunkProviderFlat#structureGenerators
+$C.LegacyWorlds.flatStructureGenerators($r)
+
+== call net.minecraft.world.gen.structure.MapGenStructure#getClosestStrongholdPos(net.minecraft.world.World,net.minecraft.util.BlockPos)
+$r.getNearestStructurePos($0, $1, false)
+
+== call net.minecraft.client.renderer.EntityRenderer#renderWorldDirections(float)
+$C.LegacyModels.renderWorldDirections($r, $0)
+
+== set net.minecraft.client.particle.EntityFX#noClip
+$r.canCollide = !($v)
+
+== get net.minecraft.client.particle.EntityFX#noClip
+(!$r.canCollide)
+
+== call net.minecraft.client.particle.EntityFX#isEntityAlive()
+$r.isAlive()
+
+== get net.minecraft.client.particle.EntityFX#dimension
+($r.world != null && $r.world.provider != null ? $r.world.provider.getDimension() : 0)
+
+== call net.minecraft.client.particle.EntityFX#getBrightness(float) super
+1.0F
+
+== call net.minecraft.client.particle.EntityFX#getBrightness(float) nonsuper
+1.0F
+
+== override net.minecraft.client.particle.EntityFX#getBrightness(float) retain
+# Removed on Particle; strip @Override
+
+== call net.minecraft.entity.EntityLivingBase#moveEntityWithHeading(float,float) super
+super.travel($0, 0.0F, $1)
+
+== call net.minecraft.entity.EntityLivingBase#moveEntityWithHeading(float,float) nonsuper
+$r.travel($0, 0.0F, $1)
+
+== set net.minecraft.entity.Entity#riddenByEntity
+$C.LegacyEntities.setRiddenByEntity($r, $v)
+
+== call net.minecraft.entity.Entity#addToPlayerScore(net.minecraft.entity.Entity,int)
+$r.awardKillScore($0, $1, net.minecraft.util.DamageSource.GENERIC)
+
+== call net.minecraft.entity.EntityLivingBase#addRandomDrop()
+$C.LegacyEntities.noop()
+
+== get net.minecraft.client.renderer.ItemRenderer#prevEquippedProgress
+$C.LegacyModels.getPrevEquippedProgress($r)
+
+== get net.minecraft.client.renderer.ItemRenderer#equippedProgress
+$C.LegacyModels.getEquippedProgress($r)
+
+== call net.minecraft.client.renderer.ItemRenderer#setLightMapFromPlayer(net.minecraft.client.entity.AbstractClientPlayer)
+$C.LegacyModels.setItemRendererLightmap($r)
+
+== call net.minecraft.client.renderer.ItemRenderer#rotateWithPlayerRotations(net.minecraft.client.entity.EntityPlayerSP,float)
+$C.LegacyModels.rotateItemRendererArm($r, $1)
+
+== call net.minecraft.client.renderer.ItemRenderer#renderPlayerArm(net.minecraft.client.entity.AbstractClientPlayer,float,float)
+$C.LegacyModels.renderPlayerArm($r, $1, $2)
+
+== call net.minecraft.client.renderer.entity.layers.LayerArmorBase#getCurrentArmor(net.minecraft.entity.EntityLivingBase,int)
+$0.getItemStackFromSlot($C.LegacyEntities.equipmentSlot($1))
+
+== call net.minecraft.client.renderer.entity.layers.LayerArmorBase#setModelPartVisible(net.minecraft.client.model.ModelBase,int)
+$r.setModelSlotVisible($0, $C.LegacyEntities.equipmentSlot($1))
+
+== call net.minecraft.client.renderer.entity.layers.LayerBipedArmor#setModelPartVisible(net.minecraft.client.model.ModelBiped,int)
+$r.setModelSlotVisible($0, $C.LegacyEntities.equipmentSlot($1))
+
+== call net.minecraft.client.renderer.entity.layers.LayerArmorBase#getArmorResource(net.minecraft.entity.Entity,net.minecraft.item.ItemStack,int,java.lang.String)
+$r.getArmorResource($0, $1, $C.LegacyEntities.equipmentSlot($2), $3)
+
+== call net.minecraft.server.management.PreYggdrasilConverter#getStringUUIDFromName(java.lang.String)
+net.minecraft.server.management.PreYggdrasilConverter.convertMobOwnerIfNeeded(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance(), $0)
+
+== get net.minecraft.world.World#activeChunkSet
+$C.LegacyWorlds.activeChunkSet($r)
+
+== call net.minecraft.pathfinding.PathNavigateGround#getAvoidsWater()
+$C.LegacyEntities.getAvoidsWater($r)
+
+== call net.minecraft.block.BlockFalling#canFallInto(net.minecraft.world.World,net.minecraft.util.BlockPos)
+net.minecraft.block.BlockFalling.canFallThrough($0.getBlockState($1))
+
+== call net.minecraft.block.BlockFalling#onEndFalling(net.minecraft.world.World,net.minecraft.util.BlockPos)
+$r.onEndFalling($0, $1, $0.getBlockState($1), $0.getBlockState($1))
+
+== new net.minecraft.entity.EntityList$EntityEggInfo(int,int,int)
+$C.LegacyEntities.newEntityEggInfo($0, $1, $2)
+
+== call net.minecraft.item.ItemStack#getTooltip(net.minecraft.entity.player.EntityPlayer,boolean)
+$r.getTooltip($0, $1 ? net.minecraft.client.util.ITooltipFlag.TooltipFlags.ADVANCED : net.minecraft.client.util.ITooltipFlag.TooltipFlags.NORMAL)
+
+== call net.minecraft.world.World#notifyBlockOfStateChange(net.minecraft.util.BlockPos,net.minecraft.block.Block)
+$C.LegacyWorlds.notifyBlockOfStateChange($r, $0, $1)
+
+== call net.minecraft.item.ItemStack#onBlockDestroyed(net.minecraft.world.World,net.minecraft.block.Block,net.minecraft.util.BlockPos,net.minecraft.entity.player.EntityPlayer)
+$r.onBlockDestroyed($0, $0.getBlockState($2), $2, $3)
+
+== call net.minecraft.tileentity.TileEntity#getDescriptionPacket() super
+super.getUpdatePacket()
+
+== call net.minecraft.tileentity.TileEntity#getDescriptionPacket() nonsuper
+$r.getUpdatePacket()
+
+== type net.minecraft.block.BlockDirectional
+net.minecraft.block.BlockHorizontal
+
+== override net.minecraftforge.fluids.BlockFluidBase#getMaxRenderHeightMeta() rename
+@Override
+public int getMaxRenderHeightMeta() {
+    int m = this.$self();
+    return m < 0 ? 0 : (m > 15 ? 15 : m);
+}
+
+== call net.minecraft.entity.EntityList#getClassFromID(int)
+$C.LegacyEntities.getClassFromId($0)

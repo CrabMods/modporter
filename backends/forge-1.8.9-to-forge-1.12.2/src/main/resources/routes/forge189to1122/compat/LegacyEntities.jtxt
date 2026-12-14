@@ -1,4 +1,5 @@
 // AT: public net.minecraft.entity.passive.EntityTameable field_70911_d # aiSit
+// AT: public net.minecraft.entity.monster.EntitySlime func_70799_a(IZ)V # setSlimeSize
 package $C;
 
 import java.util.ArrayList;
@@ -15,6 +16,7 @@ import net.minecraft.entity.EntityLiving;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.ai.EntityAISit;
 import net.minecraft.entity.monster.EntitySkeleton;
+import net.minecraft.entity.monster.EntitySlime;
 import net.minecraft.entity.monster.EntitySpider;
 import net.minecraft.entity.monster.EntityWitherSkeleton;
 import net.minecraft.entity.passive.AbstractHorse;
@@ -54,6 +56,9 @@ public final class LegacyEntities {
             hasColorModifier = hasColorModifierIn;
         }
     }
+
+    private static final Map<Integer, Class<? extends Entity>> CUSTOM_ID_TO_CLASS =
+        new LinkedHashMap<Integer, Class<? extends Entity>>();
 
     private LegacyEntities() {}
 
@@ -173,6 +178,29 @@ public final class LegacyEntities {
         }
     }
 
+    public static boolean getAvoidsWater(PathNavigate nav) {
+        return !(nav instanceof PathNavigateGround) || !((PathNavigateGround) nav).getCanSwim();
+    }
+
+    public static void setSlimeSize(EntitySlime slime, int size) {
+        if (slime != null) {
+            slime.setSlimeSize(size, true);
+        }
+    }
+
+    public static void setRiddenByEntity(Entity vehicle, Entity rider) {
+        if (vehicle == null) {
+            return;
+        }
+        if (rider == null) {
+            vehicle.removePassengers();
+        } else {
+            rider.startRiding(vehicle, true);
+        }
+    }
+
+    public static void noop() {}
+
     public static EntityTippedArrow createArrow(World world, EntityLivingBase shooter, float velocity) {
         EntityTippedArrow arrow = new EntityTippedArrow(world, shooter);
         arrow.shoot(shooter, shooter.rotationPitch, shooter.rotationYaw, 0.0F, velocity, 1.0F);
@@ -277,10 +305,6 @@ public final class LegacyEntities {
         if (entity != null) {
             return entity;
         }
-        Class<? extends Entity> clazz = EntityList.getClassFromName(name);
-        if (clazz != null) {
-            return EntityList.newEntity(clazz, world);
-        }
         for (ResourceLocation key : EntityList.getEntityNameList()) {
             String legacy = EntityList.getTranslationName(key);
             if (name.equals(legacy) || name.equals(key.getResourcePath())) {
@@ -316,8 +340,9 @@ public final class LegacyEntities {
         return map;
     }
 
-    public static Map<String, Class<? extends Entity>> stringToClassMapping() {
-        Map<String, Class<? extends Entity>> map = new HashMap<String, Class<? extends Entity>>();
+    @SuppressWarnings("rawtypes")
+    public static Map<String, Class> stringToClassMapping() {
+        Map<String, Class> map = new HashMap<String, Class>();
         for (ResourceLocation rl : EntityList.getEntityNameList()) {
             Class<? extends Entity> cls = EntityList.getClass(rl);
             if (cls != null) {
@@ -331,12 +356,22 @@ public final class LegacyEntities {
         return map;
     }
 
+    @SuppressWarnings("unchecked")
     public static Map<Integer, Class<? extends Entity>> idToClassMapping() {
-        Map<Integer, Class<? extends Entity>> map = new HashMap<Integer, Class<? extends Entity>>();
+        Map<Integer, Class<? extends Entity>> map = new LinkedHashMap<Integer, Class<? extends Entity>>() {
+            @Override
+            public Class<? extends Entity> put(Integer key, Class<? extends Entity> value) {
+                if (key != null && value != null) {
+                    CUSTOM_ID_TO_CLASS.put(key, value);
+                }
+                return super.put(key, value);
+            }
+        };
+        map.putAll(CUSTOM_ID_TO_CLASS);
         for (ResourceLocation rl : EntityList.getEntityNameList()) {
             Class<? extends Entity> cls = EntityList.getClass(rl);
             if (cls != null) {
-                int id = EntityList.getID(cls);
+                int id = getIdForClass(cls);
                 if (id >= 0) {
                     map.put(id, cls);
                 }
@@ -350,7 +385,7 @@ public final class LegacyEntities {
         for (ResourceLocation rl : EntityList.getEntityNameList()) {
             Class<? extends Entity> cls = EntityList.getClass(rl);
             if (cls != null) {
-                int id = EntityList.getID(cls);
+                int id = getIdForClass(cls);
                 if (id >= 0) {
                     map.put(cls, id);
                 }
@@ -360,11 +395,24 @@ public final class LegacyEntities {
     }
 
     public static Map<Integer, EntityList.EntityEggInfo> entityEggsById() {
-        Map<Integer, EntityList.EntityEggInfo> map = new LinkedHashMap<Integer, EntityList.EntityEggInfo>();
+        Map<Integer, EntityList.EntityEggInfo> map = new LinkedHashMap<Integer, EntityList.EntityEggInfo>() {
+            @Override
+            public EntityList.EntityEggInfo put(Integer key, EntityList.EntityEggInfo value) {
+                if (value != null && value.spawnedID != null) {
+                    EntityList.ENTITY_EGGS.put(value.spawnedID, value);
+                    net.minecraftforge.fml.common.registry.EntityEntry entry =
+                        net.minecraftforge.fml.common.registry.ForgeRegistries.ENTITIES.getValue(value.spawnedID);
+                    if (entry != null && entry.getEgg() == null) {
+                        entry.setEgg(value);
+                    }
+                }
+                return super.put(key, value);
+            }
+        };
         for (Map.Entry<ResourceLocation, EntityList.EntityEggInfo> entry : EntityList.ENTITY_EGGS.entrySet()) {
             Class<? extends Entity> cls = EntityList.getClass(entry.getKey());
             if (cls != null) {
-                int id = EntityList.getID(cls);
+                int id = getIdForClass(cls);
                 if (id >= 0) {
                     map.put(id, entry.getValue());
                 }
@@ -373,8 +421,43 @@ public final class LegacyEntities {
         return map;
     }
 
+    public static Class<? extends Entity> getClassFromId(int id) {
+        net.minecraftforge.fml.common.registry.EntityEntry entry =
+            net.minecraftforge.registries.GameData.getEntityRegistry().getValue(id);
+        if (entry != null) {
+            return entry.getEntityClass();
+        }
+        return CUSTOM_ID_TO_CLASS.get(id);
+    }
+
+    public static int getIdForClass(Class<? extends Entity> cls) {
+        if (cls == null) {
+            return -1;
+        }
+        net.minecraftforge.fml.common.registry.EntityEntry entry =
+            net.minecraftforge.fml.common.registry.EntityRegistry.getEntry(cls);
+        if (entry != null) {
+            return net.minecraftforge.registries.GameData.getEntityRegistry().getID(entry);
+        }
+        for (Map.Entry<Integer, Class<? extends Entity>> e : CUSTOM_ID_TO_CLASS.entrySet()) {
+            if (e.getValue() == cls) {
+                return e.getKey().intValue();
+            }
+        }
+        return -1;
+    }
+
+    public static EntityList.EntityEggInfo newEntityEggInfo(int id, int primaryColor, int secondaryColor) {
+        Class<? extends Entity> cls = getClassFromId(id);
+        ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
+        if (key == null) {
+            key = new ResourceLocation("modporter", "legacy_entity_" + id);
+        }
+        return new EntityList.EntityEggInfo(key, primaryColor, secondaryColor);
+    }
+
     public static String getStringFromId(int id) {
-        Class<? extends Entity> cls = EntityList.getClassFromID(id);
+        Class<? extends Entity> cls = getClassFromId(id);
         ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
         if (key == null) {
             return null;
@@ -384,14 +467,18 @@ public final class LegacyEntities {
     }
 
     public static int getEntityId(Entity entity) {
-        return entity == null ? 0 : EntityList.getID(entity.getClass());
+        if (entity == null) {
+            return 0;
+        }
+        int id = getIdForClass(entity.getClass());
+        return id >= 0 ? id : 0;
     }
 
     public static Entity spawnCreatureById(World world, int id, double x, double y, double z) {
         if (world == null) {
             return null;
         }
-        Class<? extends Entity> cls = EntityList.getClassFromID(id);
+        Class<? extends Entity> cls = getClassFromId(id);
         ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
         return key != null ? net.minecraft.item.ItemMonsterPlacer.spawnCreature(world, key, x, y, z) : null;
     }

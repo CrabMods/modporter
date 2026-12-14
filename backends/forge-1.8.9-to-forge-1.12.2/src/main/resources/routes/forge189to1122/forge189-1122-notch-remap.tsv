@@ -2042,7 +2042,7 @@ C	ky	net/minecraft/world/demo/DemoWorldManager	net/minecraft/server/management/D
 C	kx	net/minecraft/world/demo/DemoWorldServer	net/minecraft/world/WorldServerDemo	oi
 C	anu	net/minecraft/world/gen/ChunkProviderDebug	net/minecraft/world/gen/ChunkGeneratorDebug	ayy
 C	anv	net/minecraft/world/gen/ChunkProviderFlat	net/minecraft/world/gen/ChunkGeneratorFlat	ayz
-C	aoa	net/minecraft/world/gen/ChunkProviderGenerate	net/minecraft/world/gen/ChunkGeneratorEnd	azf
+C	aoa	net/minecraft/world/gen/ChunkProviderGenerate	net/minecraft/world/gen/ChunkGeneratorOverworld	azf
 C	anw	net/minecraft/world/gen/ChunkProviderHell	net/minecraft/world/gen/ChunkGeneratorHell	azd
 C	ld	net/minecraft/world/gen/ChunkProviderServer	net/minecraft/world/gen/ChunkProviderServer	on
 C	ant	net/minecraft/world/gen/ChunkProviderSettings	net/minecraft/world/gen/ChunkGeneratorSettings	ayx

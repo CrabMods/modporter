@@ -133,11 +133,17 @@ public final class LegacyGameRegistry {
         return registerBlock(block, new ItemBlock(block), name);
     }
 
-    public static Block registerBlock(Block block, Class<? extends ItemBlock> ignoredItemClass, String name) {
-        if (ignoredItemClass == null) {
+    public static Block registerBlock(Block block, Class<? extends ItemBlock> itemClass, String name) {
+        if (itemClass == null) {
             return registerBlock(block, (ItemBlock) null, name);
         }
-        return registerBlock(block, new ItemBlock(block), name);
+        ItemBlock instantiated = instantiateItemBlock(itemClass, block);
+        return registerBlock(block, instantiated != null ? instantiated : new ItemBlock(block), name);
+    }
+
+    private static ItemBlock instantiateItemBlock(Class<? extends ItemBlock> itemClass, Block block) {
+        /* $ITEM_BLOCK_DISPATCH */
+        return null;
     }
 
     public static Block registerBlock(Block block, ItemBlock itemBlock, String name) {
@@ -335,6 +341,38 @@ public final class LegacyGameRegistry {
         return matching.length == 1 ? matching[0] : java.util.Arrays.asList(matching);
     }
 
+    private static ItemStack firstMatchingStack(Ingredient ing) {
+        if (ing == null || ing == Ingredient.EMPTY) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack[] matching = ing.getMatchingStacks();
+        return (matching != null && matching.length > 0 && matching[0] != null) ? matching[0] : ItemStack.EMPTY;
+    }
+
+    public static ItemStack[] getRecipeItemStackArray(NonNullList<Ingredient> ingredients) {
+        if (ingredients == null) {
+            return new ItemStack[0];
+        }
+        ItemStack[] out = new ItemStack[ingredients.size()];
+        for (int i = 0; i < ingredients.size(); i++) {
+            out[i] = firstMatchingStack(ingredients.get(i));
+        }
+        return out;
+    }
+
+    public static java.util.List<ItemStack> getRecipeItemStackList(NonNullList<Ingredient> ingredients) {
+        java.util.List<ItemStack> out = new java.util.ArrayList<ItemStack>();
+        if (ingredients == null) {
+            return out;
+        }
+        for (Ingredient ing : ingredients) {
+            if (ing != null && ing != Ingredient.EMPTY) {
+                out.add(firstMatchingStack(ing));
+            }
+        }
+        return out;
+    }
+
     @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
     private static final class ClientStateHooks {
         private static final net.minecraft.client.renderer.block.statemap.IStateMapper EMPTY_MAPPER =
@@ -366,6 +404,12 @@ public final class LegacyGameRegistry {
                     net.minecraft.util.EnumBlockRenderType renderType = block.getRenderType(block.getDefaultState());
                     if (renderType == net.minecraft.util.EnumBlockRenderType.INVISIBLE) {
                         net.minecraftforge.client.model.ModelLoader.setCustomStateMapper(block, EMPTY_MAPPER);
+                        Item item = Item.getItemFromBlock(block);
+                        net.minecraft.util.ResourceLocation regName = block.getRegistryName();
+                        if (item != net.minecraft.init.Items.AIR && regName != null
+                            && !hasItemModelResource(regName) && !hasInventoryBlockState(regName)) {
+                            net.minecraft.client.renderer.block.model.ModelBakery.registerItemVariants(item);
+                        }
                     } else if (renderType == net.minecraft.util.EnumBlockRenderType.ENTITYBLOCK_ANIMATED) {
                         net.minecraft.util.ResourceLocation regName = block.getRegistryName();
                         if (regName != null && !hasBlockStateResource(regName)) {
@@ -378,16 +422,26 @@ public final class LegacyGameRegistry {
         }
 
         private static boolean hasBlockStateResource(net.minecraft.util.ResourceLocation regName) {
+            return hasResource(new net.minecraft.util.ResourceLocation(
+                regName.getResourceDomain(),
+                "blockstates/" + regName.getResourcePath() + ".json"
+            ));
+        }
+
+        private static boolean hasItemModelResource(net.minecraft.util.ResourceLocation regName) {
+            return hasResource(new net.minecraft.util.ResourceLocation(
+                regName.getResourceDomain(),
+                "models/item/" + regName.getResourcePath() + ".json"
+            ));
+        }
+
+        private static boolean hasResource(net.minecraft.util.ResourceLocation loc) {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
             if (mc == null || mc.getResourceManager() == null) {
                 return false;
             }
-            net.minecraft.util.ResourceLocation bsLoc = new net.minecraft.util.ResourceLocation(
-                regName.getResourceDomain(),
-                "blockstates/" + regName.getResourcePath() + ".json"
-            );
             try {
-                net.minecraft.client.resources.IResource res = mc.getResourceManager().getResource(bsLoc);
+                net.minecraft.client.resources.IResource res = mc.getResourceManager().getResource(loc);
                 if (res != null) {
                     try {
                         res.close();
@@ -399,6 +453,45 @@ public final class LegacyGameRegistry {
                 return false;
             } catch (RuntimeException ignored) {
                 return false;
+            }
+            return false;
+        }
+
+        private static boolean hasInventoryBlockState(net.minecraft.util.ResourceLocation regName) {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            if (mc == null || mc.getResourceManager() == null) {
+                return false;
+            }
+            net.minecraft.util.ResourceLocation bsLoc = new net.minecraft.util.ResourceLocation(
+                regName.getResourceDomain(),
+                "blockstates/" + regName.getResourcePath() + ".json"
+            );
+            net.minecraft.client.resources.IResource res = null;
+            try {
+                res = mc.getResourceManager().getResource(bsLoc);
+                if (res == null) {
+                    return false;
+                }
+                java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(res.getInputStream(), "UTF-8")
+                );
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.indexOf("\"inventory\"") >= 0) {
+                        return true;
+                    }
+                }
+            } catch (java.io.IOException ignored) {
+                return false;
+            } catch (RuntimeException ignored) {
+                return false;
+            } finally {
+                if (res != null) {
+                    try {
+                        res.close();
+                    } catch (java.io.IOException ignored) {
+                    }
+                }
             }
             return false;
         }

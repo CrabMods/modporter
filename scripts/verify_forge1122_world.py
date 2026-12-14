@@ -41,16 +41,24 @@ def validate_support_blocks(raw, namespace, expected_items=None):
     return cleaned
 
 def validate_block_item_nbt(raw, namespace, expected_items=None):
-    require(isinstance(raw, dict), "Bad expectedBlockItemNbt mapping")
+    return _validate_nbt_map(raw, namespace, "expectedBlockItemNbt", expected_items=expected_items)
+
+
+def validate_mob_nbt(raw, namespace):
+    return _validate_nbt_map(raw, namespace, "expectedMobNbt")
+
+
+def _validate_nbt_map(raw, namespace, label, expected_items=None):
+    require(isinstance(raw, dict), f"Bad {label} mapping")
     cleaned = {}
     for key, value in sorted(raw.items()):
         require(isinstance(key, str) and ID.fullmatch(key) and key.partition(":")[0] == namespace,
-                "Bad expectedBlockItemNbt key: " + str(key))
+                f"Bad {label} key: " + str(key))
         if expected_items is not None:
-            require(key in expected_items, "expectedBlockItemNbt key not in inventory: " + key)
+            require(key in expected_items, f"{label} key not in inventory: " + key)
         require(isinstance(value, str) and value == value.strip() and value.startswith("{")
                 and value.endswith("}") and value != "{}",
-                "Bad expectedBlockItemNbt SNBT for " + key)
+                f"Bad {label} SNBT for " + key)
         cleaned[key] = value
     return cleaned
 
@@ -599,6 +607,9 @@ def check_plan(root, process, namespace, role, session, allow_empty=None, allow_
         self_despawning = inputs_meta.get("selfDespawningMobs") or []
         if self_despawning:
             settings["selfDespawningMobs"] = ",".join(self_despawning)
+        mob_nbt = inputs_meta.get("mobNbt") or {}
+        if mob_nbt:
+            settings["mobNbt"] = encode_block_item_nbt(mob_nbt)
     require(plan["jvmArgs"] == ["-Dmodporter.probe." + k + "=" + v for k, v in settings.items()],
             "Unbound probe settings")
     require(re.fullmatch(r"[0-9a-f]{64}", process["adapterSha256"]), "Missing launch adapter")
@@ -648,6 +659,7 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
             "Bad expectedSneakPlacedBlocks inventory")
     expected_support=validate_support_blocks(manifest.get("expectedSupportBlocks",{}),namespace,set(expected))
     expected_nbt=validate_block_item_nbt(manifest.get("expectedBlockItemNbt",{}),namespace,set(expected))
+    expected_mob_nbt=validate_mob_nbt(manifest.get("expectedMobNbt",{}),namespace)
     expected_unplaceable=manifest.get("expectedUnplaceableBlocks",[])
     require(isinstance(expected_unplaceable,list) and
             all(isinstance(s,str) and content.ID.fullmatch(s) and s.partition(":")[0]==namespace for s in expected_unplaceable)
@@ -722,6 +734,12 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
     }
     require(observed_nbt == expected_nbt,
             f"Expected block item NBT mismatch: {sorted(observed_nbt.items())} != {sorted(expected_nbt.items())}")
+    observed_mob_nbt = {
+        k.split("/", 1)[1]: s["mobNbt"] for k, s in world["observations"].items()
+        if k.startswith("MOB/") and "mobNbt" in s
+    }
+    require(observed_mob_nbt == expected_mob_nbt,
+            f"Expected mob NBT mismatch: {sorted(observed_mob_nbt.items())} != {sorted(expected_mob_nbt.items())}")
     observed_unplaceable = {
         k.split("/", 1)[1] for k, s in world["observations"].items()
         if k.startswith("BLOCK/") and s.get("unplaceable") is True

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import uuid
 
+import hidden_desktop
 import verify_forge1122_world as reader
 
 
@@ -75,7 +76,12 @@ def runtime_inputs(args, role, adapter, jars, before):
     if role == "dedicated":
         eula = args.eula.resolve(strict=True)
         before[eula] = reader.sha(eula)
-    scripts = [Path(__file__).resolve(), Path(reader.__file__).resolve(), Path(content.__file__).resolve()]
+    scripts = [
+        Path(__file__).resolve(),
+        Path(reader.__file__).resolve(),
+        Path(content.__file__).resolve(),
+        Path(hidden_desktop.__file__).resolve(),
+    ]
     before.update({file: reader.sha(file) for file in scripts})
     record = dict(role=role, namespace=args.namespace, executable=platform.python_version(),
                   platform=platform.platform(), profile=bool(args.profile), adapter=str(adapter),
@@ -106,10 +112,42 @@ def runtime_inputs(args, role, adapter, jars, before):
         self_despawning = sorted(set((getattr(args, "self_despawning_mobs", None) or ())))
         if self_despawning:
             record["selfDespawningMobs"] = self_despawning
+        mob_nbt = getattr(args, "mob_nbt", None) or {}
+        if mob_nbt:
+            record["mobNbt"] = dict(sorted(mob_nbt.items()))
         inherited_digest = getattr(args, "inherited_assets_digest", None)
         if inherited_digest:
             record["inheritedAssetsDigest"] = inherited_digest
     return record
+
+
+def prepare_silent_client_config(root: Path) -> None:
+    """Disable splash window, mute all sound channels, and lock windowed/unpaused options."""
+    config_dir = root / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "splash.properties").write_text("enabled=false\n", encoding="ascii")
+    (root / "options.txt").write_text(
+        "\n".join(
+            [
+                "soundCategory_master:0.0",
+                "soundCategory_music:0.0",
+                "soundCategory_record:0.0",
+                "soundCategory_weather:0.0",
+                "soundCategory_block:0.0",
+                "soundCategory_hostile:0.0",
+                "soundCategory_neutral:0.0",
+                "soundCategory_player:0.0",
+                "soundCategory_ambient:0.0",
+                "soundCategory_voice:0.0",
+                "narrator:0",
+                "pauseOnLostFocus:false",
+                "fullscreen:false",
+                "maxFps:60",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def recheck(root, role, namespace, candidate, probe, manifest, lock):
@@ -167,6 +205,7 @@ def run(args):
         args.canceled_drops = sorted(set(manifest_data.get("expectedCanceledDrops") or ()))
         args.self_clearing_items = sorted(set(manifest_data.get("expectedSelfClearingItems") or ()))
         args.self_despawning_mobs = sorted(set(manifest_data.get("expectedSelfDespawningMobs") or ()))
+        args.mob_nbt = reader.validate_mob_nbt(manifest_data.get("expectedMobNbt") or {}, args.namespace)
         if manifest_data.get("expectedInheritedAssetDiagnostics") is not None:
             inherited = reader.validate_inherited_asset_diagnostics(
                 manifest_data["expectedInheritedAssetDiagnostics"],
@@ -225,6 +264,8 @@ def run(args):
         settings["selfClearingItems"]=",".join(args.self_clearing_items)
     if role=="integrated" and getattr(args, "self_despawning_mobs", None):
         settings["selfDespawningMobs"]=",".join(args.self_despawning_mobs)
+    if role=="integrated" and getattr(args, "mob_nbt", None):
+        settings["mobNbt"]=reader.encode_block_item_nbt(args.mob_nbt)
     jvm=["-Dmodporter.probe."+key+"="+value for key,value in settings.items()]
     session_file=root/"launch-plan.json"
     session_file.write_text(json.dumps({"gameDir":str(root),"jvmArgs":jvm,"role":role,"session":session,
@@ -237,11 +278,45 @@ def run(args):
     if args.profile:
         command, private_inputs = configured_profile(adapter, role, root, jvm)
         before.update(private_inputs)
-    with (root/"console.log").open("xb") as log:
-        rc=subprocess.run(command,cwd=root,stdout=log,stderr=subprocess.STDOUT,
-                          stdin=subprocess.DEVNULL,check=False).returncode
+    child_env = os.environ.copy()
+    desktop_name = None
+    if role == "integrated":
+        prepare_silent_client_config(root)
+        child_env["ALSOFT_DRIVERS"] = "null"
+        if os.name == "nt":
+            desktop_name = f"modporter-hidden-{session[:12]}"
+    with (root / "console.log").open("xb") as log:
+        if role == "integrated" and os.name == "nt":
+            rc = hidden_desktop.run_hidden_desktop(
+                command, cwd=root, stdout_file=log, env=child_env, desktop_name=desktop_name
+            )
+        elif os.name == "nt":
+            rc = subprocess.run(
+                command, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, env=child_env,
+                creationflags=subprocess.CREATE_NO_WINDOW, check=False,
+            ).returncode
+        else:
+            rc = subprocess.run(
+                command, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, env=child_env, check=False,
+            ).returncode
     record=dict(exit=rc,session=session,artifactSha256=before[candidate],probeSha256=before[probe],
                 adapterSha256=before[adapter],launchPlanSha256=plan_sha,role=role,inputsSha256=inputs_sha)
+    if role == "integrated":
+        record["desktopIsolation"] = dict(
+            enabled=(os.name == "nt"),
+            hidden=(os.name == "nt"),
+            unfocused=(os.name == "nt"),
+            cursorFree=(os.name == "nt"),
+            windowed=True,
+            silentDevice=True,
+            clipboardIsolated=(os.name == "nt"),
+            splashDisabled=True,
+            alsoftDriver="null",
+            fpsLimit=60,
+            desktop=desktop_name,
+        )
     logs=[root/"console.log",root/"logs/latest.log"]
     record["logs"]=[reader.sha(q) if q.is_file() else None for q in logs]
     if role=="integrated":

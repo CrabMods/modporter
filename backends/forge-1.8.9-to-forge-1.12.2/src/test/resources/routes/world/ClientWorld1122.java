@@ -66,6 +66,7 @@ public final class ClientWorld1122 {
     private final Set<String> sneakPlacedBlocks = new HashSet<>();
     private Map<String, Block> supportBlocks;
     private Map<String, String> blockItemNbt;
+    private Map<String, String> mobNbt;
     private Set<String> unplaceableBlocks;
     private volatile Block currentSupport = Blocks.STONE;
     private Minecraft game;
@@ -133,6 +134,7 @@ public final class ClientWorld1122 {
         }
         supportBlocks = LiveContent.parseSupportBlocks();
         blockItemNbt = LiveContent.parseBlockItemNbt();
+        mobNbt = LiveContent.parseMobNbt();
         unplaceableBlocks = LiveContent.parseUnplaceableBlocks();
         game = Minecraft.getMinecraft();
         home = new File(System.getProperty("modporter.probe.root")).getCanonicalFile();
@@ -266,6 +268,10 @@ public final class ClientWorld1122 {
         selfDespawning = selfDespawningMobs.contains(id);
         sample=EntityList.createEntityByIDFromName(new ResourceLocation(id),world);
         require(sample instanceof EntityLivingBase && sample.getClass()==live.creatures.get(id).getEntityClass(),"Wrong creature "+id);
+        String nbt = mobNbt.get(id);
+        if (nbt != null) {
+            ((EntityLivingBase) sample).readEntityFromNBT(LiveContent.parseNbt(nbt));
+        }
         sample.setPosition(pos.getX()+0.5,pos.getY(),pos.getZ()+0.5);
         entityId=sample.getEntityId();
         require(world.spawnEntity(sample),"Canceled spawn is not a grounded or living observation: "+id);
@@ -340,6 +346,7 @@ public final class ClientWorld1122 {
             result.put("networkId", entityId);
             result.put("serverTicks", ticks);
             result.put("selfDespawned", true);
+            if (mobNbt.containsKey(id)) result.put("mobNbt", mobNbt.get(id));
         } else {
             require(sample.isEntityAlive() && world.getEntityByID(entityId)==sample && sample.ticksExisted>0,"No living tracked instance");
             result.put("uuid",sample.getUniqueID().toString()); result.put("networkId",entityId);
@@ -349,7 +356,10 @@ public final class ClientWorld1122 {
                 require(inputs.equals(Arrays.asList(INPUTS)),"Incomplete input sequence");
                 result.put("held",true); result.put("onGround",sample.onGround);
                 result.put("inputs",new ArrayList<>(inputs));
-            } else require(((EntityLivingBase)sample).getHealth()>0,"Lost creature");
+            } else {
+                require(((EntityLivingBase)sample).getHealth()>0,"Lost creature");
+                if (mobNbt.containsKey(id)) result.put("mobNbt", mobNbt.get(id));
+            }
         }
         result.put("clientLoaded",true);
         log("OK "+key+" "+JSON.toJson(result));

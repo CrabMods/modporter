@@ -31,21 +31,27 @@ package com.modporter.validation.forge1122;import com.google.gson.Gson;import ja
         require(tag != null && !"{}".equals(String.valueOf(tag)), "Empty block item NBT: " + snbt);
         return tag;
     }
-    static Map<String, String> parseBlockItemNbt() {
+    static Map<String, String> parseNbtMap(String propName, String label) {
         Map<String, String> result = new TreeMap<>();
-        String raw = System.getProperty("modporter.probe.blockItemNbt", "");
+        String raw = System.getProperty(propName, "");
         for (String entry : raw.split(",")) {
             String trimmed = entry.trim();
             if (trimmed.isEmpty()) continue;
             int eq = trimmed.indexOf('=');
-            require(eq > 0 && eq + 1 < trimmed.length(), "Bad blockItemNbt entry: " + trimmed);
-            String blockId = trimmed.substring(0, eq).trim();
+            require(eq > 0 && eq + 1 < trimmed.length(), "Bad " + label + " entry: " + trimmed);
+            String keyId = trimmed.substring(0, eq).trim();
             String encoded = trimmed.substring(eq + 1).trim();
             String snbt = new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
             parseNbt(snbt);
-            require(result.put(blockId, snbt) == null, "Duplicate blockItemNbt entry: " + blockId);
+            require(result.put(keyId, snbt) == null, "Duplicate " + label + " entry: " + keyId);
         }
         return result;
+    }
+    static Map<String, String> parseBlockItemNbt() {
+        return parseNbtMap("modporter.probe.blockItemNbt", "blockItemNbt");
+    }
+    static Map<String, String> parseMobNbt() {
+        return parseNbtMap("modporter.probe.mobNbt", "mobNbt");
     }
     static ItemStack buildStack(Item item, String snbt) {
         ItemStack stack = new ItemStack(item, 1);

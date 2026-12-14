@@ -205,6 +205,20 @@ class IntakeForge189JarTest(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
+            empty_enum_java = pkg_dir / "SampleEmptyEnum.java"
+            empty_enum_java.write_text(
+                "package com.example;\n"
+                "public enum SampleEmptyEnum {\n"
+                "    @Deprecated\n"
+                "    public static int helper() {\n"
+                "        return NestedUtil.X;\n"
+                "    }\n"
+                "    static enum NestedUtil {\n"
+                "        private static final int X = 7;\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
 
             env = intake.clean_java_env()
             subprocess.run(
@@ -225,14 +239,82 @@ class IntakeForge189JarTest(unittest.TestCase):
                 text=True,
                 env=env,
             )
-            self.assertIn("normalized_files=1", proc.stdout)
+            self.assertIn("normalized_files=2", proc.stdout)
             self.assertIn("switch_blocks=2", proc.stdout)
             self.assertIn("raw_foreach=1", proc.stdout)
             self.assertIn("narrowed_locals=1", proc.stdout)
+            self.assertIn("empty_enums=2", proc.stdout)
 
             # Verify the normalized source now compiles cleanly under javac!
             subprocess.run(
-                [str(JAVAC_EXE), "--release", "8", "-d", str(out_cls), str(sample_java)],
+                [str(JAVAC_EXE), "--release", "8", "-d", str(out_cls), str(sample_java), str(empty_enum_java)],
+                check=True,
+                env=env,
+            )
+
+            # Also verify generic raw PropertyEnum parameterization (create & anonymous constructor)
+            prop_src = root / "prop_src"
+            prop_pkg = prop_src / "net" / "minecraft" / "block" / "properties"
+            mod_pkg = prop_src / "com" / "example"
+            prop_cls = root / "prop_cls"
+            prop_pkg.mkdir(parents=True)
+            mod_pkg.mkdir(parents=True)
+            prop_cls.mkdir(parents=True)
+            (prop_pkg / "PropertyEnum.java").write_text(
+                "package net.minecraft.block.properties;\n"
+                "import java.util.Collection;\n"
+                "public class PropertyEnum<T extends Enum<T>> {\n"
+                "    protected PropertyEnum(String name, Class<T> valueClass, Collection<T> allowed) {}\n"
+                "    public static <T extends Enum<T>> PropertyEnum<T> create(String name, Class<T> clazz) {\n"
+                "        return new PropertyEnum<T>(name, clazz, java.util.Collections.<T>emptyList());\n"
+                "    }\n"
+                "    public T readValue() { return null; }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            prop_sample = mod_pkg / "SampleProps.java"
+            prop_sample.write_text(
+                "package com.example;\n"
+                "import net.minecraft.block.properties.PropertyEnum;\n"
+                "public class SampleProps {\n"
+                "    public enum MyEnum { A, B }\n"
+                "    public static final PropertyEnum PART = PropertyEnum.create(\"part\", MyEnum.class);\n"
+                "    public static final PropertyEnum PLANE = new PropertyEnum(\"plane\", MyEnum.class, java.util.Collections.emptyList()) {};\n"
+                "    public MyEnum readBoth() {\n"
+                "        MyEnum a = PART.readValue();\n"
+                "        MyEnum b = PLANE.readValue();\n"
+                "        return a != null ? a : b;\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            prop_proc = subprocess.run(
+                [
+                    str(JAVA_EXE),
+                    "-cp",
+                    f"{classes_dir}{os.pathsep}{MODPORTER_JAR}",
+                    "NormalizeDecompiledJava",
+                    str(prop_src),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertIn("raw_property_enums=2", prop_proc.stdout)
+            prop_after = prop_sample.read_text(encoding="utf-8")
+            self.assertIn("PropertyEnum<MyEnum> PART = PropertyEnum.create(\"part\", MyEnum.class);", prop_after)
+            self.assertIn("PropertyEnum<MyEnum> PLANE = new PropertyEnum<MyEnum>(\"plane\", MyEnum.class", prop_after)
+            subprocess.run(
+                [
+                    str(JAVAC_EXE),
+                    "--release",
+                    "8",
+                    "-d",
+                    str(prop_cls),
+                    str(prop_pkg / "PropertyEnum.java"),
+                    str(prop_sample),
+                ],
                 check=True,
                 env=env,
             )
