@@ -31,10 +31,11 @@ import java.nio.file.Path
  * that use, not a caller expression, field access or other class initializer.
  * This is not a claim about allocation failures or identical instruction order.
  *
- * For a fully qualified two-string creation, both arguments must also be
- * direct literals. The class still initializes at this field with no intervening
- * user code. tryBuild calls the same constructor; these literals exclude its
- * invalid-input path. The new expression receiver needs a free package root.
+ * Fully qualified creations keep the same one-argument contract; two-argument
+ * creations require two direct literals. No user code precedes initialization
+ * of the same class at this field. Both factories call the original constructors;
+ * invalid IDs are excluded. Their expression receiver needs a free package root
+ * and the source census must cover the declared Java layout.
  */
 internal object Forge1192RegistryIdentifiers {
     const val ID = "forge1192-registry-constant-identifier"
@@ -144,12 +145,12 @@ internal object Forge1192RegistryIdentifiers {
                         val init = variable.initializer.orElse(null) as? ObjectCreationExpr ?: continue
                         val qualified = variable.type.tokenRange.orElse(null)?.toString() == OWNER &&
                             init.type.tokenRange.orElse(null)?.toString() == OWNER
+                        val serialized = init.arguments.size == 1
                         if (qualified) {
-                            if (!unbound(type, "net") || !validPair(init) || unit.imports.any {
+                            if (!unbound(type, "net") || (!serialized && !validPair(init)) || unit.imports.any {
                                     it.name.identifier == "net" || it.name.identifier == TYPE && it.nameAsString != OWNER
                                 }) continue
                         } else if (!importedOwner || variable.type.asString() != TYPE || init.type.asString() != TYPE) continue
-                        val serialized = init.arguments.size == 1
                         if (serialized) {
                             val token = init.arguments[0] as? StringLiteralExpr ?: continue
                             val id = token.value
@@ -187,11 +188,8 @@ internal object Forge1192RegistryIdentifiers {
                                 "Cannot establish a default Java layout for the qualified registry ID owner")
                             verifiedLayout = true
                         }
-                        val factory = when {
-                            qualified -> "$OWNER.tryBuild"
-                            serialized -> "$TYPE.tryParse"
-                            else -> "$TYPE.tryBuild"
-                        }
+                        val receiver = if (qualified) OWNER else TYPE
+                        val factory = if (serialized) "$receiver.tryParse" else "$receiver.tryBuild"
                         val change = Change(file, line, "Preserve a proved constant registry ID without a removal-marked constructor",
                             projected.substring(start, end), factory,
                             Confidence.HIGH, ID)

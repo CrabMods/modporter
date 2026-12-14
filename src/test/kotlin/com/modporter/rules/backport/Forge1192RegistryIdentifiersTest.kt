@@ -207,7 +207,7 @@ class Forge1192RegistryIdentifiersTest {
         val other = file("names/Keys", peer)
         for (args in listOf(
             "\"\", \"y\"", "\"X\", \"y\"", "\"x\", \"\"", "\"x\", \"y:z\"", "\"x\", \"\\141\"",
-            "Keys.next(), \"y\"", "Keys.DOMAIN, PATH", "\"x\", PATH", "\"x:y\"",
+            "Keys.next(), \"y\"", "Keys.DOMAIN, PATH", "\"x\", PATH",
         )) {
             val body = qualified(args)
             val java = file("example/Meter", body)
@@ -215,6 +215,85 @@ class Forge1192RegistryIdentifiersTest {
             assertEquals(retarget(body), java.readText())
             assertEquals(peer, other.readText())
         }
+    }
+
+    @Test fun qualifiedSerializedLiteralStaysInTheRegistryTransaction() {
+        defaultProject()
+        file("names/Keys", module)
+        for (argument in listOf("\"x:y\"", "/* retain */ \"sample_mod:events/step.a-b\"")) {
+            val body = qualified(argument)
+            val java = file("example/Meter", body)
+            val dry = pass.analyze(root)
+            assertEquals(2, dry.changeCount, dry.toString())
+            assertEquals(body, java.readText())
+            assertEquals(dry, pass.apply(root))
+            assertEquals(retarget(body).replace("new $location(", "$location.tryParse("), java.readText())
+            assertEquals(0, pass.apply(root).changeCount)
+            val unrelated = retarget(body)
+            file("example/Meter", unrelated)
+            assertEquals(0, pass.apply(root).changeCount)
+            assertEquals(unrelated, java.readText())
+        }
+    }
+
+    @Test fun qualifiedSerializedIdNeedsAClosedDefaultLayout() {
+        file("names/Keys", module)
+        val body = qualified("\"x:y\"")
+        held(body, "default Java layout")
+        defaultProject()
+        val build = root.resolve("build.gradle")
+        val script = defaultBuild + "sourceSets.main.java.srcDir 'build/generated'\n"
+        build.writeText(script)
+        held(body, "default Java layout")
+        assertEquals(script, build.readText())
+    }
+
+    @Test fun qualifiedSerializedFactoryRequiresAnExplicitValidLiteral() {
+        defaultProject()
+        val peer = module.replace("sample_mod", "sample_mod:path")
+            .replace("class Keys {", "class Keys { public static String next() { return DOMAIN; }")
+        val other = file("names/Keys", peer)
+        for (argument in listOf(
+            "\"path\"", "\":path\"", "\"x:\"", "\"x::y\"", "\"X:y\"", "\"a/b:c\"",
+            "\"x:\\141\"", "\"x:\" + \"y\"", "(\"x:y\")", "Keys.DOMAIN", "Keys.next()", "PATH",
+        )) {
+            val body = qualified(argument).replace("events/step.a-b", "sample_mod:path")
+            val java = file("example/Meter", body)
+            assertEquals(1, pass.apply(root).changeCount, body)
+            assertEquals(retarget(body), java.readText())
+            assertEquals(peer, other.readText())
+        }
+    }
+
+    @Test fun qualifiedSerializedReceiverCannotCaptureALocalPackageRoot() {
+        defaultProject()
+        file("names/Keys", module)
+        val body = qualified("\"x:y\"")
+        for (kept in listOf(
+            body.replace("class Meter {", "class Meter { static final int net = 0;"),
+            body.replace("new $location", "new /* keep */ $location"),
+        )) {
+            val java = file("example/Meter", kept)
+            assertEquals(1, pass.apply(root).changeCount, kept)
+            assertEquals(retarget(kept), java.readText())
+        }
+        val owner = shadow.replace("String namespace, String path", "String serialized")
+        val peer = file("example/net", "package example;\n$owner")
+        held(body, "Registry declaration not owned by the SDK")
+        assertEquals("package example;\n$owner", peer.readText())
+    }
+
+    @Test fun qualifiedSerializedAndPairChooseTheirOwnFactories() {
+        defaultProject()
+        file("names/Keys", module)
+        val body = qualified("\"x:y\"").replace(" ALT = KEY;", " ALT = new $location(\"x\", \"z\");")
+        val java = file("example/Meter", body)
+        val dry = pass.analyze(root)
+        assertEquals(3, dry.changeCount, dry.toString())
+        assertEquals(dry, pass.apply(root))
+        assertEquals(retarget(body)
+            .replace("new $location(\"x:y\")", "$location.tryParse(\"x:y\")")
+            .replace("new $location(\"x\", \"z\")", "$location.tryBuild(\"x\", \"z\")"), java.readText())
     }
 
     @Test fun noUnrelatedOrCommentedQualifiedConstructorChanges() {
