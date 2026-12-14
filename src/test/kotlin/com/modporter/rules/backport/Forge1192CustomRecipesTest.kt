@@ -92,6 +92,65 @@ class Forge1192CustomRecipesTest {
         assertTrue(Forge1192CustomRecipes.analyze(root).changes.isEmpty())
     }
 
+    private val bootstrap = """
+        import net.minecraftforge.fml.common.Mod;
+        import shelf.Catalog;
+        @Mod("garden") public final class Peer {
+            public Peer() { Catalog.LIST.register(Mod.EventBusSubscriber.Bus.MOD.bus().get()); }
+        }
+    """.trimIndent()
+
+    @Test fun directModBusRegistrationIsPreservedWithoutChangingTheTableOrEntry() {
+        val graph = bind(catalog, entry("Ivy", "MAKER"), bootstrap)
+        val plan = Forge1192CustomRecipes.analyze(root)
+        assertTrue(plan.errors.isEmpty(), plan.toString())
+        assertEquals(6, plan.changes.size)
+        assertEquals(graph, graph.mapValues { it.key.readText() })
+        assertEquals(plan, Forge1192CustomRecipes.apply(root))
+        for ((file, before) in graph) {
+            val after = file.readText()
+            if (file.parent.fileName.toString() != "test") assertEquals(before, after)
+            else {
+                assertEquals(before.substringAfter("getSerializer()"), after.substringAfter("getSerializer()"))
+                assertContains(after, "SimpleRecipeSerializer<")
+            }
+        }
+        assertTrue(Forge1192CustomRecipes.analyze(root).changes.isEmpty())
+    }
+
+    @Test fun differentBusLifetimeAnnotationOrRegistrationOwnerRefusesTheWholeGroup() {
+        val ivy = entry("Ivy", "MAKER")
+        val line = "Catalog.LIST.register(Mod.EventBusSubscriber.Bus.MOD.bus().get());"
+        for (bad in listOf(
+            bootstrap.replace("Bus.MOD", "Bus.FORGE"),
+            bootstrap.replace("Bus.MOD.bus().get()", "Bus.MOD.bus()"),
+            bootstrap.replace(".get()", ".get(0)"),
+            bootstrap.replace(".bus()", ".<Object>bus()"),
+            bootstrap.replace("garden", "garden_extra"),
+            bootstrap.replace("shelf.Catalog", "other.Catalog"),
+            bootstrap.replace("shelf.Catalog", "shelf.*"),
+            bootstrap.replace("net.minecraftforge.fml.common.Mod", "other.Mod"),
+            bootstrap.replace("Catalog.LIST", "Catalog.OTHER"),
+            bootstrap.replace("Catalog.LIST", "alias.Catalog.LIST"),
+            bootstrap.replace("class Peer", "class Peer<Mod>"),
+            bootstrap.replace("class Peer", "class Peer extends Parent"),
+            bootstrap.replace("public Peer()", "public Peer(int key)"),
+            bootstrap.replace("public Peer()", "public Peer() {} public void later()"),
+            bootstrap.replace("public Peer()", "static class Mod {} public Peer()"),
+            bootstrap.replace(line, "$line $line"),
+            bootstrap.replace(line, "if (true) $line"),
+            bootstrap.replace(line, "Object alias = Catalog.LIST; $line"),
+            bootstrap.replace("public Peer()", "private Peer()"),
+            bootstrap + " class Extra {}"
+        )) rejectGroup(bind(catalog, ivy, bad))
+        rejectGroup(bind(catalog, ivy.replace("return inv", "new other.Peer(); return inv"), bootstrap))
+        val graph = bind(catalog, ivy, bootstrap)
+        val extra = root.resolve("src/main/java/other/Second.java")
+        val second = graph.getValue(extra.resolveSibling("Peer.java")).replace("Peer", "Second")
+        extra.writeText(second)
+        rejectGroup(graph + (extra to second))
+    }
+
     private fun rejectGroup(graph: Map<Path, String>) {
         val plan = Forge1192CustomRecipes.analyze(root)
         assertTrue(plan.errors.isNotEmpty() && plan.changes.isEmpty(), plan.toString())

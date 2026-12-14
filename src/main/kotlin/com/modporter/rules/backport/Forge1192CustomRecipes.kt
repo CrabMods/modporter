@@ -245,13 +245,81 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
             if (path == index || path in slots) continue
             if (watched.none { it in text } && stock.none { it.substringAfterLast('.') in text }) continue
             val other = parser.parse(text)
-            if (!other.isSuccessful || other.result.isEmpty ||
-                other.result.get().findAll(SimpleName::class.java).any { it.identifier in watched }) return null
+            if (!other.isSuccessful || other.result.isEmpty) return null
             val peer = other.result.get()
+            if (peer.findAll(SimpleName::class.java).any { it.identifier in watched } &&
+                (files.size != slots.size + 2 ||
+                    !modRegistration(peer, path, java, registrar, table.nameAsString, namespace, files, parser))) return null
             val at = peer.packageDeclaration.orElse(null)?.nameAsString.orEmpty()
             if (peer.types.any { "$at.${it.nameAsString}" in stock }) return null
         }
         return slots
+    }
+
+    /**
+     * Recognize a pre-existing, single registration at mod construction time.
+     * Bus.MOD.bus() supplies the current mod's bus on both sides. It must not
+     * be replaced with the global bus or resolved while declaring the table.
+     * The entry point and the lazy suppliers are witnesses, never edits.
+     */
+    private fun modRegistration(
+        unit: CompilationUnit, path: Path, java: Path, registrar: String, field: String, namespace: String,
+        files: Map<Path, String>, parser: JavaParser
+    ): Boolean {
+        val annotation = "net.minecraftforge.fml.common.Mod"
+        if (unit.imports.size != 2 || imports(unit, annotation).size != 1 ||
+            imports(unit, registrar).size != 1 || unit.module.isPresent) return false
+        val pkg = unit.packageDeclaration.orElse(null) ?: return false
+        val entry = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val table = registrar.substringAfterLast('.')
+        val name = entry.nameAsString
+        if (setOf("Mod", table, name).size != 3 || pkg.annotations.isNotEmpty() ||
+            pkg.nameAsString.startsWith("net.minecraft.") || pkg.nameAsString.startsWith("net.minecraftforge.") ||
+            path != java.resolve(pkg.nameAsString.replace('.', '/')).resolve("$name.java") ||
+            entry.isInterface || !entry.isPublic || !entry.isFinal || entry.modifiers.size != 2 ||
+            entry.extendedTypes.isNotEmpty() || entry.implementedTypes.isNotEmpty() ||
+            entry.typeParameters.isNotEmpty() || entry.permittedTypes.isNotEmpty() || entry.members.size != 1) return false
+        val mod = entry.annotations.singleOrNull() ?: return false
+        if (mod.nameAsString != "Mod" || !mod.isSingleMemberAnnotationExpr) return false
+        val id = mod.asSingleMemberAnnotationExpr().memberValue
+        if (!id.isStringLiteralExpr || id.asStringLiteralExpr().value != namespace) return false
+
+        val ctor = entry.constructors.singleOrNull() ?: return false
+        if (ctor.nameAsString != name || !ctor.isPublic || ctor.modifiers.size != 1 ||
+            ctor.parameters.isNotEmpty() || ctor.typeParameters.isNotEmpty() || ctor.annotations.isNotEmpty() ||
+            ctor.receiverParameter.isPresent || ctor.thrownExceptions.isNotEmpty()) return false
+        val stmt = ctor.body.statements.singleOrNull() ?: return false
+        if (!stmt.isExpressionStmt) return false
+        val call = stmt.asExpressionStmt().expression as? MethodCallExpr ?: return false
+        val target = call.scope.orElse(null) as? FieldAccessExpr ?: return false
+        if (call.nameAsString != "register" || call.typeArguments.isPresent ||
+            target.typeArguments.isPresent || target.nameAsString != field ||
+            (target.scope as? NameExpr)?.nameAsString != table) return false
+        val get = call.arguments.singleOrNull() as? MethodCallExpr ?: return false
+        val bus = get.scope.orElse(null) as? MethodCallExpr ?: return false
+        if (get.nameAsString != "get" || bus.nameAsString != "bus" ||
+            get.arguments.isNotEmpty() || bus.arguments.isNotEmpty() ||
+            get.typeArguments.isPresent || bus.typeArguments.isPresent) return false
+        var receiver = bus.scope.orElse(null) ?: return false
+        for (part in listOf("MOD", "Bus", "EventBusSubscriber")) {
+            val segment = receiver as? FieldAccessExpr ?: return false
+            if (segment.nameAsString != part || segment.typeArguments.isPresent) return false
+            receiver = segment.scope
+        }
+        if ((receiver as? NameExpr)?.nameAsString != "Mod") return false
+
+        // Exclude a source-defined annotation or an extra direct construction
+        // hidden in a callback. The caller restricts this graph to the table,
+        // its recipes, and this one entry point.
+        for ((file, text) in files) {
+            if (file == path || ("Mod" !in text && name !in text)) continue
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful || parsed.result.isEmpty ||
+                parsed.result.get().findAll(SimpleName::class.java).any { it.identifier == name || it.identifier == "Mod" }) {
+                return false
+            }
+        }
+        return true
     }
 
     private fun deferredConsumer(
