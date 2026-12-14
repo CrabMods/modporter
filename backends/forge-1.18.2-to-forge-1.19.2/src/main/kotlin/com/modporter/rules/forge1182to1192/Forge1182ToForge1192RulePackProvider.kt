@@ -190,7 +190,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.missingMappingsEvidence")?.let(::TypedMissingMappingsOptIn) else null
         // An explicitly selected proof (even malformed or refusing) owns the former lexical range.
-        val legacyMissingMappings = if (missingMappings == null) NativeMissingMappings() else null
+        val legacyMissingMappings = if (missingMappings == null) NativeMissingMappings().forOutput(options.portOutput) else null
         val preparedSound = if (context.allowExperimental && context.route.id == "forge-1.18.2-to-forge-1.19.2" &&
             context.source.platform == "forge@1.18.2" && context.target.platform == "forge@1.19.2")
             System.getProperty("modporter.forge1182.preparedSoundRegistrationEvidence")?.let(::TypedPreparedSoundOptIn) else null

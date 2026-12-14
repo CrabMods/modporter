@@ -19,12 +19,21 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Ports old Forge per-registry handlers composed solely of iteration over that registry's mappings. */
 internal class NativeMissingMappings : Pass {
+    private var output: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forOutput(files: ProjectCopy.PortOutput): NativeMissingMappings {
+        output = files
+        return this
+    }
+
     override val name = "Forge keyed missing-mappings handlers"
     override val order = 12
 
@@ -73,9 +82,13 @@ internal class NativeMissingMappings : Pass {
                 if (old !in source || "RegistryEvent.MissingMappings" !in source) continue
                 try {
                     val (edits, receipts) = plan(source, file, parser)
-                    if (apply && edits.isNotEmpty()) Files.writeString(file, edits.sortedByDescending(Edit::start).fold(source) {
-                        text, edit -> text.replaceRange(edit.start, edit.end, edit.replacement)
-                    })
+                    if (apply && edits.isNotEmpty()) {
+                        val updated = edits.sortedByDescending(Edit::start).fold(source) { text, edit ->
+                            text.replaceRange(edit.start, edit.end, edit.replacement)
+                        }
+                        val sink = output
+                        if (sink == null) Files.writeString(file, updated) else sink.writeString(file, updated)
+                    }
                     changes.addAll(receipts)
                 } catch (_: Refusal) {
                     skipped += "${project.relativize(file)}: missing-mappings handler is not a proven registry-only subscriber"
