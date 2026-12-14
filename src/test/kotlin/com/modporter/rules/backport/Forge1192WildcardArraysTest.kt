@@ -56,6 +56,27 @@ class Forge1192WildcardArraysTest {
         check(layout, after = layout.replace("Cell /* keep */", "Cell<?> /* keep */"))
     }
 
+    @Test fun explicitConstructorReceiverChangesOnlyTheArrayType() {
+        val text = host.replace("cells = new", "this /* here */ .cells = new").replace("\n", "\r\n")
+        check(text, after = text.replace("new Cell[]", "new Cell<?>[]"))
+    }
+
+    @Test fun rejectsOtherOrQualifiedReceivers() {
+        for (field in listOf("Grid.this.cells", "peer.cells", "((Grid) this).cells", "owner().cells"))
+            check(host.replace("cells = new", "$field = new"))
+    }
+
+    @Test fun explicitReceiverKeepsFieldAndElementProofs() {
+        val text = host.replace("cells = new", "this.cells = new")
+        check(text.replace("Grid()", "Grid(Box<String> key)"))
+        check(text.replace("this.cells =", "NumberCell value = this.value; this.cells ="))
+        check(text.replace("this.cells =", "Cell<?>[] cells = null; this.cells ="))
+        check(text.replace("{key, value, key}", "{this.key, value, key}"))
+        check(text.replace("final Cell<?>[] cells;", "final Cell<?>[] cells = null;"))
+        check(text.replace("final Cell", "Cell"))
+        check(text.replace("Cell<?>", "Cell<? extends Number>"))
+    }
+
     @Test fun skipsBoundedNonGenericOrConcreteArrays() {
         for (argument in listOf("<? extends Number>", "<? super String>", "<Integer>", "", "<T>"))
             check(host.replace("Cell<?>", "Cell$argument"))

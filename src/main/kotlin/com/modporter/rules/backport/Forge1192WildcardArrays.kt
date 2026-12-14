@@ -10,9 +10,11 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.ArrayCreationExpr
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -89,7 +91,16 @@ internal object Forge1192WildcardArrays : Pass {
         unit: CompilationUnit, assignment: AssignExpr,
     ): Match? {
         if (assignment.operator != AssignExpr.Operator.ASSIGN) return null
-        val left = (assignment.target as? NameExpr)?.nameAsString ?: return null
+        val left = when (val target = assignment.target) {
+            is NameExpr -> target.nameAsString
+            is FieldAccessExpr -> {
+                // Only the direct constructor receiver can use the host's field table.
+                val receiver = target.scope as? ThisExpr ?: return null
+                if (receiver.typeName.isPresent || target.typeArguments.isPresent) return null
+                target.nameAsString
+            }
+            else -> return null
+        }
         val field = fields[left] ?: return null
         if (field.initializer.isPresent || !field.type.isArrayType) return null
         val lhs = field.type.asArrayType()
