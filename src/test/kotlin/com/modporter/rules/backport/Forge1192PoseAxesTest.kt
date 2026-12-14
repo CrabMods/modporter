@@ -184,6 +184,33 @@ class Forge1192PoseAxesTest {
         }
     }
 
+    @Test fun nestedReferencesToPropertyMutatorsOrTheLiveMapHoldAllCandidates() {
+        nestedFrame()
+        for ((type, name) in listOf(
+            "BiFunction<String, String, String>" to "setProperty",
+            "Consumer<java.util.Properties>" to "setProperties",
+            "Supplier<java.util.Properties>" to "getProperties"
+        )) {
+            val source = "package proof; class Witness { java.util.function.$type callback() { return System::$name; } }"
+            val peer = write(source, "Witness", "support/sample/src/test")
+            held(body)
+            assertEquals(source, peer.readText())
+        }
+    }
+
+    @Test fun aReadOnlyStringLookupReferenceIsNotTheMutableMap() {
+        val file = write(body)
+        nestedFrame()
+        val source = "package proof; class Witness { java.util.function.Function<String, String> callback() { return System::getProperty; } }"
+        val peer = write(source, "Witness", "support/sample/src/test")
+        val dry = pass.analyze(root)
+        assertEquals(7, dry.changeCount, dry.toString())
+        assertEquals(body, file.readText())
+        assertEquals(dry, pass.apply(root))
+        assertTrue("mpPoseFrame.rotate" in file.readText())
+        assertEquals(source, peer.readText())
+    }
+
     @Test fun nestedPosePublicationRequiresTheSameCompleteJavaSnapshot() {
         val file = write(body)
         val peer = nestedFrame()

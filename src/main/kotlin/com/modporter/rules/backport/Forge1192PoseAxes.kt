@@ -298,12 +298,15 @@ internal object Forge1192PoseAxes : Pass {
             .setTabSize(1).setPreprocessUnicodeEscapes(true))
         val changes = mutableListOf<Change>()
         val updated = linkedMapOf<Path, String>()
+        // A deferred reference can expose the same mutable arithmetic settings as a call.
+        val settings = setOf("setProperty", "setProperties", "getProperties")
         for ((file, code) in graph) {
             current = file
             val parsed = parser.parse(code)
             if (!parsed.isSuccessful || parsed.result.isEmpty) return held("Unproved pose peer")
             val unit = parsed.result.get()
-            if (unit.findAll(MethodCallExpr::class.java).any { it.nameAsString in setOf("setProperty", "setProperties", "getProperties") })
+            if (unit.findAll(MethodCallExpr::class.java).any { it.nameAsString in settings } ||
+                unit.findAll(MethodReferenceExpr::class.java).any { it.identifier in settings })
                 return held("Non-stock source arithmetic")
             if (unit.types.any { it.nameAsString in setOf("Override", "java", "net") } ||
                 unit.findAll(ClassOrInterfaceDeclaration::class.java).any { c ->
