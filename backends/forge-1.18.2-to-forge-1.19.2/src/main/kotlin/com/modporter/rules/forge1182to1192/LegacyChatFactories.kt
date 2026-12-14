@@ -88,6 +88,8 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
     private data class Edit(val start: Int, val end: Int, val text: String)
     private data class Result(
         val source: String, val changes: List<Change>, val importsTranslationTarget: Boolean,
+        val wildcardPackage: String?,
+        val wildcardParents: Set<String>?,
     )
     private class Refusal(message: String) : IllegalArgumentException(message)
 
@@ -121,7 +123,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
                     val migration = plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
-                    // A reused Component import needs the same owner checks as a new one.
+                    // A wildcard can hide either project owner just as an explicit import can.
                     if (migration.importsTranslationTarget) {
                         val owners = declarations.value
                             ?: refuse("cannot establish project chat owners; chat import left unchanged")
@@ -130,6 +132,21 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                         val legacy = "$chatPackage.TranslatableComponent"
                         if (legacy in owners)
                             refuse("project declares $legacy; chat import left unchanged")
+                        // Other source roots can add same-package types that outrank a wildcard,
+                        // but not single-type imports in this compilation unit.
+                        val from = migration.wildcardPackage
+                        if (from != null) {
+                            val localComponent = "$from.Component"
+                            if (localComponent in owners)
+                                refuse("project declares $localComponent; chat import left unchanged")
+                            val localLegacy = "$from.TranslatableComponent"
+                            if (localLegacy in owners)
+                                refuse("project declares $localLegacy; chat import left unchanged")
+                            val bases = migration.wildcardParents
+                                ?: refuse("cannot establish enclosing chat owners; chat import left unchanged")
+                            for (base in bases) if (base in owners)
+                                refuse("project declares $base; chat import left unchanged")
+                        }
                     }
                     if (apply) {
                         val sink = ordinaryOutput
@@ -157,10 +174,11 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             if (matching.size > 1) refuse("duplicate legacy chat import")
             matching.singleOrNull()?.let { api to it }
         }.toMap()
+        val admittedBases = mutableListOf<Pair<ClassOrInterfaceDeclaration, String?>>()
         val wildcard = supported == null && imports.count { !it.isStatic && it.isAsterisk } == 1 &&
             imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == chatPackage } &&
             imports.none { it.isStatic && it.isAsterisk } &&
-            canResolveNativeWildcard(file, sourceRoot, unit, parser, ancestry)
+            canResolveNativeWildcard(file, sourceRoot, unit, parser, ancestry, admittedBases)
         val inferred = if (!wildcard) emptyList() else apis.filter { api ->
             api !in byImport && imports.none { !it.isAsterisk && it.name.identifier == api.simpleName } &&
                 unit.findAll(ObjectCreationExpr::class.java).any { it.type.nameWithScope == api.simpleName }
@@ -184,6 +202,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
 
         val factories = mutableListOf<Edit>()
         val receipts = mutableListOf<Change>()
+        var wildcardSites = emptyList<ObjectCreationExpr>()
         for (api in active) {
             val calls = unit.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == api.simpleName }
             val acceptedNames = calls.map { it.type.name }
@@ -219,6 +238,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 receipts += Change(file, range.begin.line, "Use the target Component factory", previous, next,
                     Confidence.MEDIUM, api.rule)
             }
+            if (wildcard && active.size == 1) wildcardSites = calls
         }
         val importEdits = byImport.values.sortedBy { it.range.orElseThrow().begin }.mapIndexed { i, node ->
             val range = node.range.orElseThrow()
@@ -232,8 +252,13 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         val result = (factories + importEdits).sortedByDescending(Edit::start)
             .fold(source) { body, edit -> body.replaceRange(edit.start, edit.end, edit.text) }
         val importsTranslationTarget = supported == null && noticeAuthority == null &&
-            !wildcard && byImport.keys.singleOrNull()?.simpleName == "TranslatableComponent"
-        return Result(result, receipts, importsTranslationTarget)
+            active.singleOrNull()?.simpleName == "TranslatableComponent" &&
+            (!wildcard || (byImport.isEmpty() && canonical == null))
+        val wildcardPackage = if (importsTranslationTarget && wildcard) {
+            unit.packageDeclaration.orElseThrow().nameAsString
+        } else null
+        val bases = if (wildcardPackage == null) emptySet() else wildcardParents(wildcardSites, admittedBases)
+        return Result(result, receipts, importsTranslationTarget, wildcardPackage, bases)
     }
 
     // A positive instanceof pattern is definitely in scope in its then arm,
@@ -298,6 +323,27 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         return false
     }
 
+    // The stock member proof applies only inside the exact declaration that used it.
+    // A sibling class cannot supply inherited names at a constructor in another class.
+    private fun wildcardParents(
+        sites: List<ObjectCreationExpr>,
+        admittedBases: List<Pair<ClassOrInterfaceDeclaration, String?>>,
+    ): Set<String>? {
+        val required = linkedSetOf<String>()
+        for (site in sites) {
+            var node: Node = site
+            while (true) {
+                for ((scope, owner) in admittedBases) {
+                    if (scope !== node) continue
+                    if (owner == null) return null
+                    required += owner
+                }
+                node = node.parentNode.orElse(null) ?: break
+            }
+        }
+        return required
+    }
+
     /**
      * Narrow wildcard proof: there is one wildcard, no competing package-local
      * symbol and no unknown enclosing ancestry. Item and its two interfaces
@@ -305,6 +351,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
      */
     private fun canResolveNativeWildcard(
         file: Path, root: Path, unit: CompilationUnit, parser: JavaParser, ancestry: SourceClassAncestry?,
+        admittedBases: MutableList<Pair<ClassOrInterfaceDeclaration, String?>>,
     ): Boolean {
         val from = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
         if (from == chatPackage || from == "java.lang" || root.resolve(from.replace('.', '/')) != file.parent)
@@ -322,7 +369,20 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
             val name = base.nameWithScope
             if (name == nativeItem || name == "Item" && unit.imports.any {
                     !it.isStatic && !it.isAsterisk && it.nameAsString == nativeItem
-                }) continue
+                }) {
+                // The native shortcut is conditional: a project owner invalidates it.
+                var ambiguous = false
+                if (name != nativeItem) for (entry in unit.imports) {
+                    if (!entry.isAsterisk && entry.name.identifier == name &&
+                        (entry.isStatic || entry.nameAsString != nativeItem)) {
+                        ambiguous = true
+                        break
+                    }
+                }
+                val owner = if (ambiguous) null else nativeItem
+                admittedBases.add(type to owner)
+                continue
+            }
             if (ancestry == null || parents.size != 1 || !type.isTopLevelType) return false
             val first = name.substringBefore('.')
             if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == first } ||

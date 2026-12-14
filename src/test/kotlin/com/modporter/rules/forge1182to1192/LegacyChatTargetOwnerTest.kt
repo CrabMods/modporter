@@ -147,13 +147,16 @@ class LegacyChatTargetOwnerTest {
         constructorPackage: String? = null,
         factoryPackage: String? = null,
         incomplete: Boolean = false,
+        wildcard: Boolean = false,
+        constructorDirectory: String? = null,
     ) {
         val caption = root.resolve("src/main/java/eta/Caption.java")
-        val source = """
-            package eta;
-            import net.minecraft.network.chat.Component;
-            import net.minecraft.network.chat.TranslatableComponent;
-
+        val imports = if (wildcard) {
+            "import net.minecraft.network.chat.*;"
+        } else {
+            "import net.minecraft.network.chat.Component;\r\nimport net.minecraft.network.chat.TranslatableComponent;"
+        }
+        val source = "package eta;\r\n$imports\r\n\r\n" + """
             final class Caption {
                 static Object label(String key) {
                     return new TranslatableComponent(/* preserved */ key);
@@ -168,7 +171,7 @@ class LegacyChatTargetOwnerTest {
         )
         val generated = root.resolve("src/generated/java")
         if (constructorPackage != null) {
-            val dir = generated.resolve(constructorPackage.replace('.', '/'))
+            val dir = generated.resolve(constructorDirectory ?: constructorPackage.replace('.', '/'))
             files[dir.resolve("TranslatableComponent.java")] = """
                 package $constructorPackage;
                 public final class TranslatableComponent {
@@ -239,4 +242,178 @@ class LegacyChatTargetOwnerTest {
 
     @Test fun reusedImportRequiresACompleteOwnerCensus() =
         checkReusedComponent("cannot establish project chat owners", incomplete = true)
+
+    @Test fun aSingleWildcardStillUsesTheNativeFactory() = checkReusedComponent(wildcard = true)
+
+    @Test fun unrelatedOwnersDoNotBlockASingleWildcard() =
+        checkReusedComponent(constructorPackage = "nearby.caption", factoryPackage = "nearby.caption", wildcard = true)
+
+    @Test fun wildcardDoesNotReplaceAProjectConstructor() =
+        checkReusedComponent(
+            "project declares net.minecraft.network.chat.TranslatableComponent",
+            constructorPackage = "net.minecraft.network.chat", factoryPackage = "nearby.caption", wildcard = true,
+        )
+
+    @Test fun wildcardDoesNotSelectAProjectFactory() =
+        checkReusedComponent(
+            "project declares net.minecraft.network.chat.Component",
+            constructorPackage = "nearby.caption", factoryPackage = "net.minecraft.network.chat", wildcard = true,
+        )
+
+    @Test fun wildcardReportsTheFactoryConflictFirst() =
+        checkReusedComponent(
+            "project declares net.minecraft.network.chat.Component",
+            constructorPackage = "net.minecraft.network.chat", factoryPackage = "net.minecraft.network.chat", wildcard = true,
+        )
+
+    @Test fun wildcardRequiresACompleteOwnerCensus() =
+        checkReusedComponent("cannot establish project chat owners", incomplete = true, wildcard = true)
+
+    @Test fun wildcardCannotReplaceAGeneratedSamePackageConstructor() =
+        checkReusedComponent(
+            "project declares eta.TranslatableComponent",
+            constructorPackage = "eta", factoryPackage = "nearby.caption", wildcard = true,
+        )
+
+    @Test fun wildcardCannotSelectAGeneratedSamePackageFactory() =
+        checkReusedComponent(
+            "project declares eta.Component",
+            constructorPackage = "nearby.caption", factoryPackage = "eta", wildcard = true,
+        )
+
+    @Test fun wildcardReportsTheSamePackageFactoryFirst() =
+        checkReusedComponent(
+            "project declares eta.Component",
+            constructorPackage = "eta", factoryPackage = "eta", wildcard = true,
+        )
+
+    @Test fun wildcardKeepsTheCanonicalConstructorConflictFirst() =
+        checkReusedComponent(
+            "project declares net.minecraft.network.chat.TranslatableComponent",
+            constructorPackage = "net.minecraft.network.chat", factoryPackage = "eta", wildcard = true,
+        )
+
+    @Test fun explicitImportsStillWinOverSamePackageTypesInOtherUnits() =
+        checkReusedComponent(constructorPackage = "eta", factoryPackage = "eta")
+
+    @Test fun wildcardUsesTheDeclaredPackageEvenInADifferentGeneratedDirectory() =
+        checkReusedComponent(
+            "project declares eta.TranslatableComponent",
+            constructorPackage = "eta", wildcard = true, constructorDirectory = "unrelated/folder",
+        )
+
+    private fun checkWildcardItem(
+        consumer: String, itemType: String, conflict: Boolean,
+        ownerDirectory: String = "net/minecraft/world/item",
+    ) {
+        val caption = root.resolve("src/main/java/eta/Caption.java")
+        val owner = root.resolve("src/generated/java/$ownerDirectory/Item.java")
+        Files.createDirectories(caption.parent)
+        Files.createDirectories(owner.parent)
+        val source = consumer.trimIndent().replace("\n", "\r\n") + "\r\n"
+        val declaration = itemType.trimIndent() + "\n"
+        Files.writeString(caption, source)
+        Files.writeString(owner, declaration)
+
+        val pass = LegacyChatFactories()
+        val preview = pass.analyze(root)
+        assertEquals(source, Files.readString(caption))
+        assertEquals(declaration, Files.readString(owner))
+        assertEquals(preview, pass.apply(root))
+        assertEquals(declaration, Files.readString(owner))
+        assertTrue(preview.errors.isEmpty())
+        assertTrue(preview.acceptedMatches.isEmpty())
+        if (conflict) {
+            val path = root.relativize(caption)
+            val reason = "project declares net.minecraft.world.item.Item; chat import left unchanged"
+            assertEquals("$path: $reason", preview.skipped.single())
+            assertTrue(preview.changes.isEmpty())
+            assertEquals(source, Files.readString(caption))
+        } else {
+            assertTrue(preview.skipped.isEmpty())
+            assertEquals(1, preview.changes.size)
+            val expected = source.replace("new TranslatableComponent(", "Component.translatable(")
+            assertEquals(expected, Files.readString(caption))
+        }
+    }
+
+    private fun checkImportedParent(namespace: String, conflict: Boolean) = checkWildcardItem(
+        """
+            package eta;
+            import net.minecraft.network.chat.*;
+            import net.minecraft.world.item.Item;
+
+            final class Caption extends Item {
+                static Object label(String key) {
+                    return new TranslatableComponent(/* preserved */ key);
+                }
+            }
+        """,
+        """
+            package $namespace;
+            public class Item {
+                public static final class TranslatableComponent {
+                    public final String key;
+                    public TranslatableComponent(String key) { this.key = "source-only:" + key; }
+                }
+            }
+        """,
+        conflict = conflict,
+        ownerDirectory = namespace.replace('.', '/'),
+    )
+
+    @Test fun wildcardDoesNotReplaceAnInheritedConstructorFromTheImportedItem() =
+        checkImportedParent("net.minecraft.world.item", conflict = true)
+
+    @Test fun unrelatedOwnerDoesNotInvalidateTheImportedNativeBase() =
+        checkImportedParent("nearby.tools", conflict = false)
+
+    @Test fun wildcardDoesNotSelectAnInheritedFactoryFromTheQualifiedItem() = checkWildcardItem(
+        """
+            package eta;
+            import net.minecraft.network.chat.*;
+
+            final class Caption extends net.minecraft.world.item.Item {
+                static Object label(String key) {
+                    return new TranslatableComponent(/* preserved */ key);
+                }
+            }
+        """,
+        """
+            package net.minecraft.world.item;
+            public class Item {
+                public static final class Component {
+                    public static String translatable(String key) { return "target-only:" + key; }
+                }
+            }
+        """,
+        conflict = true,
+    )
+
+    @Test fun unrelatedItemSubclassDoesNotBlockASeparateWildcardConsumer() = checkWildcardItem(
+        """
+            package eta;
+            import net.minecraft.network.chat.*;
+
+            final class Caption {
+                static Object label(String key) {
+                    return new TranslatableComponent(/* preserved */ key);
+                }
+            }
+            final class Bystander extends net.minecraft.world.item.Item {}
+        """,
+        """
+            package net.minecraft.world.item;
+            public class Item {
+                public static final class TranslatableComponent {
+                    public final String key;
+                    public TranslatableComponent(String key) { this.key = "source-only:" + key; }
+                }
+                public static final class Component {
+                    public static String translatable(String key) { return "target-only:" + key; }
+                }
+            }
+        """,
+        conflict = false,
+    )
 }
