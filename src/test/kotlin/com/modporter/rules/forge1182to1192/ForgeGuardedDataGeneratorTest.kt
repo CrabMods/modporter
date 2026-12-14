@@ -175,5 +175,119 @@ class ForgeGuardedDataGeneratorTest {
         }
         assertEquals(input, Files.readString(path))
     }
-}
 
+    @Test fun inequalityElseKeepsBothProviderSitesAndTheNonStockBranch() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.DataProvider;
+            final class Registration {
+                static int extensions;
+                static void add(DataGenerator g, DataProvider recipes, DataProvider text, boolean client) {
+                    if ((g.getClass() != DataGenerator.class)) {
+                        ++extensions;
+                    } else {
+                        g.addProvider(recipes);
+                        if (client) g.addProvider(/* locale */ text);
+                    }
+                }
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        val path = write(input)
+        val pass = ForgeDataProviders()
+        val preview = pass.analyze(root)
+        assertEquals(List(2) { "forge-data-provider-enabled" }, preview.acceptedMatches)
+        assertTrue(preview.skipped.isEmpty())
+        assertEquals(input, Files.readString(path))
+        assertEquals(preview, pass.apply(root))
+        val expected = input.replace("addProvider(recipes)", "addProvider(true, recipes)")
+            .replace("/* locale */ text", "/* locale */ true, text")
+        assertEquals(expected, Files.readString(path))
+        assertEquals(0, pass.apply(root).changeCount)
+        assertEquals(expected, Files.readString(path))
+    }
+
+    @Test fun inequalityOnlyProvesItsElseArm() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.DataProvider;
+            final class Registration {
+                static void add(DataGenerator g, DataProvider extension, DataProvider stock) {
+                    if (g.getClass() != DataGenerator.class) g.addProvider(extension);
+                    else g.addProvider(stock);
+                }
+            }
+        """.trimIndent()
+        val path = write(input)
+        val result = ForgeDataProviders().apply(root)
+        assertEquals(listOf("forge-data-provider-enabled"), result.acceptedMatches)
+        assertTrue(result.skipped.single().contains("open DataGenerator parameter"))
+        assertEquals(input.replace("addProvider(stock)", "addProvider(true, stock)"), Files.readString(path))
+    }
+
+    @Test fun inequalityElseDoesNotAuthorizeAnotherReceiverWriteOrExecution() {
+        for (body in listOf(
+            "if (other.getClass() != DataGenerator.class) {} else g.addProvider(first);",
+            "if (g.getClass() != DataGenerator.class && enabled) {} else g.addProvider(first);",
+            "if (g.getClass() != DataGenerator.class) {} else { g = other; g.addProvider(first); }",
+            "if (g.getClass() != DataGenerator.class) {} else {} g.addProvider(first);",
+            "if (g.getClass() != DataGenerator.class) {} else { Runnable r = () -> g.addProvider(first); }"
+        )) {
+            val input = """
+                import net.minecraft.data.DataGenerator;
+                import net.minecraft.data.DataProvider;
+                final class Registration {
+                    static void add(DataGenerator g, DataGenerator other, DataProvider first, boolean enabled) {
+                        $body
+                    }
+                }
+            """.trimIndent()
+            val path = write(input)
+            val result = ForgeDataProviders().apply(root)
+            assertTrue(result.changes.isEmpty(), body)
+            assertEquals(emptyList<String>(), result.acceptedMatches, body)
+            assertEquals(input, Files.readString(path))
+        }
+    }
+
+    @Test fun inequalityElseDoesNotExpandEventAliases() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.DataProvider;
+            import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
+            final class Registration {
+                static void add(GatherDataEvent event, DataProvider provider) {
+                    DataGenerator g = event.getGenerator();
+                    if (g.getClass() != DataGenerator.class) {} else g.addProvider(provider);
+                }
+            }
+        """.trimIndent()
+        val path = write(input)
+        val result = ForgeDataProviders().apply(root)
+        assertTrue(result.changes.isEmpty())
+        assertTrue(result.skipped.single().contains("open GatherDataEvent generator"))
+        assertEquals(input, Files.readString(path))
+    }
+
+    @Test fun inequalityElsePreservesTheProviderNameTimingRefusal() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraftforge.common.data.LanguageProvider;
+            final class Registration {
+                static void add(DataGenerator g) {
+                    if (g.getClass() != DataGenerator.class) {} else g.addProvider(new Labels(g));
+                }
+            }
+            final class Labels extends LanguageProvider {
+                private int reads;
+                Labels(DataGenerator g) { super(g, "sample", "it_it"); }
+                @Override public String getName() { reads++; return "labels"; }
+                @Override protected void addTranslations() { add("sample.count", String.valueOf(reads)); }
+            }
+        """.trimIndent()
+        val path = write(input)
+        val result = ForgeDataProviders().apply(root)
+        assertTrue(result.changes.isEmpty())
+        assertTrue(result.skipped.single().contains("getName"))
+        assertEquals(input, Files.readString(path))
+    }
+}

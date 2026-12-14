@@ -160,13 +160,17 @@ internal class ForgeDataProviders : Pass {
                     }
                     fun explicitlyExactGenerator(call: MethodCallExpr, alias: String): Boolean {
                         // The original author, not ModPorter, must already exclude subclasses.
-                        // Only an enclosing true arm or an earlier direct method-body return
-                        // dominates this invocation. Never infer a guard from a sibling branch.
+                        // Only a dominating exact arm or an earlier direct method-body return
+                        // can prove the receiver. Never use a guard from a sibling branch.
                         var leaf: Node = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
                         while (leaf !== body) {
                             val parent = leaf.parentNode.orElse(null) ?: return false
                             if (parent is IfStmt && parent.thenStmt === leaf &&
                                 exactCondition(parent, alias, BinaryExpr.Operator.EQUALS)) return true
+                            // Only a direct parameter, not a GatherDataEvent alias, takes this path.
+                            if (parent is IfStmt && parent.elseStmt.orElse(null) === leaf &&
+                                localAliases[alias] == null &&
+                                exactCondition(parent, alias, BinaryExpr.Operator.NOT_EQUALS)) return true
                             if (parent === body) {
                                 return body.statements.takeWhile { it !== leaf }.any { prior ->
                                     if (prior !is IfStmt || prior.elseStmt.isPresent ||
