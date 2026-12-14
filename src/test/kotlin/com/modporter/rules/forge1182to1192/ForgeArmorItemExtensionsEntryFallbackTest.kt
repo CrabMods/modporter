@@ -73,6 +73,82 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
         assertTrue(out.contains("getHumanoidArmorModel("))
     }
 
+    private val referenceMembers = """
+        private interface Hook {
+            HumanoidModel<?> apply(LivingEntity entity, ItemStack stack, EquipmentSlot slot, HumanoidModel<?> model);
+        }
+        private static Hook saved;
+        private static HumanoidModel<?> save(HumanoidModel<?> model, Hook hook) {
+            saved = hook;
+            return model;
+        }
+    """.trimIndent()
+
+    @Test fun preservesSelfReferenceAndDeclarationWhenTheHelperMayKeepTheHook() {
+        val file = writeHook(referenceMembers, "save(original, this::getArmorModel)")
+        assertSkipped(file, "this::getArmorModel can expose the original null result; armor hook left unchanged")
+    }
+
+    @Test fun preservesTheOriginalDirectCallRefusal() {
+        val file = writeHook("", "entity == null ? original : this.getArmorModel(null, stack, slot, original)")
+        assertSkipped(file, "armor hook has an unproven callback or result shape")
+    }
+
+    private val otherMethod = """
+        public HumanoidModel<?> getArmorModel(LivingEntity entity, ItemStack stack,
+                EquipmentSlot slot, HumanoidModel<?> model) { return null; }
+    """.trimIndent()
+
+    @Test fun anotherObjectMaySupplyTheMethodReference() {
+        val member = referenceMembers + " class Preview { $otherMethod } Preview other = new Preview();"
+        val out = rewrite(member, "save(original, other::getArmorModel)")
+        assertTrue(out.contains(member))
+        assertTrue(out.contains("getHumanoidArmorModel("))
+        assertTrue(out.contains("save(original, other::getArmorModel)"))
+    }
+
+    @Test fun qualifiedOuterThisStillRefersToTheEnclosingItem() {
+        val member = referenceMembers + " " + otherMethod
+        val expression = "save(original, ArmorFallbackReassignment.this::getArmorModel)"
+        val out = rewrite(member, expression)
+        assertTrue(out.contains(member))
+        assertTrue(out.contains("getHumanoidArmorModel("))
+        assertTrue(out.contains(expression))
+    }
+
+    @Test fun mainSourceDeclarationPreservesTheHook() {
+        declareSourceHook("src/main/java", "net.minecraftforge.client")
+        assertRetained("project declares net.minecraftforge.client.IItemRenderProperties")
+    }
+
+    @Test fun generatedSourceDeclarationPreservesTheHook() {
+        declareSourceHook("src/generated/java", "net.minecraftforge.client")
+        assertRetained("project declares net.minecraftforge.client.IItemRenderProperties")
+    }
+
+    @Test fun sourceInterfaceInAnotherPackageAllowsTheHook() {
+        declareSourceHook("src/generated/java", "example.client")
+        val out = rewrite("")
+        assertTrue(out.contains("import net.minecraftforge.client.extensions.common.IClientItemExtensions;"))
+        assertTrue(out.contains("getHumanoidArmorModel("))
+    }
+
+    private fun declareSourceHook(root: String, namespace: String) {
+        val source = """
+            package $namespace;
+            import net.minecraft.client.model.HumanoidModel;
+            import net.minecraft.world.entity.LivingEntity;
+            import net.minecraft.world.entity.EquipmentSlot;
+            import net.minecraft.world.item.ItemStack;
+
+            public interface IItemRenderProperties {
+                HumanoidModel<?> getArmorModel(LivingEntity user, ItemStack stack, EquipmentSlot slot, HumanoidModel<?> entry);
+            }
+        """.trimIndent()
+        project.resolve(root).resolve(namespace.replace('.', '/')).createDirectories()
+            .resolve("IItemRenderProperties.java").writeText(source)
+    }
+
     private fun declareInterface(root: String, namespace: String) {
         project.resolve(root).resolve(namespace.replace('.', '/')).createDirectories()
             .resolve("IClientItemExtensions.java")
@@ -86,10 +162,13 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
     }
 
     private fun assertRetained(why: String) {
-        val file = writeHook("", "(original = null)")
+        assertSkipped(writeHook("", "(original = null)"), "$why; armor import left unchanged")
+    }
+
+    private fun assertSkipped(file: Path, reason: String) {
         val input = file.readText()
         val pass = ForgeArmorItemExtensions()
-        val expected = listOf("${project.relativize(file)}: $why; armor import left unchanged")
+        val expected = listOf("${project.relativize(file)}: $reason")
         val analyze = pass.analyze(project)
         assertEquals(0, analyze.changeCount)
         assertEquals(expected, analyze.skipped)

@@ -9,9 +9,11 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -48,7 +50,9 @@ internal class ForgeArmorItemExtensions : Pass {
     private val model = "HumanoidModel<?>"
     private val arguments = listOf("LivingEntity", "ItemStack", "EquipmentSlot", model)
     private data class Edit(val start: Int, val end: Int, val value: String)
-    private class Refusal : IllegalArgumentException()
+    private class Refusal(val reason: String) : IllegalArgumentException() {
+        constructor() : this("armor hook has an unproven callback or result shape")
+    }
     private fun requireShape(ok: Boolean) { if (!ok) throw Refusal() }
 
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
@@ -73,8 +77,13 @@ internal class ForgeArmorItemExtensions : Pass {
                     val (edits, receipt) = plan(text, file, java, parser)
                     if (edits.isNotEmpty()) {
                         val owners = declarations.value
-                        if (owners == null || next in owners) {
-                            val why = if (owners == null) "armor source-owner census unavailable" else "project declares $next"
+                        val why = when {
+                            owners == null -> "armor source-owner census unavailable"
+                            next in owners -> "project declares $next"
+                            old in owners -> "project declares $old"
+                            else -> null
+                        }
+                        if (why != null) {
                             skipped += "${project.relativize(file)}: $why; armor import left unchanged"
                             continue
                         }
@@ -83,8 +92,8 @@ internal class ForgeArmorItemExtensions : Pass {
                         source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                     })
                     changes.addAll(receipt)
-                } catch (_: Refusal) {
-                    skipped += "${project.relativize(file)}: armor hook has an unproven callback or result shape"
+                } catch (refusal: Refusal) {
+                    skipped += "${project.relativize(file)}: ${refusal.reason}"
                 }
             }
         }
@@ -187,6 +196,17 @@ internal class ForgeArmorItemExtensions : Pass {
             val exit = hook.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: throw Refusal()
             val expression = exit.expression.orElse(null) ?: throw Refusal()
             requireShape(expression.findAll(MethodCallExpr::class.java).none { it.nameAsString in setOf("getArmorModel", "getBaseArmorModel") })
+            // A helper may retain the old callback. Renaming a reference would expose the
+            // renderer's fallback to callers that could previously observe a raw null.
+            if (expression is MethodCallExpr) {
+                for (arg in expression.arguments) {
+                    if (arg !is MethodReferenceExpr || arg.identifier != "getArmorModel" || arg.typeArguments.isPresent) continue
+                    val self = arg.scope as? ThisExpr ?: continue
+                    if (!self.typeName.isPresent) {
+                        throw Refusal("this::getArmorModel can expose the original null result; armor hook left unchanged")
+                    }
+                }
+            }
             val before = exit.begin.orElseThrow()
             val from = offset(before)
             val after = offset(exit.end.orElseThrow()) + 1
