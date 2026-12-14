@@ -44,6 +44,56 @@ class Forge1192SpawnCancellationTest {
 
     @Test fun diagnosesTheNativeCallWithoutChangingTheHandler() = check(sample, 7)
 
+    private fun nestedProject(): Path {
+        val project = root.resolve("src/support/unit")
+        val file = project.resolve("src/main/java/example/Peer.java")
+        file.parent.createDirectories()
+        project.resolve("settings.gradle").writeText("rootProject.name = 'support'")
+        project.resolve("build.gradle").writeText("// witness")
+        file.writeText(sample.replace("class Listener", "class Peer"))
+        return project
+    }
+
+    @Test fun nestedHandlersDoNotContributeDiagnostics() {
+        val peer = nestedProject().resolve("src/main/java/example/Peer.java")
+        val before = peer.readText()
+        check(sample, 7)
+        check(sample.replace("setSpawnCancelled", "setCanceled"))
+        assertEquals(before, peer.readText())
+    }
+
+    @Test fun nestedTestsCanInvalidateTheEventOrSubscriberOwner() {
+        val peer = nestedProject().resolve("src/test/java/unrelated/Other.java")
+        peer.parent.createDirectories()
+        for (text in listOf(
+            "package net.minecraftforge.event.entity.living; class MobSpawnEvent {}",
+            "package net.minecraftforge.eventbus.api; @interface SubscribeEvent {}",
+            "package example; class net {}",
+        )) {
+            peer.writeText(text)
+            check(sample)
+            assertEquals(text, peer.readText())
+        }
+        peer.writeText("package nearby; class MobSpawnEvent {}")
+        check(sample, 7)
+    }
+
+    @Test fun aNestedOwnerWitnessCannotContainAnotherLanguage() {
+        val peer = nestedProject().resolve("src/test/kotlin/Other.kt")
+        peer.parent.createDirectories()
+        peer.writeText("class Other")
+        check(sample)
+    }
+
+    @Test fun overlappingBuildsAreNotProofOfAnOwner() {
+        val child = nestedProject().resolve("src/support")
+        child.resolve("src/main/java").createDirectories()
+        child.resolve("src/main/java/Stub.java").writeText("class Stub {}")
+        child.resolve("settings.gradle").writeText("rootProject.name = 'overlap'")
+        child.resolve("build.gradle").writeText("// witness")
+        check(sample)
+    }
+
     @Test fun followsNestedConditionalsAndRetainsEachSourceLine() {
         val call = "attempt.setSpawnCancelled(true);"
         check(sample.replace(call, "if (attempt != null) {\n    if (attempt.getSpawnType() != null) $call\n}\n$call")
