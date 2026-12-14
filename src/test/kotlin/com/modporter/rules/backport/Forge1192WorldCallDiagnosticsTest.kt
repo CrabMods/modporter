@@ -44,7 +44,13 @@ class Forge1192WorldCallDiagnosticsTest {
         applied.refusals.forEach {
             assertEquals(file, it.file)
             assertTrue(it.ruleId in pass.registeredRuleIds)
-            if (it.ruleId == buttonFactory) {
+            if (it.ruleId == fightWrite) {
+                assertTrue("ServerLevel.setDragonFight(EndDragonFight) is unavailable" in it.reason)
+                assertTrue("does not install" in it.reason)
+            } else if (it.ruleId == arenaCheck) {
+                assertTrue("EndDragonFight.skipArenaLoadedCheck() is unavailable" in it.reason)
+                assertTrue("arena loading behavior" in it.reason)
+            } else if (it.ruleId == buttonFactory) {
                 assertTrue("Button.builder(Component, Button.OnPress) is unavailable" in it.reason)
                 assertTrue("No constructor inferred." in it.reason)
             } else if (it.ruleId == decorator) {
@@ -206,6 +212,70 @@ class Forge1192WorldCallDiagnosticsTest {
         val unit = nestedUnit()
         unit.resolve("src/main/java/example/Foreign.kt").writeText("package example")
         check(sample)
+    }
+
+    private val fightWrite = "forge1192-server-level-fight-write"
+    private val arenaCheck = "forge1192-dragon-fight-arena-check"
+    private val arena = """
+        package example;
+        import net.minecraft.server.level.ServerLevel;
+        import net.minecraft.world.level.dimension.end.EndDragonFight;
+        public final class Query {
+            static void attach(ServerLevel source, EndDragonFight selected) {
+                ServerLevel level = source;
+                EndDragonFight fight = selected;
+                level.setDragonFight(fight);
+                fight.skipArenaLoadedCheck();
+            }
+        }
+    """.trimIndent()
+
+    @Test fun reportsBothFightMutationsInOrderWithoutRewriting() {
+        check(arena, 8 to fightWrite, 9 to arenaCheck)
+        check(arena.replace("fight.skipArenaLoadedCheck();", ""), 8 to fightWrite)
+        check(arena.replace("level.setDragonFight(fight);", ""), 9 to arenaCheck)
+        check(arena.replace("level.setDragonFight(fight);", "level.getDragonFight();")
+            .replace("fight.skipArenaLoadedCheck();", ""))
+    }
+
+    @Test fun fightBindingsMustBeOwnedAndExplicitlyImported() {
+        check(arena.replace("net.minecraft.server.level.", "project."), 9 to arenaCheck)
+        check(arena.replace("net.minecraft.world.level.dimension.end.", "project."))
+        check(arena.replace("import net.minecraft.server.level.ServerLevel;", "import net.minecraft.server.level.*;"))
+        check(arena.replace("EndDragonFight fight", "net.minecraft.world.level.dimension.end.EndDragonFight fight"))
+        check(arena.replace("class Query", "class Query<EndDragonFight>"))
+        check(arena.replace("class Query", "class Query extends Base"))
+    }
+
+    @Test fun unrelatedOverloadsAndComputedFightArgumentsAreNotSignatures() {
+        check(arena.replace("setDragonFight(fight)", "setDragonFight(fight, true)")
+            .replace("skipArenaLoadedCheck()", "skipArenaLoadedCheck(false)"))
+        check(arena.replace("setDragonFight(fight)", "setDragonFight(select(fight))"), 9 to arenaCheck)
+        check(arena.replace("level.setDragonFight(fight)", "source.setDragonFight(selected)")
+            .replace("fight.skipArenaLoadedCheck()", "selected.skipArenaLoadedCheck()"))
+        check(arena.replace("EndDragonFight fight", "var fight"))
+    }
+
+    @Test fun noAttributionAcrossOpenBindingsOrNestedStatements() {
+        check(arena.replace(" = selected;", ";"))
+        check(arena.replace("level.setDragonFight(fight);", "if (ready) level.setDragonFight(fight);")
+            .replace("fight.skipArenaLoadedCheck();", "Runnable task = () -> fight.skipArenaLoadedCheck();"))
+        check(arena.replace("class Query {", "class Query { static class EndDragonFight {}"))
+        check(arena.replace("fight.skipArenaLoadedCheck();", "Object fight = null;"))
+    }
+
+    @Test fun projectFightOwnersAndNestedSourcesAreOnlyWitnesses() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val other = arena.replace("class Query", "class Peer")
+        peer.writeText(other)
+        check(arena, 8 to fightWrite, 9 to arenaCheck)
+        assertEquals(other, peer.readText())
+        val duplicate = "package net.minecraft.world.level.dimension.end; public class EndDragonFight {}"
+        peer.writeText(duplicate)
+        check(arena)
+        assertEquals(duplicate, peer.readText())
+        peer.writeText("package net.minecraft.server.level; public class ServerLevel {}")
+        check(arena)
     }
 
     private val buttonFactory = "forge1192-button-builder-factory"

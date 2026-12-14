@@ -53,7 +53,15 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val BUTTON_FACTORY = "forge1192-button-builder-factory"
     private val buttonTypes = setOf("net.minecraft.client.gui.components.Button", "net.minecraft.network.chat.Component")
     private val buttonNames = setOf("net", "Button", "Component")
-    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY)
+    private const val FIGHT_WRITE = "forge1192-server-level-fight-write"
+    private const val ARENA_CHECK = "forge1192-dragon-fight-arena-check"
+    private const val SERVER = "net.minecraft.server.level.ServerLevel"
+    private const val FIGHT = "net.minecraft.world.level.dimension.end.EndDragonFight"
+    private val fightTypes = setOf(SERVER, FIGHT)
+    private val fightNames = setOf("net", "ServerLevel", "EndDragonFight")
+    override val registeredRuleIds = setOf(
+        SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY, FIGHT_WRITE, ARENA_CHECK,
+    )
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
 
@@ -97,7 +105,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
                         val query = rule != LIGHT
                         val statement = directStatement(call, query) ?: continue
                         val owner = if (query) STATE else CHUNK
-                        if (!bound(unit, method, body, statement, receiver, owner)) continue
+                        if (!bound(unit, method, body, statement, receiver, owner, allowQualified = true)) continue
                         val line = call.name.begin.orElse(null)?.line ?: continue
                         val reason = when (rule) {
                             SOLID -> "BlockState.isSolid() is unavailable on Forge 1.19.2; " +
@@ -115,11 +123,62 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         refusals += packetRefusals(root, main, sources, parser)
         refusals += decoratorRefusals(root, main, sources, parser)
         refusals += buttonRefusals(root, main, sources, parser)
+        refusals += fightRefusals(root, main, sources, parser)
         if (refusals.isEmpty()) return none
         val stable = if (witness == null) sources == Forge1192JavaSources.snapshotWithPeers(root)
             else witness == Forge1192JavaSources.coordinateWitness(root)
         if (!stable) return none
         return PassResult(name, emptyList(), refusals = refusals)
+    }
+
+    // These are mutations, not getter aliases. Report only the two known
+    // signatures on explicitly imported locals; do not synthesize state.
+    private fun fightRefusals(
+        root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
+    ): List<RuleRefusal> {
+        val candidates = sources.filter { (file, source) ->
+            file.startsWith(main) && ("setDragonFight" in source || "skipArenaLoadedCheck" in source) &&
+                "\\u" !in source && source.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, fightTypes) != null)
+            return emptyList()
+
+        val missing = mutableListOf<RuleRefusal>()
+        for ((file, source) in candidates) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            if (!closedNames(unit, fightNames)) continue
+            val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) continue
+            for (method in host.methods) {
+                val body = method.body.orElse(null) ?: continue
+                for (statement in body.statements) {
+                    val call = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+                    if (call.typeArguments.isPresent) continue
+                    val receiver = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: continue
+                    val line = call.name.begin.orElse(null)?.line ?: continue
+                    when (call.nameAsString) {
+                        "setDragonFight" -> {
+                            val fight = call.arguments.singleOrNull() as? NameExpr ?: continue
+                            if (!bound(unit, method, body, statement, receiver, SERVER, allowQualified = false) ||
+                                !bound(unit, method, body, statement, fight.nameAsString, FIGHT, allowQualified = false)) continue
+                            missing += RuleRefusal(FIGHT_WRITE, file, line,
+                                "ServerLevel.setDragonFight(EndDragonFight) is unavailable on Forge 1.19.2; " +
+                                    "reading the current fight does not install a new one.")
+                        }
+                        "skipArenaLoadedCheck" -> {
+                            if (call.arguments.isNotEmpty() ||
+                                !bound(unit, method, body, statement, receiver, FIGHT, allowQualified = false)) continue
+                            missing += RuleRefusal(ARENA_CHECK, file, line,
+                                "EndDragonFight.skipArenaLoadedCheck() is unavailable on Forge 1.19.2; " +
+                                    "dropping this call would change arena loading behavior.")
+                        }
+                    }
+                }
+            }
+        }
+        return missing
     }
 
     // A standalone factory is not a Screen. An older widget constructor
@@ -289,7 +348,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
 
     private fun bound(
         unit: CompilationUnit, method: MethodDeclaration, body: BlockStmt, statement: Statement,
-        receiver: String, owner: String,
+        receiver: String, owner: String, allowQualified: Boolean,
     ): Boolean {
         if (statement.parentNode.orElse(null) !== body) return false
         if (method.findAll(Parameter::class.java).any { it.nameAsString == receiver } ||
@@ -302,7 +361,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         if (body.statements.takeWhile { it !== statement }.none { it === earlier }) return false
         val simple = owner.substringAfterLast('.')
         return when (local.type.toString()) {
-            owner -> true
+            owner -> allowQualified
             simple -> unit.imports.singleOrNull { it.name.identifier == simple }?.nameAsString == owner
             else -> false
         }
