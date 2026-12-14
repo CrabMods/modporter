@@ -1694,6 +1694,36 @@ internal class Forge189TypedEngine(
                     edits += Edit(modType.unit.file, line(cls), "forge189-1122-block-bounds-bridge", "setBlockBounds", "getBoundingBox")
                 }
             }
+
+            if ("net.minecraft.tileentity.TileEntity" in modType.sdkAncestors) {
+                val hasShouldRefresh = modHierarchyDeclared.any { it.startsWith("shouldRefresh(") } ||
+                    modType.modAncestors.any { anc -> modTypes[anc]?.added?.any { it.startsWith("shouldRefresh(") } == true }
+                val selfStateCall = if (!hasShouldRefresh) {
+                    cls.methods.asSequence()
+                        .flatMap { it.findAll(MethodCallExpr::class.java).asSequence() }
+                        .any { call ->
+                            call.nameAsString == "setBlockState" && call.arguments.size in 2..3 && run {
+                                val posArg = call.getArgument(0).toString().trim()
+                                val stateArg = call.getArgument(1).toString()
+                                val ownPos = posArg in setOf("pos", "this.pos", "getPos()", "this.getPos()")
+                                val ownBlock = "getBlockType()" in stateArg || "blockType" in stateArg || "getBlockState($posArg)" in stateArg
+                                val stateUpdate = ".withProperty(" in stateArg || ".getStateFromMeta(" in stateArg
+                                ownPos && ownBlock && stateUpdate
+                            }
+                        }
+                } else false
+                if (selfStateCall) {
+                    val stubSrc = "@Override\npublic boolean shouldRefresh(net.minecraft.world.World world, net.minecraft.util.math.BlockPos pos, net.minecraft.block.state.IBlockState oldState, net.minecraft.block.state.IBlockState newState) {\n    return oldState.getBlock() != newState.getBlock();\n}"
+                    val stubMethod = StaticJavaParser.parseBodyDeclaration(stubSrc) as MethodDeclaration
+                    modType.added += "shouldRefresh(Lnet/minecraft/world/World;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/block/state/IBlockState;)"
+                    modType.unit.declPlans += {
+                        if (cls.methods.none { it.nameAsString == "shouldRefresh" && it.parameters.size == 4 }) {
+                            cls.addMember(stubMethod.clone())
+                        }
+                    }
+                    edits += Edit(modType.unit.file, line(cls), "forge189-1122-tileentity-should-refresh", "setBlockState", "shouldRefresh")
+                }
+            }
         }
     }
 

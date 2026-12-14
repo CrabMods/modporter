@@ -1490,6 +1490,7 @@ class Forge189To1122TypedApiPassTest {
                 import net.minecraft.item.Item;
                 import net.minecraft.item.ItemStack;
                 import net.minecraft.item.crafting.FurnaceRecipes;
+                import net.minecraft.tileentity.TileEntity;
                 import net.minecraft.tileentity.TileEntityFurnace;
                 import net.minecraft.util.BlockPos;
                 import net.minecraft.util.EnumFacing;
@@ -1610,6 +1611,28 @@ class Forge189To1122TypedApiPassTest {
                         @Override public IBakedModel handleBlockState(IBlockState state) { return this; }
                     }
 
+                    public static class SelfStateTile extends TileEntity {
+                        public void updateOwnState() {
+                            this.worldObj.setBlockState(getPos(), getBlockType().getDefaultState().withProperty(VARIANT, SampleVariant.TYPE_A));
+                        }
+                    }
+
+                    public static class CustomRefreshTile extends TileEntity {
+                        public void updateOwnState(BlockPos pos) {
+                            this.worldObj.setBlockState(pos, getBlockType().getDefaultState().withProperty(VARIANT, SampleVariant.TYPE_A));
+                        }
+                        @Override
+                        public boolean shouldRefresh(World world, BlockPos pos, IBlockState oldState, IBlockState newSate) {
+                            return false;
+                        }
+                    }
+
+                    public static class ReplacingTile extends TileEntity {
+                        public void clearSelf() {
+                            this.worldObj.setBlockState(getPos(), net.minecraft.init.Blocks.air.getDefaultState());
+                        }
+                    }
+
                     public void checkHelpers(ItemStack st, World w, Block blk, IStateMapper mapper, Fluid fl) {
                         boolean missing = st == null || st.getItem() == null;
                         boolean fuel = TileEntityFurnace.isItemFuel(st);
@@ -1669,6 +1692,14 @@ class Forge189To1122TypedApiPassTest {
             assertTrue("LegacyGameRegistry.isModLoaded(\"DepMod\")" in ported, ported)
             assertTrue("LegacyWorlds.setForcedChunkLoadingCallback(" in ported, ported)
             assertTrue("LegacyWorlds.requestChunkTicket(" in ported, ported)
+
+            val selfStateSlice = ported.substringAfter("class SelfStateTile").substringBefore("class CustomRefreshTile")
+            val customRefreshSlice = ported.substringAfter("class CustomRefreshTile").substringBefore("class ReplacingTile")
+            val replacingSlice = ported.substringAfter("class ReplacingTile").substringBefore("public void checkHelpers(")
+            assertTrue("return oldState.getBlock() != newState.getBlock();" in selfStateSlice, selfStateSlice)
+            assertTrue(selfStateSlice.split("shouldRefresh(").size == 2, selfStateSlice)
+            assertTrue(customRefreshSlice.split("shouldRefresh(").size == 2, customRefreshSlice)
+            assertFalse("shouldRefresh(" in replacingSlice, replacingSlice)
 
             val compatDir = pkg.resolve("modporter1122")
             assertTrue(Files.isDirectory(compatDir))
