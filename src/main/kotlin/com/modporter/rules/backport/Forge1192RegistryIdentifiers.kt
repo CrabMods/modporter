@@ -30,6 +30,11 @@ import java.nio.file.Path
  * actively initialize the same class. Only loading the literal may precede
  * that use, not a caller expression, field access or other class initializer.
  * This is not a claim about allocation failures or identical instruction order.
+ *
+ * For a fully qualified two-string creation, both arguments must also be
+ * direct literals. The class still initializes at this field with no intervening
+ * user code. tryBuild calls the same constructor; these literals exclude its
+ * invalid-input path. The new expression receiver needs a free package root.
  */
 internal object Forge1192RegistryIdentifiers {
     const val ID = "forge1192-registry-constant-identifier"
@@ -37,6 +42,45 @@ internal object Forge1192RegistryIdentifiers {
     private const val TYPE = "ResourceLocation"
     private val alphabet = listOf(Regex("[a-z0-9_.-]+"), Regex("[a-z0-9/_.-]+"))
     private val prefix = Regex("""new[ \t\r\n]+ResourceLocation""")
+    private val qualifiedPrefix = Regex("""new[ \t\r\n]+net\.minecraft\.resources\.ResourceLocation""")
+
+    // The namespace census is rooted at src. A user-declared source tree can
+    // contribute a type called net from elsewhere, even from build/ (which
+    // ProjectCopy intentionally omits). Restrict this spelling to a closed
+    // default Java layout. Only inspect Groovy text; never execute it.
+    private fun defaultJavaLayout(java: Path): Boolean {
+        val source = java.toAbsolutePath().normalize()
+        val root = source.parent?.parent?.parent ?: return false
+        val build = root.resolve("build.gradle")
+        if (source != root.resolve("src/main/java") || Files.isSymbolicLink(root) ||
+            !Files.isRegularFile(build, NOFOLLOW_LINKS) ||
+            !Files.isRegularFile(root.resolve("settings.gradle"), NOFOLLOW_LINKS) ||
+            Files.exists(root.resolve("build.gradle.kts"), NOFOLLOW_LINKS) ||
+            !Forge1192GroovyLayout.singleProject(root) || !Forge1192JavaSources.closedRoot(root)) return false
+        val script = Files.readString(build)
+        val tree = try {
+            Forge1192GroovyLayout.validated(script, 0)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        if (tree.children.map { it.head }.toSet() != setOf("plugins", "minecraft", "dependencies")) return false
+        val mc = tree.one("minecraft")
+        if (mc.children.isNotEmpty()) return false
+        val mappings = mc.lines.singleOrNull()?.text ?: return false
+        if (mappings != "mappings channel: mapping_channel, version: mapping_version" &&
+            mappings != "mappings channel: project.mapping_channel, version: project.mapping_version") return false
+        val dependency = tree.one("dependencies").lines.singleOrNull()?.text ?: return false
+        return dependency.replace("\${project.", "\${") ==
+            "minecraft \"net.minecraftforge:forge:\${minecraft_version}-\${forge_version}\""
+    }
+
+    private fun validPair(init: ObjectCreationExpr): Boolean =
+        init.arguments.size == 2 && init.arguments.indices.all { i ->
+            val token = init.arguments[i] as? StringLiteralExpr ?: return@all false
+            val value = token.value
+            token.tokenRange.orElse(null)?.toString() == "\"$value\"" && alphabet[i].matches(value)
+        }
+
     private data class Edit(val start: Int, val end: Int, val change: Change)
 
     private fun declaredLiteral(type: ClassOrInterfaceDeclaration, name: String, external: Boolean): String? {
@@ -61,11 +105,12 @@ internal object Forge1192RegistryIdentifiers {
             val result = parser.parse(text)
             return if (result.isSuccessful) result.result.orElse(null) else null
         }
+        var verifiedLayout = false
         for ((file, projected) in pending.toMap()) {
             if (OWNER !in projected || "new" !in projected) continue
             fun hold(line: Int, reason: String) = RuleRefusal(ID, file, line, reason)
             val unit = parse(projected) ?: return hold(1, "Cannot inspect projected registry identifiers")
-            if (unit.imports.count { !it.isStatic && !it.isAsterisk && it.nameAsString == OWNER } != 1) continue
+            val importedOwner = unit.imports.count { !it.isStatic && !it.isAsterisk && it.nameAsString == OWNER } == 1
             val pkg = unit.packageDeclaration.orElse(null)?.nameAsString
             val edits = mutableListOf<Edit>()
             val lines = listOf(0) + projected.indices.filter { projected[it] == '\n' }.map { it + 1 }
@@ -97,7 +142,13 @@ internal object Forge1192RegistryIdentifiers {
                     if (!field.isStatic || !field.isFinal) continue
                     for (variable in field.variables) {
                         val init = variable.initializer.orElse(null) as? ObjectCreationExpr ?: continue
-                        if (variable.type.asString() != TYPE || init.type.asString() != TYPE) continue
+                        val qualified = variable.type.tokenRange.orElse(null)?.toString() == OWNER &&
+                            init.type.tokenRange.orElse(null)?.toString() == OWNER
+                        if (qualified) {
+                            if (!unbound(type, "net") || !validPair(init) || unit.imports.any {
+                                    it.name.identifier == "net" || it.name.identifier == TYPE && it.nameAsString != OWNER
+                                }) continue
+                        } else if (!importedOwner || variable.type.asString() != TYPE || init.type.asString() != TYPE) continue
                         val serialized = init.arguments.size == 1
                         if (serialized) {
                             val token = init.arguments[0] as? StringLiteralExpr ?: continue
@@ -114,10 +165,10 @@ internal object Forge1192RegistryIdentifiers {
                             !unbound(type, TYPE) || init.scope.isPresent || init.typeArguments.isPresent ||
                             init.anonymousClassBody.isPresent || unit.imports.any { it.isStatic || it.isAsterisk } ||
                             "\\u" in projected || projected.any(Character::isIdentifierIgnorable)) {
-                            if (serialized) continue
+                            if (serialized || qualified) continue
                             return hold(line, "Cannot prove the native registry ID constructor or its static factory receiver")
                         }
-                        if (!serialized && !init.arguments.indices.all { i ->
+                        if (!serialized && !qualified && !init.arguments.indices.all { i ->
                                 val literal = constant(init.arguments[i])
                                 literal != null && alphabet[i].matches(literal)
                             }) return hold(line, "Registry ID needs non-empty valid string constants; tryBuild would hide failure")
@@ -126,12 +177,23 @@ internal object Forge1192RegistryIdentifiers {
                         val last = init.type.end.orElse(null) ?: return hold(line, "Missing identifier end")
                         val end = lines.getOrNull(last.line - 1)?.plus(last.column)
                             ?: return hold(line, "Invalid identifier end")
-                        if (start !in 0 until end || end > projected.length || !prefix.matches(projected.substring(start, end))) {
-                            if (serialized) continue
+                        val expected = if (qualified) qualifiedPrefix else prefix
+                        if (start !in 0 until end || end > projected.length || !expected.matches(projected.substring(start, end))) {
+                            if (serialized || qualified) continue
                             return hold(line, "Keep non-trivial constructor spelling and comments intact")
                         }
+                        if (qualified && !verifiedLayout) {
+                            if (!defaultJavaLayout(java)) return hold(line,
+                                "Cannot establish a default Java layout for the qualified registry ID owner")
+                            verifiedLayout = true
+                        }
+                        val factory = when {
+                            qualified -> "$OWNER.tryBuild"
+                            serialized -> "$TYPE.tryParse"
+                            else -> "$TYPE.tryBuild"
+                        }
                         val change = Change(file, line, "Preserve a proved constant registry ID without a removal-marked constructor",
-                            projected.substring(start, end), if (serialized) "$TYPE.tryParse" else "$TYPE.tryBuild",
+                            projected.substring(start, end), factory,
                             Confidence.HIGH, ID)
                         edits += Edit(start, end, change)
                     }

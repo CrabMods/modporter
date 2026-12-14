@@ -153,6 +153,156 @@ class Forge1192RegistryIdentifiersTest {
         assertEquals(unrelated, java.readText())
     }
 
+    private val location = "net.minecraft.resources.ResourceLocation"
+    private fun qualified(arguments: String) = serialized(arguments)
+        .replace("import $location;\n", "")
+        .replace("ResourceLocation", location)
+
+    private val defaultBuild = """
+        plugins {
+            id 'java'
+            id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+        }
+        minecraft {
+            mappings channel: mapping_channel, version: mapping_version
+        }
+        dependencies {
+            minecraft "net.minecraftforge:forge:${'$'}{minecraft_version}-${'$'}{forge_version}"
+        }
+    """.trimIndent() + "\n"
+
+    private fun defaultProject() {
+        root.resolve("settings.gradle").writeText("rootProject.name = 'example'\n")
+        root.resolve("build.gradle").writeText(defaultBuild)
+        root.resolve("gradle.properties").writeText(
+            "minecraft_version=1.20.1\nforge_version=47.3.0\nmapping_channel=official\nmapping_version=1.20.1\n"
+        )
+    }
+
+    @Test fun explicitTwoLiteralOwnerOnlyInARegistryTransaction() {
+        defaultProject()
+        file("names/Keys", module)
+        for (args in listOf("\"sample_mod\", \"events/step.a-b\"", "/* keep */ \"a.b-2\", \"p/a_0\"")) {
+            val body = qualified(args)
+            val java = file("example/Meter", body)
+            val dry = pass.analyze(root)
+            assertEquals(2, dry.changeCount, dry.toString())
+            assertEquals(body, java.readText())
+            assertEquals(dry, pass.apply(root))
+            assertEquals(retarget(body).replace("new $location(", "$location.tryBuild("), java.readText())
+            assertEquals(0, pass.apply(root).changeCount)
+        }
+    }
+
+    @Test fun qualifiedFactoryDoesNotCaptureAFieldNamedLikeThePackage() {
+        file("names/Keys", module)
+        val body = qualified("\"x\", \"y\"").replace("class Meter {", "class Meter { static final int net = 0;")
+        val java = file("example/Meter", body)
+        assertEquals(1, pass.apply(root).changeCount)
+        assertEquals(retarget(body), java.readText())
+    }
+
+    @Test fun qualifiedConstructorKeepsInvalidAndNonLiteralArguments() {
+        val peer = module.replace("class Keys {", "class Keys { public static String next() { return DOMAIN; }")
+        val other = file("names/Keys", peer)
+        for (args in listOf(
+            "\"\", \"y\"", "\"X\", \"y\"", "\"x\", \"\"", "\"x\", \"y:z\"", "\"x\", \"\\141\"",
+            "Keys.next(), \"y\"", "Keys.DOMAIN, PATH", "\"x\", PATH", "\"x:y\"",
+        )) {
+            val body = qualified(args)
+            val java = file("example/Meter", body)
+            assertEquals(1, pass.apply(root).changeCount, body)
+            assertEquals(retarget(body), java.readText())
+            assertEquals(peer, other.readText())
+        }
+    }
+
+    @Test fun noUnrelatedOrCommentedQualifiedConstructorChanges() {
+        file("names/Keys", module)
+        val direct = qualified("\"x\", \"y\"")
+        val commented = direct.replace("new $location", "new /* keep */ $location")
+        val java = file("example/Meter", commented)
+        assertEquals(1, pass.apply(root).changeCount)
+        assertEquals(retarget(commented), java.readText())
+        val unrelated = retarget(direct)
+        file("example/Meter", unrelated)
+        assertEquals(0, pass.apply(root).changeCount)
+        assertEquals(unrelated, java.readText())
+    }
+
+    private val shadow = """
+        final class net {
+            static final class minecraft {
+                static final class resources {
+                    static final class ResourceLocation {
+                        ResourceLocation(String namespace, String path) {}
+                    }
+                }
+            }
+        }
+    """.trimIndent()
+
+    private fun held(body: String, reason: String) {
+        val java = file("example/Meter", body)
+        val dry = pass.analyze(root)
+        assertEquals(0, dry.changeCount, dry.toString())
+        assertContains(dry.refusals.single().reason, reason)
+        assertEquals(dry, pass.apply(root))
+        assertEquals(body, java.readText())
+    }
+
+    @Test fun rootTypeInUnitOrPackageBelongsToProject() {
+        defaultProject()
+        file("names/Keys", module)
+        val body = qualified("\"x\", \"y\"")
+        val reason = "Registry declaration not owned by the SDK"
+        held(body + "\n" + shadow, reason)
+        val peer = file("example/net", "package example;\n$shadow")
+        held(body, reason)
+        assertEquals("package example;\n$shadow", peer.readText())
+    }
+
+    @Test fun customSourceRootsAreNotCoveredByTheDefaultCensus() {
+        defaultProject()
+        file("names/Keys", module)
+        for (dir in listOf("build/generated", "src/generated/java")) {
+            val peer = root.resolve("$dir/example/net.java")
+            peer.parent.createDirectories()
+            peer.writeText("package example;\n$shadow")
+            val script = defaultBuild + "sourceSets.main.java.srcDir '$dir'\n"
+            root.resolve("build.gradle").writeText(script)
+            held(qualified("\"x\", \"y\""), "default Java layout")
+            assertEquals(script, root.resolve("build.gradle").readText())
+            assertEquals("package example;\n$shadow", peer.readText())
+        }
+    }
+
+    @Test fun noImplicitDefaultFromMissingOrOpenConfiguration() {
+        file("names/Keys", module)
+        val body = qualified("\"x\", \"y\"")
+        held(body, "default Java layout")
+        defaultProject()
+        val nested = defaultBuild.replace("minecraft {\n", "minecraft {\n    sourceSets.main.java.srcDir 'extra'\n")
+        val build = root.resolve("build.gradle")
+        build.writeText(nested)
+        held(body, "default Java layout")
+        build.writeText(defaultBuild)
+        root.resolve("settings.gradle").writeText("include 'other'\n")
+        held(body, "default Java layout")
+    }
+
+    @Test fun extraBuildProofDoesNotGateTheExistingImportPaths() {
+        file("names/Keys", module)
+        root.resolve("build.gradle").writeText("apply from: 'extra.gradle'\n")
+        for ((body, factory) in listOf(use to "tryBuild", serialized("\"x:y\"") to "tryParse")) {
+            val java = file("example/Meter", body)
+            val dry = pass.analyze(root)
+            assertEquals(if (body == use) 3 else 2, dry.changeCount)
+            assertEquals(dry, pass.apply(root))
+            assertEquals(retarget(body).replace("new ResourceLocation(", "ResourceLocation.$factory("), java.readText())
+        }
+    }
+
     @Test fun noGlobalConstructorRewrite() {
         val skipped = use.replace("BuiltInRegistries.CUSTOM_STAT", "Registry.CUSTOM_STAT")
             .replace("import net.minecraft.core.registries.BuiltInRegistries;\n", "")
