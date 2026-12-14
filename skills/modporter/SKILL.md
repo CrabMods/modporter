@@ -30,13 +30,13 @@ curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.5/SHA25
 sha256sum -c SHA256SUMS
 ```
 
-Or build from a local checkout with Java 21: `./mod-build.ps1 shadowJar`.
+Or build from a local checkout (JDK 17 & 21, Python): `./mod-build.ps1 gradle shadowJar`.
 
 ## 2. Prepare JDK Toolchains
 
 - **Running ModPorter CLI**: Java 17+.
-- **`forge@1.20.1` -> `neoforge@1.21.1`**: Java 21 to compile/test the generated project.
-- **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` to a JDK 21 installation so ModPorter can resolve and hash the original `1.21.1` Gradle classpath before rewriting the build to Java 25 / Gradle 9.2.1. Keep JDK 25 available to build the output.
+- **`forge@1.20.1` -> `neoforge@1.21.1`**: Java 21 (`MODPORTER_JAVA_21_HOME` if not active `JAVA_HOME`) to resolve SDKs and build the generated project.
+- **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` (source `1.21.1` classpath resolution) and `MODPORTER_JAVA_25_HOME` (target Java 25 / Gradle 9.2.1 compile gate).
 - **`forge@1.7.10` -> `forge@1.8.9`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`).
 
 ## 3. Standard Migration Workflow
@@ -64,8 +64,7 @@ java -jar modporter-0.5.5-all.jar port \
   --src ./input-mod \
   --out ./out-neoforge-1.21.1 \
   --from forge@1.20.1 \
-  --to neoforge@1.21.1 \
-  --add-tool-credit
+  --to neoforge@1.21.1
 
 # Route: NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental)
 java -jar modporter-0.5.5-all.jar port \
@@ -73,8 +72,7 @@ java -jar modporter-0.5.5-all.jar port \
   --out ./out-neoforge-26.1.2 \
   --from neoforge@1.21.1 \
   --to neoforge@26.1.2 \
-  --experimental \
-  --add-tool-credit
+  --experimental
 
 # Route: Forge 1.7.10 -> Forge 1.8.9 (Experimental)
 java -jar modporter-0.5.5-all.jar port \
@@ -93,7 +91,7 @@ Use `--port-catalog <catalog.json>` when migrating mods that depend on another g
 
 ## 4. Inspect Output & Report Generalizable Issues Upstream
 
-- Check the generated migration report inside the output directory for confidence levels, dependency closures, or refused patterns.
+- Check the CLI summary (or pass `--report <file.md>` / `--rule-report <file.json>`) for confidence levels, dependency closures, or refused patterns.
 - Compile and test the generated project using its target JDK (`./gradlew build` / GameTests / client smoke).
 - If you hit a repeatable loader or API pattern that failed to migrate cleanly, file an issue with the upstream commit, route, ModPorter version, report excerpt, and compile error at https://github.com/CrabMods/modporter/issues so it can be fixed as a reusable rule.
 - Never redistribute generated third-party mod code or assets unless the original mod's complete license (both code and assets) permits redistribution.

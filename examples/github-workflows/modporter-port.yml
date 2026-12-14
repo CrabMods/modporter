@@ -47,36 +47,42 @@ jobs:
           distribution: temurin
           java-version: "25"
 
+      - name: Record Java 25 home
+        if: inputs.target_route == 'neoforge@26.1.2'
+        run: echo "MODPORTER_JAVA_25_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
+
       - name: Download and verify ModPorter v0.5.5
         run: |
-          mkdir -p .modporter-ci
+          mkdir -p "$RUNNER_TEMP/modporter-ci"
           curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.5/modporter-0.5.5-all.jar \
-            -o .modporter-ci/modporter-0.5.5-all.jar
+            -o "$RUNNER_TEMP/modporter-ci/modporter-0.5.5-all.jar"
           curl -fsSL https://github.com/CrabMods/modporter/releases/download/v0.5.5/SHA256SUMS \
-            -o .modporter-ci/SHA256SUMS
-          (cd .modporter-ci && sha256sum -c SHA256SUMS)
+            -o "$RUNNER_TEMP/modporter-ci/SHA256SUMS"
+          (cd "$RUNNER_TEMP/modporter-ci" && sha256sum -c SHA256SUMS)
 
       - name: Inspect and port mod source
         env:
           TARGET_ROUTE: ${{ inputs.target_route }}
           SOURCE_DIR: ${{ inputs.source_subdir }}
         run: |
-          java -jar .modporter-ci/modporter-0.5.5-all.jar inspect --src "$SOURCE_DIR"
+          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.5-all.jar" inspect --src "$SOURCE_DIR"
           EXTRA_ARGS=""
           case "$TARGET_ROUTE" in
             neoforge@26.1.2) EXTRA_ARGS="--experimental" ;;
           esac
-          java -jar .modporter-ci/modporter-0.5.5-all.jar port \
+          java -jar "$RUNNER_TEMP/modporter-ci/modporter-0.5.5-all.jar" port \
             --src "$SOURCE_DIR" \
-            --out ported-output \
+            --out "$RUNNER_TEMP/ported-output" \
             --from auto \
             --to "$TARGET_ROUTE" \
-            $EXTRA_ARGS \
-            --add-tool-credit
+            --report "$RUNNER_TEMP/ported-output-report.md" \
+            $EXTRA_ARGS
 
       - name: Upload migrated project and report
         uses: actions/upload-artifact@v4
         with:
           name: modporter-${{ inputs.target_route }}-candidate
-          path: ported-output
+          path: |
+            ${{ runner.temp }}/ported-output
+            ${{ runner.temp }}/ported-output-report.md
           retention-days: 14

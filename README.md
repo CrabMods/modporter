@@ -44,19 +44,20 @@ java -jar modporter-0.5.5-all.jar plan --src ./my-mod --from forge@1.20.1 --to n
 
 # 3a. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
 java -jar modporter-0.5.5-all.jar port --src ./my-mod --out ./out-1.21.1 \
-  --from forge@1.20.1 --to neoforge@1.21.1 --add-tool-credit
+  --from forge@1.20.1 --to neoforge@1.21.1
 
-# 3b. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 classpath -> Java 25 / Gradle 9.2.1)
+# 3b. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
 export MODPORTER_JAVA_21_HOME=/path/to/jdk-21
+export MODPORTER_JAVA_25_HOME=/path/to/jdk-25
 java -jar modporter-0.5.5-all.jar port --src ./my-mod --out ./out-26.1.2 \
-  --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental --add-tool-credit
+  --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental
 
 # 3c. Forge 1.7.10 -> Forge 1.8.9 (Experimental; Java 8 target; requires sdk.json)
 java -jar modporter-0.5.5-all.jar port --src ./my-mod --out ./out-1.8.9 \
-  --from forge@1.7.10 --to forge@1.8.9 --experimental --offline --sdk-lock ./sdk.json --rule-report ./rules.json
+  --from forge@1.7.10 --to forge@1.8.9 --experimental --offline --sdk-lock ./sdk.json
 ```
 
-- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` if Java 21 is not your default `java`. Deprecated alias: `--pipeline forge2neo` -> `forge@1.20.1 -> neoforge@1.21.1`. For `1.7.10 -> 1.8.9`, build `sdk.json` with verified Forge SDKs first ([SDK guide](docs/legacy-world-validation.md)).
+- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` (and `MODPORTER_JAVA_25_HOME` for `26.1.2`) when those JDKs are not your active `JAVA_HOME`; `--out` must be outside `--src`. For `1.7.10 -> 1.8.9`, prepare `sdk.json` first ([SDK guide](docs/legacy-world-validation.md)).
 - **Skill & CI**: Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.
 <!-- modporter:auto:quickstart:end -->
 
@@ -105,12 +106,12 @@ The [backend directories](backends) are named for the full source-to-target rout
   receipt ([docs/PORT_CANDIDATES.md](docs/PORT_CANDIDATES.md)).
 
 ```powershell
-# Build, run tests, and package fat JAR (requires JDK 21, Python, PowerShell 7)
+# Build, run tests, and package fat JAR (requires JDK 17 & 21, Python)
 ./mod-build.ps1 build shadowJar --no-daemon `
   '-Dorg.gradle.jvmargs=-Xmx4g' `
   '-Pkotlin.compiler.execution.strategy=in-process'
 
-# Run root and 26.1.2 backend rule tests
+# Run root (1.21.1 + 1.8.9) and 26.1.2 backend rule tests
 ./mod-build.ps1 gradle :test :backend-neoforge-2612:test --no-daemon
 ```
 

@@ -226,12 +226,22 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
 
         self.assertIn("Forge `1.7.10` -> Forge `1.8.9`", rendered_readme)
         self.assertIn("--sdk-lock ./sdk.json", rendered_readme)
+        self.assertIn("MODPORTER_JAVA_25_HOME", rendered_readme)
         self.assertIn("docs/strict-0.5.5.json", rendered_readme)
         self.assertIn("Local benchmark only", rendered_readme)
         self.assertNotIn("| Downloads |", rendered_readme)
+        self.assertNotIn("--add-tool-credit", rendered_readme)
+        self.assertNotIn("--pipeline forge2neo", rendered_readme)
         self.assertIn("`forge@1.7.10` | `forge@1.8.9`", rendered_skill)
+        self.assertIn("MODPORTER_JAVA_25_HOME", rendered_skill)
+        self.assertIn("./mod-build.ps1 gradle shadowJar", rendered_skill)
+        self.assertNotIn("./mod-build.ps1 shadowJar", rendered_skill)
+        self.assertNotIn("--add-tool-credit", rendered_skill)
         self.assertNotIn("plan --src ./input-mod --from forge@1.7.10 --to forge@1.8.9 --sdk-lock", rendered_skill)
         self.assertIn("modporter-0.5.5-all.jar", rendered_workflow)
+        self.assertIn("MODPORTER_JAVA_25_HOME", rendered_workflow)
+        self.assertIn('"$RUNNER_TEMP/ported-output"', rendered_workflow)
+        self.assertNotIn("--add-tool-credit", rendered_workflow)
 
         for label, content in (
             ("README.md", rendered_readme),

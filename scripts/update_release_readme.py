@@ -477,7 +477,6 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         f"java -jar {jar} plan --src ./my-mod --from {first_route['from']} --to {first_route['to']}",
     ]
 
-    aliases_notes: list[str] = []
     has_legacy_sdk = False
     for idx, route in enumerate(ctx.routes):
         letter = chr(ord("a") + idx)
@@ -489,25 +488,23 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         is_exp = str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE"
         out_dir = f"./out-{dst_ver}"
 
-        for alias in route.get("aliases") or []:
-            aliases_notes.append(f"`--pipeline {alias}` -> `{route['from']} -> {route['to']}`")
-
         cmd_lines.append("")
         if route["from"] == "forge@1.20.1" and route["to"] == "neoforge@1.21.1":
             cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Java {java_rel or 21}; auto-resolves SDKs)")
             cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --add-tool-credit")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']}")
         elif route["from"] == "neoforge@1.21.1" and route["to"] == "neoforge@26.1.2":
             gradle_note = f" / Gradle {gradle_ver}" if gradle_ver else ""
-            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental; JDK 21 classpath -> Java {java_rel or 25}{gradle_note})")
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental; JDK 21 source -> Java {java_rel or 25}{gradle_note})")
             cmd_lines.append("export MODPORTER_JAVA_21_HOME=/path/to/jdk-21")
+            cmd_lines.append(f"export MODPORTER_JAVA_{java_rel or 25}_HOME=/path/to/jdk-{java_rel or 25}")
             cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --add-tool-credit")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental")
         elif needs_legacy_sdk(route["from"], route["to"]):
             has_legacy_sdk = True
             cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental; Java {java_rel or 8} target; requires sdk.json)")
             cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --offline --sdk-lock ./sdk.json --rule-report ./rules.json")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --offline --sdk-lock ./sdk.json")
         else:
             tag_parts = ["Experimental"] if is_exp else []
             if java_rel:
@@ -516,13 +513,12 @@ def render_quickstart_section(ctx: SyncContext) -> str:
             extra = " --experimental" if is_exp else ""
             cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver}{suffix}")
             cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']}{extra} --add-tool-credit")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']}{extra}")
 
     notes = [
-        "- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` if Java 21 is not your default `java`."
-        + (f" Deprecated alias: {', '.join(aliases_notes)}." if aliases_notes else "")
+        "- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` (and `MODPORTER_JAVA_25_HOME` for `26.1.2`) when those JDKs are not your active `JAVA_HOME`; `--out` must be outside `--src`."
         + (
-            " For `1.7.10 -> 1.8.9`, build `sdk.json` with verified Forge SDKs first ([SDK guide](docs/legacy-world-validation.md))."
+            " For `1.7.10 -> 1.8.9`, prepare `sdk.json` first ([SDK guide](docs/legacy-world-validation.md))."
             if has_legacy_sdk
             else ""
         ),
@@ -649,9 +645,8 @@ def render_skill_workflow(ctx: SyncContext) -> str:
         gradle_ver = target.get("gradleVersion")
         if route["from"] == "neoforge@1.21.1" and route["to"] == "neoforge@26.1.2":
             toolchain_lines.append(
-                f"- **`{route['from']}` -> `{route['to']}`**: Set `MODPORTER_JAVA_21_HOME` to a JDK 21 installation "
-                f"so ModPorter can resolve and hash the original `1.21.1` Gradle classpath before rewriting the build "
-                f"to Java {java_rel or 25} / Gradle {gradle_ver or '9.2.1'}. Keep JDK {java_rel or 25} available to build the output."
+                f"- **`{route['from']}` -> `{route['to']}`**: Set `MODPORTER_JAVA_21_HOME` (source `1.21.1` classpath resolution) "
+                f"and `MODPORTER_JAVA_{java_rel or 25}_HOME` (target Java {java_rel or 25} / Gradle {gradle_ver or '9.2.1'} compile gate)."
             )
         elif needs_legacy_sdk(route["from"], route["to"]):
             toolchain_lines.append(
@@ -660,7 +655,7 @@ def render_skill_workflow(ctx: SyncContext) -> str:
             )
         else:
             toolchain_lines.append(
-                f"- **`{route['from']}` -> `{route['to']}`**: Java {java_rel or 21} to compile/test the generated project."
+                f"- **`{route['from']}` -> `{route['to']}`**: Java {java_rel or 21} (`MODPORTER_JAVA_{java_rel or 21}_HOME` if not active `JAVA_HOME`) to resolve SDKs and build the generated project."
             )
 
     plan_lines = []
@@ -686,17 +681,17 @@ def render_skill_workflow(ctx: SyncContext) -> str:
                 "  --rule-report ./rules.json",
             ]))
         else:
-            extra = ["  --experimental \\"] if is_exp else []
-            port_blocks.append("\n".join([
+            block_lines = [
                 f"# Route: {src_loader} {src_ver} -> {dst_loader} {dst_ver}" + (" (Experimental)" if is_exp else ""),
                 f"java -jar {jar} port \\",
                 "  --src ./input-mod \\",
                 f"  --out ./out-{dst_loader.lower()}-{dst_ver} \\",
                 f"  --from {route['from']} \\",
-                f"  --to {route['to']} \\",
-                *extra,
-                "  --add-tool-credit",
-            ]))
+                f"  --to {route['to']}" + (" \\" if is_exp else ""),
+            ]
+            if is_exp:
+                block_lines.append("  --experimental")
+            port_blocks.append("\n".join(block_lines))
 
     return "\n".join([
         "## 1. Acquire and Verify the Release JAR",
@@ -709,7 +704,7 @@ def render_skill_workflow(ctx: SyncContext) -> str:
         "sha256sum -c SHA256SUMS",
         "```",
         "",
-        "Or build from a local checkout with Java 21: `./mod-build.ps1 shadowJar`.",
+        "Or build from a local checkout (JDK 17 & 21, Python): `./mod-build.ps1 gradle shadowJar`.",
         "",
         "## 2. Prepare JDK Toolchains",
         "",
@@ -802,6 +797,10 @@ def render_example_workflow(ctx: SyncContext) -> str:
             "        with:",
             "          distribution: temurin",
             '          java-version: "25"',
+            "",
+            "      - name: Record Java 25 home",
+            f"        if: {cond}",
+            '        run: echo "MODPORTER_JAVA_25_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"',
         ]
 
     exp_check_lines: list[str] = []
@@ -809,7 +808,7 @@ def render_example_workflow(ctx: SyncContext) -> str:
         case_pattern = "|".join(experimental_targets)
         exp_check_lines = [
             '          case "$TARGET_ROUTE" in',
-            f"            {case_pattern}) EXTRA_ARGS=\"--experimental\" ;;",
+            f'            {case_pattern}) EXTRA_ARGS="--experimental" ;;',
             "          esac",
         ]
 
@@ -857,34 +856,36 @@ def render_example_workflow(ctx: SyncContext) -> str:
         "",
         f"      - name: Download and verify ModPorter {ctx.tag}",
         "        run: |",
-        "          mkdir -p .modporter-ci",
-        f"          curl -fsSL {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{jar} \\",
-        f"            -o .modporter-ci/{jar}",
-        f"          curl -fsSL {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/SHA256SUMS \\",
-        "            -o .modporter-ci/SHA256SUMS",
-        "          (cd .modporter-ci && sha256sum -c SHA256SUMS)",
+        '          mkdir -p "$RUNNER_TEMP/modporter-ci"',
+        f'          curl -fsSL {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{jar} \\',
+        f'            -o "$RUNNER_TEMP/modporter-ci/{jar}"',
+        f'          curl -fsSL {DEFAULT_REPO_URL}/releases/download/{ctx.tag}/SHA256SUMS \\',
+        '            -o "$RUNNER_TEMP/modporter-ci/SHA256SUMS"',
+        '          (cd "$RUNNER_TEMP/modporter-ci" && sha256sum -c SHA256SUMS)',
         "",
         "      - name: Inspect and port mod source",
         "        env:",
         "          TARGET_ROUTE: ${{ inputs.target_route }}",
         "          SOURCE_DIR: ${{ inputs.source_subdir }}",
         "        run: |",
-        f'          java -jar .modporter-ci/{jar} inspect --src "$SOURCE_DIR"',
+        f'          java -jar "$RUNNER_TEMP/modporter-ci/{jar}" inspect --src "$SOURCE_DIR"',
         '          EXTRA_ARGS=""',
         *exp_check_lines,
-        f"          java -jar .modporter-ci/{jar} port \\",
+        f'          java -jar "$RUNNER_TEMP/modporter-ci/{jar}" port \\',
         '            --src "$SOURCE_DIR" \\',
-        "            --out ported-output \\",
+        '            --out "$RUNNER_TEMP/ported-output" \\',
         "            --from auto \\",
         '            --to "$TARGET_ROUTE" \\',
-        "            $EXTRA_ARGS \\",
-        "            --add-tool-credit",
+        '            --report "$RUNNER_TEMP/ported-output-report.md" \\',
+        "            $EXTRA_ARGS",
         "",
         "      - name: Upload migrated project and report",
         "        uses: actions/upload-artifact@v4",
         "        with:",
         "          name: modporter-${{ inputs.target_route }}-candidate",
-        "          path: ported-output",
+        "          path: |",
+        "            ${{ runner.temp }}/ported-output",
+        "            ${{ runner.temp }}/ported-output-report.md",
         "          retention-days: 14",
         "",
     ]
