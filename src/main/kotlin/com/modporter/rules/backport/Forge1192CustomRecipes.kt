@@ -22,6 +22,7 @@ import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
@@ -88,7 +89,18 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
             statement = parent
             parent = statement.parentNode.orElse(null)
         }
-        val block = parent as? BlockStmt ?: return false
+        // A braced if arm can see declarations in its own block and preceding
+        // statements on the path to this method, never a sibling arm. Stop at
+        // every other block owner (lambda, loop, catch, switch, etc.).
+        var block = parent as? BlockStmt ?: return false
+        val scopes = mutableListOf<Pair<BlockStmt, Node>>()
+        while (true) {
+            scopes.add(block to statement)
+            val branch = block.parentNode.orElse(null) as? IfStmt ?: break
+            if (branch.thenStmt !== block && branch.elseStmt.orElse(null) !== block) return false
+            statement = branch
+            block = branch.parentNode.orElse(null) as? BlockStmt ?: return false
+        }
         val method = block.parentNode.orElse(null) as? MethodDeclaration ?: return false
         if (method.typeParameters.isNotEmpty()) return false
         val here = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
@@ -142,13 +154,15 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
             return separate(type, staticReference = false)
         }
         // Java forbids re-declaring a method parameter or a still-live local
-        // in this block. Do not borrow a name from another block or method.
-        for (previous in block.statements) {
-            if (previous === statement) break
-            val locals = (previous as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
-            val local = locals.variables.singleOrNull { it.nameAsString == name } ?: continue
-            val type = local.type as? ClassOrInterfaceType ?: return false
-            return separate(type, staticReference = false)
+        // in the same method scope. Search only the enclosing lexical path.
+        for ((visible, limit) in scopes) {
+            for (previous in visible.statements) {
+                if (previous === limit) break
+                val locals = (previous as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                val local = locals.variables.singleOrNull { it.nameAsString == name } ?: continue
+                val type = local.type as? ClassOrInterfaceType ?: return false
+                return separate(type, staticReference = false)
+            }
         }
         return site is MethodReferenceExpr && ambiguous != null && separate(ambiguous, staticReference = true)
     }

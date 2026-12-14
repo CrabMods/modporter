@@ -459,6 +459,81 @@ class Forge1192CustomRecipesTest {
         assertEquals(source, caller.readText())
     }
 
+    private val branchUsage = """
+        package example.usage;
+        import example.craft.WandRecipe;
+        import net.minecraft.core.RegistryAccess;
+        import net.minecraft.world.inventory.CraftingContainer;
+        import net.minecraft.world.item.ItemStack;
+
+        public final class Caller {
+            public ItemStack assemble(CraftingContainer inv, RegistryAccess access) {
+                return inv.getItem(0).copy();
+            }
+
+            public ItemStack sample(WandRecipe input, Caller other, CraftingContainer inv, RegistryAccess access) {
+                final WandRecipe copy = input;
+                final Caller peer = other;
+                if (inv != null) {
+                    return peer.assemble(inv, access);
+                }
+                return null;
+            }
+
+            public java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> reference(WandRecipe input, Caller other) {
+                if (other == null) {
+                    return null;
+                } else {
+                    final WandRecipe copy = input;
+                    final Caller peer = other;
+                    return peer::assemble;
+                }
+            }
+        }
+    """.trimIndent()
+
+    @Test fun independentReceiverBeforeThenAndInsideElseRetainsTheCaller() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        caller.writeText(branchUsage)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "assemble(CraftingContainer inv)")
+        assertContains(owner.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+        assertEquals(branchUsage, caller.readText())
+    }
+
+    @Test fun recipeCallInThenCannotBorrowAnIndependentReceiver() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val direct = branchUsage.replace("peer.assemble", "copy.assemble")
+            .replace("return peer::assemble;", "return null;")
+        assertCallerHeld(recipe, owner, caller, direct, 16)
+    }
+
+    @Test fun boundReferenceInElseCannotBorrowTheSiblingReceiver() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val reference = branchUsage.replace("return peer.assemble(inv, access);", "return null;")
+        assertCallerHeld(recipe, owner, caller, reference.replace("peer::assemble", "copy::assemble"), 27)
+        val sibling = reference.replace("if (other == null) {", "if (other == null) { final Caller slot = this;")
+            .replace("final WandRecipe copy = input;", "final WandRecipe slot = input;")
+            .replace("peer::assemble", "slot::assemble")
+        assertCallerHeld(recipe, owner, caller, sibling, 27)
+    }
+
+    @Test fun bracedLoopAndCapturedLambdaRemainOutsideTheLexicalProof() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val loop = branchUsage.replace("if (inv != null)", "while (inv != null)")
+        val capture = branchUsage.replace("return peer.assemble(inv, access);",
+            "java.util.function.Supplier<ItemStack> later = () -> { return peer.assemble(inv, access); }; return later.get();")
+        assertCallerHeld(recipe, owner, caller, loop, 16)
+        assertCallerHeld(recipe, owner, caller, capture, 16)
+    }
+
     @Test fun scansGetterConsumersEvenWhenTheCallingFileOmitsTheRecipeName() {
         val (recipe, owner) = externalFixture()
         val dir = root.resolve("src/main/java/example/usage").createDirectories()
