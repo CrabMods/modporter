@@ -8,6 +8,8 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -136,6 +138,13 @@ internal class ForgeArmorItemExtensions : Pass {
         return name
     }
 
+    // Ignore grouping for inspection only. Keep the exact return text for the edit.
+    private fun withoutParentheses(expression: Expression): Expression {
+        var current = expression
+        while (current is EnclosedExpr) current = current.inner
+        return current
+    }
+
     private fun plan(
         text: String, file: Path, java: Path, parser: JavaParser, itemBases: MutableSet<String>,
     ): Pair<List<Edit>, List<Change>> {
@@ -201,9 +210,10 @@ internal class ForgeArmorItemExtensions : Pass {
             requireShape(expression.findAll(MethodCallExpr::class.java).none { it.nameAsString in setOf("getArmorModel", "getBaseArmorModel") })
             // A helper may retain the old callback. Renaming a reference would expose the
             // renderer's fallback to callers that could previously observe a raw null.
-            var call = expression as? MethodCallExpr
+            var call = withoutParentheses(expression) as? MethodCallExpr
             while (call != null) {
-                for (arg in call.arguments) {
+                for (argument in call.arguments) {
+                    val arg = withoutParentheses(argument)
                     if (arg !is MethodReferenceExpr || arg.identifier != "getArmorModel" || arg.typeArguments.isPresent) continue
                     val self = arg.scope as? ThisExpr ?: continue
                     if (!self.typeName.isPresent) {
