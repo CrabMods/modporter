@@ -627,6 +627,85 @@ class PlacementReaderTest(unittest.TestCase):
         self.assertIsNone(parsed["extra"])
         self.assertEqual(parsed["faces"]["down"]["cullface"], "down")
 
+    def test_dependency_inherited_asset_diagnostics_binding(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            dep_src = root / "dep-src" / "resources" / "assets" / "depmod"
+            (dep_src / "blockstates").mkdir(parents=True)
+            (dep_src / "blockstates" / "widget.json").write_text('{"variants":{"normal":{"model":"depmod:widget"}}}', encoding="utf-8")
+
+            cand_jar = root / "automod-1.0.jar"
+            with zipfile.ZipFile(cand_jar, "w") as zf:
+                zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+
+            dep_jar = root / "depmod-1.0.jar"
+            with zipfile.ZipFile(dep_jar, "w") as zf:
+                zf.writestr("assets/depmod/blockstates/widget.json", '{"variants":{"normal":{"model":"depmod:widget"}}}')
+
+            spec = {
+                "depmod": {
+                    "jarName": dep_jar.name,
+                    "sourceResourcesDir": str(root / "dep-src" / "resources"),
+                    "missingVariants": ["depmod:absentblock#inventory", "depmod:widget#inventory"],
+                }
+            }
+            validated = reader.validate_dependency_inherited_asset_diagnostics(
+                spec, "automod", cand_jar, runtime_jars=[dep_jar]
+            )
+            self.assertEqual(validated["depmod"]["jarName"], dep_jar.name)
+
+            log_lines = [
+                "[08:00:01] [Client thread/ERROR] [FML]: Exception loading model for variant depmod:absentblock#inventory, normal location exception: ",
+                "net.minecraftforge.client.model.ModelLoaderRegistry$LoaderException: Exception loading model depmod:item/absentblock",
+                "\tat net.minecraft.launchwrapper.Launch.main(Launch.java:28)",
+                "Caused by: java.io.FileNotFoundException: depmod:models/item/absentblock.json",
+                "\tat net.minecraft.launchwrapper.Launch.main(Launch.java:28)",
+                "[08:00:01] [Client thread/FATAL] [FML]: Suppressed additional 1 model loading errors for domain depmod",
+                f"[08:00:03] [Client thread/INFO] [STDOUT]: [ClientWorld1122:boot:1]: MODPORTER1122_CLIENT_TARGET_OK automod {'1'*64} {self.session}",
+                "[08:00:04] [Server thread/INFO]: Loaded",
+            ]
+            log_text = "\n".join(log_lines)
+            audit = reader.verify_client_log_alarms(
+                log_text, "automod", cand_jar.name, inherited=None, dep_inherited=validated
+            )
+            self.assertEqual(audit["dependencies"]["depmod"]["totalMissingVariants"], 2)
+            self.assertEqual(audit["dependencies"]["depmod"]["suppressedVariantCount"], 1)
+
+            with self.assertRaisesRegex(ValueError, "Unverified pre-world client error"):
+                reader.verify_client_log_alarms(
+                    log_text.replace("depmod:absentblock#inventory", "automod:absentblock#inventory"),
+                    "automod",
+                    cand_jar.name,
+                    inherited=None,
+                    dep_inherited=validated,
+                )
+
+            with self.assertRaisesRegex(ValueError, "Unverified missing variant error"):
+                reader.verify_client_log_alarms(
+                    log_text.replace("depmod:absentblock#inventory", "depmod:undeclared#inventory"),
+                    "automod",
+                    cand_jar.name,
+                    inherited=None,
+                    dep_inherited=validated,
+                )
+
+            with self.assertRaisesRegex(ValueError, "Missing or ambiguous dependency JAR"):
+                reader.validate_dependency_inherited_asset_diagnostics(
+                    {"depmod": {**spec["depmod"], "jarName": "missing-dep.jar"}},
+                    "automod",
+                    cand_jar,
+                    runtime_jars=[dep_jar],
+                )
+
+            with self.assertRaisesRegex(ValueError, "cannot repeat candidate namespace"):
+                reader.validate_dependency_inherited_asset_diagnostics(
+                    {"automod": spec["depmod"]},
+                    "automod",
+                    cand_jar,
+                    runtime_jars=[dep_jar],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

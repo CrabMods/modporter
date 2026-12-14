@@ -172,4 +172,38 @@ public final class LegacyInventory {
         }
         return nl;
     }
+
+    public static NonNullList<ItemStack> wrapArray(NonNullList<ItemStack> list) {
+        return list != null ? list : NonNullList.<ItemStack>create();
+    }
+
+    public static NonNullList<ItemStack> wrapArray(final ItemStack[] backing) {
+        if (backing == null) {
+            return NonNullList.<ItemStack>create();
+        }
+        return new ArrayBackedItemStackList(backing);
+    }
+
+    private static final class ArrayBackedItemStackList extends NonNullList<ItemStack> {
+        private ArrayBackedItemStackList(final ItemStack[] backing) {
+            super(new java.util.AbstractList<ItemStack>() {
+                @Override
+                public ItemStack get(int index) {
+                    return LegacyItemStacks.nonNull(backing[index]);
+                }
+
+                @Override
+                public ItemStack set(int index, ItemStack element) {
+                    ItemStack prev = LegacyItemStacks.nonNull(backing[index]);
+                    backing[index] = LegacyItemStacks.nonNull(element);
+                    return prev;
+                }
+
+                @Override
+                public int size() {
+                    return backing.length;
+                }
+            }, ItemStack.EMPTY);
+        }
+    }
 }

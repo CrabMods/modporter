@@ -2148,6 +2148,27 @@ class Forge189To1122TypedApiPassTest {
                         }
                     }
                 """.trimIndent())
+                Files.writeString(pkg.resolve("JeiTransferSample.java"), """
+                    package com.example.mod;
+                    import mezz.jei.api.gui.IRecipeLayout;
+                    import mezz.jei.api.recipe.transfer.IRecipeTransferError;
+                    import mezz.jei.api.recipe.transfer.IRecipeTransferHandler;
+                    import mezz.jei.api.recipe.transfer.IRecipeTransferRegistry;
+                    import mezz.jei.gui.ingredients.IGuiIngredient;
+                    import net.minecraft.entity.player.EntityPlayer;
+                    import net.minecraft.inventory.Container;
+                    public class JeiTransferSample implements IRecipeTransferHandler {
+                        @Override public Class<? extends Container> getContainerClass() { return Container.class; }
+                        @Override public String getRecipeCategoryUid() { return "minecraft.crafting"; }
+                        @Override public IRecipeTransferError transferRecipe(Container c, IRecipeLayout layout, EntityPlayer p, boolean max, boolean doTransfer) {
+                            IGuiIngredient<?> ing = layout.getItemStacks().getGuiIngredients().get(0);
+                            return ing == null ? null : null;
+                        }
+                        public void registerHandler(IRecipeTransferRegistry registry) {
+                            registry.addRecipeTransferHandler(this);
+                        }
+                    }
+                """.trimIndent())
             }
 
             System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
@@ -2187,6 +2208,11 @@ class Forge189To1122TypedApiPassTest {
                 assertFalse("mezz.jei.util.Translator" in jeiSrc, jeiSrc)
                 assertTrue("LegacyJei.translateToLocal(\"x\")" in jeiSrc, jeiSrc)
                 assertTrue("LegacyJei.translateToLocalFormatted(\"y\", 1, 2)" in jeiSrc, jeiSrc)
+                val jeiTransferSrc = Files.readString(pkg.resolve("JeiTransferSample.java"))
+                assertFalse("mezz.jei.gui.ingredients" in jeiTransferSrc, jeiTransferSrc)
+                assertTrue("mezz.jei.api.gui.IGuiIngredient" in jeiTransferSrc, jeiTransferSrc)
+                assertTrue("LegacyJei.LegacyRecipeTransferHandler" in jeiTransferSrc, jeiTransferSrc)
+                assertTrue("LegacyJei.addRecipeTransferHandler(registry, this)" in jeiTransferSrc, jeiTransferSrc)
             }
 
             val compatDir = pkg.resolve("modporter1122")
@@ -3178,6 +3204,121 @@ class Forge189To1122TypedApiPassTest {
             } finally {
                 outDir.toFile().deleteRecursively()
                 compileSrcDir.toFile().deleteRecursively()
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bridges ItemStackHandler stacks and Block comparator and pick-item calls cleanly`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = Files.createTempDirectory("modporter-1122-stacks-block-calls-")
+        try {
+            val pkg = dir.resolve("src/main/java/com/example/mod")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("SampleStacksAndBlock.java"), """
+                package com.example.mod;
+                import net.minecraft.block.Block;
+                import net.minecraft.block.material.Material;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.util.BlockPos;
+                import net.minecraft.world.World;
+                import net.minecraftforge.items.ItemStackHandler;
+                public class SampleStacksAndBlock extends Block {
+                    public SampleStacksAndBlock() { super(Material.rock); }
+                    public boolean checkComparator(Block other) {
+                        return super.hasComparatorInputOverride() || other.hasComparatorInputOverride();
+                    }
+                    public Item pickItem(Block other, World world, BlockPos pos) {
+                        Item a = super.getItem(world, pos);
+                        return a != null ? a : other.getItem(world, pos);
+                    }
+                    public static class CustomHandler extends ItemStackHandler {
+                        public CustomHandler(ItemStack[] backing) {
+                            super(backing.length);
+                            this.stacks = backing;
+                        }
+                        public ItemStack readFirst() {
+                            return this.stacks.length > 0 ? this.stacks[0] : null;
+                        }
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val cp = realSourceClasspath()
+            if (cp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", cp)
+
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("SampleStacksAndBlock.java"))
+            assertTrue("super.hasComparatorInputOverride(this.getDefaultState())" in ported, ported)
+            assertTrue("other.hasComparatorInputOverride(other.getDefaultState())" in ported, ported)
+            assertTrue("LegacyWorlds.itemFromStack(super.getItem(world, pos, world.getBlockState(pos)))" in ported, ported)
+            assertTrue("LegacyWorlds.getItem(other, world, pos)" in ported, ported)
+            assertTrue("this.stacks = com.modporter1122.LegacyInventory.wrapArray(backing);" in ported, ported)
+            assertTrue("this.stacks.size() > 0" in ported, ported)
+            assertTrue("this.stacks.get(0)" in ported, ported)
+
+            val compatDir = dir.resolve("src/main/java/com/modporter1122")
+            val worldsCode = Files.readString(compatDir.resolve("LegacyWorlds.java"))
+            val worldsSliceIdx = worldsCode.indexOf("public static Item itemFromStack(ItemStack stack)")
+            assertTrue(worldsSliceIdx > 0, worldsCode)
+            val worldsEndIdx = worldsCode.indexOf("public static boolean canPistonPush(", worldsSliceIdx)
+            assertTrue(worldsEndIdx > worldsSliceIdx, worldsCode)
+
+            val invCode = Files.readString(compatDir.resolve("LegacyInventory.java"))
+            val invSliceIdx = invCode.indexOf("public static NonNullList<ItemStack> wrapArray(")
+            assertTrue(invSliceIdx > 0, invCode)
+
+            val javac = ToolProvider.getSystemJavaCompiler()
+            val outDir = Files.createTempDirectory("modporter-1122-stacks-compile-")
+            val sliceDir = Files.createTempDirectory("modporter-1122-stacks-slice-")
+            try {
+                val slicedStacks = sliceDir.resolve("LegacyItemStacks.java")
+                Files.writeString(
+                    slicedStacks,
+                    "package com.modporter1122;\nimport net.minecraft.item.ItemStack;\n" +
+                        "public final class LegacyItemStacks { public static ItemStack nonNull(ItemStack s) { return s == null ? ItemStack.EMPTY : s; } }\n"
+                )
+                val slicedInv = sliceDir.resolve("LegacyInventory.java")
+                Files.writeString(
+                    slicedInv,
+                    "package com.modporter1122;\nimport net.minecraft.item.ItemStack;\nimport net.minecraft.util.NonNullList;\n" +
+                        "public final class LegacyInventory {\n" + invCode.substring(invSliceIdx)
+                )
+                val slicedWorlds = sliceDir.resolve("LegacyWorlds.java")
+                Files.writeString(
+                    slicedWorlds,
+                    "package com.modporter1122;\nimport net.minecraft.block.Block;\nimport net.minecraft.init.Items;\n" +
+                        "import net.minecraft.item.Item;\nimport net.minecraft.item.ItemStack;\nimport net.minecraft.util.math.BlockPos;\n" +
+                        "import net.minecraft.world.World;\nimport net.minecraftforge.fml.common.FMLCommonHandler;\n" +
+                        "import net.minecraftforge.fml.relauncher.Side;\nimport net.minecraftforge.fml.relauncher.SideOnly;\n" +
+                        "public final class LegacyWorlds {\n" + worldsCode.substring(worldsSliceIdx, worldsEndIdx) + "\n}\n"
+                )
+                val errBuf = java.io.ByteArrayOutputStream()
+                val rc = javac.run(
+                    null, System.out, errBuf,
+                    "-cp", tgtSdk.toString(),
+                    "-d", outDir.toString(),
+                    pkg.resolve("SampleStacksAndBlock.java").toString(),
+                    slicedStacks.toString(),
+                    slicedInv.toString(),
+                    slicedWorlds.toString()
+                )
+                assertTrue(rc == 0, "SampleStacksAndBlock + sliced compat failed to compile (rc=$rc): ${errBuf.toString(StandardCharsets.UTF_8)}")
+            } finally {
+                outDir.toFile().deleteRecursively()
+                sliceDir.toFile().deleteRecursively()
             }
         } finally {
             System.clearProperty("modporter.forge189.sourceSdk")

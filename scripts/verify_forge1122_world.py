@@ -327,7 +327,44 @@ def validate_inherited_asset_diagnostics(raw, namespace, candidate, runtime_jars
     }
 
 
-def verify_client_log_alarms(text, namespace, candidate_name, inherited=None):
+def validate_dependency_inherited_asset_diagnostics(raw, namespace, candidate, runtime_jars=None):
+    """Bind missing pre-world dependency model/texture diagnostics to pinned 1.8.9 source resources and runtime JARs."""
+    require(isinstance(raw, dict) and bool(raw), "Bad expectedDependencyInheritedAssetDiagnostics mapping")
+    cand_path = Path(candidate).resolve(strict=True)
+    jars_resolved = [Path(p).resolve(strict=True) for p in (runtime_jars or ())]
+    out = {}
+    for dep_ns, dep_spec in sorted(raw.items()):
+        require(isinstance(dep_ns, str) and re.fullmatch(r"[a-z0-9_.-]+", dep_ns) is not None,
+                "Bad dependency namespace in expectedDependencyInheritedAssetDiagnostics: " + str(dep_ns))
+        require(dep_ns != namespace,
+                "expectedDependencyInheritedAssetDiagnostics cannot repeat candidate namespace: " + dep_ns)
+        require(isinstance(dep_spec, dict), f"Bad expectedDependencyInheritedAssetDiagnostics spec for {dep_ns}")
+        require(set(dep_spec) <= {"jarName", "sourceResourcesDir", "missingTextures", "missingVariants"},
+                f"Unsupported keys in expectedDependencyInheritedAssetDiagnostics.{dep_ns}")
+        jar_name = dep_spec.get("jarName")
+        require(
+            isinstance(jar_name, str)
+            and "/" not in jar_name
+            and "\\" not in jar_name
+            and jar_name not in ("", ".", "..")
+            and jar_name == Path(jar_name).name
+            and jar_name.endswith(".jar"),
+            f"Bad jarName in expectedDependencyInheritedAssetDiagnostics.{dep_ns}: {jar_name}",
+        )
+        matches = [p for p in jars_resolved if p.name == jar_name and p != cand_path]
+        require(len(matches) == 1, f"Missing or ambiguous dependency JAR in runtime libraries: {jar_name}")
+        dep_jar = matches[0]
+        validated = validate_inherited_asset_diagnostics(
+            {k: v for k, v in dep_spec.items() if k != "jarName"},
+            dep_ns,
+            dep_jar,
+            runtime_jars=[cand_path, *jars_resolved],
+        )
+        out[dep_ns] = {**validated, "jarName": jar_name, "jarSha256": sha(dep_jar)}
+    return out
+
+
+def verify_client_log_alarms(text, namespace, candidate_name, inherited=None, dep_inherited=None):
     """Fail immediately on any in-world error or any unverified pre-world error/warning."""
     lines = text.splitlines()
     boot_idx = None
@@ -341,39 +378,63 @@ def verify_client_log_alarms(text, namespace, candidate_name, inherited=None):
     before_lines = lines[:boot_idx]
     after_text = "\n".join(lines[boot_idx:])
     require(not ALARM.search(after_text), "Failed or mixed client log")
-    if inherited is None:
+    if inherited is None and not dep_inherited:
         require(not ALARM.search("\n".join(before_lines)), "Failed or mixed client log")
         return None
 
-    expected_variants = set(inherited["missingVariants"])
-    expected_textures = list(inherited["missingTextures"])
+    domain_specs = {}
+    if inherited is not None:
+        domain_specs[namespace] = {
+            "jarName": candidate_name,
+            "sourceAssetsDigest": inherited["sourceAssetsDigest"],
+            "expectedVariants": set(inherited["missingVariants"]),
+            "expectedTextures": list(inherited["missingTextures"]),
+        }
+    for dep_ns, dep_val in sorted((dep_inherited or {}).items()):
+        domain_specs[dep_ns] = {
+            "jarName": dep_val["jarName"],
+            "jarSha256": dep_val["jarSha256"],
+            "sourceAssetsDigest": dep_val["sourceAssetsDigest"],
+            "expectedVariants": set(dep_val["missingVariants"]),
+            "expectedTextures": list(dep_val["missingTextures"]),
+        }
+
     variant_err_re = re.compile(
-        r"^\[\d{2}:\d{2}:\d{2}\] \[Client thread/ERROR\] \[FML\]: Exception loading model for variant ("
-        + re.escape(namespace) + r":[a-z0-9_./-]+#[a-z0-9_=,-]+)(?:, (?:normal|blockstate) location exception:)?\s*$"
+        r"^\[\d{2}:\d{2}:\d{2}\] \[Client thread/ERROR\] \[FML\]: Exception loading model for variant "
+        r"(([a-z0-9_.-]+):[a-z0-9_./-]+#[a-z0-9_=,-]+)(?:, (?:normal|blockstate) location exception:)?\s*$"
     )
     suppressed_re = re.compile(
         r"^\[\d{2}:\d{2}:\d{2}\] \[Client thread/FATAL\] \[FML\]: Suppressed additional (\d+) model loading errors for domain "
-        + re.escape(namespace) + r"\s*$"
+        r"([a-z0-9_.-]+)\s*$"
     )
     tex_hdr_re = re.compile(r"^\[\d{2}:\d{2}:\d{2}\] \[Client thread/ERROR\] \[FML\.TEXTURE_ERRORS\]: (.*)$")
+    domain_banner_re = re.compile(r"^DOMAIN ([a-z0-9_.-]+)$")
     caused_re = re.compile(
         r"^Caused by: (?:java\.io\.FileNotFoundException|net\.minecraft\.client\.renderer\.block\.model\.ModelBlockDefinition\$MissingVariantException)(?:: .*)?$"
     )
 
-    printed_variants = set()
-    suppressed_count = 0
-    seen_suppressed = False
-    observed_textures = []
-    seen_tex_banner = False
+    state = {
+        dom: {
+            "printed": set(),
+            "suppressed": 0,
+            "seen_suppressed": False,
+            "textures": [],
+            "seen_banner": False,
+        }
+        for dom in domain_specs
+    }
     i = 0
     n = len(before_lines)
     while i < n:
         line = before_lines[i]
         m_var = variant_err_re.fullmatch(line)
         if m_var:
-            variant = m_var.group(1)
-            require(variant in expected_variants, f"Unverified missing variant error: {variant}")
-            printed_variants.add(variant)
+            variant, dom = m_var.group(1), m_var.group(2)
+            require(dom in domain_specs, "Unverified pre-world client error: " + line[:240])
+            spec = domain_specs[dom]
+            st = state[dom]
+            require(variant in spec["expectedVariants"], f"Unverified missing variant error: {variant}")
+            st["printed"].add(variant)
             i += 1
             require(i < n and before_lines[i].startswith("net.minecraftforge.client.model.ModelLoaderRegistry$LoaderException: "),
                     "Malformed ModelLoader exception block")
@@ -389,16 +450,18 @@ def verify_client_log_alarms(text, namespace, candidate_name, inherited=None):
 
         m_sup = suppressed_re.fullmatch(line)
         if m_sup:
-            require(not seen_suppressed and bool(expected_variants), "Unexpected or repeated Suppressed model line")
-            seen_suppressed = True
-            suppressed_count = int(m_sup.group(1))
+            sup_count, dom = int(m_sup.group(1)), m_sup.group(2)
+            require(dom in domain_specs, "Unexpected or repeated Suppressed model line")
+            st = state[dom]
+            require(not st["seen_suppressed"] and bool(domain_specs[dom]["expectedVariants"]),
+                    "Unexpected or repeated Suppressed model line")
+            st["seen_suppressed"] = True
+            st["suppressed"] = sup_count
             i += 1
             continue
 
         m_tex = tex_hdr_re.fullmatch(line)
         if m_tex and m_tex.group(1).strip().startswith("+=+"):
-            require(not seen_tex_banner and bool(expected_textures), "Unexpected or repeated FML.TEXTURE_ERRORS banner")
-            seen_tex_banner = True
             banner_msgs = []
             while i < n:
                 tm = tex_hdr_re.fullmatch(before_lines[i])
@@ -411,43 +474,69 @@ def verify_client_log_alarms(text, namespace, candidate_name, inherited=None):
                     break
             require(len(banner_msgs) >= 12 and banner_msgs[0].startswith("+=+") and banner_msgs[-1].startswith("+=+"),
                     "Malformed FML.TEXTURE_ERRORS banner")
+            dom_m = domain_banner_re.fullmatch(banner_msgs[3])
             require(banner_msgs[1] == "The following texture errors were found."
-                    and banner_msgs[3] == f"DOMAIN {namespace}",
+                    and dom_m is not None
+                    and dom_m.group(1) in domain_specs,
                     "Unexpected domain in FML.TEXTURE_ERRORS banner")
-            miss_m = re.fullmatch(rf"domain {re.escape(namespace)} is missing (\d+) textures?", banner_msgs[5])
+            dom = dom_m.group(1)
+            spec = domain_specs[dom]
+            st = state[dom]
+            require(not st["seen_banner"] and bool(spec["expectedTextures"]),
+                    "Unexpected or repeated FML.TEXTURE_ERRORS banner")
+            st["seen_banner"] = True
+            miss_m = re.fullmatch(rf"domain {re.escape(dom)} is missing (\d+) textures?", banner_msgs[5])
             require(miss_m is not None, "Malformed missing texture count in FML.TEXTURE_ERRORS banner")
             declared_missing = int(miss_m.group(1))
-            require(re.fullmatch(rf"domain {re.escape(namespace)} has 1 locations?:", banner_msgs[6]) is not None
-                    and banner_msgs[7].startswith(f"mod {namespace} resources at ")
-                    and banner_msgs[7].endswith(candidate_name)
-                    and banner_msgs[9] == f"The missing resources for domain {namespace} are:"
-                    and banner_msgs[-3] == f"No other errors exist for domain {namespace}",
+            require(re.fullmatch(rf"domain {re.escape(dom)} has 1 locations?:", banner_msgs[6]) is not None
+                    and banner_msgs[7].startswith(f"mod {dom} resources at ")
+                    and banner_msgs[7].endswith(spec["jarName"])
+                    and banner_msgs[9] == f"The missing resources for domain {dom} are:"
+                    and banner_msgs[-3] == f"No other errors exist for domain {dom}",
                     "Unexpected resource provider or extra error in FML.TEXTURE_ERRORS banner")
+            before_count = len(st["textures"])
             for tex_line in banner_msgs[10:-4]:
                 require(TEXTURE_REL_RE.fullmatch(tex_line) is not None,
                         "Unexpected texture line in FML.TEXTURE_ERRORS banner: " + tex_line)
-                observed_textures.append(tex_line)
-            require(len(observed_textures) == declared_missing,
+                st["textures"].append(tex_line)
+            require(len(st["textures"]) - before_count == declared_missing,
                     "Declared missing texture count disagrees with listed textures")
             continue
 
         require(not ALARM.search(line), "Unverified pre-world client error: " + line[:240])
         i += 1
 
-    if expected_variants:
-        require(bool(printed_variants) and len(printed_variants) + suppressed_count == len(expected_variants),
-                f"Missing variant count mismatch: printed={len(printed_variants)} suppressed={suppressed_count} expected={len(expected_variants)}")
-    else:
-        require(not printed_variants and suppressed_count == 0, "Unexpected missing variant errors")
-    require(sorted(observed_textures) == expected_textures,
-            f"Missing texture mismatch: {sorted(observed_textures)} != {expected_textures}")
-    return {
-        "sourceAssetsDigest": inherited["sourceAssetsDigest"],
-        "missingTextures": expected_textures,
-        "printedVariants": sorted(printed_variants),
-        "suppressedVariantCount": suppressed_count,
-        "totalMissingVariants": len(expected_variants),
-    }
+    def _dom_summary(dom):
+        spec = domain_specs[dom]
+        st = state[dom]
+        expected_variants = spec["expectedVariants"]
+        expected_textures = spec["expectedTextures"]
+        if expected_variants:
+            require(bool(st["printed"]) and len(st["printed"]) + st["suppressed"] == len(expected_variants),
+                    f"Missing variant count mismatch: printed={len(st['printed'])} suppressed={st['suppressed']} expected={len(expected_variants)}")
+        else:
+            require(not st["printed"] and st["suppressed"] == 0, "Unexpected missing variant errors")
+        require(sorted(st["textures"]) == expected_textures,
+                f"Missing texture mismatch: {sorted(st['textures'])} != {expected_textures}")
+        return {
+            "sourceAssetsDigest": spec["sourceAssetsDigest"],
+            "missingTextures": expected_textures,
+            "printedVariants": sorted(st["printed"]),
+            "suppressedVariantCount": st["suppressed"],
+            "totalMissingVariants": len(expected_variants),
+        }
+
+    result = _dom_summary(namespace) if inherited is not None else {}
+    if dep_inherited:
+        result["dependencies"] = {
+            dep_ns: {
+                **_dom_summary(dep_ns),
+                "jarName": domain_specs[dep_ns]["jarName"],
+                "jarSha256": domain_specs[dep_ns]["jarSha256"],
+            }
+            for dep_ns in sorted(dep_inherited)
+        }
+    return result
 
 def validate(key, sample, native_client, sneak_placed=None, support_blocks=None, block_item_nbt=None, unplaceable_blocks=None):
     require(isinstance(sample, dict), "Missing placement object")
@@ -686,6 +775,21 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
     else:
         require("inheritedAssetsDigest" not in inputs_meta,
                 "Unexpected inheritedAssetsDigest without manifest binding")
+    dep_inherited_assets = None
+    if manifest.get("expectedDependencyInheritedAssetDiagnostics") is not None:
+        dep_inherited_assets = validate_dependency_inherited_asset_diagnostics(
+            manifest["expectedDependencyInheritedAssetDiagnostics"], namespace, candidate, runtime_jars=runtime_jars
+        )
+        expected_dep_digests = {
+            dep_ns: {"jarSha256": v["jarSha256"], "sourceAssetsDigest": v["sourceAssetsDigest"]}
+            for dep_ns, v in dep_inherited_assets.items()
+        }
+        if "dependencyInheritedAssetsDigests" in inputs_meta:
+            require(inputs_meta["dependencyInheritedAssetsDigests"] == expected_dep_digests,
+                    "Dependency source assets digest mismatch")
+    else:
+        require("dependencyInheritedAssetsDigests" not in inputs_meta,
+                "Unexpected dependencyInheritedAssetsDigests without manifest binding")
     logs=[root/"console.log",root/"logs/latest.log"]
     require(not logs[0].samefile(logs[1]) and [sha(p) for p in logs]==process["logs"],"Logs changed or duplicated")
     state=root/"saves"/("qa1122-"+session)/"level.dat"
@@ -758,7 +862,7 @@ def verify_client(root,candidate,probe,namespace,session,manifest):
         text=path.read_text(encoding="utf-8-sig")
         require("MODPORTER1122_CLIENT_FAIL" not in text and "[ModPorterServerPlacement]" not in text,
                 "Failed or mixed client log")
-        log_assets=verify_client_log_alarms(text, namespace, candidate.name, inherited=inherited_assets)
+        log_assets=verify_client_log_alarms(text, namespace, candidate.name, inherited=inherited_assets, dep_inherited=dep_inherited_assets)
         require(asset_audit is None or log_assets == asset_audit, "Inherited asset diagnostics differ across logs")
         asset_audit=log_assets
         for marker in ("CLIENT_TARGET_OK "+namespace+" "+pin+" "+session,

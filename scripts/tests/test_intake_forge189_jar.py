@@ -528,6 +528,89 @@ class IntakeForge189JarTest(unittest.TestCase):
                 env=env,
             )
 
+    def test_normalize_variable_declarator_cast_from_comparable(self):
+        for req in [JAVA_EXE, JAVAC_EXE]:
+            if not req.is_file():
+                self.skipTest(f"External toolchain file unavailable: {req}")
+        if not MODPORTER_JAR.is_file():
+            self.skipTest(f"Shadow jar unavailable: {MODPORTER_JAR}")
+
+        env = intake.clean_java_env()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            norm_cls = root / "norm_cls"
+            src_dir = root / "src"
+            verify_cls = root / "verify_cls"
+            norm_cls.mkdir()
+            src_dir.mkdir()
+            verify_cls.mkdir()
+
+            mod_pkg = src_dir / "com" / "example"
+            mod_pkg.mkdir(parents=True)
+            (mod_pkg / "GenericRawFieldSample.java").write_text(
+                "package com.example;\n"
+                "public class GenericRawFieldSample {\n"
+                "    public interface Prop<T extends Comparable<T>> {}\n"
+                "    public static class PropEnum<T extends Enum<T>> implements Prop<T> {}\n"
+                "    public interface State {\n"
+                "        <T extends Comparable<T>> T getValue(Prop<T> prop);\n"
+                "    }\n"
+                "    public static class BaseHolder<T extends Enum<T>> {\n"
+                "        public final PropEnum<T> VARIANT = new PropEnum<T>();\n"
+                "    }\n"
+                "    public enum MyEnum { ALPHA, BETA }\n"
+                "    @SuppressWarnings(\"rawtypes\")\n"
+                "    public static class SubHolder extends BaseHolder {\n"
+                "        public int read(State state) {\n"
+                "            MyEnum v = state.getValue(this.VARIANT);\n"
+                "            return v == MyEnum.ALPHA ? 1 : 0;\n"
+                "        }\n"
+                "    }\n"
+                "    public interface ExtraMarker {}\n"
+                "    public static class MultiBase<T extends Enum<T> & ExtraMarker> {\n"
+                "        public final PropEnum<T> VARIANT = new PropEnum<T>();\n"
+                "    }\n"
+                "    public enum MultiEnum implements ExtraMarker { ONE, TWO }\n"
+                "    @SuppressWarnings(\"rawtypes\")\n"
+                "    public static class MultiSub extends MultiBase {\n"
+                "        public int read(State state) {\n"
+                "            MultiEnum v = state.getValue(this.VARIANT);\n"
+                "            return v == MultiEnum.ONE ? 1 : 0;\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(
+                [str(JAVAC_EXE), "-cp", str(MODPORTER_JAR), "-d", str(norm_cls), str(SCRIPTS_DIR / "NormalizeDecompiledJava.java")],
+                check=True,
+                env=env,
+            )
+            norm_res = subprocess.run(
+                [
+                    str(JAVA_EXE),
+                    "-cp",
+                    f"{norm_cls}{os.pathsep}{MODPORTER_JAR}",
+                    "NormalizeDecompiledJava",
+                    str(src_dir),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertIn("narrowed_assigns=", norm_res.stdout)
+            normalized = (mod_pkg / "GenericRawFieldSample.java").read_text(encoding="utf-8")
+            self.assertIn("(com.example.GenericRawFieldSample.MyEnum)", normalized)
+            self.assertIn("(com.example.GenericRawFieldSample.MultiEnum)", normalized)
+
+            subprocess.run(
+                [str(JAVAC_EXE), "--release", "8", "-d", str(verify_cls), str(mod_pkg / "GenericRawFieldSample.java")],
+                check=True,
+                env=env,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

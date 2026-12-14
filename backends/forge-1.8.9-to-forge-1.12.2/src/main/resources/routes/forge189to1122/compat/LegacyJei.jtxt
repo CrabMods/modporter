@@ -14,6 +14,8 @@ import mezz.jei.api.ingredients.IIngredientRegistry;
 import mezz.jei.api.ingredients.IIngredients;
 import mezz.jei.api.ingredients.VanillaTypes;
 import mezz.jei.api.recipe.IRecipeWrapper;
+import mezz.jei.api.recipe.transfer.IRecipeTransferHandler;
+import mezz.jei.api.recipe.transfer.IRecipeTransferRegistry;
 import net.minecraft.block.Block;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -47,6 +49,26 @@ public final class LegacyJei {
         default void onItemRegistryAvailable(IIngredientRegistry itemRegistry) {}
 
         default void onRecipeRegistryAvailable(IRecipeRegistry recipeRegistry) {}
+    }
+
+    public interface LegacyRecipeTransferHandler {
+        default String getRecipeCategoryUid() {
+            return null;
+        }
+    }
+
+    public static void addRecipeTransferHandler(IRecipeTransferRegistry registry, IRecipeTransferHandler<?> handler) {
+        if (registry == null || handler == null) {
+            return;
+        }
+        if (handler instanceof LegacyRecipeTransferHandler) {
+            String uid = ((LegacyRecipeTransferHandler) handler).getRecipeCategoryUid();
+            if (uid != null && !uid.isEmpty()) {
+                registry.addRecipeTransferHandler(handler, uid);
+                return;
+            }
+        }
+        registry.addUniversalRecipeTransferHandler(handler);
     }
 
     public static void beforeRegister(IModPlugin plugin, IModRegistry registry) {

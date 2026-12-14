@@ -118,6 +118,9 @@ def runtime_inputs(args, role, adapter, jars, before):
         inherited_digest = getattr(args, "inherited_assets_digest", None)
         if inherited_digest:
             record["inheritedAssetsDigest"] = inherited_digest
+        dep_digests = getattr(args, "dependency_inherited_assets_digests", None)
+        if dep_digests:
+            record["dependencyInheritedAssetsDigests"] = dep_digests
     return record
 
 
@@ -216,6 +219,19 @@ def run(args):
             args.inherited_assets_digest = inherited["sourceAssetsDigest"]
         else:
             args.inherited_assets_digest = None
+        if manifest_data.get("expectedDependencyInheritedAssetDiagnostics") is not None:
+            dep_inherited = reader.validate_dependency_inherited_asset_diagnostics(
+                manifest_data["expectedDependencyInheritedAssetDiagnostics"],
+                args.namespace,
+                candidate,
+                runtime_jars=[p.resolve(strict=True) for p in args.library],
+            )
+            args.dependency_inherited_assets_digests = {
+                k: {"jarSha256": v["jarSha256"], "sourceAssetsDigest": v["sourceAssetsDigest"]}
+                for k, v in dep_inherited.items()
+            }
+        else:
+            args.dependency_inherited_assets_digests = None
     else:
         reader.require(args.eula is not None and b"eula=true" in args.eula.read_bytes().splitlines(),
                        "Provide a file already accepted by the operator for this server version")

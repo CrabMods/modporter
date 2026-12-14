@@ -118,6 +118,7 @@ internal class Forge189TypedEngine(
         const val ENTITY_FX = "net.minecraft.client.particle.EntityFX"
         const val ITEM_STACK = "net.minecraft.item.ItemStack"
         const val INVENTORY_PLAYER = "net.minecraft.entity.player.InventoryPlayer"
+        const val ITEM_STACK_HANDLER = "net.minecraftforge.items.ItemStackHandler"
         const val GUI_FACTORY = "net.minecraftforge.fml.client.IModGuiFactory"
         val INVENTORY_LIST_FIELDS = setOf("mainInventory", "armorInventory")
         val AT_DIRECTIVE = Regex("""^//\s*AT:\s*(.+)$""", RegexOption.MULTILINE)
@@ -545,7 +546,7 @@ internal class Forge189TypedEngine(
             is NameExpr -> { fieldName = expr.nameAsString; scope = null }
             else -> return null
         }
-        if (fieldName !in INVENTORY_LIST_FIELDS) return null
+        if (fieldName !in INVENTORY_LIST_FIELDS && fieldName != "stacks") return null
         val resolved = runCatching {
             when (expr) {
                 is FieldAccessExpr -> expr.resolve()
@@ -555,8 +556,9 @@ internal class Forge189TypedEngine(
         }.getOrNull() ?: return null
         if (!resolved.isField) return null
         val owner = runCatching { binaryName(resolved.asField().declaringType().asReferenceType()) }.getOrNull() ?: return null
-        if (owner != INVENTORY_PLAYER && !source.isSubtype(owner, INVENTORY_PLAYER) &&
-            !(modTypes[owner]?.sdkAncestors?.contains(INVENTORY_PLAYER) == true)) return null
+        val expectedBase = if (fieldName == "stacks") ITEM_STACK_HANDLER else INVENTORY_PLAYER
+        if (owner != expectedBase && !source.isSubtype(owner, expectedBase) &&
+            !(modTypes[owner]?.sdkAncestors?.contains(expectedBase) == true)) return null
         return fieldName to scope
     }
 
@@ -606,6 +608,23 @@ internal class Forge189TypedEngine(
         val (fieldName, scope) = targetField
         markCompatUsed("LegacyInventory")
         markCompatUsed("LegacyItemStacks")
+        if (fieldName == "stacks") {
+            val value = expr.value
+            if (value is ArrayCreationExpr && value.levels.size == 1 && value.levels[0].dimension.isPresent) {
+                unit.exprPlans += Plan(expr.value, depth(expr.value)) {
+                    val liveSize = (expr.value as? ArrayCreationExpr)?.levels?.firstOrNull()?.dimension?.orElse(null)
+                        ?: value.levels[0].dimension.get()
+                    expr.value.replace(StaticJavaParser.parseExpression<Expression>("net.minecraft.util.NonNullList.<net.minecraft.item.ItemStack>withSize($liveSize, net.minecraft.item.ItemStack.EMPTY)"))
+                }
+                edits += Edit(unit.file, line(expr), "forge189-1122-inventory-resize", expr.value.toString(), "NonNullList.withSize")
+            } else {
+                unit.exprPlans += Plan(expr.value, depth(expr.value)) {
+                    expr.value.replace(StaticJavaParser.parseExpression<Expression>("$compat.LegacyInventory.wrapArray(${expr.value})"))
+                }
+                edits += Edit(unit.file, line(expr), "forge189-1122-inventory-assign", expr.value.toString(), "LegacyInventory.wrapArray")
+            }
+            return
+        }
         val helper = if (fieldName == "mainInventory") "Main" else "Armor"
         val value = expr.value
         if (value is ArrayCreationExpr && value.levels.size == 1 && value.levels[0].dimension.isPresent) {
@@ -2019,6 +2038,23 @@ internal class Forge189TypedEngine(
                         }
                     }
                     edits += Edit(modType.unit.file, line(cls), "forge189-1122-implements-iface", "mezz.jei.api.IModPlugin", pluginIface)
+                }
+            }
+            if ("mezz.jei.api.recipe.transfer.IRecipeTransferHandler" in modType.sdkAncestors) {
+                val superModAlreadyCovers = modType.modAncestors.any { anc ->
+                    val sup = modTypes[anc]
+                    val supCls = sup?.decl as? ClassOrInterfaceDeclaration
+                    supCls != null && !supCls.isInterface && "mezz.jei.api.recipe.transfer.IRecipeTransferHandler" in sup.sdkAncestors
+                }
+                if (!superModAlreadyCovers) {
+                    markCompatUsed("LegacyJei")
+                    val transferIface = "$compat.LegacyJei.LegacyRecipeTransferHandler"
+                    modType.unit.declPlans += {
+                        if (cls.implementedTypes.none { it.asString().endsWith("LegacyRecipeTransferHandler") }) {
+                            cls.addImplementedType(StaticJavaParser.parseClassOrInterfaceType(transferIface))
+                        }
+                    }
+                    edits += Edit(modType.unit.file, line(cls), "forge189-1122-implements-iface", "mezz.jei.api.recipe.transfer.IRecipeTransferHandler", transferIface)
                 }
             }
 

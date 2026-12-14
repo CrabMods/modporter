@@ -2811,6 +2811,15 @@ $C.LegacyJei.translateToLocal($0)
 == call mezz.jei.util.Translator#translateToLocalFormatted(java.lang.String,java.lang.Object[]) forward-tail
 $C.LegacyJei.translateToLocalFormatted($0)
 
+== type mezz.jei.gui.ingredients.IGuiIngredient
+mezz.jei.api.gui.IGuiIngredient
+
+== override mezz.jei.api.recipe.transfer.IRecipeTransferHandler#getRecipeCategoryUid() retain
+# Retained for LegacyJei.LegacyRecipeTransferHandler; strip @Override
+
+== call mezz.jei.api.recipe.transfer.IRecipeTransferRegistry#addRecipeTransferHandler(mezz.jei.api.recipe.transfer.IRecipeTransferHandler)
+$C.LegacyJei.addRecipeTransferHandler($r, $0)
+
 == type net.minecraft.inventory.AnimalChest
 net.minecraft.inventory.ContainerHorseChest
 
@@ -3112,6 +3121,12 @@ public boolean hasComparatorInputOverride(net.minecraft.block.state.IBlockState 
     return $self();
 }
 
+== call net.minecraft.block.Block#hasComparatorInputOverride() super
+super.hasComparatorInputOverride(this.getDefaultState())
+
+== call net.minecraft.block.Block#hasComparatorInputOverride() nonsuper
+$r.hasComparatorInputOverride($r.getDefaultState())
+
 == override net.minecraft.block.Block#getMaterial() retain
 @Override
 public net.minecraft.block.material.Material getMaterial(net.minecraft.block.state.IBlockState a0) {
@@ -3131,6 +3146,12 @@ public float getAmbientOcclusionLightValue(net.minecraft.block.state.IBlockState
 public net.minecraft.item.ItemStack getItem(net.minecraft.world.World a0, net.minecraft.util.math.BlockPos a1, net.minecraft.block.state.IBlockState a2) {
     return $C.LegacyItemStacks.fromItem($self(a0, a1));
 }
+
+== call net.minecraft.block.Block#getItem(net.minecraft.world.World,net.minecraft.util.BlockPos) super
+$C.LegacyWorlds.itemFromStack(super.getItem($0, $1, $0.getBlockState($1)))
+
+== call net.minecraft.block.Block#getItem(net.minecraft.world.World,net.minecraft.util.BlockPos) nonsuper
+$C.LegacyWorlds.getItem($r, $0, $1)
 
 == set net.minecraft.block.Block#minX
 $C.LegacyWorlds.setMinX($r, $v)

@@ -797,46 +797,105 @@ public final class NormalizeDecompiledJava {
         return count;
     }
 
+    private static Expression maybeWrapWideExpr(ResolvedType targetType, Expression val) {
+        if (val.isNullLiteralExpr()
+            || val.isCastExpr()
+            || val.isLambdaExpr()
+            || val.isMethodReferenceExpr()
+            || val.isArrayInitializerExpr()
+            || !targetType.isReferenceType()) {
+            return null;
+        }
+        ResolvedReferenceType tRef = targetType.asReferenceType();
+        String tName = tRef.getQualifiedName();
+        if ("java.lang.Object".equals(tName) || "java.lang.Comparable".equals(tName)) {
+            return null;
+        }
+        Optional<ResolvedReferenceTypeDeclaration> tDeclOpt = tRef.getTypeDeclaration();
+        if (tDeclOpt.isEmpty() || tDeclOpt.get().isAnonymousClass()) {
+            return null;
+        }
+        boolean assignableFromWide = false;
+        try {
+            ResolvedType valType = val.calculateResolvedType();
+            if (valType.isReferenceType()) {
+                ResolvedReferenceType vRef = valType.asReferenceType();
+                String vName = vRef.getQualifiedName();
+                if (("java.lang.Object".equals(vName) || "java.lang.Comparable".equals(vName))
+                    && !tRef.isAssignableBy(vRef) && vRef.isAssignableBy(tRef)) {
+                    assignableFromWide = true;
+                }
+            } else if (valType.isTypeVariable()) {
+                if (!tRef.isAssignableBy(valType)) {
+                    assignableFromWide = true;
+                }
+            }
+        } catch (Exception unresolvedEx) {
+            if (val.isMethodCallExpr()) {
+                MethodCallExpr mc = val.asMethodCallExpr();
+                if (mc.getScope().isPresent() && mc.getArguments().size() == 1) {
+                    try {
+                        ResolvedType scopeType = mc.getScope().get().calculateResolvedType();
+                        ResolvedType argType = mc.getArgument(0).calculateResolvedType();
+                        if (scopeType.isReferenceType() && argType.isReferenceType()) {
+                            ResolvedReferenceType argRef = argType.asReferenceType();
+                            boolean argRawOrTypeVar = argRef.isRawType()
+                                || argRef.typeParametersValues().stream().anyMatch(tp -> tp.isTypeVariable() || tp.isWildcard());
+                            if (argRawOrTypeVar) {
+                                boolean tIsComparable = tRef.getAllAncestors().stream()
+                                    .anyMatch(a -> "java.lang.Comparable".equals(a.getQualifiedName()));
+                                for (ResolvedMethodDeclaration m : scopeType.asReferenceType().getAllMethods()) {
+                                    if (!m.getName().equals(mc.getNameAsString()) || m.getNumberOfParams() != 1) {
+                                        continue;
+                                    }
+                                    ResolvedType retType = m.getReturnType();
+                                    if (retType.isTypeVariable()) {
+                                        if (tIsComparable || retType.asTypeParameter().getBounds().isEmpty()) {
+                                            assignableFromWide = true;
+                                            break;
+                                        }
+                                    } else if (retType.isReferenceType()) {
+                                        String rName = retType.asReferenceType().getQualifiedName();
+                                        if ("java.lang.Object".equals(rName)
+                                            || ("java.lang.Comparable".equals(rName) && tIsComparable)) {
+                                            assignableFromWide = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return assignableFromWide ? StaticJavaParser.parseExpression("((" + tName + ") (" + val + "))") : null;
+    }
+
     private static int normalizeNarrowedAssignments(CompilationUnit cu) {
         int count = 0;
         for (AssignExpr assign : new ArrayList<>(cu.findAll(AssignExpr.class))) {
             if (assign.getOperator() != AssignExpr.Operator.ASSIGN) {
                 continue;
             }
-            Expression val = assign.getValue();
-            if (val.isNullLiteralExpr() || val.isCastExpr()) {
+            try {
+                Expression wrapped = maybeWrapWideExpr(assign.getTarget().calculateResolvedType(), assign.getValue());
+                if (wrapped != null) {
+                    assign.setValue(wrapped);
+                    count++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        for (VariableDeclarator vd : new ArrayList<>(cu.findAll(VariableDeclarator.class))) {
+            if (vd.getInitializer().isEmpty()) {
                 continue;
             }
             try {
-                ResolvedType targetType = assign.getTarget().calculateResolvedType();
-                ResolvedType valType = val.calculateResolvedType();
-                if (!targetType.isReferenceType()) {
-                    continue;
-                }
-                ResolvedReferenceType tRef = targetType.asReferenceType();
-                String tName = tRef.getQualifiedName();
-                if ("java.lang.Object".equals(tName) || "java.lang.Comparable".equals(tName)) {
-                    continue;
-                }
-                boolean assignableFromWide = false;
-                if (valType.isReferenceType()) {
-                    ResolvedReferenceType vRef = valType.asReferenceType();
-                    String vName = vRef.getQualifiedName();
-                    if (("java.lang.Object".equals(vName) || "java.lang.Comparable".equals(vName))
-                        && !tRef.isAssignableBy(vRef) && vRef.isAssignableBy(tRef)) {
-                        assignableFromWide = true;
-                    }
-                } else if (valType.isTypeVariable()) {
-                    if (!tRef.isAssignableBy(valType)) {
-                        assignableFromWide = true;
-                    }
-                }
-                if (assignableFromWide) {
-                    Optional<ResolvedReferenceTypeDeclaration> tDeclOpt = tRef.getTypeDeclaration();
-                    if (tDeclOpt.isEmpty() || tDeclOpt.get().isAnonymousClass()) {
-                        continue;
-                    }
-                    assign.setValue(StaticJavaParser.parseExpression("((" + tName + ") (" + val + "))"));
+                Expression wrapped = maybeWrapWideExpr(vd.getType().resolve(), vd.getInitializer().get());
+                if (wrapped != null) {
+                    vd.setInitializer(wrapped);
                     count++;
                 }
             } catch (Exception ignored) {
