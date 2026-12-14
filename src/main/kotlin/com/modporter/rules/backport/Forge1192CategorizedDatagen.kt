@@ -20,6 +20,7 @@ internal object Forge1192CategorizedDatagen : PlannedChangesAwarePass {
     override val name="Forge 1.19.2 categorized recipe datagen"
     override val order=31 // before custom recipes (32) and base providers (33)
     private const val ID="forge1192-categorized-recipe-datagen"
+    override val registeredRuleIds = setOf(ID)
     private const val DIR=".modporter/forge1192-categorized-datagen"
     private const val SCRIPT="$DIR/jarjar.gradle"
     private const val GROUP="org.modporter.compat"

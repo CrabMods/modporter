@@ -26,6 +26,7 @@ internal object Forge1192ProviderClosurePass : PlannedChangesAwarePass {
     const val OLD_JAR="MODPORTER_FORGE1192_DATAGEN_RUNTIME_JAR"
     const val OLD_SHA="MODPORTER_FORGE1192_DATAGEN_RUNTIME_SHA256"
     private const val ID="forge1192-verified-provider-closure"
+    override val registeredRuleIds = setOf(ID)
     private const val DIR=".modporter/forge1192-provider-closure"
     // Same group/artifact as 1.0.0, so independent consumer products negotiate one shared identity.
     private const val ART="forge1192-categorized-datagen-runtime"

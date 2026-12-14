@@ -4,9 +4,11 @@ import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.RuleOutcome
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 
@@ -66,6 +68,29 @@ class Forge1192RegistrationTest {
             RuleOutcome("forge1192-blockpos-containing", true, 0, 0, 0, 0),
             pass.ruleOutcomes().single(),
         )
+    }
+
+    @Test fun idleRecipeProfilesReportTheirIdsWithoutActivatingARuntime() {
+        val file = source("    int value() { return 1; }")
+        val before = file.readText()
+        val passes = listOf(Forge1192ProviderClosurePass, Forge1192CategorizedDatagen)
+        val expected = mapOf(
+            Forge1192ProviderClosurePass.name to "forge1192-verified-provider-closure",
+            Forge1192CategorizedDatagen.name to "forge1192-categorized-recipe-datagen",
+        )
+        for (dryRun in listOf(true, false)) {
+            val result = Pipeline(passes, dryRun = dryRun).run(project)
+            assertEquals(0, result.totalErrors)
+            assertEquals(0, result.totalChanges)
+            assertEquals(0, result.totalSkipped)
+            assertEquals(expected.keys.toList(), result.passResults.map { it.passName })
+            for (pass in result.passResults) {
+                val id = expected.getValue(pass.passName)
+                assertEquals(listOf(RuleOutcome(id, true, 0, 0, 0, 0)), pass.ruleOutcomes())
+            }
+            assertEquals(before, file.readText())
+            assertFalse(project.resolve(".modporter").exists())
+        }
     }
 
     @Test fun aChangeAndARefusalStayDistinctFromAcceptance() {
