@@ -712,7 +712,7 @@ private class PlainLanguagePackMetadata @JvmOverloads constructor(
         val token = metadataShapes.firstNotNullOfOrNull { it.matchEntire(before)?.groups?.get(1) }
         val split = if (typed && token == null) typedMetadata(before) else null
         if (token == null && split == null) return skipped("Pack metadata is not in the supported plain form")
-        if ((split != null || '\\' in before) && !plainAfterDecoding(before)) {
+        if ((split != null || before.any { it == '\\' || it in '\u0080'..'\u009f' }) && !plainAfterDecoding(before)) {
             return skipped("Pack description is not plain text after decoding")
         }
         if (token?.value == target.toString()) return PassResult(name, emptyList())
@@ -725,7 +725,7 @@ private class PlainLanguagePackMetadata @JvmOverloads constructor(
             before, after, Confidence.HIGH, rule)), acceptedMatches = listOf(rule))
     }
 
-    // Only the description can contain Unicode escapes in the matched grammar.
+    // Only the description can contain escapes or raw C1 controls, which POSIX Cntrl allows.
     // Inspect Unicode scalar values, not UTF-16 halves, and never serialize the input.
     private fun plainAfterDecoding(metadata: String): Boolean {
         val root = try {

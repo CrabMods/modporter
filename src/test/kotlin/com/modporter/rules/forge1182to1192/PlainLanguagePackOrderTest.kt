@@ -92,6 +92,35 @@ class PlainLanguagePackOrderTest {
         }
     }
 
+    @Test fun rawAndEscapedC1DescriptionsAreEquallyOutOfScope() {
+        for (code in 0x80..0x9f) {
+            val escaped = "\\u" + code.toString(16).padStart(4, '0')
+            for (text in listOf(code.toChar().toString(), escaped)) {
+                val input = """{"pack":{"description":"Map ${text} Guide","pack_format":8}}"""
+                writePack(input)
+                val preview = pass.analyze(project)
+                assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+                assertEquals(listOf("Pack description is not plain text after decoding"), preview.skipped)
+                assertTrue(input == Files.readString(metadata))
+                assertTrue(preview == pass.apply(project))
+                assertTrue(input == Files.readString(metadata))
+            }
+        }
+    }
+
+    @Test fun c1NeighboursAndLiteralSupplementaryTextRemainPlain() {
+        val title = "~\u00a0地図\uD83D\uDCD6"
+        val input = """{"pack":{"pack_format":8,"description":"${title}"}}"""
+        val expected = """{"pack":{"pack_format":9,"description":"${title}"}}"""
+        writePack(input)
+        val preview = pass.analyze(project)
+        assertTrue(preview.skipped.isEmpty())
+        assertEquals(expected, preview.changes.single().after)
+        assertEquals(input, Files.readString(metadata))
+        assertEquals(preview, pass.apply(project))
+        assertEquals(expected, Files.readString(metadata))
+    }
+
     private fun unchanged() {
         val before = Files.readString(metadata)
         val preview = pass.analyze(project)
