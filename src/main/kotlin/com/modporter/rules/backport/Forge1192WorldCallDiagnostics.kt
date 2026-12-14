@@ -1,0 +1,135 @@
+package com.modporter.rules.backport
+
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.type.TypeParameter
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
+import java.nio.file.Path
+
+/** Missing target methods, not aliases. A material or rendering query cannot
+ * stand in for solidity, nor does a light status flag initialize light sources. */
+internal object Forge1192WorldCallDiagnostics : Pass {
+    override val name = "Forge 1.19.2 world call diagnostics"
+    override val order = 102
+    private const val SOLID = "forge1192-block-state-solidity"
+    private const val LIGHT = "forge1192-chunk-light-sources"
+    private const val STATE = "net.minecraft.world.level.block.state.BlockState"
+    private const val CHUNK = "net.minecraft.world.level.chunk.LevelChunk"
+    override val registeredRuleIds = setOf(SOLID, LIGHT)
+    private val owners = setOf(STATE, CHUNK)
+    private val reserved = setOf("net", "BlockState", "LevelChunk")
+
+    override fun analyze(projectDir: Path) = inspect(projectDir)
+    override fun apply(projectDir: Path) = inspect(projectDir)
+
+    private fun inspect(root: Path): PassResult {
+        val none = PassResult(name, emptyList())
+        val sources = Forge1192JavaSources.snapshotWithPeers(root) ?: return none
+        val main = root.resolve("src/main/java")
+        val candidates = sources.filter { (file, source) ->
+            file.startsWith(main) && ("isSolid" in source || "initializeLightSources" in source) &&
+                "\\u" !in source && source.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, owners) != null) return none
+
+        val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
+        val refusals = mutableListOf<RuleRefusal>()
+        for ((file, source) in candidates) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            if (!closedNames(unit)) continue
+            for (host in unit.types.filterIsInstance<ClassOrInterfaceDeclaration>()) {
+                if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) continue
+                for (method in host.methods) {
+                    val body = method.body.orElse(null) ?: continue
+                    for (call in body.findAll(MethodCallExpr::class.java)) {
+                        val solid = call.nameAsString == "isSolid"
+                        if (!solid && call.nameAsString != "initializeLightSources") continue
+                        if (call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
+                        val receiver = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: continue
+                        val statement = directStatement(call, solid) ?: continue
+                        val owner = if (solid) STATE else CHUNK
+                        if (!bound(unit, method, body, statement, receiver, owner)) continue
+                        val line = call.name.begin.orElse(null)?.line ?: continue
+                        val reason = if (solid)
+                            "BlockState.isSolid() is unavailable on Forge 1.19.2; no proven equivalent solidity test."
+                        else
+                            "LevelChunk.initializeLightSources() is unavailable on Forge 1.19.2; " +
+                                "light status flags do not initialize light sources."
+                        refusals += RuleRefusal(if (solid) SOLID else LIGHT, file, line, reason)
+                    }
+                }
+            }
+        }
+        if (refusals.isEmpty() || sources != Forge1192JavaSources.snapshotWithPeers(root)) return none
+        return PassResult(name, emptyList(), refusals = refusals)
+    }
+
+    private fun closedNames(unit: CompilationUnit): Boolean =
+        unit.imports.none { it.isStatic || it.isAsterisk || it.name.identifier == "net" } &&
+            unit.findAll(TypeDeclaration::class.java).none { it.nameAsString in reserved } &&
+            unit.findAll(TypeParameter::class.java).none { it.nameAsString in reserved }
+
+    // Only boolean conditions/returns and standalone initialization statements.
+    // In particular, do not walk through a lambda or an anonymous class.
+    private fun directStatement(call: MethodCallExpr, solid: Boolean): Statement? {
+        if (!solid) return call.parentNode.orElse(null) as? ExpressionStmt
+        var child: Node = call
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return null
+            when (parent) {
+                is ReturnStmt -> return parent
+                is IfStmt -> return parent.takeIf { it.condition === child }
+                is EnclosedExpr -> Unit
+                is UnaryExpr -> if (parent.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) return null
+                is BinaryExpr -> if (parent.operator != BinaryExpr.Operator.AND &&
+                    parent.operator != BinaryExpr.Operator.OR) return null
+                else -> return null
+            }
+            child = parent
+        }
+    }
+
+    private fun bound(
+        unit: CompilationUnit, method: MethodDeclaration, body: BlockStmt, statement: Statement,
+        receiver: String, owner: String,
+    ): Boolean {
+        if (statement.parentNode.orElse(null) !== body) return false
+        if (method.findAll(Parameter::class.java).any { it.nameAsString == receiver } ||
+            method.findAll(TypePatternExpr::class.java).any { it.nameAsString == receiver }) return false
+        val local = method.findAll(VariableDeclarator::class.java).singleOrNull { it.nameAsString == receiver }
+            ?: return false
+        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+        if (declaration.variables.size != 1 || !local.initializer.isPresent) return false
+        val earlier = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        if (body.statements.takeWhile { it !== statement }.none { it === earlier }) return false
+        val simple = owner.substringAfterLast('.')
+        return when (local.type.toString()) {
+            owner -> true
+            simple -> unit.imports.singleOrNull { it.name.identifier == simple }?.nameAsString == owner
+            else -> false
+        }
+    }
+}

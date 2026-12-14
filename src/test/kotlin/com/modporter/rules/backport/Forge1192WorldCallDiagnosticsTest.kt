@@ -1,0 +1,114 @@
+package com.modporter.rules.backport
+
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class Forge1192WorldCallDiagnosticsTest {
+    @TempDir lateinit var root: Path
+    private val solid = "forge1192-block-state-solidity"
+    private val light = "forge1192-chunk-light-sources"
+    private val block = "net.minecraft.world.level.block.state.BlockState"
+    private val chunk = "net.minecraft.world.level.chunk.LevelChunk"
+    private val sample = """
+        package example;
+        import net.minecraft.world.level.chunk.LevelChunk;
+        public final class Query {
+            static boolean check(net.minecraft.world.level.block.state.BlockState source, LevelChunk target) {
+                net.minecraft.world.level.block.state.BlockState floor = source;
+                LevelChunk section = target;
+                section.initializeLightSources();
+                return floor.isSolid();
+            }
+        }
+    """.trimIndent()
+
+    private fun check(source: String, vararg expected: Pair<Int, String>) {
+        val file = root.resolve("src/main/java/example/Query.java")
+        file.parent.createDirectories()
+        file.writeText(source)
+        val pass = Forge1192WorldCallDiagnostics
+        val preview = pass.analyze(root)
+        assertEquals(source, file.readText())
+        val applied = pass.apply(root)
+        assertEquals(source, file.readText())
+        assertTrue(preview.changes.isEmpty() && applied.changes.isEmpty())
+        assertEquals(preview.refusals, applied.refusals)
+        assertEquals(expected.toList(), applied.refusals.map { it.line to it.ruleId })
+        applied.refusals.forEach {
+            assertEquals(file, it.file)
+            assertTrue(it.ruleId in pass.registeredRuleIds)
+            assertTrue(it.reason.contains(if (it.ruleId == solid) "BlockState.isSolid()" else "LevelChunk.initializeLightSources()"))
+            assertTrue(it.reason.contains("unavailable"))
+        }
+    }
+
+    @Test fun recordsBothMissingTargetMembersWithoutRewriting() = check(sample, 7 to light, 8 to solid)
+
+    @Test fun supportsTheOtherExplicitSpellingsAndPreservesConditions() {
+        val source = sample.replace("import $chunk;", "import $block;")
+            .replace("$block floor", "BlockState floor")
+            .replace("LevelChunk ", "$chunk ")
+            .replace("return floor.isSolid();", "if (!(floor.isSolid() || source == null)) return false;\n        return true;")
+        check(source, 7 to light, 8 to solid)
+    }
+
+    @Test fun reportsEachReceiverInTheSameExpression() {
+        check(sample.replace("return floor.isSolid();", "$block upper = source;\n        return !floor.isSolid() && !upper.isSolid();"),
+            7 to light, 9 to solid, 9 to solid)
+    }
+
+    @Test fun rejectsUnresolvedAndProjectOwnedNames() {
+        check(sample.replace("import $chunk;", "import other.LevelChunk;").replace(block, "other.BlockState"))
+        check(sample.replace("import $chunk;", "class LevelChunk {} class BlockState {}").replace(block, "BlockState"))
+        check(sample.replace("import $chunk;", "import net.minecraft.world.level.chunk.*;"))
+        check(sample.replace("final class Query", "final class Query extends Other"))
+        check(sample.replace("final class Query", "final class Query implements Marker"))
+        check(sample.replace("boolean check", "<LevelChunk> boolean check"))
+    }
+
+    @Test fun rejectsChainedArgumentsAndInferredTypes() {
+        check(sample.replace("floor.isSolid()", "floor.isSolid(1)").replace("section.initializeLightSources()", "section.initializeLightSources(1)"))
+        check(sample.replace("floor.isSolid()", "view().isSolid()").replace("section.initializeLightSources()", "holder.section.initializeLightSources()"))
+        check(sample.replace("$block floor", "var floor").replace("LevelChunk section", "var section"))
+        check(sample.replace("floor.isSolid()", "floor.isSolidRender()")
+            .replace("section.initializeLightSources()", "section.setLightCorrect(true)"))
+    }
+
+    @Test fun doesNotCrossMethodOrNestedScopes() {
+        check(sample.replace("section.initializeLightSources();", "Runnable r = () -> section.initializeLightSources();")
+            .replace("return floor.isSolid();", "class Later { boolean sample() { return floor.isSolid(); } } return false;"))
+        check(sample.replace("section.initializeLightSources();", "if (target != null) { section.initializeLightSources(); }")
+            .replace("return floor.isSolid();", "{ return floor.isSolid(); }"))
+        check(sample.replace("section.initializeLightSources();", "target.initializeLightSources();")
+            .replace("return floor.isSolid();", "return source.isSolid();"))
+    }
+
+    @Test fun requiresAnEarlierUnambiguousDeclarationEvenForAnUnresolvedFile() {
+        check(sample.replace("$block floor = source;", "")
+            .replace("LevelChunk section = target;", "")
+            .replace("return floor.isSolid();", "if (floor.isSolid()) return false;\n        $block floor = source; LevelChunk section = target; return true;"))
+        check(sample.replace("$block floor = source;", "$block floor;")
+            .replace("LevelChunk section = target;", "LevelChunk section, second;"))
+        check(sample.replace("LevelChunk section = target;", "LevelChunk section = target; if (o instanceof String floor) return false;"),
+            7 to light)
+    }
+
+    @Test fun checksTheOtherSourceSetsBeforeAttributingAnSdkType() {
+        val peer = root.resolve("src/test/java/unrelated/Peer.java")
+        peer.parent.createDirectories()
+        val duplicate = "package net.minecraft.world.level.chunk; class LevelChunk {}"
+        peer.writeText(duplicate)
+        check(sample)
+        assertEquals(duplicate, peer.readText())
+        peer.writeText("package example; class net {}")
+        check(sample)
+        peer.writeText("package example; class Peer {}")
+        check(sample, 7 to light, 8 to solid)
+    }
+}
