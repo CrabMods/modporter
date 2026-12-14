@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -36,7 +37,10 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val LIGHT = "forge1192-chunk-light-sources"
     private const val STATE = "net.minecraft.world.level.block.state.BlockState"
     private const val CHUNK = "net.minecraft.world.level.chunk.LevelChunk"
-    override val registeredRuleIds = setOf(SOLID, LIGHT)
+    private const val PACKET = "forge1192-entity-spawn-packet"
+    private const val ENTITY = "net.minecraft.world.entity.Entity"
+    private val packetNames = setOf("net", "Entity")
+    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET)
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
 
@@ -54,15 +58,16 @@ internal object Forge1192WorldCallDiagnostics : Pass {
             file.startsWith(main) && ("isSolid" in source || "initializeLightSources" in source) &&
                 "\\u" !in source && source.none(Character::isIdentifierIgnorable)
         }
-        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, owners) != null) return none
+        val calls = if (candidates.isNotEmpty() && Forge1192NativeOwnerCensus.conflict(root, owners) == null)
+            candidates else emptyMap()
 
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val refusals = mutableListOf<RuleRefusal>()
-        for ((file, source) in candidates) {
+        for ((file, source) in calls) {
             val parsed = parser.parse(source)
             if (!parsed.isSuccessful) continue
             val unit = parsed.result.orElse(null) ?: continue
-            if (!closedNames(unit)) continue
+            if (!closedNames(unit, reserved)) continue
             for (host in unit.types.filterIsInstance<ClassOrInterfaceDeclaration>()) {
                 if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) continue
                 for (method in host.methods) {
@@ -86,6 +91,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
                 }
             }
         }
+        refusals += packetRefusals(root, main, sources, parser)
         if (refusals.isEmpty()) return none
         val stable = if (witness == null) sources == Forge1192JavaSources.snapshotWithPeers(root)
             else witness == Forge1192JavaSources.coordinateWitness(root)
@@ -93,7 +99,46 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         return PassResult(name, emptyList(), refusals = refusals)
     }
 
-    private fun closedNames(unit: CompilationUnit): Boolean =
+    // An abstract API slot is a compile-time obligation. A vanilla packet
+    // and a mod-specific payload are not interchangeable; infer neither.
+    private fun packetRefusals(
+        root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
+    ): List<RuleRefusal> {
+        val candidates = sources.filter { (file, source) ->
+            file.startsWith(main) && "extends" in source && "Entity" in source &&
+                "\\u" !in source && source.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, setOf(ENTITY)) != null)
+            return emptyList()
+
+        val missing = mutableListOf<RuleRefusal>()
+        for ((file, source) in candidates) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            if (!closedNames(unit, packetNames)) continue
+            val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            if (host.isInterface || host.isAbstract || host.implementedTypes.isNotEmpty()) continue
+            if (host.findAll(AnnotationExpr::class.java).any {
+                    it.nameAsString != "Override" && it.nameAsString != "java.lang.Override"
+                }) continue
+            val base = host.extendedTypes.singleOrNull() ?: continue
+            when (base.toString()) {
+                ENTITY -> Unit
+                "Entity" -> if (unit.imports.singleOrNull { it.name.identifier == "Entity" }?.nameAsString != ENTITY)
+                    continue
+                else -> continue
+            }
+            if (host.methods.any { it.nameAsString == "getAddEntityPacket" && it.parameters.isEmpty() }) continue
+            val line = host.name.begin.orElse(null)?.line ?: continue
+            missing += RuleRefusal(PACKET, file, line,
+                "Entity.getAddEntityPacket() is abstract on Forge 1.19.2; this concrete class needs an explicit " +
+                    "spawn packet implementation.")
+        }
+        return missing
+    }
+
+    private fun closedNames(unit: CompilationUnit, reserved: Set<String>): Boolean =
         unit.imports.none { it.isStatic || it.isAsterisk || it.name.identifier == "net" } &&
             unit.findAll(TypeDeclaration::class.java).none { it.nameAsString in reserved } &&
             unit.findAll(TypeParameter::class.java).none { it.nameAsString in reserved }

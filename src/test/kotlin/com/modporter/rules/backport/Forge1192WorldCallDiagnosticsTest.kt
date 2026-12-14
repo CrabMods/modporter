@@ -43,8 +43,13 @@ class Forge1192WorldCallDiagnosticsTest {
         applied.refusals.forEach {
             assertEquals(file, it.file)
             assertTrue(it.ruleId in pass.registeredRuleIds)
-            assertTrue(it.reason.contains(if (it.ruleId == solid) "BlockState.isSolid()" else "LevelChunk.initializeLightSources()"))
-            assertTrue(it.reason.contains("unavailable"))
+            if (it.ruleId == packet) {
+                assertTrue("Entity.getAddEntityPacket() is abstract" in it.reason)
+                assertTrue("explicit spawn packet" in it.reason)
+            } else {
+                assertTrue(it.reason.contains(if (it.ruleId == solid) "BlockState.isSolid()" else "LevelChunk.initializeLightSources()"))
+                assertTrue(it.reason.contains("unavailable"))
+            }
         }
     }
 
@@ -155,5 +160,81 @@ class Forge1192WorldCallDiagnosticsTest {
         val unit = nestedUnit()
         unit.resolve("src/main/java/example/Foreign.kt").writeText("package example")
         check(sample)
+    }
+
+    private val packet = "forge1192-entity-spawn-packet"
+    private val entity = "net.minecraft.world.entity.Entity"
+    private val concrete = """
+        package example;
+
+        import net.minecraft.nbt.CompoundTag;
+        import net.minecraft.network.protocol.Packet;
+        import net.minecraft.world.entity.Entity;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.Level;
+
+        public final class Query extends Entity {
+            private final Packet<?> declared;
+
+            public Query(EntityType<?> type, Level level, Packet<?> declared) {
+                super(type, level);
+                this.declared = declared;
+            }
+
+            @Override protected void defineSynchedData() {}
+            @Override protected void readAdditionalSaveData(CompoundTag tag) {}
+            @Override protected void addAdditionalSaveData(CompoundTag tag) {}
+        }
+    """.trimIndent()
+
+    @Test fun reportsOnlyTheMissingDirectEntityContract() {
+        check(concrete, 9 to packet)
+        check(concrete.replace("import $entity;\n", "").replace("extends Entity", "extends $entity"), 8 to packet)
+    }
+
+    @Test fun preservesAnExplicitImplementationWithoutInspectingItsPayload() {
+        val supplied = concrete.replace("    private final",
+            "    @Override public Packet<?> getAddEntityPacket() { return declared; }\n    private final")
+        check(supplied)
+        check(supplied.replace("@Override public Packet<?> getAddEntityPacket()", "public Packet<?> getAddEntityPacket(int id)"),
+            9 to packet)
+    }
+
+    @Test fun leavesAbstractIndirectAndOpenOwnersAlone() {
+        check(concrete.replace("final class", "abstract class"))
+        check(concrete.replace("extends Entity", "extends OtherEntity"))
+        check(concrete.replace("extends Entity", "extends Entity implements Marker"))
+        check(concrete.replace("public final class", "@Generated public final class"))
+        check("package example; class Outer { static class Inner extends $entity {} }")
+    }
+
+    @Test fun rejectsUnprovedEntityNamesAndShadows() {
+        check(concrete.replace("import $entity;", "import example.other.Entity;"))
+        check(concrete.replace("import $entity;", "import net.minecraft.world.entity.*;"))
+        check(concrete.replace("import $entity;", ""))
+        check(concrete.replace("class Query ", "class Query<Entity> "))
+        check(concrete.replace("private final", "class Entity {} private final"))
+    }
+
+    @Test fun nativeOwnerConflictsAreIndependentForPacketsAndWorldCalls() {
+        val peer = root.resolve("src/test/java/another/Peer.java")
+        peer.parent.createDirectories()
+        val impostor = "package net.minecraft.world.entity; abstract class Entity {}"
+        peer.writeText(impostor)
+        check(concrete)
+        check(sample, 7 to light, 8 to solid)
+        assertEquals(impostor, peer.readText())
+        peer.writeText("package net.minecraft.world.level.chunk; class LevelChunk {}")
+        check(concrete, 9 to packet)
+    }
+
+    @Test fun usesNestedSourcesOnlyAsWitnessesForTheEntityContract() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val other = concrete.replace("Query", "Peer")
+        peer.writeText(other)
+        check(concrete, 9 to packet)
+        assertEquals(other, peer.readText())
+        peer.writeText("package net.minecraft.world.entity; class Entity {}")
+        check(concrete)
     }
 }
