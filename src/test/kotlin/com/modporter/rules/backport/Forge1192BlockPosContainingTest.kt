@@ -19,7 +19,7 @@ class Forge1192BlockPosContainingTest {
         it.writeText(text.trimIndent())
     }
 
-    @Test fun restoresBothNativeConstructorsAndEvaluatesPositionOnce() {
+    @Test fun restoresBothNativeConstructorsAndEvaluatesPositionOnceBeforeAllocation() {
         val file = add("Coordinates", """
             package example;
             import net.minecraft.core.BlockPos;
@@ -36,7 +36,9 @@ class Forge1192BlockPosContainingTest {
         val before = file.readText().replace("\n", "\r\n")
         file.writeText(before)
         val expected = before.replace("BlockPos.containing(x, y, z)", "new BlockPos(x, y, z)")
-            .replace("BlockPos.containing(next() /* retain */)", "new BlockPos((net.minecraft.core.Position) (next()) /* retain */)")
+            .replace("BlockPos.containing(next() /* retain */)", "modporterFloorPosition(next() /* retain */)")
+            .removeSuffix("}") + "\r\n    private static BlockPos modporterFloorPosition(net.minecraft.core.Position value) {\r\n" +
+            "        return new BlockPos(value);\r\n    }\r\n}"
         val dry = rule.analyze(project)
         assertTrue(dry.errors.isEmpty(), dry.toString())
         assertEquals(2, dry.changes.size)
@@ -44,6 +46,85 @@ class Forge1192BlockPosContainingTest {
         assertEquals(dry, rule.apply(project))
         assertEquals(expected, file.readText())
         assertTrue(rule.apply(project).changes.isEmpty())
+    }
+
+    private val particle = """
+        package example;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.core.Position;
+        import net.minecraft.client.particle.TextureSheetParticle;
+        abstract class Speck extends TextureSheetParticle {
+            private int reads;
+            private final Position anchor;
+            protected Speck(net.minecraft.client.multiplayer.ClientLevel level, Position anchor) {
+                super(level, 0.0, 0.0, 0.0);
+                this.anchor = anchor;
+            }
+            private Position point() { reads++; return anchor; }
+            BlockPos sample() { return BlockPos.containing(point() /* once */); }
+        }
+    """.trimIndent()
+
+    @Test fun sideEffectingParticleGetterKeepsInvocationOrderAndReturnType() {
+        val file = add("Speck", particle)
+        val dry = rule.analyze(project)
+        assertTrue(dry.refusals.isEmpty() && dry.errors.isEmpty(), dry.toString())
+        assertEquals(1, dry.changes.size)
+        assertEquals(particle, file.readText())
+        assertEquals(dry, rule.apply(project))
+        val expected = particle.replace("BlockPos.containing(", "modporterFloorPosition(").removeSuffix("}") +
+            "\n    private static BlockPos modporterFloorPosition(net.minecraft.core.Position value) {\n" +
+            "        return new BlockPos(value);\n    }\n}"
+        assertEquals(expected, file.readText())
+        assertTrue(rule.apply(project).changes.isEmpty())
+    }
+
+    @Test fun particleGetterDoesNotAuthorizeAnUnknownOrConflictingBridge() {
+        val file = add("Speck", particle)
+        for (before in listOf(
+            particle.replace("class Speck", "class Speck<T>"),
+            particle.replace("abstract class", "@Deprecated abstract class"),
+            particle.replace("private int reads;", "private int reads, modporterFloorPosition;"),
+            particle.replace("private Position", "private <T> Position"),
+            particle.replace("point() /* once */", "this.point() /* once */"),
+            particle.replace("point() /* once */", "unknown() /* once */"),
+            particle.replace("private int reads;", "private int reads; Position point(int i) { return null; }"),
+            particle.replace("private int reads;", "private int reads; static BlockPos modporterFloorPosition(Position p) { return null; }"),
+        )) {
+            file.writeText(before)
+            val preview = rule.analyze(project)
+            assertEquals(1, preview.refusals.size, before)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isEmpty(), before)
+            assertEquals(preview, rule.apply(project))
+            assertEquals(before, file.readText())
+        }
+    }
+
+    @Test fun particleGetterDoesNotPermitWildcardsOrOtherSuperclasses() {
+        val file = add("Speck", particle)
+        for (before in listOf(
+            particle.replace("import net.minecraft.core.Position;", "import net.minecraft.core.*;"),
+            particle.replace("import net.minecraft.client.particle.TextureSheetParticle;", "import net.minecraft.client.particle.*;"),
+            particle.replace("extends TextureSheetParticle", "extends AnotherParticle"),
+        )) {
+            file.writeText(before)
+            val preview = rule.analyze(project)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isEmpty(), before)
+            assertEquals(preview, rule.apply(project))
+            assertEquals(before, file.readText())
+        }
+    }
+
+    @Test fun particleGetterNeedsBothNativeAncestors() {
+        val file = add("Speck", particle)
+        for (owner in listOf("SingleQuadParticle", "Particle")) {
+            extra("package net.minecraft.client.particle; public class $owner {}")
+            val preview = rule.analyze(project)
+            assertEquals(1, preview.refusals.size, owner)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isEmpty(), owner)
+            assertEquals(preview, rule.apply(project))
+            assertEquals(particle, file.readText())
+        }
     }
 
     @Test fun leavesExternalAliasesUnknownInheritanceAndShadowedNamesUnchanged() {
