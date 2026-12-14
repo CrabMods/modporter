@@ -32,11 +32,12 @@ internal object Forge1192SpawnCancellation : Pass {
     override val order = 100
     private const val ID = "forge1192-spawn-cancellation"
     private const val EVENT = "net.minecraftforge.event.entity.living.MobSpawnEvent"
+    private const val FINALIZE = "$EVENT.FinalizeSpawn"
     private const val HANDLER = "net.minecraftforge.eventbus.api.SubscribeEvent"
     private const val REASON = "Cannot automatically preserve spawn cancellation on Forge 1.19.2: " +
         "canceling finalization does not prevent spawning."
     override val registeredRuleIds = setOf(ID)
-    private val owners = setOf(EVENT, "$EVENT.FinalizeSpawn", HANDLER)
+    private val owners = setOf(EVENT, FINALIZE, HANDLER)
     private val names = setOf("MobSpawnEvent", "SubscribeEvent")
 
     override fun analyze(projectDir: Path) = inspect(projectDir)
@@ -61,11 +62,11 @@ internal object Forge1192SpawnCancellation : Pass {
             val parsed = parser.parse(text)
             if (!parsed.isSuccessful) continue
             val unit = parsed.result.orElse(null) ?: continue
-            if (!hasDirectImports(unit)) continue
+            val eventType = importedEventType(unit) ?: continue
             for (type in unit.types.filterIsInstance<ClassOrInterfaceDeclaration>()) {
                 if (type.isInterface || type.extendedTypes.isNotEmpty() || type.implementedTypes.isNotEmpty()) continue
                 for (method in type.methods) {
-                    val receiver = handlerReceiver(method) ?: continue
+                    val receiver = handlerReceiver(method, eventType) ?: continue
                     val body = method.body.orElse(null) ?: continue
                     for (call in body.findAll(MethodCallExpr::class.java)) {
                         if (!cancels(call, receiver, body)) continue
@@ -82,19 +83,28 @@ internal object Forge1192SpawnCancellation : Pass {
         return PassResult(name, emptyList(), refusals = refusals)
     }
 
-    private fun hasDirectImports(unit: CompilationUnit): Boolean {
-        if (unit.imports.any { it.isStatic || it.isAsterisk }) return false
-        return listOf(EVENT, HANDLER).all { owner ->
-            unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString == owner
-        } && unit.findAll(TypeDeclaration::class.java).none { it.nameAsString in names } &&
-            unit.findAll(TypeParameter::class.java).none { it.nameAsString in names }
+    private fun importedEventType(unit: CompilationUnit): String? {
+        if (unit.imports.any { it.isStatic || it.isAsterisk }) return null
+        fun direct(owner: String) = unit.imports
+            .singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString == owner
+
+        if (!direct(HANDLER)) return null
+        val declared = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
+            unit.findAll(TypeParameter::class.java).map { it.nameAsString }
+        if (declared.any { it in names }) return null
+        if (direct(EVENT)) return "MobSpawnEvent.FinalizeSpawn"
+
+        // A member type or type parameter can hide the imported nested type
+        // without declaring an SDK owner anywhere in the source graph.
+        if ("FinalizeSpawn" in declared || unit.imports.any { it.name.identifier == "MobSpawnEvent" }) return null
+        return if (direct(FINALIZE)) "FinalizeSpawn" else null
     }
 
-    private fun handlerReceiver(method: MethodDeclaration): String? {
+    private fun handlerReceiver(method: MethodDeclaration, eventType: String): String? {
         if (!method.isPublic || !method.isStatic || !method.type.isVoidType ||
             method.annotations.none { it.nameAsString == "SubscribeEvent" }) return null
         val parameter = method.parameters.singleOrNull() ?: return null
-        if (parameter.isVarArgs || parameter.type.toString() != "MobSpawnEvent.FinalizeSpawn") return null
+        if (parameter.isVarArgs || parameter.type.toString() != eventType) return null
         val receiver = parameter.nameAsString
         if (method.findAll(Parameter::class.java).any { it !== parameter && it.nameAsString == receiver } ||
             method.findAll(VariableDeclarator::class.java).any { it.nameAsString == receiver } ||

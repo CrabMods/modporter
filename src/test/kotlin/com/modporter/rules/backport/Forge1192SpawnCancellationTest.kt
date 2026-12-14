@@ -44,6 +44,41 @@ class Forge1192SpawnCancellationTest {
 
     @Test fun diagnosesTheNativeCallWithoutChangingTheHandler() = check(sample, 7)
 
+    private val direct = sample
+        .replace("living.MobSpawnEvent;", "living.MobSpawnEvent.FinalizeSpawn;")
+        .replace("handle(MobSpawnEvent.FinalizeSpawn", "handle(FinalizeSpawn")
+
+    @Test fun theImportedNestedEventHasTheSameCancellationContract() {
+        check(direct, 7)
+        check(direct.replace("setSpawnCancelled(true)", "setCanceled(true)"))
+    }
+
+    @Test fun aMemberOrTypeParameterCanHideTheImportedEvent() {
+        check(direct.replace("class Listener {", """
+            class Listener {
+                static class FinalizeSpawn { void setSpawnCancelled(boolean value) {} }
+        """.trimIndent()))
+        check(direct.replace("class Listener {",
+            "class Listener { interface Flag { void setSpawnCancelled(boolean value); }")
+            .replace("static void handle", "static <FinalizeSpawn extends Flag> void handle"))
+    }
+
+    @Test fun theSpellingMustFollowItsOwnUnambiguousImport() {
+        check(direct.replace("living.MobSpawnEvent.FinalizeSpawn;", "living.MobSpawnEvent.*;"))
+        check(direct.replace("import net.minecraftforge.event.entity", "import static net.minecraftforge.event.entity"))
+        check(direct.replace("living.MobSpawnEvent.FinalizeSpawn;", "living.Other.FinalizeSpawn;"))
+        check(direct.replace("handle(FinalizeSpawn", "handle(MobSpawnEvent.FinalizeSpawn"))
+        check(sample.replace("handle(MobSpawnEvent.FinalizeSpawn", "handle(FinalizeSpawn"))
+    }
+
+    @Test fun aDirectImportStillRequiresTheWholeOwnerGraph() {
+        val peer = nestedProject().resolve("src/test/java/other/Event.java")
+        check(direct, 7)
+        peer.parent.createDirectories()
+        peer.writeText("package net.minecraftforge.event.entity.living; class MobSpawnEvent {}")
+        check(direct)
+    }
+
     private fun nestedProject(): Path {
         val project = root.resolve("src/support/unit")
         val file = project.resolve("src/main/java/example/Peer.java")
