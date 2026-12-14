@@ -133,6 +133,144 @@ class Forge1192SettingsPanelTest {
         )) refusePress(action)
     }
 
+    private val context = "net.minecraftforge.fml.ModLoadingContext"
+    private val suppliedMenu = input.replace("attach()", "attach($context owner)")
+        .replace("$context.get().registerExtensionPoint", "owner.registerExtensionPoint")
+    private val direct = "package app; class Entry { public static void bind($context value) { view.Menu.attach(value); } }"
+
+    @Test fun preserveSuppliedRegistrationAndEveryDirectCaller() {
+        val path = putMenu(suppliedMenu)
+        val peer = put("src/main/java/app/Entry.java", direct)
+        val second = direct.replace("Entry", "Delegate").replace("value", "ctx")
+        val delegate = put("src/client/java/app/Delegate.java", second)
+        val dry = pass.analyze(dir)
+        assertEquals(1, dry.changeCount, dry.toString())
+        assertEquals(suppliedMenu, path.readText())
+        assertEquals(dry, pass.apply(dir))
+        val out = path.readText()
+        val unchanged = suppliedMenu.substringAfter("this.parent = source;").substringBefore("private static Component")
+        assertTrue(unchanged in out)
+        assertFalse("$context.get()" in out)
+        assertTrue("modporterButton(" in out)
+        assertEquals(direct, peer.readText())
+        assertEquals(second, delegate.readText())
+        assertEquals(0, pass.apply(dir).changeCount)
+    }
+
+    private fun holdSupplied(path: Path) {
+        val dry = pass.analyze(dir)
+        assertEquals(0, dry.changeCount)
+        assertEquals(Forge1192SettingsPanel.ID, dry.refusals.single().ruleId)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(suppliedMenu, path.readText())
+    }
+
+    @Test fun requireMainCallerForEachSuppliedFactory() {
+        val path = putMenu(suppliedMenu)
+        holdSupplied(path)
+        putPeer(direct.replace("Entry", "Peer"))
+        holdSupplied(path)
+        val popup = suppliedMenu.replace("Menu", "Popup")
+        val second = put("src/main/java/view/Popup.java", popup)
+        put("src/main/java/app/Entry.java", direct)
+        holdSupplied(path)
+        assertEquals(popup, second.readText())
+        put("src/main/java/app/Other.java", direct.replace("Entry", "Other").replace("Menu", "Popup"))
+        assertEquals(2, pass.apply(dir).changeCount)
+    }
+
+    @Test fun rejectAnyUnprovedPeerEvenWithADirectMainCaller() {
+        val path = putMenu(suppliedMenu)
+        val good = put("src/main/java/app/Entry.java", direct)
+        val other = direct.replace("Entry", "Peer")
+        for (bad in listOf(
+            other.replace("attach(value)", "attach(select(value))"),
+            other.replace("attach(value)", "attach()"),
+            other.replace("attach(value)", "attach(other)"),
+            other.replace("attach(value)", "attach(value, value)"),
+            other.replace("view.Menu", "value = null; view.Menu"),
+            other.replace("view.Menu", "if (value != null) view.Menu"),
+            other.replace(context, "another.ModLoadingContext"),
+            other.replace(context, "$context..."),
+            other.replace("class Peer", "class Peer extends Foreign"),
+            other.replace("class Peer", "class Peer<T>"),
+            other.replace("package app;", "package app; import another.view;"),
+            other.replace("package app;", "package app; import another.*;"),
+            other.replace("class Peer {", "class Peer { static Object view;"),
+            other.replace("class Peer {", "class Peer { class net {}"),
+            "package app; class Peer { Object install = view.Menu::attach; }",
+            "package other; class view {}",
+        )) {
+            val peer = putPeer(bad)
+            holdSupplied(path)
+            assertEquals(bad, peer.readText())
+            assertEquals(direct, good.readText())
+        }
+    }
+
+    @Test fun rejectUnknownOrReacquiredContextAtTheFactory() {
+        put("src/main/java/app/Entry.java", direct)
+        for (bad in listOf(
+            suppliedMenu.replace("$context owner", "ModLoadingContext owner"),
+            suppliedMenu.replace("$context owner", "other.ModLoadingContext owner"),
+            suppliedMenu.replace("$context owner", "$context... owner"),
+            suppliedMenu.replace("owner.register", "$context.get().register"),
+            suppliedMenu.replace("owner.register", "lookup(owner).register"),
+            suppliedMenu.replace("owner.register", "other.register"),
+            suppliedMenu.replace("owner.register", "before(); owner.register"),
+        )) {
+            val path = putMenu(bad)
+            val dry = pass.analyze(dir)
+            assertEquals(0, dry.changeCount)
+            assertEquals(1, dry.refusals.size)
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(bad, path.readText())
+        }
+    }
+
+    @Test fun checkSingleMemberStaticCallsEvenWhenTheMainCallerIsProved() {
+        val good = put("src/main/java/app/Entry.java", direct)
+        val hidden = """
+            package app;
+            import static view.Menu.attach;
+            public final class Peer {
+                public static final class Metrics {
+                    private static int calls;
+                    public static void attach($context ignored) { calls++; }
+                }
+                private static $context select($context source) { return source; }
+                public static void secondary($context value) { attach(select(value)); }
+            }
+        """.trimIndent()
+        val path = putMenu(suppliedMenu)
+        val peer = putPeer(hidden)
+        holdSupplied(path)
+        assertEquals(hidden, peer.readText())
+        for (other in listOf(
+            hidden.replace("view.Menu.attach", "app.Peer.Metrics.attach"),
+            hidden.replace("attach(select(value))", "Metrics.attach(select(value))"),
+        )) {
+            putMenu(suppliedMenu)
+            putPeer(other)
+            val dry = pass.analyze(dir)
+            assertEquals(1, dry.changeCount, dry.toString())
+            assertEquals(dry, pass.apply(dir))
+            assertTrue("modporterButton(" in path.readText())
+            assertEquals(other, peer.readText())
+            assertEquals(direct, good.readText())
+        }
+    }
+
+    @Test fun suppliedArgumentCannotSatisfyAnOldGetterFactory() {
+        val path = putMenu(input)
+        put("src/main/java/app/Entry.java", direct)
+        val dry = pass.analyze(dir)
+        assertEquals(0, dry.changeCount)
+        assertEquals(Forge1192SettingsPanel.ID, dry.refusals.single().ruleId)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(input, path.readText())
+    }
+
     @Test fun coveredWidthsIncludeTheCapsAndOddLastColumn() {
         for (width in listOf(40, 41, 199, 200, 201, 220, 359, 361, 519, 520)) {
             val path = putMenu(input.replace("239, 20", "$width, 20"))

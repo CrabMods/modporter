@@ -270,16 +270,22 @@ internal object Forge1192ScreenFrame : Pass {
                 return hold("Keep the settings registration and all screen callers together")
             if (snapshot.filterKeys { it.startsWith(java) } != input)
                 return hold("Settings sources changed while planning")
+            val witnessed = mutableSetOf<String>()
             for ((file, source) in snapshot) {
                 if (file in output) continue
                 if ("\\u" in source || source.any(Character::isIdentifierIgnorable))
                     return hold("Ambiguous settings peer at $file")
                 val result = parser.parse(source)
                 if (!result.isSuccessful || result.result.isEmpty ||
-                    !Forge1192SettingsPanel.acceptsPeer(result.result.get(), settings))
+                    !Forge1192SettingsPanel.acceptsPeer(result.result.get(), settings, witnessed.takeIf { file in input }))
                     return hold("Unverified settings registration, callback or mixin at $file")
             }
-            val conflict = Forge1192NativeOwnerCensus.conflict(root, owners + bridgeOwners(settings.map { it.owner }))
+            // A reference from a test or secondary source root cannot supply
+            // the missing main caller. Every peer above must still be safe.
+            if (settings.any { it.takesContext && it.owner !in witnessed })
+                return hold("No direct main caller forwarding the settings loading context")
+            val roots = settings.filter { it.takesContext }.map { it.owner.substringBefore('.') }
+            val conflict = Forge1192NativeOwnerCensus.conflict(root, owners + bridgeOwners(settings.map { it.owner }) + roots)
             if (conflict != null) return hold(conflict)
             if (write && !Forge1192JavaSources.publishMainWithPeers(root, snapshot, output.mapValues { it.value.source }))
                 return hold("Settings source graph changed before publication")

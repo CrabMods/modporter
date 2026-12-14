@@ -35,7 +35,7 @@ internal object Forge1192SettingsPanel {
         "setFocused", "getFocused", "keyPressed", "children", "hasShiftDown", "init", "onClose", "modporterButton")
     private val arithmetic = setOf(BinaryExpr.Operator.PLUS, BinaryExpr.Operator.MINUS,
         BinaryExpr.Operator.MULTIPLY, BinaryExpr.Operator.DIVIDE)
-    data class Plan(val source: String, val owner: String, val factory: String)
+    data class Plan(val source: String, val owner: String, val factory: String, val takesContext: Boolean)
     private data class Edit(val node: Node, val text: String)
     private fun Node.raw() = tokenRange.orElseThrow().toString()
     private fun Expression.name(id: String) = this is NameExpr && nameAsString == id
@@ -60,14 +60,30 @@ internal object Forge1192SettingsPanel {
         !isStatic && type.isVoidType && annotations.singleOrNull()?.nameAsString == "Override" &&
             this.parameters.map { it.typeAsString } == parameters && !isAbstract && !isNative
 
+    // Only an already supplied Forge context. Do not acquire one, synthesize
+    // constructor injection or move a registration into a different phase.
+    private fun MethodDeclaration.contextName(): String? {
+        val arg = parameters.singleOrNull() ?: return null
+        if (!isStatic || !isPublic || !type.isVoidType || typeParameters.isNotEmpty() ||
+            annotations.isNotEmpty() || receiverParameter.isPresent || arg.isVarArgs ||
+            arg.annotations.isNotEmpty() || arg.type.toString() != CONTEXT || arg.nameAsString in reserved) return null
+        return arg.nameAsString
+    }
+
     private fun factory(method: MethodDeclaration, type: String): Boolean {
-        if (!method.isPublic || !method.isStatic || !method.type.isVoidType || method.parameters.isNotEmpty() ||
+        if (!method.isPublic || !method.isStatic || !method.type.isVoidType ||
             method.annotations.isNotEmpty() || method.nameAsString in nativeMethods) return false
         val expr = (method.statements().singleOrNull() as? ExpressionStmt)?.expression ?: return false
         val register = expr.call("registerExtensionPoint", 2) ?: return false
-        val get = register.scope.orElse(null)?.call("get", 0) ?: return false
-        if (get.scope.orElse(null)?.toString() != CONTEXT ||
-            (register.arguments[0] as? ClassExpr)?.typeAsString != FACTORY) return false
+        val receiver = register.scope.orElse(null) ?: return false
+        if (method.parameters.isEmpty()) {
+            val get = receiver.call("get", 0) ?: return false
+            if (get.scope.orElse(null)?.toString() != CONTEXT) return false
+        } else {
+            val context = method.contextName() ?: return false
+            if (context == type || !receiver.name(context)) return false
+        }
+        if ((register.arguments[0] as? ClassExpr)?.typeAsString != FACTORY) return false
         val provider = register.arguments[1] as? LambdaExpr ?: return false
         val install = provider.expressionBody.orElse(null) as? ObjectCreationExpr ?: return false
         val ref = install.arguments.singleOrNull() as? MethodReferenceExpr ?: return false
@@ -241,17 +257,34 @@ internal object Forge1192SettingsPanel {
             out.replace(start, end, text)
             limit = start
         }
-        return Plan(out.toString(), "$pkg.${type.nameAsString}", register.nameAsString)
+        return Plan(out.toString(), "$pkg.${type.nameAsString}", register.nameAsString, register.parameters.isNotEmpty())
     }
 
     private val virtual = setOf("Screen", "Button", "AbstractWidget", "AbstractButton", "GuiGraphics",
         "GuiComponent", "Renderable", "GuiEventListener", "ContainerEventHandler", "AbstractContainerEventHandler",
         "ConfigScreenFactory", "ConfigScreenHandler", "Minecraft")
 
+    // Keep the value and its use together: no intermediate lookup, alias,
+    // nested capture or previous statement that could rebind the parameter.
+    private fun forwardsContext(unit: CompilationUnit, call: MethodCallExpr, first: String): Boolean {
+        val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val block = stmt.parentNode.orElse(null) as? BlockStmt ?: return false
+        val method = block.parentNode.orElse(null) as? MethodDeclaration ?: return false
+        val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (unit.types.singleOrNull() !== owner || owner.isInterface || owner.typeParameters.isNotEmpty() ||
+            owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
+            unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier in setOf(first, "net") } ||
+            unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == "net" } ||
+            method.body.orElse(null) !== block || block.statements.singleOrNull() !== stmt || stmt.expression !== call)
+            return false
+        val context = method.contextName() ?: return false
+        return call.arguments.singleOrNull()?.name(context) == true
+    }
+
     /** No subclass exposure, no inferred rendering of our changed callback, and
      * no project declaration or selector that could take over the native widget.
      * An unrelated mixin needs a resolved, literal target, never a string alias. */
-    fun acceptsPeer(unit: CompilationUnit, plans: Collection<Plan>): Boolean {
+    fun acceptsPeer(unit: CompilationUnit, plans: Collection<Plan>, witnessed: MutableSet<String>?): Boolean {
         val classes = plans.map { it.owner.substringAfterLast('.') }.toSet()
         if (unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in classes || it.nameAsString in virtual })
             return false
@@ -268,16 +301,30 @@ internal object Forge1192SettingsPanel {
         }
         val mentions = unit.findAll(SimpleName::class.java).filter { it.identifier in classes }
         if (unit.imports.any { it.name.identifier in classes }) return false
+        // An explicit static import stores a Name chain, not a SimpleName
+        // owner. A different peer may still call that factory unqualified.
+        for (decl in unit.imports) {
+            if (!decl.isStatic || decl.isAsterisk) continue
+            val method = decl.name.identifier
+            if (plans.none { it.takesContext && it.factory == method && decl.nameAsString == it.owner + "." + method })
+                continue
+            if (unit.findAll(MethodCallExpr::class.java).any { !it.scope.isPresent && it.nameAsString == method })
+                return false
+        }
         for (token in mentions) {
             val owner = token.parentNode.orElse(null) as? FieldAccessExpr ?: return false
             val call = owner.parentNode.orElse(null) as? MethodCallExpr ?: return false
             val plan = plans.singleOrNull { it.owner == owner.toString() } ?: return false
             val first = plan.owner.substringBefore('.')
             if (call.scope.orElse(null) !== owner || call.nameAsString != plan.factory ||
-                call.arguments.isNotEmpty() || call.typeArguments.isPresent || call.parentNode.orElse(null) !is ExpressionStmt ||
+                call.typeArguments.isPresent || call.parentNode.orElse(null) !is ExpressionStmt ||
                 unit.findAll(VariableDeclarator::class.java).any { it.nameAsString == first } ||
                 unit.findAll(Parameter::class.java).any { it.nameAsString == first } ||
                 unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == first }) return false
+            if (plan.takesContext) {
+                if (!forwardsContext(unit, call, first)) return false
+                witnessed?.add(plan.owner)
+            } else if (call.arguments.isNotEmpty()) return false
         }
         return unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "render" || it.identifier == "renderWithTooltip" } &&
             unit.findAll(MethodCallExpr::class.java).none { it.nameAsString in setOf("render", "renderWithTooltip") && it.arguments.size == 4 }
