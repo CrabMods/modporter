@@ -229,7 +229,11 @@ internal object Forge1192CommandFeedback : Pass {
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         var current = candidates.keys.first()
         fun held(reason: String) = PassResult(name, emptyList(), refusals = listOf(RuleRefusal(CALL, current, 1, reason)))
-        val graph = Forge1192JavaSources.snapshotWithPeers(root)
+        // A nested project's Java files can shadow an SDK owner or a dispatch
+        // slot. Include them as witnesses, never as more rewrite targets.
+        val conventional = Forge1192JavaSources.snapshotWithPeers(root)
+        val nested = if (conventional == null) Forge1192JavaSources.coordinateWitness(root) else null
+        val graph = conventional ?: nested?.java
             ?: return held("Command feedback requires a stable, unlinked Java source-set graph")
         if (graph.filterKeys { it.startsWith(root.resolve("src/main/java")) } != files)
             return held("The Java subject changed before inspection")
@@ -279,8 +283,11 @@ internal object Forge1192CommandFeedback : Pass {
             }
             code.toString()
         }
-        if (write && !Forge1192JavaSources.publishMainWithPeers(root, graph, output))
-            return held("Command source graph changed before publication")
+        if (write) {
+            val published = if (nested != null) Forge1192JavaSources.publishCoordinates(root, nested, output)
+                else Forge1192JavaSources.publishMainWithPeers(root, graph, output)
+            if (!published) return held("Command source graph changed before publication")
+        }
         return PassResult(name, plans.values.flatten().map { it.change })
     }
 }

@@ -227,6 +227,66 @@ class Forge1192CommandFeedbackTest {
         )) held(bad)
     }
 
+    private fun nestedPeer(): Path {
+        val nested = dir.resolve("src/tools/extra")
+        val helper = nested.resolve("src/main/java/witness/Helper.java")
+        helper.parent.createDirectories()
+        helper.writeText("package witness; class Helper {}")
+        nested.resolve("settings.gradle").writeText("rootProject.name = 'extra'")
+        nested.resolve("build.gradle").writeText("// source layout only")
+        val peer = nested.resolve("src/test/java/witness/Peer.java")
+        peer.parent.createDirectories()
+        peer.writeText("package witness; class Peer {}")
+        return peer
+    }
+
+    @Test fun includesNestedDispatchWitnessesButOnlyPortsMain() {
+        val main = source("Calls", original)
+        val peer = nestedPeer()
+        val witness = original.replace("package sample;", "package witness;").replace("class Calls", "class Peer")
+        peer.writeText(witness)
+        val dry = rule.analyze(dir)
+        assertEquals(4, dry.changeCount)
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(original, main.readText())
+        assertEquals(dry, rule.apply(dir))
+        assertTrue("modporter\$sendSuccess(local, () -> { return message(3); }, false);" in main.readText())
+        assertEquals(witness, peer.readText())
+        assertTrue(rule.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun nestedSdkShadowsAndVirtualSlotsStillHoldTheWholeGroup() {
+        val main = source("Calls", original)
+        val peer = nestedPeer()
+        for (witness in listOf(
+            "package net.minecraft.commands; class CommandSourceStack {}",
+            "package sample; class net {}",
+            "package witness; class Peer extends Base { void sendSuccess(Object value, boolean visible) {} }",
+            "package witness; class Peer { Object value = new Base() { Object getServer() { return null; } }; }",
+        )) {
+            peer.writeText(witness)
+            val dry = rule.analyze(dir)
+            assertEquals(1, dry.refusals.size)
+            assertTrue(dry.changes.isEmpty())
+            assertEquals(dry, rule.apply(dir))
+            assertEquals(original, main.readText())
+            assertEquals(witness, peer.readText())
+        }
+    }
+
+    @Test fun nestedWitnessMutationAndUnknownLanguagesCannotBePublishedThrough() {
+        val main = source("Calls", original)
+        val peer = nestedPeer()
+        val saw = requireNotNull(Forge1192JavaSources.coordinateWitness(dir))
+        assertFalse(Forge1192JavaSources.publishCoordinates(dir, saw, mapOf(peer to "class Changed {}")))
+        peer.writeText("package witness; class Moved {}")
+        assertFalse(Forge1192JavaSources.publishCoordinates(dir, saw, mapOf(main to "class Changed {}")))
+        peer.resolveSibling("Other.kt").writeText("package witness; class Other")
+        assertEquals(1, rule.apply(dir).refusals.size)
+        assertEquals("package witness; class Moved {}", peer.readText())
+        assertEquals(original, main.readText())
+    }
+
     @Test fun includesReadOnlyPeerDeclarationsAndRefusesMutationOfThosePeers() {
         val main = source("Actions", inferred)
         val other = dir.resolve("src/checks/java/peer/Other.java")
