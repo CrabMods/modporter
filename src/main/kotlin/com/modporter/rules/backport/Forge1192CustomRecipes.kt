@@ -70,6 +70,37 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
         return binding == null || binding.unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == target }
     }
 
+    // A static call or member read can use a simple type as a NameExpr.
+    // Replacing the import would also redirect a same-package helper.
+    private fun serializerImportReceiver(unit: CompilationUnit): NameExpr? {
+        val target = nativeSerializer.substringAfterLast('.')
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration
+        val ownValue = owner?.fields?.any { field ->
+            field.isStatic && field.variables.any { it.nameAsString == target }
+        } == true
+        for (use in unit.findAll(NameExpr::class.java)) {
+            if (use.nameAsString != target) continue
+            val parent = use.parentNode.orElse(null)
+            val direct = when (parent) {
+                is MethodCallExpr -> parent.scope.orElse(null) === use
+                is FieldAccessExpr -> parent.scope === use
+                else -> false
+            }
+            if (!direct) continue
+            // In a direct method a declared static field still wins as a value.
+            if (ownValue) {
+                var enclosing: Node? = parent
+                while (enclosing != null && enclosing !is MethodDeclaration && enclosing !is TypeDeclaration<*> &&
+                    !(enclosing is ObjectCreationExpr && enclosing.anonymousClassBody.isPresent)) {
+                    enclosing = enclosing.parentNode.orElse(null)
+                }
+                if (enclosing is MethodDeclaration && enclosing.parentNode.orElse(null) === owner) continue
+            }
+            return use
+        }
+        return null
+    }
+
     /**
      * Only the recipe and its external registrar are edited. Prove each
      * potential caller independent before shrinking the callback, rather than
@@ -546,6 +577,9 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 val binding = if (local) null else (externalBinding(unit, type, files, parser)
                     ?: return fail("unique typed external Forge serializer binding"))
                 if (!serializerNamesBound(type, binding)) return fail("serializer type conflict or unproved inherited owner")
+                val receiver = serializerImportReceiver(binding?.unit ?: unit)
+                if (receiver != null)
+                    return fail("unproved serializer import receiver at ${binding?.path ?: file}:${receiver.begin.orElse(null)?.line}")
                 if ((binding != null && binding.path in outputs) || file in outputs) return fail("overlapping serializer registrations")
                 if (binding != null && !checkedExternalCallers) {
                     val caller = openAssemblyUse(files, parser)

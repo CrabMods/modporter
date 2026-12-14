@@ -808,6 +808,74 @@ class Forge1192CustomRecipesTest {
         assertEquals(usage, caller.readText())
     }
 
+    private fun assertRegistrarImportHeld(expression: String) {
+        val (recipe, owner) = externalFixture()
+        val original = recipe.readText()
+        val local = owner.resolveSibling("SimpleRecipeSerializer.java")
+        val helper = """
+            package example.setup;
+            public final class SimpleRecipeSerializer {
+                public static final int ORIGIN = 7;
+                public static int originMarker() { return ORIGIN; }
+            }
+        """.trimIndent()
+        val registrar = owner.readText().replace("public class Serializers {",
+            "public class Serializers {\n    public static int readMarker() { return $expression; }")
+        local.writeText(helper)
+        owner.writeText(registrar)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.changes.isEmpty(), preview.toString())
+        assertContains(preview.errors.single(), "unproved serializer import receiver at $owner:")
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertEquals(original, recipe.readText())
+        assertEquals(registrar, owner.readText())
+        assertEquals(helper, local.readText())
+    }
+
+    @Test fun nativeImportCannotCaptureASamePackageMethodReceiver() {
+        assertRegistrarImportHeld("SimpleRecipeSerializer.originMarker()")
+    }
+
+    @Test fun nativeImportCannotCaptureASamePackageFieldReceiver() {
+        assertRegistrarImportHeld("SimpleRecipeSerializer.ORIGIN")
+    }
+
+    @Test fun localSerializerAlsoChecksTheUnitReceivingTheImport() {
+        val file = root.resolve("src/main/java/test").createDirectories().resolve("WandRecipe.java")
+        val helper = file.resolveSibling("SimpleRecipeSerializer.java")
+        val source = reviewed.replace("class WandRecipe extends CustomRecipe {",
+            "class WandRecipe extends CustomRecipe {\n    static int marker() { return SimpleRecipeSerializer.originMarker(); }")
+        val other = "package test; class SimpleRecipeSerializer { static int originMarker() { return 7; } }"
+        file.writeText(source)
+        helper.writeText(other)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.changes.isEmpty(), preview.toString())
+        assertContains(preview.errors.single(), "unproved serializer import receiver at $file:")
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertEquals(source, file.readText())
+        assertEquals(other, helper.readText())
+    }
+
+    @Test fun explicitQualificationAndDeclaredValueDoNotCaptureTheImport() {
+        val (recipe, owner) = externalFixture()
+        val helper = owner.resolveSibling("SimpleRecipeSerializer.java")
+        val other = "package example.setup; class SimpleRecipeSerializer { static int originMarker() { return 7; } }"
+        helper.writeText(other)
+        val qualified = "return example.setup.SimpleRecipeSerializer.originMarker();"
+        val value = "return SimpleRecipeSerializer.length();"
+        val field = "private static final String SimpleRecipeSerializer = \"marker\";"
+        val addition = "$field\n    static int marker() { $qualified }\n    static int size() { $value }"
+        owner.writeText(owner.readText().replace("public class Serializers {", "public class Serializers {\n    $addition"))
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "assemble(CraftingContainer inv)")
+        assertContains(owner.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+        assertContains(owner.readText(), addition)
+        assertEquals(other, helper.readText())
+    }
+
     @Test fun `links a unique external Forge registration without rewriting unrelated owners`() {
         val (recipe, owner) = externalFixture()
         val recipeText = recipe.readText()
