@@ -86,7 +86,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
     override fun apply(projectDir: Path) = migrate(projectDir, true)
 
     private data class Edit(val start: Int, val end: Int, val text: String)
-    private data class Result(val source: String, val changes: List<Change>)
+    private data class Result(
+        val source: String, val changes: List<Change>, val importsTranslationTarget: Boolean,
+    )
     private class Refusal(message: String) : IllegalArgumentException(message)
 
     private fun migrate(
@@ -104,6 +106,7 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         val sourceAncestry = if (supported == null) SourceClassAncestry.fromProperty() else null
         val skipped = mutableListOf<String>()
         val changes = mutableListOf<Change>()
+        val declarations = lazy(LazyThreadSafetyMode.NONE) { sourceDeclaredOwners(project, sourceRoot) }
         Files.walk(sourceRoot).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -118,6 +121,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
                     val migration = plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
+                    // The generated import must not point to an authored replacement.
+                    if (migration.importsTranslationTarget && declarations.value?.contains(component) == true)
+                        refuse("project declares $component; chat import left unchanged")
                     if (apply) {
                         val sink = ordinaryOutput
                         if (sink == null) Files.writeString(file, migration.source) else sink.writeString(file, migration.source)
@@ -218,7 +224,9 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         }
         val result = (factories + importEdits).sortedByDescending(Edit::start)
             .fold(source) { body, edit -> body.replaceRange(edit.start, edit.end, edit.text) }
-        return Result(result, receipts)
+        val importsTranslationTarget = supported == null && noticeAuthority == null &&
+            canonical == null && !wildcard && byImport.keys.singleOrNull()?.simpleName == "TranslatableComponent"
+        return Result(result, receipts, importsTranslationTarget)
     }
 
     // A positive instanceof pattern is definitely in scope in its then arm,
