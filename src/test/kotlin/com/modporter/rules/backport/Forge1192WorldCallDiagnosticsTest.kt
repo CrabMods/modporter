@@ -44,7 +44,10 @@ class Forge1192WorldCallDiagnosticsTest {
         applied.refusals.forEach {
             assertEquals(file, it.file)
             assertTrue(it.ruleId in pass.registeredRuleIds)
-            if (it.ruleId == originRead) {
+            if (it.ruleId == teleport) {
+                assertTrue("ServerPlayer.teleportTo has no seven-argument overload" in it.reason)
+                assertTrue("six-argument ServerLevel overload" in it.reason)
+            } else if (it.ruleId == originRead) {
                 assertTrue("EnderDragon.getFightOrigin() is unavailable" in it.reason)
                 assertTrue("fixed position" in it.reason)
             } else if (it.ruleId == originWrite) {
@@ -282,6 +285,74 @@ class Forge1192WorldCallDiagnosticsTest {
         assertEquals(duplicate, peer.readText())
         peer.writeText("package net.minecraft.server.level; public class ServerLevel {}")
         check(arena)
+    }
+
+    private val teleport = "forge1192-server-player-teleport"
+    private val travel = """
+        package example;
+        import net.minecraft.server.level.ServerLevel;
+        import net.minecraft.server.level.ServerPlayer;
+        import java.util.Set;
+        public final class Query {
+            static void visit(ServerPlayer from, ServerLevel to) {
+                ServerPlayer player = from;
+                ServerLevel destination = to;
+                player.teleportTo(destination, 1.0D, 64, 3.0D, Set.of(), 90.0F, 0.0F);
+            }
+        }
+    """.trimIndent()
+
+    @Test fun reportsTheMissingOverloadWithoutDiscardingAnyArgument() {
+        check(travel, 9 to teleport)
+        val effect = travel.replace("Set.of()", "selectFlags()").replace("class Query {",
+            "class Query { static int reads; static <T> Set<T> selectFlags() { reads++; return Set.of(); }")
+        check(effect, 9 to teleport)
+    }
+
+    @Test fun ignoresOtherTeleportAritiesAndExplicitTypeArguments() {
+        check(travel.replace("Set.of(), ", ""))
+        check(travel.replace("destination, ", "").replace(", Set.of(), 90.0F, 0.0F", ""))
+        check(travel.replace("Set.of()", "Set.of(), true"))
+        check(travel.replace(".teleportTo(", ".<Object>teleportTo("))
+    }
+
+    @Test fun requiresExactPlayerAndWorldImportsForTravel() {
+        check(travel.replace("net.minecraft.server.level.ServerPlayer", "nearby.ServerPlayer"))
+        check(travel.replace("net.minecraft.server.level.ServerLevel", "nearby.ServerLevel"))
+        check(travel.replace("level.ServerLevel;", "level.*;"))
+        check(travel.replace("class Query", "class Query<ServerPlayer>"))
+        check(travel.replace("class Query {", "class Query { static class ServerLevel {}"))
+        check(travel.replace("class Query {", "class Query extends Base {"))
+    }
+
+    @Test fun requiresBothEarlierLocalBindingsForTravel() {
+        check(travel.replace("ServerPlayer player", "var player"))
+        check(travel.replace(" = to;", ";"))
+        check(travel.replace("player.teleportTo", "from.teleportTo"))
+        check(travel.replace("teleportTo(destination,", "teleportTo(to,"))
+        check(travel.replace("player.teleportTo", "Object player = null; player.teleportTo"))
+    }
+
+    @Test fun avoidsComputedAndNestedTravelSites() {
+        check(travel.replace("player.teleportTo", "select(player).teleportTo"))
+        check(travel.replace("teleportTo(destination,", "teleportTo(select(destination),"))
+        check(travel.replace("player.teleportTo", "Runnable task = () -> player.teleportTo"))
+        check(travel.replace("player.teleportTo", "if (ready) player.teleportTo"))
+    }
+
+    @Test fun travelPeersCanVetoOwnershipButAreNotReported() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val other = travel.replace("class Query", "class Peer")
+        peer.writeText(other)
+        check(travel, 9 to teleport)
+        assertEquals(other, peer.readText())
+        peer.writeText("package net.minecraft.server.level; public class ServerPlayer {}")
+        check(travel)
+        check(arena, 8 to fightWrite, 9 to arenaCheck)
+        peer.writeText("package net.minecraft.server.level; public class ServerLevel {}")
+        check(travel)
+        peer.writeText("package nearby; public class ServerPlayer {}")
+        check(travel, 9 to teleport)
     }
 
     private val originRead = "forge1192-ender-dragon-origin-read"

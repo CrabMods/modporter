@@ -56,6 +56,10 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val FIGHT_WRITE = "forge1192-server-level-fight-write"
     private const val ARENA_CHECK = "forge1192-dragon-fight-arena-check"
     private const val SERVER = "net.minecraft.server.level.ServerLevel"
+    private const val TELEPORT = "forge1192-server-player-teleport"
+    private const val PLAYER = "net.minecraft.server.level.ServerPlayer"
+    private val travelTypes = setOf(PLAYER, SERVER)
+    private val travelNames = setOf("net", "ServerPlayer", "ServerLevel")
     private const val FIGHT = "net.minecraft.world.level.dimension.end.EndDragonFight"
     private val fightTypes = setOf(SERVER, FIGHT)
     private val fightNames = setOf("net", "ServerLevel", "EndDragonFight")
@@ -67,7 +71,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private val originNames = setOf("net", "EnderDragon", "BlockPos")
     override val registeredRuleIds = setOf(
         SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY, FIGHT_WRITE, ARENA_CHECK,
-        ORIGIN_READ, ORIGIN_WRITE,
+        ORIGIN_READ, ORIGIN_WRITE, TELEPORT,
     )
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
@@ -131,11 +135,50 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         refusals += decoratorRefusals(root, main, sources, parser)
         refusals += buttonRefusals(root, main, sources, parser)
         refusals += fightRefusals(root, main, sources, parser)
+        refusals += teleportRefusals(root, main, sources, parser)
         if (refusals.isEmpty()) return none
         val stable = if (witness == null) sources == Forge1192JavaSources.snapshotWithPeers(root)
             else witness == Forge1192JavaSources.coordinateWitness(root)
         if (!stable) return none
         return PassResult(name, emptyList(), refusals = refusals)
+    }
+
+    // The target has no seven-argument overload. Removing the extra
+    // expression could discard both caller intent and argument evaluation.
+    private fun teleportRefusals(
+        root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
+    ): List<RuleRefusal> {
+        val candidates = sources.filter { (file, source) ->
+            file.startsWith(main) && "teleportTo" in source &&
+                "\\u" !in source && source.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, travelTypes) != null) return emptyList()
+        val missing = mutableListOf<RuleRefusal>()
+        for ((file, source) in candidates) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            if (!closedNames(unit, travelNames)) continue
+            val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) continue
+            for (method in host.methods) {
+                val body = method.body.orElse(null) ?: continue
+                for (statement in body.statements) {
+                    if (statement !is ExpressionStmt) continue
+                    val call = statement.expression as? MethodCallExpr ?: continue
+                    if (call.nameAsString != "teleportTo" || call.typeArguments.isPresent || call.arguments.size != 7) continue
+                    val player = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: continue
+                    val world = (call.arguments[0] as? NameExpr)?.nameAsString ?: continue
+                    if (!bound(unit, method, body, statement, player, PLAYER, allowQualified = false) ||
+                        !bound(unit, method, body, statement, world, SERVER, allowQualified = false)) continue
+                    val line = call.name.begin.orElse(null)?.line ?: continue
+                    missing += RuleRefusal(TELEPORT, file, line,
+                        "ServerPlayer.teleportTo has no seven-argument overload on Forge 1.19.2; " +
+                            "the six-argument ServerLevel overload has no slot for the extra argument. No argument removed.")
+                }
+            }
+        }
+        return missing
     }
 
     // A fight and its origin are separate contracts. Check their owners
