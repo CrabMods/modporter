@@ -62,6 +62,16 @@ internal class ForgeRegistryFieldRenames private constructor(
         it.importedOutput = output
     }
 
+    // A copy writer is not permission to migrate static imports on the common route.
+    private var commonOutput: ProjectCopy.PortOutput? = null
+
+    @JvmSynthetic
+    internal fun forCommonOutput(output: ProjectCopy.PortOutput): ForgeRegistryFieldRenames {
+        check(supported == setOf("BLOCK_ENTITIES") && importedOutput == null)
+        commonOutput = output
+        return this
+    }
+
     override fun analyze(projectDir: Path) = migrate(projectDir, false)
     override fun apply(projectDir: Path) = migrate(projectDir, true)
 
@@ -144,7 +154,8 @@ internal class ForgeRegistryFieldRenames private constructor(
                     val rewritten = changes.sortedByDescending { it.first }.fold(text) {
                         source, (from, until, next) -> source.replaceRange(from, until, next)
                     }
-                    if (sink == null) Files.writeString(file, rewritten) else sink.writeString(file, rewritten)
+                    val writer = sink ?: commonOutput
+                    if (writer == null) Files.writeString(file, rewritten) else writer.writeString(file, rewritten)
                 }
             }
         }

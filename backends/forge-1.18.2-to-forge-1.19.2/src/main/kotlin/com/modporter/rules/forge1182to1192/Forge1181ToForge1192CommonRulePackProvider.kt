@@ -11,8 +11,9 @@ class Forge1181ToForge1192CommonRulePackProvider : RulePackProvider {
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
         listOf(
-            LegacyChatFactories(setOf("TranslatableComponent")),
-            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")),
-            ForgeEventAccessors(setOf("net.minecraftforge.event.entity.EntityJoinWorldEvent")),
+            LegacyChatFactories(setOf("TranslatableComponent")).forCommonOutput(options.portOutput),
+            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(options.portOutput),
+            ForgeEventAccessors(setOf("net.minecraftforge.event.entity.EntityJoinWorldEvent"))
+                .forOutput(options.portOutput),
         )
 }

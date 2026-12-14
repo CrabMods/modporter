@@ -44,6 +44,13 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         it.ordinaryOutput = output
     }
 
+    @JvmSynthetic
+    internal fun forCommonOutput(output: ProjectCopy.PortOutput): LegacyChatFactories {
+        check(supported == setOf("TranslatableComponent") && noticeAuthority == null)
+        ordinaryOutput = output
+        return this
+    }
+
     // Keep the original constructor for the older shared profile. Only the provider
     // for a verified, explicitly selected notice graph installs a preview authority.
     internal constructor(authority: ForgeNamedResourceContracts) : this() { noticeAuthority = authority }
