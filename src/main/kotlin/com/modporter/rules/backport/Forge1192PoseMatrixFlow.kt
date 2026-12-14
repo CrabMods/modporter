@@ -38,7 +38,11 @@ internal object Forge1192PoseMatrixFlow : Pass {
 
     private fun process(root: Path, write: Boolean): PassResult {
         val none = PassResult(name, emptyList())
-        val graph = Forge1192JavaSources.snapshotWithPeers(root) ?: return none
+        val ordinary = Forge1192JavaSources.snapshotWithPeers(root)
+        val witness = if (ordinary == null) Forge1192JavaSources.coordinateWitness(root) else null
+        // Nested relays and overrides participate in the same dispatch audit,
+        // never in the set of primary sources eligible for an import change.
+        val graph = ordinary ?: witness?.java ?: return none
         val main = root.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         fun parse(text: String): CompilationUnit? {
@@ -98,8 +102,11 @@ internal object Forge1192PoseMatrixFlow : Pass {
             edits += Change(file, origin.begin.get().line, "Use the native matrix shared by pose and vertex",
                 FROM, TO, Confidence.HIGH, ID)
         }
-        if (write && !Forge1192JavaSources.publishMainWithPeers(root, graph, changed))
-            return hold("Pose matrix graph changed during publication")
+        if (write) {
+            val published = if (witness == null) Forge1192JavaSources.publishMainWithPeers(root, graph, changed)
+                else Forge1192JavaSources.publishCoordinates(root, witness, changed)
+            if (!published) return hold("Pose matrix graph changed during publication")
+        }
         return PassResult(name, edits)
     }
 

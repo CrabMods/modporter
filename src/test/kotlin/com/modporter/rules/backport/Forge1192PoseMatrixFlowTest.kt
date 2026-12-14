@@ -115,6 +115,55 @@ class Forge1192PoseMatrixFlowTest {
         check(route)
     }
 
+    private fun nestedRelay(): Path {
+        file("src/support/lines/settings.gradle", "rootProject.name = 'lines'")
+        file("src/support/lines/build.gradle", "// witness only")
+        return file("src/support/lines/src/main/java/draw/Relay.java", route.replace("class Line", "class Relay"))
+    }
+
+    @Test fun equallyTypedNestedRelayIsReadOnly() {
+        val relay = nestedRelay()
+        val before = relay.readText()
+        check(route, accept = true)
+        assertEquals(before, relay.readText())
+    }
+
+    @Test fun nestedTestAncestorDispatchHoldsTheWholeFamily() {
+        val relay = nestedRelay()
+        val before = relay.readText()
+        val source = """
+            package other;
+            import com.mojang.blaze3d.vertex.VertexConsumer;
+            import org.joml.Matrix4f;
+            abstract class Parent implements VertexConsumer {
+                public VertexConsumer vertex(Matrix4f f, float x, float y, float z) { return this; }
+            }
+            abstract class Child extends Parent {}
+        """.trimIndent()
+        val peer = file("src/support/lines/src/test/java/other/Child.java", source)
+        check(route)
+        assertEquals(source, peer.readText())
+        assertEquals(before, relay.readText())
+    }
+
+    @Test fun nestedOwnerConflictsAreNotProvedByFilenames() {
+        nestedRelay()
+        for (owner in listOf("com.mojang.math", "org.joml")) {
+            val source = "package $owner; class Matrix4f {}"
+            val peer = file("src/support/lines/src/test/java/other/Decoy.java", source)
+            check(route)
+            assertEquals(source, peer.readText())
+        }
+    }
+
+    @Test fun anUnwitnessedNestedLanguageNeverOpensTheGraph() {
+        val relay = nestedRelay()
+        val before = relay.readText()
+        file("src/support/lines/src/test/kotlin/Extra.kt", "class Extra")
+        check(route, unrelated = true)
+        assertEquals(before, relay.readText())
+    }
+
     @Test fun oneOpenOwnerStopsTheWholeEdit() {
         val open = route.replace("class Line", "class Open extends Parent")
         val other = file("src/main/java/draw/Open.java", open)
