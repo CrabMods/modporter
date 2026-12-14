@@ -152,6 +152,7 @@ internal class BackportIdentifierPass : Pass {
         // Inspect cross-file ownership only when this narrow client callback actually occurs.
         // A wrapped call/reference elsewhere cannot silently be left using the removed signature.
         val screenUnits by lazy { screenOwnership(project) }
+        val clientPayload by lazy { NeoBackportClientPayload(project, screenUnits) }
         Files.walk(project).use { stream ->
             stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".java") }.sorted().forEach { file ->
                 val parts = project.relativize(file).map { it.toString() }
@@ -173,6 +174,7 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveCustomRecipe = "CustomRecipe" in before && "net.minecraft.world.item.crafting." in before
                     val mayMoveToolDurability = "ToolMaterial" in before && "durability" in before
                     val mayMoveArgb = "net.minecraft.util.ARGB" in before && "colorFromFloat" in before
+                    val maySendClient = "ClientPacketDistributor" in before && "sendToServer" in before
                     val mayMoveOverlay = "sendOverlayMessage" in before && "Player" in before
                     val mayMoveInventory = "getNonEquipmentItems" in before
                     val mayMoveCompound = "getStringOr" in before && ("CompoundTag" in before || "net.minecraft.nbt." in before)
@@ -180,7 +182,7 @@ internal class BackportIdentifierPass : Pass {
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
                     if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayMoveLight && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
+                        !mayMoveLight && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -250,6 +252,8 @@ internal class BackportIdentifierPass : Pass {
                             if (planned.isNotEmpty()) certifyScreenDispatch(file, unit, screenUnits, planned, lineStarts)
                         }
                     } else emptyList()
+                    val sent = if (maySendClient && NeoBackportClientPayload.candidate(unit))
+                        clientPayload.edits(file, before, lineStarts) else emptyList()
                     val overlay = if (mayMoveOverlay && NeoBackportPlayerOverlay.candidate(unit))
                         NeoBackportPlayerOverlay.edits(before, unit, lineStarts, screenUnits.values) else emptyList()
                     val inventory = if (mayMoveInventory) NeoBackportMainInventoryList.edits(before, unit) else emptyList()
@@ -265,7 +269,7 @@ internal class BackportIdentifierPass : Pass {
                     val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + special + customRecipe + modelLight + toolDurability + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + special + customRecipe + modelLight + toolDurability + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -290,6 +294,7 @@ internal class BackportIdentifierPass : Pass {
                             "Use the equivalent native 1.21.1 Direction vector operation".takeIf { direction.isNotEmpty() },
                             "Use the original native 1.21.1 local key query argument carriers".takeIf { keyQuery.isNotEmpty() },
                             "Restore the native 1.21.1 Screen keyPressed argument carriers".takeIf { screenKey.isNotEmpty() },
+                            "Preserve one native client payload send on 1.21.1".takeIf { sent.isNotEmpty() },
                             "Route native Player overlays through the 1.21.1 action bar".takeIf { overlay.isNotEmpty() },
                             "Keep the same native 1.21.1 player main inventory list carrier".takeIf { inventory.isNotEmpty() },
                             "Preserve the documented empty default of the native 1.21.1 CompoundTag string getter".takeIf { compound.isNotEmpty() },
@@ -300,6 +305,8 @@ internal class BackportIdentifierPass : Pass {
                             "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() },
                             "Pack native 26.1.2 float ARGB channels with equivalent Java 21 scalar arithmetic".takeIf { argb.isNotEmpty() }
                         ).joinToString("; ")
+                        if (sent.isNotEmpty()) notes += ReportNote(NeoBackportClientPayload.SECTION,
+                            project.relativize(file).toString() + ": " + NeoBackportClientPayload.POLICY)
                         if (overlay.isNotEmpty()) notes += ReportNote(NeoBackportPlayerOverlay.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportPlayerOverlay.POLICY)
                         edits += Projection(file, before, after, description)
