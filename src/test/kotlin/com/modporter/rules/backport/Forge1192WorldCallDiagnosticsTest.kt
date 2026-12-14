@@ -13,6 +13,7 @@ class Forge1192WorldCallDiagnosticsTest {
     @TempDir lateinit var root: Path
     private val solid = "forge1192-block-state-solidity"
     private val light = "forge1192-chunk-light-sources"
+    private val replace = "forge1192-block-state-replacement"
     private val block = "net.minecraft.world.level.block.state.BlockState"
     private val chunk = "net.minecraft.world.level.chunk.LevelChunk"
     private val sample = """
@@ -49,6 +50,10 @@ class Forge1192WorldCallDiagnosticsTest {
             } else if (it.ruleId == packet) {
                 assertTrue("Entity.getAddEntityPacket() is abstract" in it.reason)
                 assertTrue("explicit spawn packet" in it.reason)
+            } else if (it.ruleId == replace) {
+                assertTrue("BlockState.canBeReplaced() is unavailable" in it.reason)
+                assertTrue("BlockPlaceContext and Fluid" in it.reason)
+                assertTrue("No argument inferred." in it.reason)
             } else {
                 assertTrue(it.reason.contains(if (it.ruleId == solid) "BlockState.isSolid()" else "LevelChunk.initializeLightSources()"))
                 assertTrue(it.reason.contains("unavailable"))
@@ -57,6 +62,41 @@ class Forge1192WorldCallDiagnosticsTest {
     }
 
     @Test fun recordsBothMissingTargetMembersWithoutRewriting() = check(sample, 7 to light, 8 to solid)
+
+    private val placement = """
+        package example;
+        import net.minecraft.world.level.block.state.BlockState;
+        import net.minecraft.world.item.context.BlockPlaceContext;
+        public final class Query {
+            static boolean check(BlockState source, BlockPlaceContext context) {
+                BlockState floor = source;
+                return floor.canBeReplaced();
+            }
+        }
+    """.trimIndent()
+
+    @Test fun reportsMissingNoArgumentReplacementQuery() = check(placement, 7 to replace)
+
+    @Test fun distinguishesReplacementFromSolidityAndLightInACondition() {
+        val guarded = sample.replace("return floor.isSolid();",
+            "if (!floor.canBeReplaced() || floor.isSolid()) return false;\n        return true;")
+        check(guarded, 7 to light, 8 to replace, 8 to solid)
+    }
+
+    @Test fun neverGuessesAReplacementArgument() {
+        val explicit = placement.replace("canBeReplaced()", "canBeReplaced(context)")
+        check(explicit)
+        check(explicit.replace("net.minecraft.world.item.context.BlockPlaceContext",
+            "net.minecraft.world.level.material.Fluid").replace("BlockPlaceContext context", "Fluid context"))
+    }
+
+    @Test fun requiresTheSameClosedBlockStateBindingForReplacement() {
+        check(placement.replace(block, "other.BlockState"))
+        check(placement.replace("import $block;", ""))
+        check(placement.replace("boolean check", "<BlockState> boolean check"))
+        check(placement.replace("floor.canBeReplaced()", "source.canBeReplaced()"))
+        check(placement.replace("BlockState floor", "var floor"))
+    }
 
     @Test fun supportsTheOtherExplicitSpellingsAndPreservesConditions() {
         val source = sample.replace("import $chunk;", "import $block;")

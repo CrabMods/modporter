@@ -35,6 +35,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     override val order = 102
     private const val SOLID = "forge1192-block-state-solidity"
     private const val LIGHT = "forge1192-chunk-light-sources"
+    private const val REPLACE = "forge1192-block-state-replacement"
     private const val STATE = "net.minecraft.world.level.block.state.BlockState"
     private const val CHUNK = "net.minecraft.world.level.chunk.LevelChunk"
     private const val PACKET = "forge1192-entity-spawn-packet"
@@ -49,7 +50,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     )
     private val decoratorNames = decoratorTypes.map { it.substringAfterLast('.') }.toSet() + "net"
     private val graphicsSignature = listOf("GuiGraphics", "Font", "ItemStack", "int", "int", "float")
-    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET, DECORATOR)
+    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET, DECORATOR, REPLACE)
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
 
@@ -64,7 +65,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         val sources = ordinary ?: witness?.java ?: return none
         val main = root.resolve("src/main/java")
         val candidates = sources.filter { (file, source) ->
-            file.startsWith(main) && ("isSolid" in source || "initializeLightSources" in source) &&
+            file.startsWith(main) && ("isSolid" in source || "canBeReplaced" in source || "initializeLightSources" in source) &&
                 "\\u" !in source && source.none(Character::isIdentifierIgnorable)
         }
         val calls = if (candidates.isNotEmpty() && Forge1192NativeOwnerCensus.conflict(root, owners) == null)
@@ -82,20 +83,28 @@ internal object Forge1192WorldCallDiagnostics : Pass {
                 for (method in host.methods) {
                     val body = method.body.orElse(null) ?: continue
                     for (call in body.findAll(MethodCallExpr::class.java)) {
-                        val solid = call.nameAsString == "isSolid"
-                        if (!solid && call.nameAsString != "initializeLightSources") continue
+                        val rule = when (call.nameAsString) {
+                            "isSolid" -> SOLID
+                            "canBeReplaced" -> REPLACE
+                            "initializeLightSources" -> LIGHT
+                            else -> continue
+                        }
                         if (call.arguments.isNotEmpty() || call.typeArguments.isPresent) continue
                         val receiver = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: continue
-                        val statement = directStatement(call, solid) ?: continue
-                        val owner = if (solid) STATE else CHUNK
+                        val query = rule != LIGHT
+                        val statement = directStatement(call, query) ?: continue
+                        val owner = if (query) STATE else CHUNK
                         if (!bound(unit, method, body, statement, receiver, owner)) continue
                         val line = call.name.begin.orElse(null)?.line ?: continue
-                        val reason = if (solid)
-                            "BlockState.isSolid() is unavailable on Forge 1.19.2; no proven equivalent solidity test."
-                        else
-                            "LevelChunk.initializeLightSources() is unavailable on Forge 1.19.2; " +
+                        val reason = when (rule) {
+                            SOLID -> "BlockState.isSolid() is unavailable on Forge 1.19.2; " +
+                                "no proven equivalent solidity test."
+                            REPLACE -> "BlockState.canBeReplaced() is unavailable on Forge 1.19.2; " +
+                                "the BlockPlaceContext and Fluid overloads need caller intent. No argument inferred."
+                            else -> "LevelChunk.initializeLightSources() is unavailable on Forge 1.19.2; " +
                                 "light status flags do not initialize light sources."
-                        refusals += RuleRefusal(if (solid) SOLID else LIGHT, file, line, reason)
+                        }
+                        refusals += RuleRefusal(rule, file, line, reason)
                     }
                 }
             }
@@ -195,8 +204,8 @@ internal object Forge1192WorldCallDiagnostics : Pass {
 
     // Only boolean conditions/returns and standalone initialization statements.
     // In particular, do not walk through a lambda or an anonymous class.
-    private fun directStatement(call: MethodCallExpr, solid: Boolean): Statement? {
-        if (!solid) return call.parentNode.orElse(null) as? ExpressionStmt
+    private fun directStatement(call: MethodCallExpr, query: Boolean): Statement? {
+        if (!query) return call.parentNode.orElse(null) as? ExpressionStmt
         var child: Node = call
         while (true) {
             val parent = child.parentNode.orElse(null) ?: return null
