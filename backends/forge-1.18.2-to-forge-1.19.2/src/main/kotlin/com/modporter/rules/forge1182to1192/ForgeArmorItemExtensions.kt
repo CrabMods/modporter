@@ -74,14 +74,15 @@ internal class ForgeArmorItemExtensions : Pass {
                 val text = Files.readString(file)
                 if (old !in text || "getArmorModel" !in text) continue
                 try {
-                    val (edits, receipt) = plan(text, file, java, parser)
+                    val itemBases = mutableSetOf<String>()
+                    val (edits, receipt) = plan(text, file, java, parser, itemBases)
                     if (edits.isNotEmpty()) {
                         val owners = declarations.value
                         val why = when {
                             owners == null -> "armor source-owner census unavailable"
                             next in owners -> "project declares $next"
                             old in owners -> "project declares $old"
-                            else -> null
+                            else -> itemBases.firstOrNull { it in owners }?.let { "project declares $it" }
                         }
                         if (why != null) {
                             skipped += "${project.relativize(file)}: $why; armor import left unchanged"
@@ -100,32 +101,32 @@ internal class ForgeArmorItemExtensions : Pass {
         return PassResult(name, changes, skipped = skipped)
     }
 
-    private fun isNativeItem(
+    private fun nativeItemBase(
         owner: ClassOrInterfaceDeclaration, unit: CompilationUnit, java: Path, parser: JavaParser,
         visited: Set<String> = emptySet(),
-    ): Boolean {
-        if (owner.isInterface || owner.extendedTypes.size != 1) return false
+    ): String? {
+        if (owner.isInterface || owner.extendedTypes.size != 1) return null
         val base = owner.extendedTypes.single()
         if (base.scope.isPresent || unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == base.nameAsString })
-            return false
+            return null
         val imports = unit.imports.filter { !it.isStatic && !it.isAsterisk && it.name.identifier == base.nameAsString }
-        if (imports.size > 1) return false
+        if (imports.size > 1) return null
         val sourceName = imports.singleOrNull()?.nameAsString ?:
-            unit.packageDeclaration.orElse(null)?.nameAsString?.let { "$it.${base.nameAsString}" } ?: return false
-        if (sourceName in setOf("net.minecraft.world.item.Item", "net.minecraft.world.item.ArmorItem")) return true
-        if (sourceName in visited || visited.size >= 8) return false
+            unit.packageDeclaration.orElse(null)?.nameAsString?.let { "$it.${base.nameAsString}" } ?: return null
+        if (sourceName in setOf("net.minecraft.world.item.Item", "net.minecraft.world.item.ArmorItem")) return sourceName
+        if (sourceName in visited || visited.size >= 8) return null
         val parent = java.resolve(sourceName.replace('.', '/') + ".java")
         if (!Files.isRegularFile(parent, NOFOLLOW_LINKS) || (java.relativize(parent).toList().runningFold(java) { dir, step ->
                 dir.resolve(step)
-            }).any(Files::isSymbolicLink)) return false
+            }).any(Files::isSymbolicLink)) return null
         val parsed = parser.parse(Files.readString(parent))
-        if (!parsed.isSuccessful) return false
+        if (!parsed.isSuccessful) return null
         val parentUnit = parsed.result.orElseThrow()
-        if (parentUnit.packageDeclaration.orElse(null)?.nameAsString != sourceName.substringBeforeLast('.')) return false
+        if (parentUnit.packageDeclaration.orElse(null)?.nameAsString != sourceName.substringBeforeLast('.')) return null
         val parentType = parentUnit.types.filterIsInstance<ClassOrInterfaceDeclaration>()
-            .singleOrNull { it.nameAsString == base.nameAsString } ?: return false
-        if (parentType.methods.any { it.nameAsString == "initializeClient" }) return false
-        return isNativeItem(parentType, parentUnit, java, parser, visited + sourceName)
+            .singleOrNull { it.nameAsString == base.nameAsString } ?: return null
+        if (parentType.methods.any { it.nameAsString == "initializeClient" }) return null
+        return nativeItemBase(parentType, parentUnit, java, parser, visited + sourceName)
     }
 
     private fun freshLocal(stem: String, identifiers: Set<String>): String {
@@ -135,7 +136,9 @@ internal class ForgeArmorItemExtensions : Pass {
         return name
     }
 
-    private fun plan(text: String, file: Path, java: Path, parser: JavaParser): Pair<List<Edit>, List<Change>> {
+    private fun plan(
+        text: String, file: Path, java: Path, parser: JavaParser, itemBases: MutableSet<String>,
+    ): Pair<List<Edit>, List<Change>> {
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(text))
         val parsed = parser.parse(text)
         requireShape(parsed.isSuccessful)
@@ -181,8 +184,8 @@ internal class ForgeArmorItemExtensions : Pass {
                 oldType.nameWithScope != oldSimple) continue
             val owner = registration.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: throw Refusal()
             requireShape(registration.isPublic && !registration.isStatic && registration.type.isVoidType &&
-                !param.isVarArgs && registration.annotations.any { it.nameAsString == "Override" } &&
-                isNativeItem(owner, unit, java, parser))
+                !param.isVarArgs && registration.annotations.any { it.nameAsString == "Override" })
+            val itemBase = nativeItemBase(owner, unit, java, parser) ?: throw Refusal()
             val statement = registration.body.orElse(null)?.statements?.singleOrNull() as? ExpressionStmt ?: throw Refusal()
             val accept = statement.expression as? MethodCallExpr ?: throw Refusal()
             val receiver = accept.scope.orElse(null) as? NameExpr ?: throw Refusal()
@@ -219,6 +222,8 @@ internal class ForgeArmorItemExtensions : Pass {
             val join = if (indent.all { it == ' ' || it == '\t' }) eol + indent else " "
             val fallback = hook.parameters.last().nameAsString
 
+            // Only the terminal base of a matched hook matters, not unrelated item classes in the project.
+            itemBases += itemBase
             edits += edit(oldType.name, nextSimple)
             edits += edit(registrationArg.type.name, nextSimple)
             edits += edit(hook.name, "getHumanoidArmorModel")

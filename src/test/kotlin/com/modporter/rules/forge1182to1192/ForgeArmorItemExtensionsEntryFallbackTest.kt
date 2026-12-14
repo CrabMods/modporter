@@ -180,6 +180,66 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
         assertTrue(out.contains("getHumanoidArmorModel("))
     }
 
+    @Test fun projectItemInMainKeepsTheOriginalRegistration() {
+        declareItem("src/main/java")
+        assertRetained("project declares net.minecraft.world.item.Item")
+    }
+
+    @Test fun projectItemInGeneratedSourcesKeepsTheOriginalRegistration() {
+        declareItem("src/generated/java")
+        assertRetained("project declares net.minecraft.world.item.Item")
+    }
+
+    @Test fun aDifferentPackageCanDeclareItem() {
+        declareItem("src/generated/java", namespace = "example.support")
+        assertTrue(rewrite("").contains("getHumanoidArmorModel("))
+    }
+
+    @Test fun anUnrelatedArmorItemDoesNotBlockAnItemHook() {
+        declareItem("src/generated/java", name = "ArmorItem")
+        assertTrue(rewrite("").contains("getHumanoidArmorModel("))
+    }
+
+    @Test fun aProjectArmorItemBlocksOnlyItsOwnHook() {
+        declareItem("src/main/java", name = "ArmorItem")
+        val file = writeHook("", "original")
+        file.writeText(file.readText()
+            .replace("import net.minecraft.world.item.Item;", "import net.minecraft.world.item.ArmorItem;")
+            .replace("extends Item", "extends ArmorItem"))
+        assertSkipped(file, "project declares net.minecraft.world.item.ArmorItem; armor import left unchanged")
+    }
+
+    @Test fun reachesTheItemThroughAnIntermediateSourceParent() {
+        declareItem("src/generated/java")
+        project.resolve("src/main/java/example").createDirectories().resolve("BaseHat.java").writeText(
+            """
+            package example;
+            import net.minecraft.world.item.Item;
+            public class BaseHat extends Item {
+                public BaseHat(Properties options) { super(options); }
+            }
+            """.trimIndent(),
+        )
+        val file = writeHook("", "original")
+        file.writeText(file.readText()
+            .replace("import net.minecraft.world.item.Item;", "import example.BaseHat;")
+            .replace("extends Item", "extends BaseHat"))
+        assertSkipped(file, "project declares net.minecraft.world.item.Item; armor import left unchanged")
+    }
+
+    private fun declareItem(root: String, namespace: String = "net.minecraft.world.item", name: String = "Item") {
+        val source = """
+            package $namespace;
+            public class $name {
+                public static class Properties {}
+                public $name(Properties options) {}
+                public void initializeClient(java.util.function.Consumer<net.minecraftforge.client.IItemRenderProperties> bind) {}
+            }
+        """.trimIndent()
+        project.resolve(root).resolve(namespace.replace('.', '/')).createDirectories()
+            .resolve("$name.java").writeText(source)
+    }
+
     private fun declareSourceHook(root: String, namespace: String) {
         val source = """
             package $namespace;
