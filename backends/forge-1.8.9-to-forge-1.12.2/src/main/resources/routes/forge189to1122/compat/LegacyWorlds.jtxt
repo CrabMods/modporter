@@ -1,3 +1,4 @@
+// AT: public net.minecraft.block.Block func_149672_a(Lnet/minecraft/block/SoundType;)Lnet/minecraft/block/Block; # setSoundType
 package $C;
 
 import java.util.ArrayList;
@@ -111,6 +112,57 @@ public final class LegacyWorlds {
     public static double maxX(Block block) { return getBlockBounds(block).maxX; }
     public static double maxY(Block block) { return getBlockBounds(block).maxY; }
     public static double maxZ(Block block) { return getBlockBounds(block).maxZ; }
+
+    public static <T extends Block> T setSoundType(T block, net.minecraft.block.SoundType sound) {
+        if (block != null && sound != null) {
+            block.setSoundType(sound);
+        }
+        return block;
+    }
+
+    public static float getBlockHardness(Block block, World world, BlockPos pos) {
+        if (block == null) {
+            return 0.0F;
+        }
+        IBlockState state = (world != null && pos != null) ? world.getBlockState(pos) : block.getDefaultState();
+        return block.getBlockHardness(state, world, pos);
+    }
+
+    public static double setMinX(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(v, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMinY(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, v, b.minZ, b.maxX, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMinZ(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, v, b.maxX, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMaxX(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, b.minZ, v, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMaxY(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, b.minZ, b.maxX, v, b.maxZ));
+        return v;
+    }
+
+    public static double setMaxZ(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, v));
+        return v;
+    }
 
     public static EnumPushReaction pushReaction(int legacyFlag) {
         switch (legacyFlag) {
@@ -269,5 +321,28 @@ public final class LegacyWorlds {
             ForgeChunkManager.setForcedChunkLoadingCallback(mod, null);
         }
         return ForgeChunkManager.requestTicket(mod, world, type);
+    }
+
+    public static java.io.File getDataDirectory(net.minecraft.server.MinecraftServer server) {
+        if (server != null) {
+            return server.getDataDirectory();
+        }
+        net.minecraft.server.MinecraftServer running = net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance();
+        if (running != null) {
+            return running.getDataDirectory();
+        }
+        try {
+            java.io.File savesDir = net.minecraftforge.fml.common.FMLCommonHandler.instance().getSavesDirectory();
+            if (savesDir != null) {
+                java.io.File parent = savesDir.getParentFile();
+                return parent != null ? parent : savesDir;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        java.io.File configDir = net.minecraftforge.fml.common.Loader.instance().getConfigDir();
+        if (configDir != null && configDir.getParentFile() != null) {
+            return configDir.getParentFile();
+        }
+        return new java.io.File(".");
     }
 }

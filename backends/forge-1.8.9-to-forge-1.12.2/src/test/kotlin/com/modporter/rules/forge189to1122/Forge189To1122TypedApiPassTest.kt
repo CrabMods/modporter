@@ -1062,12 +1062,21 @@ class Forge189To1122TypedApiPassTest {
                         Item item = new Item();
                         ModelBakery.addVariantName(item, "example:a", "example:b");
                         ItemModelMesher mesher = Minecraft.getMinecraft().getRenderItem().getItemModelMesher();
+                        mesher.register(item, 0, new ModelResourceLocation("example:a", "inventory"));
                         mesher.register(item, new ItemMeshDefinition() {
                             @Override
                             public ModelResourceLocation getModelLocation(ItemStack stack) {
                                 return new ModelResourceLocation("example:a", "inventory");
                             }
                         });
+                        Minecraft.getMinecraft().getRenderManager().entityRenderMap.put(
+                            net.minecraft.entity.Entity.class,
+                            new net.minecraft.client.renderer.entity.RenderSnowball(
+                                Minecraft.getMinecraft().getRenderManager(),
+                                item,
+                                Minecraft.getMinecraft().getRenderItem()
+                            )
+                        );
                     }
                 }
             """.trimIndent())
@@ -1103,8 +1112,11 @@ class Forge189To1122TypedApiPassTest {
 
             val clientProxy = Files.readString(pkg.resolve("ClientProxy.java"))
             assertTrue("LegacyModels.itemModelMesher(" in clientProxy, clientProxy)
+            assertTrue("LegacyModels.registerItemModel(" in clientProxy, clientProxy)
+            assertFalse(".register(" in clientProxy, clientProxy)
             assertTrue("LegacyModels.registerItemMesh(" in clientProxy, clientProxy)
             assertTrue("LegacyModels.addVariantName(" in clientProxy, clientProxy)
+            assertTrue("LegacyModels.onRenderManagerReady(" in clientProxy, clientProxy)
 
             val modSrc = Files.readString(pkg.resolve("ExampleMod.java"))
             assertTrue("if (event.getSide().isClient())" in modSrc, modSrc)
@@ -1115,7 +1127,14 @@ class Forge189To1122TypedApiPassTest {
 
             val modelsCompat = Files.readString(dir.resolve("src/main/java/com/example/mod/modporter1122/LegacyModels.java"))
             assertTrue("public static final class ModelRegistryHandler" in modelsCompat, modelsCompat)
+            assertTrue("public static final class RenderManagerReadyHandler" in modelsCompat, modelsCompat)
+            assertTrue("public static void onRenderManagerReady(" in modelsCompat, modelsCompat)
             assertTrue("ModelLoader.setCustomMeshDefinition" in modelsCompat, modelsCompat)
+            assertTrue("ModelBakery.registerItemVariants" in modelsCompat, modelsCompat)
+            assertFalse("java.lang.reflect" in modelsCompat, modelsCompat)
+            assertFalse("Class.forName" in modelsCompat, modelsCompat)
+            assertFalse("ReflectionHelper" in modelsCompat, modelsCompat)
+            assertFalse("ObfuscationReflectionHelper" in modelsCompat, modelsCompat)
         } finally {
             System.clearProperty("modporter.forge189.sourceSdk")
             System.clearProperty("modporter.forge189.targetSdk")
@@ -1700,6 +1719,322 @@ class Forge189To1122TypedApiPassTest {
             assertTrue(selfStateSlice.split("shouldRefresh(").size == 2, selfStateSlice)
             assertTrue(customRefreshSlice.split("shouldRefresh(").size == 2, customRefreshSlice)
             assertFalse("shouldRefresh(" in replacingSlice, replacingSlice)
+
+            val compatDir = pkg.resolve("modporter1122")
+            assertTrue(Files.isDirectory(compatDir))
+            Files.walk(compatDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { f ->
+                    val txt = Files.readString(f)
+                    assertFalse("java.lang.reflect" in txt, "Reflection found in $f")
+                    assertFalse("Class.forName" in txt, "Class.forName found in $f")
+                    assertFalse("ReflectionHelper" in txt, "ReflectionHelper found in $f")
+                    assertFalse("ObfuscationReflectionHelper" in txt, "ObfuscationReflectionHelper found in $f")
+                    assertFalse("Unsafe" in txt, "Unsafe found in $f")
+                    assertFalse("setAccessible" in txt, "setAccessible found in $f")
+                }
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migrates FishingHooks, WeightedRandomFishable, and extended ChestGenHooks without reflection`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-fishing-chest")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/loot")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("FishingAndChestSample.java"), """
+                package com.example.loot;
+                import com.google.common.base.Predicate;
+                import java.util.Collections;
+                import java.util.Random;
+                import net.minecraft.init.Items;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.util.WeightedRandomChestContent;
+                import net.minecraft.util.WeightedRandomFishable;
+                import net.minecraftforge.common.ChestGenHooks;
+                import net.minecraftforge.common.FishingHooks;
+                import net.minecraftforge.fml.common.Mod;
+
+                @Mod(modid = "sampleloot")
+                public class FishingAndChestSample {
+                    public void configureLoot(Random rand) {
+                        WeightedRandomFishable fishable = new WeightedRandomFishable(new ItemStack(Items.diamond), 10)
+                            .setMaxDamagePercent(0.5F)
+                            .setEnchantable();
+                        FishingHooks.addFish(fishable);
+                        FishingHooks.addJunk(fishable);
+                        FishingHooks.addTreasure(fishable);
+                        FishingHooks.removeFish(new Predicate<WeightedRandomFishable>() {
+                            public boolean apply(WeightedRandomFishable input) {
+                                return input.itemWeight > 0;
+                            }
+                        });
+                        FishingHooks.FishableCategory cat = FishingHooks.getFishableCategory(0.2F, 1, 1);
+                        ItemStack picked = FishingHooks.getRandomFishable(rand, 0.2F);
+                        ItemStack fromFishable = fishable.getItemStack(rand);
+
+                        WeightedRandomChestContent content = new WeightedRandomChestContent(new ItemStack(Items.emerald), 1, 2, 5);
+                        ChestGenHooks.init("customCategory", Collections.singletonList(content), 1, 3);
+                        ChestGenHooks.removeItem(ChestGenHooks.DUNGEON_CHEST, new ItemStack(Items.saddle));
+                        if (cat != null && picked != null && fromFishable != null) {}
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val srcCp = realSourceClasspath()
+            if (srcCp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", srcCp)
+            val gradleRes = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(gradleRes.errors.isEmpty(), gradleRes.errors.toString())
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("FishingAndChestSample.java"))
+            assertTrue("LegacyFishingHooks.addFish(" in ported, ported)
+            assertTrue("LegacyFishingHooks.removeFish(" in ported, ported)
+            assertTrue("LegacyFishingHooks.FishableCategory" in ported, ported)
+            assertTrue("LegacyWeightedRandomFishable" in ported, ported)
+            assertTrue("LegacyChestGenHooks.init(" in ported, ported)
+            assertTrue("LegacyChestGenHooks.removeItem(" in ported, ported)
+            assertFalse("net.minecraftforge.common.FishingHooks" in ported, ported)
+            assertFalse("net.minecraft.util.WeightedRandomFishable" in ported, ported)
+
+            val compatDir = pkg.resolve("modporter1122")
+            assertTrue(Files.isRegularFile(compatDir.resolve("LegacyFishingHooks.java")))
+            assertTrue(Files.isRegularFile(compatDir.resolve("LegacyWeightedRandomFishable.java")))
+            assertTrue(Files.isRegularFile(compatDir.resolve("LegacyChestGenHooks.java")))
+            val chestHelper = Files.readString(compatDir.resolve("LegacyChestGenHooks.java"))
+            assertTrue("chestInfo" in chestHelper)
+            assertTrue("contents" in chestHelper)
+            assertTrue("removeItem(" in chestHelper)
+            Files.walk(compatDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) }.forEach { f ->
+                    val txt = Files.readString(f)
+                    assertFalse("java.lang.reflect" in txt, "Reflection found in $f")
+                    assertFalse("Class.forName" in txt, "Class.forName found in $f")
+                    assertFalse("ReflectionHelper" in txt, "ReflectionHelper found in $f")
+                    assertFalse("ObfuscationReflectionHelper" in txt, "ObfuscationReflectionHelper found in $f")
+                    assertFalse("Unsafe" in txt, "Unsafe found in $f")
+                    assertFalse("setAccessible" in txt, "setAccessible found in $f")
+                }
+            }
+        } finally {
+            System.clearProperty("modporter.forge189.sourceSdk")
+            System.clearProperty("modporter.forge189.targetSdk")
+            System.clearProperty("modporter.forge189.sourceClasspath")
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `migrates block subtypes, records, materials, inventory lists, recipes, commands and entity list without reflection`() {
+        val sdks = realSdkPair()
+        assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
+        val (srcSdk, tgtSdk) = sdks!!
+        val dir = createTempDirectory("fg189-stage7-blocks-entities")
+        try {
+            Files.writeString(dir.resolve("build.gradle"), """
+                buildscript { dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT' } }
+                apply plugin: 'net.minecraftforge.gradle.forge'
+                minecraft { version = "1.8.9-11.15.1.2318"; mappings = "stable_22" }
+            """.trimIndent())
+            val pkg = dir.resolve("src/main/java/com/example/mech")
+            Files.createDirectories(pkg)
+            Files.writeString(pkg.resolve("MechanicsSample.java"), """
+                package com.example.mech;
+                import com.google.common.base.Predicate;
+                import java.util.Arrays;
+                import java.util.List;
+                import java.util.Random;
+                import net.minecraft.block.Block;
+                import net.minecraft.block.BlockButton;
+                import net.minecraft.block.BlockChest;
+                import net.minecraft.block.BlockFence;
+                import net.minecraft.block.BlockPressurePlate;
+                import net.minecraft.block.BlockSlab;
+                import net.minecraft.block.material.Material;
+                import net.minecraft.block.properties.IProperty;
+                import net.minecraft.block.properties.PropertyEnum;
+                import net.minecraft.block.state.IBlockState;
+                import net.minecraft.client.renderer.tileentity.TileEntityChestRenderer;
+                import net.minecraft.command.CommandBase;
+                import net.minecraft.command.ICommandSender;
+                import net.minecraft.enchantment.Enchantment;
+                import net.minecraft.entity.Entity;
+                import net.minecraft.entity.EntityList;
+                import net.minecraft.entity.EntityLivingBase;
+                import net.minecraft.entity.player.EntityPlayer;
+                import net.minecraft.entity.projectile.EntityThrowable;
+                import net.minecraft.init.Blocks;
+                import net.minecraft.init.Items;
+                import net.minecraft.item.Item;
+                import net.minecraft.item.ItemArmor;
+                import net.minecraft.item.ItemDoor;
+                import net.minecraft.item.ItemMonsterPlacer;
+                import net.minecraft.item.ItemRecord;
+                import net.minecraft.item.ItemStack;
+                import net.minecraft.item.crafting.CraftingManager;
+                import net.minecraft.item.crafting.IRecipe;
+                import net.minecraft.potion.Potion;
+                import net.minecraft.tileentity.TileEntityChest;
+                import net.minecraft.util.BlockPos;
+                import net.minecraft.util.EnumFacing;
+                import net.minecraft.util.IStringSerializable;
+                import net.minecraft.util.ResourceLocation;
+                import net.minecraft.world.World;
+                import net.minecraftforge.fml.common.Mod;
+                import net.minecraftforge.oredict.ShapedOreRecipe;
+                import net.minecraftforge.oredict.ShapelessOreRecipe;
+
+                @Mod(modid = "samplemech")
+                public class MechanicsSample {
+                    public static class CustomButton extends BlockButton {
+                        protected CustomButton() { super(true); }
+                    }
+                    public static class CustomFence extends BlockFence {
+                        public CustomFence() { super(Material.wood); this.maxY = 1.5; }
+                        @Override public Material getMaterial() { return Material.wood; }
+                        @Override public float getAmbientOcclusionLightValue() { return 1.0F; }
+                        @Override public boolean hasComparatorInputOverride() { return true; }
+                        @Override public int getComparatorInputOverride(World w, BlockPos p) { return 1; }
+                        @Override public Item getItem(World w, BlockPos p) { return Items.stick; }
+                    }
+                    public static class CustomPlate extends BlockPressurePlate {
+                        public CustomPlate() { super(Material.wood, Sensitivity.EVERYTHING); }
+                        public List probePlate(World w, BlockPos p) {
+                            return w.getEntitiesWithinAABB(Entity.class, this.getSensitiveAABB(p));
+                        }
+                    }
+                    public enum StubVar implements IStringSerializable { ALL; @Override public String getName() { return "all"; } }
+                    public static class CustomSlab extends BlockSlab {
+                        public static final PropertyEnum VAR = PropertyEnum.create("v", StubVar.class);
+                        public CustomSlab() { super(Material.rock); }
+                        @Override public String getUnlocalizedName(int m) { return "slab"; }
+                        @Override public boolean isDouble() { return false; }
+                        @Override public IProperty getVariantProperty() { return VAR; }
+                        @Override public Object getVariant(ItemStack st) { return StubVar.ALL; }
+                    }
+                    public static class CustomChest extends BlockChest {
+                        public CustomChest() { super(0); this.setStepSound(Block.soundTypeWood); }
+                    }
+                    public static class CustomChestRenderer extends TileEntityChestRenderer {
+                        @Override public void renderTileEntityAt(TileEntityChest te, double x, double y, double z, float pt, int d) {}
+                    }
+                    public static class CustomRecord extends ItemRecord {
+                        public CustomRecord() { super("custom_track"); }
+                        @Override public ResourceLocation getRecordResource(String name) { return new ResourceLocation("samplemech", name); }
+                    }
+                    public static class CustomThrown extends EntityThrowable {
+                        public CustomThrown(World w) { super(w); }
+                        @Override protected float getInaccuracy() { return 0.0F; }
+                        @Override protected void onImpact(net.minecraft.util.MovingObjectPosition pos) {}
+                    }
+                    public static class CustomSender implements ICommandSender {
+                        @Override public String getName() { return "@"; }
+                        @Override public net.minecraft.util.IChatComponent getDisplayName() { return null; }
+                        @Override public void addChatMessage(net.minecraft.util.IChatComponent c) {}
+                        @Override public boolean canCommandSenderUseCommand(int l, String s) { return true; }
+                        @Override public BlockPos getPosition() { return BlockPos.ORIGIN; }
+                        @Override public net.minecraft.util.Vec3 getPositionVector() { return null; }
+                        @Override public World getEntityWorld() { return null; }
+                        @Override public Entity getCommandSenderEntity() { return null; }
+                        @Override public boolean sendCommandFeedback() { return false; }
+                        @Override public void setCommandStat(net.minecraft.command.CommandResultStats.Type t, int a) {}
+                    }
+                    public static class CustomShaped extends ShapedOreRecipe {
+                        public CustomShaped() { super(Items.apple, "A", 'A', Items.stick); }
+                        @Override public Object[] getInput() { return this.input; }
+                    }
+                    public static class CustomShapeless extends ShapelessOreRecipe {
+                        public CustomShapeless() { super(Items.apple, Items.stick); }
+                        @Override public java.util.ArrayList<Object> getInput() { return this.input; }
+                    }
+                    public void exerciseAll(World w, BlockPos p, EntityLivingBase elb, EntityPlayer pl, ICommandSender cs, Item.ToolMaterial tm, ItemArmor.ArmorMaterial am) throws Exception {
+                        float hard = Blocks.stone.getBlockHardness(null, p);
+                        int op = Blocks.stone.getLightOpacity();
+                        boolean ore = Blocks.stone.isReplaceableOreGen(w, p, new Predicate<IBlockState>() {
+                            @Override public boolean apply(IBlockState s) { return true; }
+                        });
+                        Blocks.stone.setStepSound(Block.soundTypeStone);
+                        ItemDoor.placeDoor(w, p, EnumFacing.NORTH, Blocks.oak_door);
+                        ItemStack st = new ItemStack(Items.apple);
+                        st.setItem(Items.diamond);
+                        List<ItemStack> invList = Arrays.asList(pl.inventory.mainInventory);
+                        ItemStack[] mobInv = elb.getInventory();
+                        tm.customCraftingMaterial = Items.iron_ingot;
+                        am.customCraftingMaterial = Items.gold_ingot;
+                        Entity target = CommandBase.getEntity(cs, "p", Entity.class);
+                        Object pots = Potion.getPotionLocations();
+                        int ew = Enchantment.sharpness.getWeight();
+                        CraftingManager cm = CraftingManager.getInstance();
+                        List<IRecipe> recs = CraftingManager.getInstance().getRecipeList();
+                        Object e1 = EntityList.classToStringMapping;
+                        Object e2 = EntityList.stringToClassMapping;
+                        Object e3 = EntityList.idToClassMapping;
+                        Object e4 = EntityList.entityEggs;
+                        String sId = EntityList.getStringFromID(1);
+                        int eId = EntityList.getEntityID(target);
+                        Entity spawned = ItemMonsterPlacer.spawnCreature(w, 1, 0, 64, 0);
+                        java.io.File dataDir = net.minecraft.server.MinecraftServer.getServer().getDataDirectory();
+                        if (hard > 0 && op >= 0 && ore && invList != null && mobInv != null && pots != null && ew > 0 && cm != null && recs != null && e1 != null && e2 != null && e3 != null && e4 != null && sId != null && eId >= 0 && spawned != null && dataDir != null) {}
+                    }
+                }
+            """.trimIndent())
+
+            System.setProperty("modporter.forge189.sourceSdk", srcSdk.toString())
+            System.setProperty("modporter.forge189.targetSdk", tgtSdk.toString())
+            val srcCp = realSourceClasspath()
+            if (srcCp.isNotEmpty()) System.setProperty("modporter.forge189.sourceClasspath", srcCp)
+            val gradleRes = Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(gradleRes.errors.isEmpty(), gradleRes.errors.toString())
+            val typedRes = Forge189To1122TypedApiPass().apply(dir)
+            assertTrue(typedRes.errors.isEmpty(), typedRes.errors.toString())
+
+            val ported = Files.readString(pkg.resolve("MechanicsSample.java"))
+            assertTrue("playReleaseSound(" in ported, ported)
+            assertTrue("LegacyWorlds.setMaxY(this, 1.5)" in ported, ported)
+            assertTrue("public net.minecraft.block.material.Material getMaterial(net.minecraft.block.state.IBlockState a0)" in ported, ported)
+            assertTrue("public int getComparatorInputOverride(net.minecraft.block.state.IBlockState a0" in ported, ported)
+            assertTrue("public net.minecraft.item.ItemStack getItem(net.minecraft.world.World a0, net.minecraft.util.math.BlockPos a1, net.minecraft.block.state.IBlockState a2)" in ported, ported)
+            assertTrue("public java.lang.Comparable<?> getTypeForItem(net.minecraft.item.ItemStack a0)" in ported, ported)
+            assertTrue("public void render(TileEntityChest a0" in ported, ported)
+            assertTrue("LegacySounds.recordSound(" in ported, ported)
+            assertTrue("public net.minecraft.server.MinecraftServer getServer()" in ported, ported)
+            assertTrue("LegacyWorlds.getBlockHardness(Blocks.STONE, null, p)" in ported, ported)
+            assertTrue("Blocks.STONE.getLightOpacity(Blocks.STONE.getDefaultState())" in ported, ported)
+            assertTrue("LegacyWorlds.setSoundType(Blocks.STONE" in ported, ported)
+            assertTrue("LegacyItemStacks.setItem(st, Items.DIAMOND)" in ported, ported)
+            assertTrue("List<ItemStack> invList = pl.inventory.mainInventory;" in ported, ported)
+            assertTrue("LegacyEntities.getInventoryArray(elb)" in ported, ported)
+            assertTrue("LegacyItemStacks.setRepairItem(tm, Items.IRON_INGOT)" in ported, ported)
+            assertTrue("Potion.REGISTRY.getKeys()" in ported, ported)
+            assertTrue("getRarity().getWeight()" in ported, ported)
+            assertTrue("LegacyGameRegistry.craftingManager()" in ported, ported)
+            assertTrue("LegacyGameRegistry.getRecipeList()" in ported, ported)
+            assertTrue("LegacyEntities.entityEggsById()" in ported, ported)
+            assertTrue("LegacyEntities.spawnCreatureById(" in ported, ported)
+            assertTrue("LegacyGameRegistry.getOreRecipeInputArray(this.getIngredients())" in ported || "LegacyGameRegistry.getOreRecipeInputArray(super.getIngredients())" in ported, ported)
+            assertTrue("LegacyWorlds.getDataDirectory(net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance())" in ported, ported)
+
+            val worldsCompat = Files.readString(pkg.resolve("modporter1122/LegacyWorlds.java"))
+            assertTrue("public static java.io.File getDataDirectory(net.minecraft.server.MinecraftServer" in worldsCompat, worldsCompat)
+            val registryCompat = Files.readString(pkg.resolve("modporter1122/LegacyGameRegistry.java"))
+            assertTrue("EnumBlockRenderType.ENTITYBLOCK_ANIMATED" in registryCompat, registryCompat)
+            assertTrue("hasBlockStateResource(" in registryCompat, registryCompat)
 
             val compatDir = pkg.resolve("modporter1122")
             assertTrue(Files.isDirectory(compatDir))

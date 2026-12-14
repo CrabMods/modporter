@@ -12,6 +12,12 @@ $C.LegacyAchievementPage
 == type net.minecraftforge.common.ChestGenHooks
 $C.LegacyChestGenHooks
 
+== type net.minecraftforge.common.FishingHooks
+$C.LegacyFishingHooks
+
+== type net.minecraft.util.WeightedRandomFishable
+$C.LegacyWeightedRandomFishable
+
 == type net.minecraft.util.WeightedRandomChestContent
 $C.LegacyWeightedRandomChestContent
 
@@ -360,6 +366,9 @@ $C.LegacyEntityProperties.get($r, $0)
 == call net.minecraft.server.MinecraftServer#getServer()
 net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance()
 
+== call net.minecraft.server.MinecraftServer#getDataDirectory()
+$C.LegacyWorlds.getDataDirectory($r)
+
 == call net.minecraft.server.MinecraftServer#worldServerForDimension(int)
 $r.getWorld($0)
 
@@ -420,8 +429,11 @@ $C.LegacyItemStacks.getSubItems($0, $1, $2)
 == type net.minecraft.block.Block$SoundType
 net.minecraft.block.SoundType
 
-== call net.minecraft.block.Block#setStepSound(net.minecraft.block.Block$SoundType)
-$r.setSoundType($0)
+== call net.minecraft.block.Block#setStepSound(net.minecraft.block.Block$SoundType) super
+super.setSoundType($0)
+
+== call net.minecraft.block.Block#setStepSound(net.minecraft.block.Block$SoundType) nonsuper
+$C.LegacyWorlds.setSoundType($r, $0)
 
 == get net.minecraft.block.Block#soundTypeStone
 net.minecraft.block.SoundType.STONE
@@ -1839,7 +1851,7 @@ $C.LegacyEnchantments.enchantmentsList()
 == call net.minecraft.client.renderer.entity.RenderItem#getItemModelMesher()
 $C.LegacyModels.itemModelMesher($r)
 
-== call net.minecraft.client.renderer.ItemModelMesher#register(net.minecraft.item.Item,int,net.minecraft.client.renderer.block.model.ModelResourceLocation)
+== call net.minecraft.client.renderer.ItemModelMesher#register(net.minecraft.item.Item,int,net.minecraft.client.resources.model.ModelResourceLocation)
 $C.LegacyModels.registerItemModel($r, $0, $1, $2)
 
 == call net.minecraft.client.renderer.ItemModelMesher#register(net.minecraft.item.Item,net.minecraft.client.renderer.ItemMeshDefinition)
@@ -1937,10 +1949,10 @@ $r.isOpaqueCube($r.getDefaultState())
 $r.isNormalCube($r.getDefaultState())
 
 == call net.minecraft.block.Block#getBlockHardness(net.minecraft.world.World,net.minecraft.util.BlockPos) super
-super.getBlockHardness($0.getBlockState($1), $0, $1)
+super.getBlockHardness(($0 != null && $1 != null ? $0.getBlockState($1) : this.getDefaultState()), $0, $1)
 
 == call net.minecraft.block.Block#getBlockHardness(net.minecraft.world.World,net.minecraft.util.BlockPos) nonsuper
-$r.getBlockHardness($0.getBlockState($1), $0, $1)
+$C.LegacyWorlds.getBlockHardness($r, $0, $1)
 
 == override net.minecraft.block.Block#getBlockHardness(net.minecraft.world.World,net.minecraft.util.BlockPos) retain
 @Override
@@ -2946,3 +2958,200 @@ $C.LegacyWorlds.setForcedChunkLoadingCallback($0, $1)
 
 == call net.minecraftforge.common.ForgeChunkManager#requestTicket(java.lang.Object,net.minecraft.world.World,net.minecraftforge.common.ForgeChunkManager$Type)
 $C.LegacyWorlds.requestChunkTicket($0, $1, $2)
+
+# ---- Block, Slab, Fence, Chest, PressurePlate, Button, Door & Record 1.8.9 -> 1.12.2 Rules -----------------
+
+== implements net.minecraft.block.BlockButton
+@Override
+protected void playClickSound(net.minecraft.entity.player.EntityPlayer player, net.minecraft.world.World worldIn, net.minecraft.util.math.BlockPos pos) {
+    if (worldIn != null) {
+        worldIn.playSound(player, pos, net.minecraft.init.SoundEvents.BLOCK_STONE_BUTTON_CLICK_ON, net.minecraft.util.SoundCategory.BLOCKS, 0.3F, 0.6F);
+    }
+}
+@Override
+protected void playReleaseSound(net.minecraft.world.World worldIn, net.minecraft.util.math.BlockPos pos) {
+    if (worldIn != null) {
+        worldIn.playSound((net.minecraft.entity.player.EntityPlayer) null, pos, net.minecraft.init.SoundEvents.BLOCK_STONE_BUTTON_CLICK_OFF, net.minecraft.util.SoundCategory.BLOCKS, 0.3F, 0.5F);
+    }
+}
+
+== call net.minecraft.block.Block#getLightOpacity() super
+super.getLightOpacity(this.getDefaultState())
+
+== call net.minecraft.block.Block#getLightOpacity() nonsuper
+$r.getLightOpacity($r.getDefaultState())
+
+== override net.minecraft.block.Block#getComparatorInputOverride(net.minecraft.world.World,net.minecraft.util.BlockPos) retain
+@Override
+public int getComparatorInputOverride(net.minecraft.block.state.IBlockState a0, net.minecraft.world.World a1, net.minecraft.util.math.BlockPos a2) {
+    return $self(a1, a2);
+}
+
+== override net.minecraft.block.Block#hasComparatorInputOverride() retain
+@Override
+public boolean hasComparatorInputOverride(net.minecraft.block.state.IBlockState a0) {
+    return $self();
+}
+
+== override net.minecraft.block.Block#getMaterial() retain
+@Override
+public net.minecraft.block.material.Material getMaterial(net.minecraft.block.state.IBlockState a0) {
+    return $self();
+}
+
+== override net.minecraft.block.Block#getAmbientOcclusionLightValue() retain
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public float getAmbientOcclusionLightValue(net.minecraft.block.state.IBlockState a0) {
+    return $self();
+}
+
+== override net.minecraft.block.Block#getItem(net.minecraft.world.World,net.minecraft.util.BlockPos) retain
+@Override
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public net.minecraft.item.ItemStack getItem(net.minecraft.world.World a0, net.minecraft.util.math.BlockPos a1, net.minecraft.block.state.IBlockState a2) {
+    return $C.LegacyItemStacks.fromItem($self(a0, a1));
+}
+
+== set net.minecraft.block.Block#minX
+$C.LegacyWorlds.setMinX($r, $v)
+
+== set net.minecraft.block.Block#minY
+$C.LegacyWorlds.setMinY($r, $v)
+
+== set net.minecraft.block.Block#minZ
+$C.LegacyWorlds.setMinZ($r, $v)
+
+== set net.minecraft.block.Block#maxX
+$C.LegacyWorlds.setMaxX($r, $v)
+
+== set net.minecraft.block.Block#maxY
+$C.LegacyWorlds.setMaxY($r, $v)
+
+== set net.minecraft.block.Block#maxZ
+$C.LegacyWorlds.setMaxZ($r, $v)
+
+== call net.minecraft.block.BlockBasePressurePlate#getSensitiveAABB(net.minecraft.util.BlockPos)
+new net.minecraft.util.math.AxisAlignedBB(($0).getX() + 0.125D, ($0).getY(), ($0).getZ() + 0.125D, ($0).getX() + 0.875D, ($0).getY() + 0.25D, ($0).getZ() + 0.875D)
+
+== override net.minecraft.block.BlockSlab#getVariant(net.minecraft.item.ItemStack) retain
+@Override
+public java.lang.Comparable<?> getTypeForItem(net.minecraft.item.ItemStack a0) {
+    Object v = $self(a0);
+    return v instanceof java.lang.Comparable<?> ? (java.lang.Comparable<?>) v : null;
+}
+
+== new net.minecraft.block.BlockFence(net.minecraft.block.material.Material) super
+super($0, $0.getMaterialMapColor());
+
+== new net.minecraft.block.BlockFence(net.minecraft.block.material.Material)
+new net.minecraft.block.BlockFence($0, $0.getMaterialMapColor())
+
+== new net.minecraft.block.BlockChest(int) super
+super(($0) == 1 ? net.minecraft.block.BlockChest.Type.TRAP : net.minecraft.block.BlockChest.Type.BASIC);
+
+== new net.minecraft.block.BlockChest(int)
+new net.minecraft.block.BlockChest(($0) == 1 ? net.minecraft.block.BlockChest.Type.TRAP : net.minecraft.block.BlockChest.Type.BASIC)
+
+== call net.minecraft.block.Block#isReplaceableOreGen(net.minecraft.world.World,net.minecraft.util.BlockPos,com.google.common.base.Predicate) super
+super.isReplaceableOreGen($0.getBlockState($1), $0, $1, $2)
+
+== call net.minecraft.block.Block#isReplaceableOreGen(net.minecraft.world.World,net.minecraft.util.BlockPos,com.google.common.base.Predicate) nonsuper
+$r.isReplaceableOreGen($0.getBlockState($1), $0, $1, $2)
+
+== override net.minecraft.block.Block#isReplaceableOreGen(net.minecraft.world.World,net.minecraft.util.BlockPos,com.google.common.base.Predicate) retain
+@Override
+public boolean isReplaceableOreGen(net.minecraft.block.state.IBlockState a0, net.minecraft.world.IBlockAccess a1, net.minecraft.util.math.BlockPos a2, com.google.common.base.Predicate<net.minecraft.block.state.IBlockState> a3) {
+    return a1 instanceof net.minecraft.world.World && this.$self((net.minecraft.world.World) a1, a2, a3);
+}
+
+== call net.minecraft.item.ItemDoor#placeDoor(net.minecraft.world.World,net.minecraft.util.BlockPos,net.minecraft.util.EnumFacing,net.minecraft.block.Block)
+net.minecraft.item.ItemDoor.placeDoor($0, $1, $2, $3, false)
+
+== new net.minecraft.item.ItemRecord(java.lang.String) super
+super($0, $C.LegacySounds.recordSound($0));
+
+== override net.minecraft.item.ItemRecord#getRecordResource(java.lang.String) retain
+
+# ---- Item, ToolMaterial, Entity, Command, Potion, Enchantment, Recipe & EntityList Rules -------------------
+
+== override net.minecraft.item.Item#getHarvestLevel(net.minecraft.item.ItemStack,java.lang.String) retain
+@Override
+public int getHarvestLevel(net.minecraft.item.ItemStack a0, java.lang.String a1, net.minecraft.entity.player.EntityPlayer a2, net.minecraft.block.state.IBlockState a3) {
+    return $self(a0, a1);
+}
+
+== override net.minecraft.entity.projectile.EntityThrowable#getInaccuracy() retain
+
+== call net.minecraft.item.ItemStack#setItem(net.minecraft.item.Item)
+$C.LegacyItemStacks.setItem($r, $0)
+
+== call net.minecraft.entity.EntityLivingBase#getInventory()
+$C.LegacyEntities.getInventoryArray($r)
+
+== get net.minecraft.item.Item$ToolMaterial#customCraftingMaterial
+$r.getRepairItem()
+
+== set net.minecraft.item.Item$ToolMaterial#customCraftingMaterial
+$C.LegacyItemStacks.setRepairItem($r, $v)
+
+== get net.minecraft.item.ItemArmor$ArmorMaterial#customCraftingMaterial
+$r.getRepairItem()
+
+== set net.minecraft.item.ItemArmor$ArmorMaterial#customCraftingMaterial
+$C.LegacyItemStacks.setRepairItem($r, $v)
+
+== implements net.minecraft.command.ICommandSender
+@Override
+public net.minecraft.server.MinecraftServer getServer() {
+    return net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance();
+}
+
+== call net.minecraft.command.CommandBase#getEntity(net.minecraft.command.ICommandSender,java.lang.String,java.lang.Class)
+net.minecraft.command.CommandBase.getEntity(($0.getServer() != null ? $0.getServer() : net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance()), $0, $1, $2)
+
+== call net.minecraft.potion.Potion#getPotionLocations()
+net.minecraft.potion.Potion.REGISTRY.getKeys()
+
+== call net.minecraft.enchantment.Enchantment#getWeight()
+$r.getRarity().getWeight()
+
+== call net.minecraft.item.crafting.CraftingManager#getInstance()
+$C.LegacyGameRegistry.craftingManager()
+
+== call net.minecraft.item.crafting.CraftingManager#getRecipeList()
+$C.LegacyGameRegistry.getRecipeList()
+
+== get net.minecraft.entity.EntityList#classToStringMapping
+$C.LegacyEntities.classToStringMapping()
+
+== get net.minecraft.entity.EntityList#stringToClassMapping
+$C.LegacyEntities.stringToClassMapping()
+
+== get net.minecraft.entity.EntityList#idToClassMapping
+$C.LegacyEntities.idToClassMapping()
+
+== get net.minecraft.entity.EntityList#classToIDMapping
+$C.LegacyEntities.classToIdMapping()
+
+== get net.minecraft.entity.EntityList#entityEggs
+$C.LegacyEntities.entityEggsById()
+
+== call net.minecraft.entity.EntityList#getStringFromID(int)
+$C.LegacyEntities.getStringFromId($0)
+
+== call net.minecraft.entity.EntityList#getEntityID(net.minecraft.entity.Entity)
+$C.LegacyEntities.getEntityId($0)
+
+== call net.minecraft.item.ItemMonsterPlacer#spawnCreature(net.minecraft.world.World,int,double,double,double)
+$C.LegacyEntities.spawnCreatureById($0, $1, $2, $3, $4)
+
+== get net.minecraftforge.oredict.ShapedOreRecipe#input
+$C.LegacyGameRegistry.getOreRecipeInputArray($r.getIngredients())
+
+== get net.minecraftforge.oredict.ShapelessOreRecipe#input
+$C.LegacyGameRegistry.getOreRecipeInputList($r.getIngredients())
+
+== override net.minecraftforge.oredict.ShapedOreRecipe#getInput() retain
+
+== override net.minecraftforge.oredict.ShapelessOreRecipe#getInput() retain

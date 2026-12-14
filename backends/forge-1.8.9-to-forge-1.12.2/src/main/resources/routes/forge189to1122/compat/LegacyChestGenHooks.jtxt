@@ -2,6 +2,7 @@ package $C;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -17,6 +18,7 @@ import net.minecraft.world.storage.loot.conditions.LootCondition;
 import net.minecraft.world.storage.loot.functions.LootFunction;
 import net.minecraft.world.storage.loot.functions.SetCount;
 import net.minecraft.world.storage.loot.functions.SetMetadata;
+import net.minecraft.world.storage.loot.functions.SetNBT;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.LootTableLoadEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -36,7 +38,7 @@ public class LegacyChestGenHooks {
 
     private static final Map<ResourceLocation, List<LegacyWeightedRandomChestContent>> BY_TABLE =
         new HashMap<ResourceLocation, List<LegacyWeightedRandomChestContent>>();
-    private static final Map<String, LegacyChestGenHooks> CATEGORIES =
+    private static final HashMap<String, LegacyChestGenHooks> chestInfo =
         new HashMap<String, LegacyChestGenHooks>();
     private static boolean registered = false;
     private static int entryCounter = 0;
@@ -53,15 +55,48 @@ public class LegacyChestGenHooks {
         BY_TABLE.put(LootTableList.CHESTS_SPAWN_BONUS_CHEST, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
         BY_TABLE.put(LootTableList.CHESTS_SIMPLE_DUNGEON, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
         BY_TABLE.put(LootTableList.CHESTS_NETHER_BRIDGE, new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>());
+
+        putStandardCategory(MINESHAFT_CORRIDOR);
+        putStandardCategory(PYRAMID_DESERT_CHEST);
+        putStandardCategory(PYRAMID_JUNGLE_CHEST);
+        putStandardCategory(PYRAMID_JUNGLE_DISPENSER);
+        putStandardCategory(STRONGHOLD_CORRIDOR);
+        putStandardCategory(STRONGHOLD_LIBRARY);
+        putStandardCategory(STRONGHOLD_CROSSING);
+        putStandardCategory(VILLAGE_BLACKSMITH);
+        putStandardCategory(BONUS_CHEST);
+        putStandardCategory(DUNGEON_CHEST);
+        putStandardCategory(NETHER_FORTRESS);
     }
 
+    private String category;
     private final ResourceLocation table;
-    private final List<LegacyWeightedRandomChestContent> entries = new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>();
+    private ArrayList<LegacyWeightedRandomChestContent> contents = new ArrayList<LegacyWeightedRandomChestContent>();
     private int countMin = 3;
     private int countMax = 7;
 
     public LegacyChestGenHooks(String category) {
+        this.category = category;
         this.table = tableFor(category);
+    }
+
+    public LegacyChestGenHooks(String category, List<LegacyWeightedRandomChestContent> items, int min, int max) {
+        this(category);
+        if (items != null) {
+            for (LegacyWeightedRandomChestContent item : items) {
+                addItem(item);
+            }
+        }
+        this.countMin = min;
+        this.countMax = max;
+    }
+
+    private static void putStandardCategory(String category) {
+        chestInfo.put(category, new LegacyChestGenHooks(category));
+    }
+
+    public static synchronized void init(String category, List<LegacyWeightedRandomChestContent> items, int min, int max) {
+        chestInfo.put(category, new LegacyChestGenHooks(category, items, min, max));
     }
 
     private static ResourceLocation tableFor(String category) {
@@ -86,20 +121,24 @@ public class LegacyChestGenHooks {
         getInfo(category).addItem(item);
     }
 
+    public static synchronized void removeItem(String category, ItemStack item) {
+        getInfo(category).removeItem(item);
+    }
+
     public static synchronized LegacyChestGenHooks getInfo(String category) {
-        LegacyChestGenHooks info = CATEGORIES.get(category);
+        LegacyChestGenHooks info = chestInfo.get(category);
         if (info == null) {
             info = new LegacyChestGenHooks(category);
-            CATEGORIES.put(category, info);
+            chestInfo.put(category, info);
         }
         return info;
     }
 
-    public void addItem(LegacyWeightedRandomChestContent item) {
+    public synchronized void addItem(LegacyWeightedRandomChestContent item) {
         if (item == null || item.theItemId == null || item.theItemId.isEmpty()) {
             return;
         }
-        entries.add(item);
+        contents.add(item);
         List<LegacyWeightedRandomChestContent> list = BY_TABLE.get(this.table);
         if (list == null) {
             list = new CopyOnWriteArrayList<LegacyWeightedRandomChestContent>();
@@ -112,13 +151,46 @@ public class LegacyChestGenHooks {
         list.add(item);
     }
 
+    public synchronized void removeItem(ItemStack item) {
+        if (item == null || item.isEmpty()) {
+            return;
+        }
+        Iterator<LegacyWeightedRandomChestContent> it = contents.iterator();
+        while (it.hasNext()) {
+            LegacyWeightedRandomChestContent cont = it.next();
+            if (matchesRemoval(item, cont.theItemId)) {
+                it.remove();
+            }
+        }
+        List<LegacyWeightedRandomChestContent> list = BY_TABLE.get(this.table);
+        if (list != null) {
+            for (LegacyWeightedRandomChestContent cont : list) {
+                if (matchesRemoval(item, cont.theItemId)) {
+                    list.remove(cont);
+                }
+            }
+        }
+    }
+
+    private static boolean matchesRemoval(ItemStack target, ItemStack candidate) {
+        if (candidate == null || candidate.isEmpty()) {
+            return false;
+        }
+        return itemMatches(target, candidate);
+    }
+
+    private static boolean itemMatches(ItemStack target, ItemStack candidate) {
+        return target.getItem() == candidate.getItem()
+            && (target.getItemDamage() == 32767 || target.getItemDamage() == candidate.getItemDamage());
+    }
+
     public int getMin() { return countMin; }
     public int getMax() { return countMax; }
     public void setMin(int value) { countMin = value; }
     public void setMax(int value) { countMax = value; }
 
-    public List<LegacyWeightedRandomChestContent> getItems(Random rand) {
-        return new ArrayList<LegacyWeightedRandomChestContent>(entries);
+    public synchronized List<LegacyWeightedRandomChestContent> getItems(Random rand) {
+        return new ArrayList<LegacyWeightedRandomChestContent>(contents);
     }
 
     public int getCount(Random rand) {
@@ -128,15 +200,15 @@ public class LegacyChestGenHooks {
         return countMin + rand.nextInt(countMax - countMin + 1);
     }
 
-    public ItemStack getOneItem(Random rand) {
-        if (rand == null || entries.isEmpty()) {
+    public synchronized ItemStack getOneItem(Random rand) {
+        if (rand == null || contents.isEmpty()) {
             return ItemStack.EMPTY;
         }
-        int totalWeight = WeightedRandom.getTotalWeight(entries);
+        int totalWeight = WeightedRandom.getTotalWeight(contents);
         if (totalWeight <= 0) {
             return ItemStack.EMPTY;
         }
-        LegacyWeightedRandomChestContent item = WeightedRandom.getRandomItem(rand, entries, totalWeight);
+        LegacyWeightedRandomChestContent item = WeightedRandom.getRandomItem(rand, contents, totalWeight);
         if (item == null) {
             return ItemStack.EMPTY;
         }
@@ -203,6 +275,9 @@ public class LegacyChestGenHooks {
                 int meta = entry.theItemId.getMetadata();
                 if (meta != 0) {
                     funcs.add(new SetMetadata(new LootCondition[0], new RandomValueRange((float) meta)));
+                }
+                if (entry.theItemId.hasTagCompound()) {
+                    funcs.add(new SetNBT(new LootCondition[0], entry.theItemId.getTagCompound().copy()));
                 }
                 funcs.add(new SetCount(new LootCondition[0], new RandomValueRange((float) entry.minStackSize, (float) entry.maxStackSize)));
                 String name = "modporter_loot_" + (++entryCounter) + "_" + entry.theItemId.getItem().getRegistryName();

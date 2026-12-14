@@ -26,9 +26,53 @@ public final class LegacyGameRegistry {
     private static final java.util.List<Block> REGISTERED_BLOCKS = new java.util.ArrayList<Block>();
     private static final java.util.Set<Block> CUSTOM_STATE_MAPPED_BLOCKS =
         java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Block, Boolean>());
+    private static final net.minecraft.item.crafting.CraftingManager CRAFTING_MANAGER =
+        new net.minecraft.item.crafting.CraftingManager();
     private static boolean clientModelHookRegistered = false;
 
     private LegacyGameRegistry() {}
+
+    public static net.minecraft.item.crafting.CraftingManager craftingManager() {
+        return CRAFTING_MANAGER;
+    }
+
+    public static java.util.List<IRecipe> getRecipeList() {
+        final java.util.List<IRecipe> backing =
+            new java.util.ArrayList<IRecipe>(ForgeRegistries.RECIPES.getValuesCollection());
+        return new java.util.AbstractList<IRecipe>() {
+            @Override
+            public IRecipe get(int index) {
+                return backing.get(index);
+            }
+
+            @Override
+            public int size() {
+                return backing.size();
+            }
+
+            @Override
+            public void add(int index, IRecipe element) {
+                backing.add(index, element);
+                if (element != null) {
+                    addRecipe(element);
+                }
+            }
+
+            @Override
+            public IRecipe remove(int index) {
+                IRecipe removed = backing.remove(index);
+                if (removed != null && removed.getRegistryName() != null
+                    && ForgeRegistries.RECIPES instanceof net.minecraftforge.registries.IForgeRegistryModifiable) {
+                    net.minecraftforge.registries.IForgeRegistryModifiable<IRecipe> modReg =
+                        (net.minecraftforge.registries.IForgeRegistryModifiable<IRecipe>) ForgeRegistries.RECIPES;
+                    if (!modReg.isLocked()) {
+                        modReg.remove(removed.getRegistryName());
+                    }
+                }
+                return removed;
+            }
+        };
+    }
 
     public static void markCustomStateMapper(Block block) {
         if (block == null) {
@@ -319,12 +363,44 @@ public final class LegacyGameRegistry {
                     continue;
                 }
                 try {
-                    if (block.getRenderType(block.getDefaultState()) == net.minecraft.util.EnumBlockRenderType.INVISIBLE) {
+                    net.minecraft.util.EnumBlockRenderType renderType = block.getRenderType(block.getDefaultState());
+                    if (renderType == net.minecraft.util.EnumBlockRenderType.INVISIBLE) {
                         net.minecraftforge.client.model.ModelLoader.setCustomStateMapper(block, EMPTY_MAPPER);
+                    } else if (renderType == net.minecraft.util.EnumBlockRenderType.ENTITYBLOCK_ANIMATED) {
+                        net.minecraft.util.ResourceLocation regName = block.getRegistryName();
+                        if (regName != null && !hasBlockStateResource(regName)) {
+                            net.minecraftforge.client.model.ModelLoader.setCustomStateMapper(block, EMPTY_MAPPER);
+                        }
                     }
                 } catch (RuntimeException ignored) {
                 }
             }
+        }
+
+        private static boolean hasBlockStateResource(net.minecraft.util.ResourceLocation regName) {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            if (mc == null || mc.getResourceManager() == null) {
+                return false;
+            }
+            net.minecraft.util.ResourceLocation bsLoc = new net.minecraft.util.ResourceLocation(
+                regName.getResourceDomain(),
+                "blockstates/" + regName.getResourcePath() + ".json"
+            );
+            try {
+                net.minecraft.client.resources.IResource res = mc.getResourceManager().getResource(bsLoc);
+                if (res != null) {
+                    try {
+                        res.close();
+                    } catch (java.io.IOException ignored) {
+                    }
+                    return true;
+                }
+            } catch (java.io.IOException ignored) {
+                return false;
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+            return false;
         }
     }
 }

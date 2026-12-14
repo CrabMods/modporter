@@ -9,6 +9,7 @@ LegacyEnchantments
 LegacyEntities
 LegacyEntityProperties
 LegacyExtendedEntityProperties
+LegacyFishingHooks
 LegacyFluids
 LegacyGameRegistry
 LegacyHorses
@@ -24,4 +25,5 @@ LegacyPotions
 LegacySounds
 LegacyTypes
 LegacyWeightedRandomChestContent
+LegacyWeightedRandomFishable
 LegacyWorlds

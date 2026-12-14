@@ -1,7 +1,11 @@
 // AT: public net.minecraft.entity.passive.EntityTameable field_70911_d # aiSit
 package $C;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.enchantment.EnchantmentProtection;
@@ -284,5 +288,111 @@ public final class LegacyEntities {
             }
         }
         return null;
+    }
+
+    public static ItemStack[] getInventoryArray(EntityLivingBase entity) {
+        if (entity == null) {
+            return new ItemStack[0];
+        }
+        if (entity instanceof net.minecraft.entity.player.EntityPlayer) {
+            return LegacyItemStacks.toArray(((net.minecraft.entity.player.EntityPlayer) entity).inventory.armorInventory);
+        }
+        List<ItemStack> out = new ArrayList<ItemStack>();
+        for (ItemStack stack : entity.getEquipmentAndArmor()) {
+            out.add(stack == null ? ItemStack.EMPTY : stack);
+        }
+        return out.toArray(new ItemStack[0]);
+    }
+
+    public static Map<Class<? extends Entity>, String> classToStringMapping() {
+        Map<Class<? extends Entity>, String> map = new HashMap<Class<? extends Entity>, String>();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                String name = EntityList.getTranslationName(rl);
+                map.put(cls, name != null ? name : rl.toString());
+            }
+        }
+        return map;
+    }
+
+    public static Map<String, Class<? extends Entity>> stringToClassMapping() {
+        Map<String, Class<? extends Entity>> map = new HashMap<String, Class<? extends Entity>>();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                String name = EntityList.getTranslationName(rl);
+                if (name != null) {
+                    map.put(name, cls);
+                }
+                map.put(rl.toString(), cls);
+            }
+        }
+        return map;
+    }
+
+    public static Map<Integer, Class<? extends Entity>> idToClassMapping() {
+        Map<Integer, Class<? extends Entity>> map = new HashMap<Integer, Class<? extends Entity>>();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                int id = EntityList.getID(cls);
+                if (id >= 0) {
+                    map.put(id, cls);
+                }
+            }
+        }
+        return map;
+    }
+
+    public static Map<Class<? extends Entity>, Integer> classToIdMapping() {
+        Map<Class<? extends Entity>, Integer> map = new HashMap<Class<? extends Entity>, Integer>();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                int id = EntityList.getID(cls);
+                if (id >= 0) {
+                    map.put(cls, id);
+                }
+            }
+        }
+        return map;
+    }
+
+    public static Map<Integer, EntityList.EntityEggInfo> entityEggsById() {
+        Map<Integer, EntityList.EntityEggInfo> map = new LinkedHashMap<Integer, EntityList.EntityEggInfo>();
+        for (Map.Entry<ResourceLocation, EntityList.EntityEggInfo> entry : EntityList.ENTITY_EGGS.entrySet()) {
+            Class<? extends Entity> cls = EntityList.getClass(entry.getKey());
+            if (cls != null) {
+                int id = EntityList.getID(cls);
+                if (id >= 0) {
+                    map.put(id, entry.getValue());
+                }
+            }
+        }
+        return map;
+    }
+
+    public static String getStringFromId(int id) {
+        Class<? extends Entity> cls = EntityList.getClassFromID(id);
+        ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
+        if (key == null) {
+            return null;
+        }
+        String name = EntityList.getTranslationName(key);
+        return name != null ? name : key.toString();
+    }
+
+    public static int getEntityId(Entity entity) {
+        return entity == null ? 0 : EntityList.getID(entity.getClass());
+    }
+
+    public static Entity spawnCreatureById(World world, int id, double x, double y, double z) {
+        if (world == null) {
+            return null;
+        }
+        Class<? extends Entity> cls = EntityList.getClassFromID(id);
+        ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
+        return key != null ? net.minecraft.item.ItemMonsterPlacer.spawnCreature(world, key, x, y, z) : null;
     }
 }

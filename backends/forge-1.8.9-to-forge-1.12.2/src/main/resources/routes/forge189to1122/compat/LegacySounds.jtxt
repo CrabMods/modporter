@@ -149,4 +149,20 @@ public final class LegacySounds {
             world.playRecord(pos, sound == null ? null : resolve(sound));
         }
     }
+
+    public static SoundEvent recordSound(String name) {
+        if (name == null || name.isEmpty()) {
+            return SoundEvents.RECORD_13;
+        }
+        SoundEvent found = SoundEvent.REGISTRY.getObject(new ResourceLocation(name));
+        if (found != null) {
+            return found;
+        }
+        found = SoundEvent.REGISTRY.getObject(new ResourceLocation("record." + name));
+        if (found != null) {
+            return found;
+        }
+        ResourceLocation loc = new ResourceLocation(name.indexOf(':') >= 0 ? name : "record." + name);
+        return new SoundEvent(loc);
+    }
 }

@@ -8,10 +8,12 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MemberValuePair
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
@@ -20,8 +22,18 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.BreakStmt
+import com.github.javaparser.ast.stmt.ContinueStmt
+import com.github.javaparser.ast.stmt.DoStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.SwitchStmt
+import com.github.javaparser.ast.stmt.WhileStmt
 import com.github.javaparser.ast.type.VoidType
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.modporter.core.pipeline.Change
@@ -146,8 +158,11 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
             val hasEarlyRegTarget = earlyClientRegMethods.any { (clsName, methodName) ->
                 methodName in source && clsName in source
             }
+            val hasDeferredRenderTarget = legacyModelsFqn != null && modelRegMethods.isNotEmpty() &&
+                ("getRenderManager(" in source || "entityRenderMap" in source)
             if ("@Mod" !in source && "@SubscribeEvent" !in source && "EventHandler" !in source &&
-                "Optional." !in source && !hasConstTarget && "EVENT_BUS" !in source && !hasEarlyRegTarget) continue
+                "Optional." !in source && !hasConstTarget && "EVENT_BUS" !in source &&
+                !hasEarlyRegTarget && !hasDeferredRenderTarget) continue
             val parsed = parser.parse(source)
             val cu = parsed.result.orElse(null) ?: continue
             val rightShift = cu.findAll(BinaryExpr::class.java).any {
@@ -365,6 +380,134 @@ internal class Forge189To1122FmlPass : ProjectScopedPass {
                                     callText, hookStmt.toString(), Confidence.HIGH, "forge189-1122-model-registry-event")
                                 modified = true
                             }
+                        }
+                    }
+                }
+
+                // 3b. Inside promoted ModelRegistryEvent helpers, defer RenderManager / entityRenderMap statements until RenderManager is initialized
+                if (legacyModelsFqn != null && modelRegMethods.isNotEmpty()) {
+                    for (m in cls.methods) {
+                        if (!m.parameters.isEmpty() || !m.body.isPresent || m.thrownExceptions.isNotEmpty()) continue
+                        if (m.nameAsString !in modelRegMethods) continue
+                        val isAnnotatedHandler = m.annotations.any {
+                            it.nameAsString == "EventHandler" || it.nameAsString.endsWith(".EventHandler") ||
+                                it.nameAsString == "SubscribeEvent" || it.nameAsString.endsWith(".SubscribeEvent")
+                        }
+                        if (isAnnotatedHandler) continue
+                        val body = m.body.get()
+                        val stmts = body.statements
+                        val renderItemLocals = LinkedHashSet<String>()
+                        val declaredBeforeOrOutside = HashSet<String>()
+                        val deferredVars = HashSet<String>()
+                        val mutatedVars = HashSet<String>()
+                        for (stmt in stmts) {
+                            for (ae in stmt.findAll(AssignExpr::class.java)) {
+                                (ae.target as? NameExpr)?.let { mutatedVars += it.nameAsString }
+                            }
+                            for (ue in stmt.findAll(UnaryExpr::class.java)) {
+                                (ue.expression as? NameExpr)?.let { mutatedVars += it.nameAsString }
+                            }
+                        }
+                        val deferIndices = mutableListOf<Int>()
+                        for (idx in 0 until stmts.size) {
+                            val stmt = stmts[idx]
+                            val stmtText = stmt.toString()
+                            if ("onRenderManagerReady(" in stmtText) continue
+                            if (stmt is ExpressionStmt && stmt.expression is VariableDeclarationExpr) {
+                                val vde = stmt.expression as VariableDeclarationExpr
+                                for (v in vde.variables) {
+                                    val initText = v.initializer.map { it.toString() }.orElse("")
+                                    if ("getRenderItem(" in initText && "getRenderManager(" !in initText) {
+                                        renderItemLocals += v.nameAsString
+                                    }
+                                }
+                            }
+                            val usesDeferredVar = deferredVars.any { dv ->
+                                stmt.findAll(NameExpr::class.java).any { it.nameAsString == dv }
+                            }
+                            if ("getRenderManager(" in stmtText || "entityRenderMap" in stmtText || usesDeferredVar) {
+                                deferIndices += idx
+                                if (stmt is ExpressionStmt && stmt.expression is VariableDeclarationExpr) {
+                                    (stmt.expression as VariableDeclarationExpr).variables.forEach {
+                                        deferredVars += it.nameAsString
+                                    }
+                                }
+                            } else if (stmt is ExpressionStmt && stmt.expression is VariableDeclarationExpr) {
+                                (stmt.expression as VariableDeclarationExpr).variables.forEach {
+                                    declaredBeforeOrOutside += it.nameAsString
+                                }
+                            }
+                        }
+                        if (deferIndices.isEmpty()) continue
+                        val nonEffectivelyFinalLocals = mutatedVars.intersect(declaredBeforeOrOutside) - renderItemLocals
+                        val runs = mutableListOf<Pair<Int, Int>>()
+                        var runStart = deferIndices[0]
+                        var runPrev = deferIndices[0]
+                        for (k in 1 until deferIndices.size) {
+                            val cur = deferIndices[k]
+                            if (cur == runPrev + 1) {
+                                runPrev = cur
+                            } else {
+                                runs += runStart to runPrev
+                                runStart = cur
+                                runPrev = cur
+                            }
+                        }
+                        runs += runStart to runPrev
+
+                        for ((start, end) in runs.asReversed()) {
+                            val runStmts = (start..end).map { stmts[it] }
+                            fun hasBadJump(node: com.github.javaparser.ast.Node): Boolean {
+                                if (node is ObjectCreationExpr && node.anonymousClassBody.isPresent) return false
+                                if (node is LambdaExpr) return false
+                                if (node is ReturnStmt) return true
+                                val inLoopOrSwitch = node.findAncestor(ForStmt::class.java).isPresent ||
+                                    node.findAncestor(ForEachStmt::class.java).isPresent ||
+                                    node.findAncestor(WhileStmt::class.java).isPresent ||
+                                    node.findAncestor(DoStmt::class.java).isPresent ||
+                                    node.findAncestor(SwitchStmt::class.java).isPresent
+                                if ((node is BreakStmt || node is ContinueStmt) && !inLoopOrSwitch) return true
+                                return node.childNodes.any { hasBadJump(it) }
+                            }
+                            if (runStmts.any { hasBadJump(it) }) continue
+                            val referencedNames = runStmts.flatMap { it.findAll(NameExpr::class.java) }.mapTo(HashSet()) { it.nameAsString }
+                            if (nonEffectivelyFinalLocals.any { it in referencedNames }) continue
+
+                            val innerLines = mutableListOf<String>()
+                            for (riVar in renderItemLocals) {
+                                if (riVar in referencedNames && runStmts.none { rs ->
+                                        rs.findAll(VariableDeclarator::class.java).any { it.nameAsString == riVar }
+                                    }) {
+                                    innerLines += "net.minecraft.client.renderer.RenderItem $riVar = net.minecraft.client.Minecraft.getMinecraft().getRenderItem();"
+                                }
+                            }
+                            runStmts.forEach { innerLines += it.toString().trim() }
+                            val oldText = runStmts.joinToString("\n") { it.toString().trim() }
+                            val lineNum = runStmts.first().begin.map { it.line }.orElse(1)
+                            val wrappedStmt = StaticJavaParser.parseStatement(
+                                """
+                                $legacyModelsFqn.onRenderManagerReady(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        ${innerLines.joinToString("\n        ")}
+                                    }
+                                });
+                                """.trimIndent()
+                            )
+                            stmts[start].replace(wrappedStmt)
+                            for (rmIdx in end downTo start + 1) {
+                                stmts.removeAt(rmIdx)
+                            }
+                            changes += Change(
+                                relative,
+                                lineNum,
+                                "Defer RenderManager entity renderer registration until RenderManager is initialized",
+                                oldText,
+                                wrappedStmt.toString(),
+                                Confidence.HIGH,
+                                "forge189-1122-defer-render-manager"
+                            )
+                            modified = true
                         }
                     }
                 }

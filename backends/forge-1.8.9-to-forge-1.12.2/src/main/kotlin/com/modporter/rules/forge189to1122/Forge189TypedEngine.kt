@@ -697,6 +697,18 @@ internal class Forge189TypedEngine(
             }
         }
 
+        // Replace Arrays.asList(mainInventory/armorInventory) directly with the NonNullList<ItemStack> field
+        if (owner == "java.util.Arrays" && method.name == "asList" && call.arguments.size == 1) {
+            val arg = call.arguments[0]
+            if (isInventoryArrayField(arg) != null) {
+                unit.exprPlans += Plan(call, depth(call)) {
+                    call.replace(arg.clone())
+                }
+                edits += Edit(unit.file, line(call), "forge189-1122-inventory-aslist", call.toString(), arg.toString())
+                return
+            }
+        }
+
         // Normalize anonymous enum-constant subclasses (e.g. 1.12.2 EnumEnchantmentType$11) when unwrapping runtime Class<?>
         if (owner == "com.google.common.primitives.Primitives" && method.name == "unwrap" && call.arguments.size == 1) {
             markCompatUsed("LegacyTypes")
@@ -1823,6 +1835,12 @@ internal class Forge189TypedEngine(
 
         val key = sdkAncestors.firstNotNullOfOrNull { up ->
             "$up#$name$matchedParams".takeIf { rules.override(it) != null }
+        } ?: sdkAncestors.firstNotNullOfOrNull { up ->
+            source.declaredMethods(up).firstNotNullOfOrNull { m ->
+                if (m.name == name && !m.isStatic && matchesGenericOverride(params, m.params)) {
+                    "$up#$name${m.params}".takeIf { rules.override(it) != null }
+                } else null
+            }
         } ?: "$sdkOwner#$name$matchedParams"
 
         // Ensure null/casted-null returns from ItemStack-returning overrides return ItemStack.EMPTY, and wrap nullable returns with nonNull
