@@ -138,9 +138,11 @@ internal object NeoBackportDeveloper {
                     failure.message.orEmpty().replace(Regex("""\p{C}"""), " ").take(320)))
             }
             Files.createDirectories(log.parent)
+            val observation = H1JavaOrigin.observe(stage, workspace)
+            observation.unavailable?.let { details += "Java producer observation unavailable: " + it }
             Files.createFile(log)
             val command = listOf("sh", "./gradlew", "--offline", "--no-daemon", "--console=plain",
-                "-Dorg.gradle.java.home=" + java, "build")
+                "-Dorg.gradle.java.home=" + java) + observation.arguments()
             val stdout = ProcessBuilder(command).directory(stage.toFile()).redirectErrorStream(true).redirectOutput(log.toFile())
             stdout.environment()["JAVA_HOME"] = java.toString()
             stdout.environment()["PATH"] = java.resolve("bin").toString() + File.pathSeparator + System.getenv("PATH").orEmpty()
@@ -175,6 +177,14 @@ internal object NeoBackportDeveloper {
                 return Outcome("JAR_UNBOUND_NOT_BUILT", details + ("JavaFML archive check failed: " +
                     failure.message.orEmpty().replace(Regex("""\p{C}"""), " ").take(320)),stage = stage)
             }
+            val identity = try {
+                observation.verify(jar, digest)
+            } catch (failure: Exception) {
+                retain = true
+                return Outcome("JAR_UNBOUND_NOT_BUILT", details + linkage + "Gradle exit: 0" +
+                    ("Java producer check failed: " +
+                        failure.message.orEmpty().replace(Regex("""\p{C}"""), " ").take(320)), stage = stage)
+            }
             if (dependencies.carriesJSpecify && !NeoBackportJSpecify.verified(jar)) {
                 retain = true
                 return Outcome("JAR_UNBOUND_NOT_BUILT", details +
@@ -184,7 +194,7 @@ internal object NeoBackportDeveloper {
                 retain = true
                 return Outcome("JAR_UNBOUND_NOT_BUILT", details + "JAR changed during archive checks", stage = stage)
             }
-            val evidence = listOf(linkage, "Build command: " + command.joinToString(" "), "Gradle exit: 0",
+            val evidence = listOf(linkage, identity, "Build command: " + command.joinToString(" "), "Gradle exit: 0",
                 "Candidate: " + stage.relativize(jar).invariantSeparatorsPathString + "; SHA-256 " + digest,
                 "Gradle log: " + LOG + "; SHA-256 " + sha256(log), "Strict acceptance: NOT RUN")
             Files.writeString(report, Outcome("BUILT_NOT_STRICT", details + evidence).text(), CREATE_NEW)

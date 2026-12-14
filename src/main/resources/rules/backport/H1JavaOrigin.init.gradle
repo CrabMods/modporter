@@ -1,0 +1,248 @@
+import org.gradle.api.configuration.BuildFeatures
+import org.gradle.api.plugins.JavaPlugin
+import javax.inject.Inject
+import org.gradle.api.tasks.compile.JavaCompile
+import org.gradle.api.tasks.SourceSetContainer
+import org.gradle.api.tasks.SourceSet
+import org.gradle.api.tasks.bundling.Jar
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
+
+abstract class H1BuildFeatures {
+    @Inject abstract BuildFeatures getFeatures()
+}
+
+// H1 trusted single-root Java project diagnostic. Never alter source sets,
+// task actions, dependency resolution, activation of skipped tasks, or caches.
+if (gradle.parent != null) return
+gradle.projectsEvaluated {
+    def root = gradle.rootProject
+    def unbound = { String reason ->
+        root.logger.lifecycle('H1 direct Java producer UNBOUND (not a candidate): ' + reason)
+    }
+    // The command asks only for :build. Never request someone else's task
+    // under our observer names, and do not select a compiler or archiver.
+    def compiler, pack, buildTask, main, originTask, archiveTask
+    def reserved = ['modporterH1JavaOrigin', 'modporterH1JavaArchive']
+    def conflict = { reserved.any { root.tasks.names.contains(it) } }
+    // Exclude finalizers or order-only relations: check hard dependencies.
+    def owns = { consumer, producer, graph ->
+        def seen = new HashSet()
+        def pending = new ArrayDeque()
+        pending.add(consumer)
+        while (!pending.isEmpty()) {
+            def next = pending.removeFirst()
+            if (!seen.add(next)) continue
+            if (seen.size() > 8192) throw new GradleException('Oversized producer graph')
+            if (next == producer) return true
+            next.taskDependencies.getDependencies(next).findAll { graph.hasTask(it) }.each { pending.add(it) }
+        }
+        return false
+    }
+    // Check only the ordinary direct or single lifecycle hop here. Walking
+    // every dependency at configuration time can resolve unrelated producer
+    // inputs (including test classpaths). The selected graph is checked below.
+    def edge = { consumer, producer, lifecycle ->
+        def deps = consumer.taskDependencies.getDependencies(consumer)
+        if (deps.contains(producer)) return true
+        def mid = deps.find { it.path == lifecycle }
+        return mid != null && mid.taskDependencies.getDependencies(mid).contains(producer)
+    }
+    try {
+        def features = root.objects.newInstance(H1BuildFeatures).features
+        if (features.configurationCache.active.get() || features.isolatedProjects.active.get()) {
+            unbound('Configuration cache or isolated projects require a separate observer')
+            return
+        }
+        if (!gradle.startParameter.offline || gradle.gradleVersion != '8.14.4' ||
+            root.allprojects.size() != 1 || root.gradle.includedBuilds || !root.plugins.hasPlugin(JavaPlugin)) {
+            unbound('Expected the pinned offline, single-root Java project')
+            return
+        }
+        if (conflict()) {
+            unbound('An observer task name is already owned by the project')
+            return
+        }
+        main = root.extensions.findByType(SourceSetContainer)?.findByName(SourceSet.MAIN_SOURCE_SET_NAME)
+        if (main == null) {
+            unbound('No ordinary Java main source set')
+            return
+        }
+        if (![main.compileJavaTaskName, main.jarTaskName, 'build'].every { root.tasks.names.contains(it) }) {
+            unbound('Missing native Java project tasks')
+            return
+        }
+        compiler = root.tasks.findByName(main.compileJavaTaskName)
+        pack = root.tasks.findByName(main.jarTaskName)
+        buildTask = root.tasks.findByName('build')
+        def ordinary = { task, kind -> task != null &&
+            (task.getClass() == kind || task.getClass().superclass == kind) }
+        if (!ordinary(compiler, JavaCompile) || !ordinary(pack, Jar) || buildTask == null ||
+            compiler.path != ':compileJava' || pack.path != ':jar') {
+            unbound('Custom compiler, archive or producer chain')
+            return
+        }
+        // Require hard upstream dependencies before adding any observer.
+        // Recheck the selected tasks later in case callbacks change the graph.
+        if (!edge(buildTask,pack,':assemble') || !edge(pack,compiler,':classes')) {
+            unbound('Build does not own the main JAR through the Java compiler')
+            return
+        }
+        // Projects may register their own names in later lifecycle callbacks.
+        // Use only these fresh providers, never a task looked up by name.
+        def suffix = '_' + UUID.randomUUID().toString().replace('-', '')
+        originTask = root.tasks.register(reserved[0] + suffix)
+        archiveTask = root.tasks.register(reserved[1] + suffix)
+    } catch (Exception failure) {
+        unbound('Unsupported producer lookup: ' + failure.class.simpleName)
+        return
+    }
+    def outcomeOf = { task ->
+        def st = task.state
+        if (!task.enabled || !st.executed || st.failure != null || st.noSource)
+            throw new GradleException("Unproved H1 task state: " + task.path)
+        if (st.skipMessage == 'FROM-CACHE') return 'CACHE'
+        if (st.skipMessage == 'UP-TO-DATE' && st.upToDate) return 'CURRENT'
+        if (!st.skipped && st.didWork && st.skipMessage == null) return 'EXECUTED'
+        throw new GradleException("No current H1 task output: " + task.path)
+    }
+    def base = root.projectDir.toPath().toRealPath()
+    def destination = base.resolve('.modporter')
+    def origin = destination.resolve('h1-java-origin.tsv')
+    def receipt = destination.resolve('h1-java-archive.tsv')
+    def write = { Path file, String text ->
+        if (destination.toRealPath() != destination ||
+            !Files.isDirectory(destination,LinkOption.NOFOLLOW_LINKS) ||
+            text.getBytes('UTF-8').length > 16777216)
+            throw new GradleException('Invalid H1 evidence location or size')
+        Files.writeString(file,text,StandardOpenOption.CREATE_NEW)
+    }
+    def normalize = { Path path ->
+        def name = base.relativize(path).toString().replace(File.separatorChar,'/' as char)
+        if (!path.startsWith(base) || path == base || name.length() > 1024 ||
+            name =~ /[\p{Cntrl}:\\]/) throw new GradleException('Unsupported H1 producer path')
+        return name
+    }
+    def observe = { Closure action ->
+        try {
+            if (conflict()) {
+                unbound('A project observer name was registered later')
+                return
+            }
+            action.call()
+        } catch (GradleException unsupported) {
+            unbound(unsupported.message)
+        } catch (Exception failure) {
+            unbound('Invalid observation: ' + failure.class.simpleName)
+        }
+    }
+    String originHash = null
+    originTask.configure {
+        group = 'verification'
+        doLast {
+            observe {
+                def outcome = outcomeOf(compiler)
+                if (compiler.actions.size() != 1 || pack.actions.size() != 1)
+                    throw new GradleException('Additional H1 compile or archive actions need separate output proof')
+                if (pack.state.executed || !pack.enabled || !buildTask.enabled ||
+                    compiler.javaCompiler.get().metadata.languageVersion.asInt() != 21)
+                    throw new GradleException('H1 compiler did not precede the selected main archive')
+                def graph = gradle.taskGraph
+                if (!graph.hasTask(buildTask) || !graph.hasTask(pack) || !graph.hasTask(compiler) ||
+                    !owns(buildTask,pack,graph) || !owns(pack,compiler,graph))
+                    throw new GradleException('Unproved H1 build to JAR to main Java edge')
+                def directory = compiler.destinationDirectory.get().asFile.toPath().toAbsolutePath().normalize()
+                def roots = main.output.classesDirs.files.collect { it.toPath().toAbsolutePath().normalize() }
+                if (main.java.destinationDirectory.get().asFile.toPath().toAbsolutePath().normalize() != directory ||
+                    roots != [directory] || directory == base || !directory.startsWith(base) ||
+                    directory.toRealPath() != directory || !Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS))
+                    throw new GradleException('Ambiguous H1 compiler output root')
+                def archive = pack.archiveFile.get().asFile.toPath().toAbsolutePath().normalize()
+                // A distinct scheduled producer claiming these same paths could
+                // have postprocessed them before the snapshot or archive.
+                graph.allTasks.findAll { it != compiler && it != pack }.each { other ->
+                    other.outputs.files.files.each { claimed ->
+                        def output = claimed.toPath().toAbsolutePath().normalize()
+                        if (output.startsWith(directory) || directory.startsWith(output) ||
+                            archive.startsWith(output) || output.startsWith(archive))
+                            throw new GradleException('Overlapping H1 producer output: ' + other.path)
+                    }
+                }
+                def rows = [['H1-ORIGIN-1',gradle.gradleVersion,buildTask.path,compiler.path,pack.path,outcome],
+                            ['DIR',normalize(directory)],['JAR',normalize(archive)]]
+                long total = 0L
+                def add = { String kind, Path file ->
+                    if (!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) || file.toRealPath() != file)
+                        throw new GradleException('Unexpected H1 source or compiler file')
+                    def size = Files.size(file)
+                    if (size > 1048576L || (total += size) > 134217728L || rows.size() >= 40963)
+                        throw new GradleException('Unbounded H1 compiler output')
+                    byte[] b = Files.newInputStream(file).withCloseable { it.readNBytes((int)size + 1) }
+                    if (b.length != size) throw new GradleException('Unstable H1 compiler output')
+                    rows << [kind,MessageDigest.getInstance('SHA-256').digest(b).encodeHex().toString(),normalize(file)]
+                }
+                def sources = compiler.source.files.collect { it.toPath().toAbsolutePath().normalize() }.sort()
+                if (sources.isEmpty() || sources.size() > 8192) throw new GradleException('Missing Java sources')
+                sources.each { add('SRC',it) }
+                def outputs = []
+                Files.walk(directory).withCloseable { stream ->
+                    stream.limit(65537).forEach { p -> outputs.add(p) }
+                }
+                if (outputs.size() > 65536) throw new GradleException('Unbounded main Java classes')
+                outputs.sort().each { file ->
+                    if (!Files.isDirectory(file,LinkOption.NOFOLLOW_LINKS)) {
+                        if (!file.toString().endsWith('.class')) throw new GradleException('Unknown Java output')
+                        add('CLS',file)
+                    }
+                }
+                rows << ['END']
+                def contents = rows.collect { it.join('\t') }.join('\n') + '\n'
+                write(origin,contents)
+                originHash = MessageDigest.getInstance('SHA-256').digest(contents.getBytes('UTF-8')).encodeHex().toString()
+            }
+        }
+    }
+    archiveTask.configure {
+        group = 'verification'
+        doLast {
+            observe {
+                def status = outcomeOf(pack)
+                def buildState = buildTask.state
+                if (!buildTask.enabled || !buildState.executed || buildState.failure != null ||
+                    buildState.noSource || (buildState.skipped && !buildState.upToDate) ||
+                    outcomeOf(originTask.get()) != 'EXECUTED')
+                    throw new GradleException('Unverified H1 build or origin observation')
+                def file = pack.archiveFile.get().asFile.toPath().toAbsolutePath().normalize()
+                def path = normalize(file)
+                def hash = { Path item, long limit ->
+                    if (item.toRealPath() != item || !Files.isRegularFile(item,LinkOption.NOFOLLOW_LINKS))
+                        throw new GradleException('Invalid H1 origin or archive')
+                    def sha = MessageDigest.getInstance('SHA-256')
+                    byte[] buffer = new byte[65536]
+                    long count = 0
+                    Files.newInputStream(item).withCloseable { input ->
+                        int n
+                        while ((n = input.read(buffer)) >= 0) {
+                            if ((count += n) > limit) throw new GradleException('Oversized H1 evidence')
+                            sha.update(buffer,0,n)
+                        }
+                    }
+                    if (!count) throw new GradleException('No H1 evidence')
+                    return sha.digest().encodeHex().toString()
+                }
+                if (originHash == null || hash(origin,16777216L) != originHash)
+                    throw new GradleException('Missing or altered H1 origin')
+                write(receipt,['H1-ARCHIVE-1',pack.path,status,originHash,
+                    hash(file,536870912L),path].join('\t') + '\n')
+            }
+        }
+    }
+    // Never force an ordering between production tasks. If a later graph
+    // change prevents the preferred order, refuse only the observation.
+    compiler.finalizedBy(originTask)
+    pack.shouldRunAfter(originTask)
+    buildTask.finalizedBy(archiveTask)
+}

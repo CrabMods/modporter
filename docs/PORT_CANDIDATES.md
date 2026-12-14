@@ -120,7 +120,45 @@ Unexpected generated classes, archive aliases, multi-release layouts and additio
 source roots outside this contract require their own evidence. They are not a
 reason to strip code, rewrite loader metadata or pick a convenient sibling JAR.
 
-This is a bounded structural check on the resulting archive. It does **not**
-establish byte identity with the output of a particular compiler, reobfuscation
-or shading task, nor does it prove method bodies, linkage or behavior. `BUILT_NOT_STRICT` is not a launch, a Linux receipt
-or permission to substitute an upstream artifact for the real first hop.
+This is a structural check. **Separately**, for the trusted offline direct
+Java 21 build (pinned Gradle 8.14.4), require output identity before recording
+`BUILT_NOT_STRICT`. Two observation tasks do not request compilation or
+packaging, attach production task actions, disable caches or replace the
+requested build. Only the native `:build` task is requested.
+Before attaching observers, require that `:build` owns `:jar` directly or
+through `:assemble`, and that `:jar` owns `:compileJava` directly or through
+`:classes`. Never impose a hard ordering between production tasks. For a
+valid observation, the first finalizer must run after `:compileJava` and
+before `:jar`; the second checks the selected archive after `:build`.
+The developer invocation and evidence are recorded in
+`.modporter/h1-developer-receipt.txt`:
+
+- `h1-java-origin.tsv` records the main input and output files, SHA-256s,
+  task result and actual source-set output directory. No fixed class directory
+  is assumed. The input set must match the translation recorded before Gradle.
+- `h1-java-archive.tsv` binds that observation to the final producer path and
+  SHA-256. Compare every primary class and its bytes one-to-one, including
+  nested classes, and recheck the inputs, outputs and JAR. An approved
+  Jar-in-Jar library is checked by its own carrier contract.
+- `EXECUTED`, `CURRENT` (up-to-date) and `CACHE` (restored) are distinct.
+  The latter two are not fresh compilation. JAR naming, JavaFML ownership,
+  even a matching outer digest alone do not replace these checks.
+
+A successful native build without the observations or matching bytes remains
+`JAR_UNBOUND_NOT_BUILT` in the developer lane (no published candidate or
+next-hop input). A real nonzero Gradle exit remains a build failure. Unproven
+graphs such as mixed class outputs, custom compile/archive actions, shading,
+reobfuscation, isolated projects or configuration-cache execution require their
+own producer proof. Do not disable configuration caching just to obtain a
+passing observation. Observer names in use or missing ordinary source sets
+do not select project-defined observer tasks. If producer-specific preflight
+cannot prepare a fresh observation (including a stale evidence path), run
+the native build once without it and refuse the candidate. Core source,
+wrapper, staging and reserved developer log/receipt checks still apply before
+any execution.
+
+This binds the outputs of a trusted build, not arbitrary scripts, toolchain
+internals, cache provenance, or an independent recompilation. Neither check
+proves semantic equivalence, linkage or behavior. `BUILT_NOT_STRICT` is not
+a launch, a Linux receipt or permission to substitute an upstream artifact
+for the real first hop.
