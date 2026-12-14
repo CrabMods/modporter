@@ -101,3 +101,26 @@ artifact-specific gate, publishes it and resolves it for dependents:
 Keep current pins, necessary source fixtures and current evidence. Recycle
 superseded intermediate trees using the reviewed cleanup helper; avoid retaining
 every generation round.
+
+### NeoForge 26.1.2 to 1.21.1: developer build boundary
+
+An offline Gradle success and a JAR with any class are not proof that the translated
+mod was packaged. This check covers only a single-root Java 21 project with
+`src/main/java` and `src/main/resources/META-INF/neoforge.mods.toml`.
+The developer build records the translated TOML, top-level Java declarations
+and each JavaFML entrypoint's
+physical distribution **before** running Gradle. It checks the resulting archive
+against that proposal, requiring a single byte-identical metadata file with
+no directory or descendant at its path. No archive file may also name
+an explicit or implicit directory, in either entry order. It checks the top-level class
+names, Java nest ownership, visible
+`@Mod` IDs and the single public constructor's distinct supported injections.
+It preserves a client-only declaration as client-only, not evidence of server load.
+Unexpected generated classes, archive aliases, multi-release layouts and additional
+source roots outside this contract require their own evidence. They are not a
+reason to strip code, rewrite loader metadata or pick a convenient sibling JAR.
+
+This is a bounded structural check on the resulting archive. It does **not**
+establish byte identity with the output of a particular compiler, reobfuscation
+or shading task, nor does it prove method bodies, linkage or behavior. `BUILT_NOT_STRICT` is not a launch, a Linux receipt
+or permission to substitute an upstream artifact for the real first hop.

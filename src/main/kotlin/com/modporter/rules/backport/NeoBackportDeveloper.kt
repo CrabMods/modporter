@@ -131,6 +131,12 @@ internal object NeoBackportDeveloper {
             }
             for (edit in changes) if (edit.before != edit.after) Files.writeString(edit.file, edit.after)
             if (dependencies.carriesJSpecify) NeoBackportJSpecify.stage(stage)
+            val javaFml = try {
+                H1JavaFml.capture(stage,metadata)
+            } catch (failure: Exception) {
+                return Outcome("SOURCE_BLOCKED_NOT_BUILT", details + ("JavaFML source check failed: " +
+                    failure.message.orEmpty().replace(Regex("""\p{C}"""), " ").take(320)))
+            }
             Files.createDirectories(log.parent)
             Files.createFile(log)
             val command = listOf("sh", "./gradlew", "--offline", "--no-daemon", "--console=plain",
@@ -156,18 +162,30 @@ internal object NeoBackportDeveloper {
             val jars = Files.list(buildRoot).use { entries ->
                 entries.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".jar") }.sorted().toList()
             }
-            if (jars.size != 1 || !modJar(jars.single())) {
+            if (jars.size != 1) {
                 retain = true
                 return Outcome("JAR_UNBOUND_NOT_BUILT", details + "Gradle completed without exactly one NeoForge mod JAR at build/libs", stage = stage)
             }
             val jar = jars.single()
+            val digest = sha256(jar)
+            val linkage = try {
+                H1JavaFml.artifact(jar,javaFml)
+            } catch (failure: Exception) {
+                retain = true
+                return Outcome("JAR_UNBOUND_NOT_BUILT", details + ("JavaFML archive check failed: " +
+                    failure.message.orEmpty().replace(Regex("""\p{C}"""), " ").take(320)),stage = stage)
+            }
             if (dependencies.carriesJSpecify && !NeoBackportJSpecify.verified(jar)) {
                 retain = true
                 return Outcome("JAR_UNBOUND_NOT_BUILT", details +
                     "JSpecify runtime carrier, nested version or license does not match", stage = stage)
             }
-            val evidence = listOf("Build command: " + command.joinToString(" "), "Gradle exit: 0",
-                "Candidate: " + stage.relativize(jar).invariantSeparatorsPathString + "; SHA-256 " + sha256(jar),
+            if (sha256(jar) != digest) {
+                retain = true
+                return Outcome("JAR_UNBOUND_NOT_BUILT", details + "JAR changed during archive checks", stage = stage)
+            }
+            val evidence = listOf(linkage, "Build command: " + command.joinToString(" "), "Gradle exit: 0",
+                "Candidate: " + stage.relativize(jar).invariantSeparatorsPathString + "; SHA-256 " + digest,
                 "Gradle log: " + LOG + "; SHA-256 " + sha256(log), "Strict acceptance: NOT RUN")
             Files.writeString(report, Outcome("BUILT_NOT_STRICT", details + evidence).text(), CREATE_NEW)
             require(!Files.exists(out, NOFOLLOW_LINKS)) { "Output appeared while building; no candidate published" }
@@ -262,13 +280,6 @@ internal object NeoBackportDeveloper {
         active.descendants().forEach(ProcessHandle::destroyForcibly)
         active.destroyForcibly()
     }
-
-    private fun modJar(jar: Path): Boolean = runCatching {
-        java.util.zip.ZipFile(jar.toFile()).use { zip ->
-            zip.getEntry("META-INF/neoforge.mods.toml")?.let { !it.isDirectory && it.size > 0 } == true &&
-                zip.entries().asSequence().any { !it.isDirectory && it.name.endsWith(".class") }
-        }
-    }.getOrDefault(false)
 
     private fun sha256(file: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")
