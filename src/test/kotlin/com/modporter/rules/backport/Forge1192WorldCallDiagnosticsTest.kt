@@ -111,4 +111,49 @@ class Forge1192WorldCallDiagnosticsTest {
         peer.writeText("package example; class Peer {}")
         check(sample, 7 to light, 8 to solid)
     }
+
+    private fun nestedUnit(): Path {
+        val unit = root.resolve("src/support/unit")
+        val peer = unit.resolve("src/main/java/example/Peer.java")
+        peer.parent.createDirectories()
+        unit.resolve("settings.gradle").writeText("rootProject.name = 'support'")
+        unit.resolve("build.gradle").writeText("// source witness")
+        peer.writeText(sample.replace("class Query", "class Peer"))
+        return unit
+    }
+
+    @Test fun nestedCallsAreWitnessesButOnlyMainCallsAreReported() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val before = peer.readText()
+        check(sample, 7 to light, 8 to solid)
+        assertEquals(before, peer.readText())
+    }
+
+    @Test fun nestedDeclarationsCanInvalidateNativeAttribution() {
+        val peer = nestedUnit().resolve("src/test/java/unrelated/Peer.java")
+        peer.parent.createDirectories()
+        val duplicate = "package net.minecraft.world.level.chunk; class LevelChunk {}"
+        peer.writeText(duplicate)
+        check(sample)
+        assertEquals(duplicate, peer.readText())
+        peer.writeText("package example; class net {}")
+        check(sample)
+        peer.writeText("package nearby; class LevelChunk {}")
+        check(sample, 7 to light, 8 to solid)
+    }
+
+    @Test fun overlappingNestedGraphsDoNotJustifyAnOwner() {
+        val child = nestedUnit().resolve("src/support")
+        child.resolve("src/main/java").createDirectories()
+        child.resolve("src/main/java/Stub.java").writeText("class Stub {}")
+        child.resolve("settings.gradle").writeText("rootProject.name = 'overlap'")
+        child.resolve("build.gradle").writeText("// nested project")
+        check(sample)
+    }
+
+    @Test fun otherNestedLanguagesPreventAttribution() {
+        val unit = nestedUnit()
+        unit.resolve("src/main/java/example/Foreign.kt").writeText("package example")
+        check(sample)
+    }
 }

@@ -45,7 +45,10 @@ internal object Forge1192WorldCallDiagnostics : Pass {
 
     private fun inspect(root: Path): PassResult {
         val none = PassResult(name, emptyList())
-        val sources = Forge1192JavaSources.snapshotWithPeers(root) ?: return none
+        val ordinary = Forge1192JavaSources.snapshotWithPeers(root)
+        val witness = if (ordinary == null) Forge1192JavaSources.coordinateWitness(root) else null
+        // Nested sources can disprove a native owner, never contribute diagnostics.
+        val sources = ordinary ?: witness?.java ?: return none
         val main = root.resolve("src/main/java")
         val candidates = sources.filter { (file, source) ->
             file.startsWith(main) && ("isSolid" in source || "initializeLightSources" in source) &&
@@ -83,7 +86,10 @@ internal object Forge1192WorldCallDiagnostics : Pass {
                 }
             }
         }
-        if (refusals.isEmpty() || sources != Forge1192JavaSources.snapshotWithPeers(root)) return none
+        if (refusals.isEmpty()) return none
+        val stable = if (witness == null) sources == Forge1192JavaSources.snapshotWithPeers(root)
+            else witness == Forge1192JavaSources.coordinateWitness(root)
+        if (!stable) return none
         return PassResult(name, emptyList(), refusals = refusals)
     }
 
