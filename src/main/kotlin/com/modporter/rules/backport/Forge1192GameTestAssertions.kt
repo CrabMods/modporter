@@ -79,6 +79,9 @@ internal object Forge1192GameTestAssertions : Pass {
     internal fun verifyFlow(holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>): Set<String> =
         verifyFlow(holder, calls, "GameTest")
 
+    internal fun verifyQualifiedFlow(holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>): Set<String> =
+        verifyFlow(holder, calls, TEST)
+
     private fun verifyFlow(
         holder: ClassOrInterfaceDeclaration, calls: List<MethodCallExpr>, annotation: String,
     ): Set<String> {

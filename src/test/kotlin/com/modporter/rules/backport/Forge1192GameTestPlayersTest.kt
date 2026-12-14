@@ -158,6 +158,90 @@ class Forge1192GameTestPlayersTest {
         assertEquals("package other; class Player {}", peer.readText())
     }
 
+    private val qualified = """
+        package verify;
+        import net.minecraft.gametest.framework.GameTestHelper;
+        import net.minecraftforge.gametest.GameTestHolder;
+        @GameTestHolder("testactors")
+        public final class ActorTests {
+            @net.minecraft.gametest.framework.GameTest(template = "empty")
+            public static void checkRole(GameTestHelper helper) {
+                var actor = helper.makeMockSurvivalPlayer();
+                helper.assertFalse(actor.isCreative(), "expected survival");
+            }
+        }
+    """.trimIndent()
+
+    private fun witness(): Path {
+        val project = root.resolve("src/fixtures/example")
+        val peer = project.resolve("src/main/java/peer/Marker.java")
+        peer.parent.createDirectories()
+        project.resolve("settings.gradle").writeText("// Static witness only")
+        project.resolve("build.gradle").writeText("// Static witness only")
+        peer.writeText("package peer; final class Marker {}")
+        return peer
+    }
+
+    @Test fun aWitnessedQualifiedTestKeepsPlayerInferenceAndAssertionOrder() {
+        put(qualified)
+        assertTrue(gate.apply(root).refusals.isNotEmpty())
+        assertEquals(qualified, path.readText())
+        val peer = witness()
+        val marker = peer.readText()
+        assertEquals(2, Forge1192GameTestAssertions.apply(root).changes.size)
+        val checked = path.readText()
+        val dry = gate.analyze(root)
+        assertEquals(2, dry.changes.size)
+        assertEquals(checked, path.readText())
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(dry.changes, gate.apply(root).changes)
+        val result = path.readText()
+        assertTrue("var actor = modporter\$survivalActor(helper);" in result)
+        assertTrue("private static net.minecraft.world.entity.player.Player modporter\$survivalActor(" in result)
+        assertTrue("modporter\$checkGameTest(helper, false, actor.isCreative()," in result)
+        assertTrue("@net.minecraft.gametest.framework.GameTest(" in result)
+        assertEquals(marker, peer.readText())
+        assertTrue(gate.apply(root).changes.isEmpty())
+    }
+
+    @Test fun witnessedActorsRequireNativeDirectRolesAndClosedPeers() {
+        val peer = witness()
+        val marker = peer.readText()
+        for (bad in listOf(
+            qualified.replace("@net.minecraft.gametest.framework.GameTest(", "@foreign.GameTest("),
+            qualified.replace("checkRole(GameTestHelper", "checkRole(foreign.GameTestHelper"),
+            qualified.replace("package verify;", "package verify; import other.*;"),
+            qualified.replace("public final class", "@local.Mixin public final class"),
+            qualified.replace("class ActorTests {", "class ActorTests extends Parent {"),
+            qualified.replace("var actor", "net.minecraft.world.entity.player.Player actor"),
+            qualified.replace("actor.isCreative()", "actor == null"),
+            qualified.replace("var actor = helper.", "var actor = other."),
+            qualified.replace("actor.isCreative()", "Reader.item(actor) != null"),
+            qualified.replace("helper.assertFalse", "actor.setItemInHand(side, item); helper.assertFalse"),
+            qualified.replace("helper.assertFalse", "new ServerPlayer(server, level, profile); helper.assertFalse"),
+        )) {
+            put(bad)
+            val held = gate.apply(root)
+            assertTrue(held.changes.isEmpty() && held.refusals.isNotEmpty(), bad)
+            assertEquals(bad, path.readText())
+            assertEquals(marker, peer.readText())
+        }
+        put(qualified)
+        for (foreign in listOf(
+            "package peer; class Marker extends net.minecraft.gametest.framework.GameTestHelper {}",
+            "package net.minecraft.world.entity.player; class Player {}",
+            "package peer; class net {}",
+            "package peer; class Marker { void test(){ ActorTests.checkRole(helper); } }",
+            "package peer; @local.Mixin class Marker {}",
+        )) {
+            peer.writeText(foreign)
+            val held = gate.apply(root)
+            assertTrue(held.changes.isEmpty() && held.refusals.isNotEmpty(), foreign)
+            assertEquals(qualified, path.readText())
+            assertEquals(foreign, peer.readText())
+        }
+    }
+
     @Test fun inheritedMemberTypesCanHideTheInspectedPlayerOverload() {
         val reader = path.resolveSibling("LocalRead.java")
         val base = path.resolveSibling("ReadBase.java")

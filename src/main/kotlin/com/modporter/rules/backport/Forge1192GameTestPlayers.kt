@@ -72,6 +72,7 @@ internal object Forge1192GameTestPlayers : Pass {
     // A same-package, unambiguous static item reader is the only extra hop.
     private fun verifyUses(
         method: MethodDeclaration, id: String, suite: CompilationUnit? = null,
+        roleOnly: Boolean = false,
     ): Set<ItemRead> {
         val reads = mutableSetOf<ItemRead>()
         val uses = method.findAll(NameExpr::class.java).filter { it.nameAsString == id }
@@ -88,6 +89,7 @@ internal object Forge1192GameTestPlayers : Pass {
             val call = ref.parentNode.orElseThrow() as MethodCallExpr
             require(call.typeArguments.isEmpty)
             val target = call.scope.orElseThrow()
+            if (roleOnly) require(target === ref && call.nameAsString in setOf("isCreative", "isSpectator"))
             if (target === ref) {
                 require(safe[call.nameAsString] == call.arguments.size)
                 continue
@@ -190,7 +192,7 @@ internal object Forge1192GameTestPlayers : Pass {
         require((stmts.last() as ReturnStmt).expression.orElseThrow().named(player.nameAsString))
     }
 
-    private fun plan(file: Path, source: String, u: CompilationUnit): Plan? {
+    private fun plan(file: Path, source: String, u: CompilationUnit, witnessed: Boolean): Plan? {
         val calls = u.findAll(MethodCallExpr::class.java)
         val actors = calls.filter { it.nameAsString == SURVIVAL }
         val players = u.findAll(ObjectCreationExpr::class.java)
@@ -199,8 +201,10 @@ internal object Forge1192GameTestPlayers : Pass {
             u.findAll(MethodReferenceExpr::class.java).none { it.identifier == SURVIVAL }) return null
         require("\\u" !in source && !escape.containsMatchIn(source) && BRIDGE !in source)
         require(u.imports.none { it.isAsterisk || it.isStatic })
-        val required = frame + (if (actors.isNotEmpty()) setOf(PLAYER) else emptySet()) +
-            (if (players.isNotEmpty()) connection else emptySet())
+        if (witnessed) require(actors.isNotEmpty() && players.isEmpty())
+        val required = if (witnessed) frame - ANNOTATION else
+            frame + (if (actors.isNotEmpty()) setOf(PLAYER) else emptySet()) +
+                (if (players.isNotEmpty()) connection else emptySet())
         require(required.all { fqn -> u.imports.count { it.nameAsString == fqn } == 1 })
         require(u.imports.none { it.nameAsString !in owners && it.name.identifier in reserved })
         val type = u.types.single() as ClassOrInterfaceDeclaration
@@ -214,7 +218,8 @@ internal object Forge1192GameTestPlayers : Pass {
         require(u.findAll(Parameter::class.java).none { it.nameAsString in reserved })
         require(u.findAll(TypePatternExpr::class.java).none { it.nameAsString in reserved })
         require(u.findAll(MethodReferenceExpr::class.java).none { it.identifier == SURVIVAL })
-        val entries = Forge1192GameTestAssertions.verifyFlow(type, calls)
+        val entries = if (witnessed) Forge1192GameTestAssertions.verifyQualifiedFlow(type, calls)
+            else Forge1192GameTestAssertions.verifyFlow(type, calls)
         val starts = listOf(0) + source.indices.filter { source[it] == '\n' }.map { it + 1 }
         val edits = mutableListOf<Edit>()
         fun edit(node: Node, tail: Boolean, code: String, summary: String, id: String) {
@@ -229,17 +234,21 @@ internal object Forge1192GameTestPlayers : Pass {
         for (call in actors) {
             require(call.typeArguments.isEmpty && call.arguments.isEmpty())
             val method = call.method(type)
+            if (witnessed) require(method.nameAsString in entries)
             require(method.findAll(MethodCallExpr::class.java).none {
                 it.nameAsString in setOf("getClass", "isInstance", "isAssignableFrom")
             })
             val helper = method.helper()
             require(call.scope.orElseThrow().named(helper) && call.raw() == "$helper.$SURVIVAL()")
             val local = call.parentNode.orElseThrow() as VariableDeclarator
-            require(local.initializer.orElseThrow() === call && local.type.toString() == "Player")
+            require(local.initializer.orElseThrow() === call)
+            // Both factories declare Player. Keep var in place: never infer
+            // the anonymous implementation type by inlining its constructor.
+            require(local.type.toString() == if (witnessed) "var" else "Player")
             val declaration = local.parentNode.orElseThrow() as VariableDeclarationExpr
             val statement = declaration.parentNode.orElseThrow() as ExpressionStmt
             require(statement.parentNode.orElseThrow() === method.body.orElseThrow())
-            reads += verifyUses(method, local.nameAsString, u)
+            reads += verifyUses(method, local.nameAsString, u, roleOnly = witnessed)
             edit(call, false, "$BRIDGE($helper)", "Preserve native GameTest survival actor", ACTOR)
         }
         for (ctor in players) {
@@ -268,7 +277,9 @@ internal object Forge1192GameTestPlayers : Pass {
             if (checkingActorRead || SURVIVAL in inputs[at].orEmpty()) ACTOR else SESSION, at, 1,
             "Require a closed native GameTest helper and non-escaping synthetic player roles"
         )))
-        val snapshot = Forge1192JavaSources.snapshotWithPeers(root) ?: return hold()
+        val ordinary = Forge1192JavaSources.snapshotWithPeers(root)
+        val nested = if (ordinary == null) Forge1192JavaSources.coordinateWitness(root) else null
+        val snapshot = ordinary ?: nested?.java ?: return hold()
         if (snapshot.filterKeys { it.startsWith(root.resolve("src/main/java")) } != main ||
             Forge1192NativeOwnerCensus.conflict(root, owners) != null) return hold()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
@@ -283,7 +294,7 @@ internal object Forge1192GameTestPlayers : Pass {
         try {
             for ((file, src) in inputs) {
                 at = file
-                plans[file] = plan(file, src, parse(file)) ?: continue
+                plans[file] = plan(file, src, parse(file), nested != null) ?: continue
             }
             if (plans.isEmpty()) return PassResult(name, emptyList())
             // A second Java source set is legal for inventory-only cases,
@@ -300,10 +311,11 @@ internal object Forge1192GameTestPlayers : Pass {
             val entries = plans.values.flatMap { it.entries }.toSet()
             for ((file, text) in snapshot) {
                 at = file
-                if ("\\u" !in text && "GameTest" !in text && entries.none { it in text } &&
+                if (nested == null && "\\u" !in text && "GameTest" !in text && entries.none { it in text } &&
                     wanted.none { it in text } &&
                     !escape.containsMatchIn(text)) continue
                 val u = parse(file)
+                if (nested != null) verifyWitnessUnit(u, text, file in plans)
                 for (type in u.types.filter { it.nameAsString in wanted }) {
                     val pkg = u.packageDeclaration.orElse(null)?.nameAsString ?: continue
                     for (read in readers.filter { it.owner == "$pkg.${type.nameAsString}" }) {
@@ -333,7 +345,30 @@ internal object Forge1192GameTestPlayers : Pass {
                 sb.replace(start, start + change.before.length, change.after)
             sb.toString()
         }
-        if (write && !Forge1192JavaSources.publishMainWithPeers(root, snapshot, output)) return hold()
+        if (write) {
+            val committed = if (nested == null) Forge1192JavaSources.publishMainWithPeers(root, snapshot, output)
+                else Forge1192JavaSources.publishCoordinates(root, nested, output)
+            if (!committed) return hold()
+        }
         return PassResult(name, plans.values.flatMap { it.edits.map { edit -> edit.change } })
+    }
+
+    // A coordinate witness proves the inventory, not native ownership. Inspect
+    // all Java units (including nested peers), but never publish edits to them.
+    private fun verifyWitnessUnit(unit: CompilationUnit, text: String, planned: Boolean) {
+        require("\\u" !in text && !escape.containsMatchIn(text))
+        require(unit.findAll(SimpleName::class.java).none { it.identifier.any(Character::isIdentifierIgnorable) })
+        require(unit.findAll(Name::class.java).none { it.identifier.any(Character::isIdentifierIgnorable) })
+        require(unit.imports.none { it.isAsterisk || it.isStatic })
+        require(unit.findAll(TypeDeclaration::class.java).none { it.nameAsString in reserved })
+        require(unit.findAll(AnnotationExpr::class.java).none { it.name.identifier == "Mixin" })
+        if (!planned) {
+            require(unit.findAll(MethodCallExpr::class.java).none { it.nameAsString == SURVIVAL })
+            require(unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == SURVIVAL })
+            return
+        }
+        require(unit.imports.none { it.name.identifier == "GameTest" })
+        require(unit.findAll(AnnotationExpr::class.java)
+            .filter { it.name.identifier == "GameTest" }.all { it.nameAsString == ANNOTATION })
     }
 }
