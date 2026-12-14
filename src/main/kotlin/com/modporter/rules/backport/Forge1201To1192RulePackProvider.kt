@@ -48,6 +48,7 @@ class Forge1201To1192RulePackProvider : RulePackProvider {
         Forge1192SharedEffectResources,
         Forge1192GameTestPlayers,
         Forge1192ReplaceableEmitter,
-        Forge1192SpawnCancellation
+        Forge1192SpawnCancellation,
+        Forge1192WildcardArrays
     )
 }
