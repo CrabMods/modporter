@@ -150,6 +150,55 @@ class Forge1192PoseAxesTest {
         }
     }
 
+    private fun nestedFrame(): Path {
+        val build = root.resolve("src/support/sample").createDirectories()
+        build.resolve("settings.gradle").writeText("rootProject.name = 'sample'")
+        build.resolve("build.gradle").writeText("// read-only witness")
+        return write(body.replace("Orbit", "Another"), "Another", "support/sample/src/main")
+    }
+
+    @Test fun observesNestedFramesButEditsOnlyTheMainPoseFamily() {
+        val file = write(body)
+        val peer = nestedFrame()
+        val readOnly = peer.readText()
+        val dry = pass.analyze(root)
+        assertEquals(7, dry.changeCount, dry.toString())
+        assertEquals(body, file.readText())
+        assertEquals(dry, pass.apply(root))
+        assertTrue("mpPoseFrame.rotate" in file.readText())
+        assertEquals(readOnly, peer.readText())
+    }
+
+    @Test fun nestedTestArithmeticSubstitutionAndOwnerConflictsHoldAllCandidates() {
+        nestedFrame()
+        for (source in listOf(
+            "package peer; class Flags { Object source() { return System.getProperties(); } }",
+            "package peer; class Replacement extends com.mojang.blaze3d.vertex.PoseStack {}",
+            "package peer; @Mixin(PoseStack.class) class Changed {}",
+            "package com.mojang.math; interface Axis {}",
+            "package peer; class Invalid {"
+        )) {
+            val test = write(source, "Witness", "support/sample/src/test")
+            held(body)
+            assertEquals(source, test.readText())
+        }
+    }
+
+    @Test fun nestedPosePublicationRequiresTheSameCompleteJavaSnapshot() {
+        val file = write(body)
+        val peer = nestedFrame()
+        val graph = requireNotNull(Forge1192JavaSources.coordinateWitness(root))
+        assertFalse(Forge1192JavaSources.publishCoordinates(root, graph, mapOf(peer to "not main")))
+        val changed = peer.readText() + "\n// peer changed"
+        peer.writeText(changed)
+        assertFalse(Forge1192JavaSources.publishCoordinates(root, graph, mapOf(file to "stale")))
+        assertEquals(body, file.readText())
+        assertEquals(changed, peer.readText())
+        peer.resolveSibling("Other.kt").writeText("package proof")
+        held(body)
+        assertEquals(changed, peer.readText())
+    }
+
     @Test fun checksTheRendererDescriptorAndTheParentConsumer() {
         val input = """
             package proof;

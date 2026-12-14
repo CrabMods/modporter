@@ -288,7 +288,11 @@ internal object Forge1192PoseAxes : Pass {
         if (candidates.isEmpty()) return PassResult(name, emptyList())
         var current = candidates.keys.first()
         fun held(why: String) = PassResult(name, emptyList(), refusals = listOf(RuleRefusal(ID, current, 1, why)))
-        val graph = Forge1192JavaSources.snapshotWithPeers(root) ?: return held("Open pose source graph")
+        // Nested sources may replace a native stack or configure arithmetic.
+        // They must pass the same audit as other peers, never become targets.
+        val conventional = Forge1192JavaSources.snapshotWithPeers(root)
+        val nested = if (conventional == null) Forge1192JavaSources.coordinateWitness(root) else null
+        val graph = conventional ?: nested?.java ?: return held("Open pose source graph")
         if (candidates.any { (file, code) -> graph[file] != code }) return held("Stale pose input")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
             .setTabSize(1).setPreprocessUnicodeEscapes(true))
@@ -339,8 +343,11 @@ internal object Forge1192PoseAxes : Pass {
             changes += edits.map { it.change }
         }
         Forge1192NativeOwnerCensus.conflict(root, owners)?.let { return held(it) }
-        if (write && !Forge1192JavaSources.publishMainWithPeers(root, graph, updated))
-            return held("Pose family changed before publication")
+        if (write) {
+            val published = if (nested != null) Forge1192JavaSources.publishCoordinates(root, nested, updated)
+                else Forge1192JavaSources.publishMainWithPeers(root, graph, updated)
+            if (!published) return held("Pose family changed before publication")
+        }
         return PassResult(name, changes)
     }
 }
