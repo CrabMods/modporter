@@ -40,7 +40,16 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val PACKET = "forge1192-entity-spawn-packet"
     private const val ENTITY = "net.minecraft.world.entity.Entity"
     private val packetNames = setOf("net", "Entity")
-    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET)
+    private const val DECORATOR = "forge1192-item-decorator-render"
+    private val decoratorTypes = setOf(
+        "net.minecraftforge.client.IItemDecorator",
+        "net.minecraft.client.gui.GuiGraphics",
+        "net.minecraft.client.gui.Font",
+        "net.minecraft.world.item.ItemStack",
+    )
+    private val decoratorNames = decoratorTypes.map { it.substringAfterLast('.') }.toSet() + "net"
+    private val graphicsSignature = listOf("GuiGraphics", "Font", "ItemStack", "int", "int", "float")
+    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET, DECORATOR)
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
 
@@ -92,11 +101,52 @@ internal object Forge1192WorldCallDiagnostics : Pass {
             }
         }
         refusals += packetRefusals(root, main, sources, parser)
+        refusals += decoratorRefusals(root, main, sources, parser)
         if (refusals.isEmpty()) return none
         val stable = if (witness == null) sources == Forge1192JavaSources.snapshotWithPeers(root)
             else witness == Forge1192JavaSources.coordinateWitness(root)
         if (!stable) return none
         return PassResult(name, emptyList(), refusals = refusals)
+    }
+
+    // Removing GuiGraphics would discard the rendering context. Report the
+    // incompatible interface contract; do not change the signature or body.
+    private fun decoratorRefusals(
+        root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
+    ): List<RuleRefusal> {
+        val candidates = sources.filter { (file, source) ->
+            file.startsWith(main) && "implements" in source && "IItemDecorator" in source &&
+                "GuiGraphics" in source && "\\u" !in source && source.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, decoratorTypes) != null)
+            return emptyList()
+
+        val missing = mutableListOf<RuleRefusal>()
+        for ((file, source) in candidates) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            if (!closedNames(unit, decoratorNames) || decoratorTypes.any { owner ->
+                    unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString != owner
+                }) continue
+            val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            if (host.isInterface || host.isAbstract || host.extendedTypes.isNotEmpty() ||
+                host.implementedTypes.singleOrNull()?.toString() != "IItemDecorator") continue
+            val method = host.methods.singleOrNull { it.nameAsString == "render" } ?: continue
+            if (!method.isPublic || method.isStatic || !method.body.isPresent || method.type.toString() != "boolean" ||
+                method.typeParameters.isNotEmpty() || method.receiverParameter.isPresent ||
+                method.parameters.any { it.isVarArgs } || method.parameters.map { it.type.toString() } != graphicsSignature)
+                continue
+            if (host.findAll(AnnotationExpr::class.java).any {
+                    it.parentNode.orElse(null) !== method ||
+                        (it.nameAsString != "Override" && it.nameAsString != "java.lang.Override")
+                }) continue
+            val line = method.name.begin.orElse(null)?.line ?: continue
+            missing += RuleRefusal(DECORATOR, file, line,
+                "IItemDecorator.render(Font, ItemStack, int, int, float) is required on Forge 1.19.2; " +
+                    "the GuiGraphics overload does not implement it. Review the rendering code explicitly.")
+        }
+        return missing
     }
 
     // An abstract API slot is a compile-time obligation. A vanilla packet

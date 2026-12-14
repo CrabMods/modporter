@@ -43,7 +43,10 @@ class Forge1192WorldCallDiagnosticsTest {
         applied.refusals.forEach {
             assertEquals(file, it.file)
             assertTrue(it.ruleId in pass.registeredRuleIds)
-            if (it.ruleId == packet) {
+            if (it.ruleId == decorator) {
+                assertTrue("IItemDecorator.render(Font, ItemStack, int, int, float)" in it.reason)
+                assertTrue("GuiGraphics overload does not implement it" in it.reason)
+            } else if (it.ruleId == packet) {
                 assertTrue("Entity.getAddEntityPacket() is abstract" in it.reason)
                 assertTrue("explicit spawn packet" in it.reason)
             } else {
@@ -160,6 +163,73 @@ class Forge1192WorldCallDiagnosticsTest {
         val unit = nestedUnit()
         unit.resolve("src/main/java/example/Foreign.kt").writeText("package example")
         check(sample)
+    }
+
+    private val decorator = "forge1192-item-decorator-render"
+    private val icon = """
+        package example;
+
+        import net.minecraft.client.gui.Font;
+        import net.minecraft.client.gui.GuiGraphics;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraftforge.client.IItemDecorator;
+
+        public final class Query implements IItemDecorator {
+            @Override
+            public boolean render(GuiGraphics graphics, Font font, ItemStack stack, int left, int top, float layer) {
+                return left == top && layer > 0.0F;
+            }
+        }
+    """.trimIndent()
+
+    @Test fun diagnosesTheGuiGraphicsOverloadWithoutDroppingItsContext() {
+        check(icon, 10 to decorator)
+        check(icon.replace("left == top", "graphics != null"), 10 to decorator)
+        check(icon.replace("    @Override\n", ""), 9 to decorator)
+    }
+
+    @Test fun leavesTheTargetDecoratorMethodAndOverloadedImplementationsAlone() {
+        val five = icon.replace("GuiGraphics graphics, ", "")
+        check(five.replace("import net.minecraft.client.gui.GuiGraphics;\n", ""))
+        check(five)
+        check(icon.replace("    @Override", five.substringAfter("IItemDecorator {\n").substringBeforeLast("\n}")))
+    }
+
+    @Test fun requiresAConcreteDirectDecorator() {
+        check(icon.replace("final class", "abstract class"))
+        check(icon.replace("implements", "extends Parent implements"))
+        check(icon.replace("implements IItemDecorator", "implements IItemDecorator, Other"))
+        check(icon.replace("public final class", "@Generated public final class"))
+    }
+
+    @Test fun requiresTheExactInstanceDescriptor() {
+        check(icon.replace("public boolean", "public static boolean"))
+        check(icon.replace("public boolean", "public void"))
+        check(icon.replace("float layer", "float... layer"))
+        check(icon.replace("int left", "long left"))
+        check(icon.replace("boolean render", "boolean draw"))
+    }
+
+    @Test fun decoratorNamesNeedUnambiguousNativeImports() {
+        check(icon.replace("net.minecraftforge.client.IItemDecorator;", "other.IItemDecorator;"))
+        check(icon.replace("net.minecraft.client.gui.Font;", "other.Font;"))
+        check(icon.replace("net.minecraft.world.item.ItemStack;", "other.ItemStack;"))
+        check(icon.replace("net.minecraft.client.gui.GuiGraphics;", "net.minecraft.client.gui.*;"))
+        check(icon.replace("class Query ", "class Query<GuiGraphics> "))
+        check(icon.replace("    @Override", "    class IItemDecorator {}"))
+    }
+
+    @Test fun usesOtherSourcesAsDecoratorWitnessesOnly() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val other = icon.replace("Query", "Peer")
+        peer.writeText(other)
+        check(icon, 10 to decorator)
+        assertEquals(other, peer.readText())
+        peer.writeText("package net.minecraftforge.client; interface IItemDecorator {}")
+        check(icon)
+        check(sample, 7 to light, 8 to solid)
+        peer.writeText("package net.minecraft.client.gui; class GuiGraphics {}")
+        check(icon)
     }
 
     private val packet = "forge1192-entity-spawn-packet"
