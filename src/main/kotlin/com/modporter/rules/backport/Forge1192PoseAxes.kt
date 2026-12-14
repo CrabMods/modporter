@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -17,6 +18,7 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -85,6 +87,37 @@ internal object Forge1192PoseAxes : Pass {
         val helper = typed.singleOrNull { it !== entry }
         if (helper != null) require(helper.isPrivate && helper.isStatic && helper.annotations.isEmpty())
         return Family(entry, helper)
+    }
+
+    // The source maps both (FFF) and (DDD); our adapter takes only (DDD).
+    // A long can round twice through double, and an invocation can infer
+    // Float or Double from its target. Check every position, even next to
+    // an explicit double. These primitive expressions keep their own type;
+    // int and float values widen exactly before the adapter narrows them.
+    private fun stableCoordinate(method: MethodDeclaration, argument: Expression): Boolean {
+        var value = argument
+        while (true) {
+            if (value.isEnclosedExpr) {
+                value = value.asEnclosedExpr().inner
+            } else if (value.isUnaryExpr) {
+                val signed = value.asUnaryExpr()
+                if (signed.operator != UnaryExpr.Operator.PLUS && signed.operator != UnaryExpr.Operator.MINUS)
+                    return false
+                value = signed.expression
+            } else break
+        }
+        if (value.isIntegerLiteralExpr || value.isDoubleLiteralExpr) return true
+        val primitive = setOf("int", "float", "double")
+        if (value.isCastExpr) return value.asCastExpr().type.toString() in primitive
+        // The closed family already excludes nested types, anonymous
+        // subclasses and lambda uses of the stack. Resolve only parameters.
+        val indexed = value.isArrayAccessExpr
+        val base = if (indexed) value.asArrayAccessExpr().name else value
+        if (!base.isNameExpr) return false
+        val binding = method.parameters.singleOrNull { it.nameAsString == base.asNameExpr().nameAsString }
+            ?: return false
+        if (indexed) return binding.type.isArrayType && binding.type.asArrayType().componentType.toString() in primitive
+        return binding.type.toString() in primitive
     }
 
     private fun plan(file: Path, code: String, unit: CompilationUnit): List<Edit> {
@@ -199,6 +232,7 @@ internal object Forge1192PoseAxes : Pass {
                     }
                     "translate", "scale" -> {
                         require(!consumed && !popped && call.arguments.size == 3)
+                        if (method == "translate") require(call.arguments.all { stableCoordinate(m, it) })
                         val args = call.arguments.joinToString(", ") { source(it) }
                         replace(call, "mpPoseFrame.$method($stack, $args)")
                     }

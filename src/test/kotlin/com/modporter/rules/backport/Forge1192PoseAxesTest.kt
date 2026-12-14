@@ -68,6 +68,37 @@ class Forge1192PoseAxesTest {
         assertEquals(0, pass.apply(root).changeCount)
     }
 
+    @Test fun holdsDoubleRoundingAndTargetTypedCallsAcrossTheWholeFamily() {
+        // 2^53 + 2^29 + 1 is just above the float midpoint; via double it ties.
+        val args = "1.25D, 2, 3"
+        held(body.replace(args, "9007199791611905L, 0, 0"))
+        held(body.replace(args, "0, -(9007199791611905L), 0"))
+        held(body.replace(args, "0, 0, (long) degrees"))
+        val poly = body.replace("public static void turn", """
+            private static <T extends Number> T amount() { throw new UnsupportedOperationException(); }
+            public static void turn
+        """.trimIndent())
+        held(poly.replace(args, "amount(), 0, 0"))
+        held(poly.replace(args, "1D, amount(), degrees"))
+        held(body.replace("pose.pushPose();", "long steps = 1L; pose.pushPose();")
+            .replace(args, "degrees, 0, steps"))
+    }
+
+    @Test fun retainsFixedNumericTypesAndEvaluatesEachIndexOnce() {
+        val args = "-(degrees), offsets[index++], (double) 9007199791611905L"
+        val input = body.replace("float degrees)", "float degrees, int[] offsets, int index)")
+            .replace("1.25D, 2, 3", args)
+        val file = write(input)
+        val dry = pass.analyze(root)
+        assertEquals(7, dry.changeCount, dry.toString())
+        assertEquals(input, file.readText())
+        assertEquals(dry, pass.apply(root))
+        val out = file.readText()
+        assertTrue("mpPoseFrame.translate(pose, $args);" in out)
+        assertEquals(1, out.split("index++").size - 1)
+        assertTrue(out.indexOf("index++") < out.indexOf("degrees++"))
+    }
+
     @Test fun refusesAliasesEscapesOtherRotationAlgebrasAndUnprovedDispatch() {
         for (bad in listOf(
             body.replace("final class", "class"),
