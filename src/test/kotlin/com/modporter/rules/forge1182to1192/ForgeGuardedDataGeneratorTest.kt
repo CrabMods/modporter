@@ -99,5 +99,81 @@ class ForgeGuardedDataGeneratorTest {
             assertEquals(base,Files.readString(source))
         }
     }
+
+    @Test fun groupedEarlyExitKeepsOriginalTriviaAndBothCalls() {
+        val input = base.replace("g.getClass() != DataGenerator.class",
+            "(/* exact */ (g.getClass() != DataGenerator.class))").replace("\n", "\r\n")
+        val path = write(input)
+        val pass = ForgeDataProviders()
+        val dry = pass.analyze(root)
+        assertEquals(listOf("forge-data-provider-enabled", "forge-data-provider-enabled"), dry.acceptedMatches)
+        assertEquals(input, Files.readString(path))
+        assertEquals(dry, pass.apply(root))
+        assertEquals(input.replace("/* keep */ first", "/* keep */ true, first")
+            .replace("addProvider(second)", "addProvider(true, second)"), Files.readString(path))
+        assertTrue(pass.apply(root).changes.isEmpty())
+    }
+
+    @Test fun groupedEqualityOnlyProvesTheTrueArm() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.DataProvider;
+            final class Registration {
+                static void add(DataGenerator g, DataProvider yes, DataProvider no) {
+                    if ((g.getClass() == DataGenerator.class)) g.addProvider(yes);
+                    else g.addProvider(no);
+                }
+            }
+        """.trimIndent()
+        val path = write(input)
+        val result = ForgeDataProviders().apply(root)
+        assertEquals(listOf("forge-data-provider-enabled"), result.acceptedMatches)
+        assertEquals(1, result.skipped.size)
+        assertEquals(input.replace("addProvider(yes)", "addProvider(true, yes)"), Files.readString(path))
+    }
+
+    @Test fun groupingCannotFixADifferentReceiverOrBroadenTheCondition() {
+        for (condition in listOf(
+            "other.getClass() != DataGenerator.class",
+            "g.getClass() == DataGenerator.class",
+            "g.getClass() != DataGenerator.class && enabled",
+            "(g.getClass()) != DataGenerator.class",
+            "g.getClass() != (DataGenerator.class)"
+        )) {
+            val input = base.replace("g.getClass() != DataGenerator.class", "($condition)")
+            val path = write(input)
+            val result = ForgeDataProviders().apply(root)
+            assertTrue(result.changes.isEmpty(), condition)
+            assertEquals(2, result.skipped.size, condition)
+            assertEquals(input, Files.readString(path))
+        }
+    }
+
+    @Test fun groupedGuardDoesNotBypassNameTimingOrReleaseTheEventImport() {
+        val input = """
+            import net.minecraft.data.DataGenerator;
+            import net.minecraftforge.common.data.LanguageProvider;
+            import net.minecraftforge.forge.event.lifecycle.GatherDataEvent;
+            final class Registration {
+                static void schedule(GatherDataEvent event) {
+                    DataGenerator g = event.getGenerator();
+                    if ((g.getClass() != DataGenerator.class)) return;
+                    if (event.includeClient()) g.addProvider(new Words(g));
+                }
+            }
+            final class Words extends LanguageProvider {
+                private int reads;
+                Words(DataGenerator g) { super(g, "sample", "fr_fr"); }
+                @Override public String getName() { reads++; return "words"; }
+                @Override protected void addTranslations() { add("sample.count", String.valueOf(reads)); }
+            }
+        """.trimIndent()
+        val path = write(input)
+        for (result in listOf(ForgeEventAccessors().apply(root), ForgeDataProviders().apply(root))) {
+            assertTrue(result.changes.isEmpty())
+            assertTrue(result.skipped.single().contains("getName"))
+        }
+        assertEquals(input, Files.readString(path))
+    }
 }
 

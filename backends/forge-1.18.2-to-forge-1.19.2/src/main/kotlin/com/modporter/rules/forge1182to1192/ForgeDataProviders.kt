@@ -148,7 +148,9 @@ internal class ForgeDataProviders : Pass {
                     fun exactCondition(guard: IfStmt, alias: String, op: BinaryExpr.Operator): Boolean {
                         val declaredAt = localAliases[alias]?.first
                         if (declaredAt != null && guard.begin.orElseThrow() <= declaredAt) return false
-                        val condition = guard.condition as? BinaryExpr ?: return false
+                        var test = guard.condition
+                        while (test is EnclosedExpr) test = test.inner
+                        val condition = test as? BinaryExpr ?: return false
                         if (condition.operator != op) return false
                         val type = condition.right as? ClassExpr ?: return false
                         val instance = condition.left as? MethodCallExpr ?: return false
