@@ -50,7 +50,10 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     )
     private val decoratorNames = decoratorTypes.map { it.substringAfterLast('.') }.toSet() + "net"
     private val graphicsSignature = listOf("GuiGraphics", "Font", "ItemStack", "int", "int", "float")
-    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET, DECORATOR, REPLACE)
+    private const val BUTTON_FACTORY = "forge1192-button-builder-factory"
+    private val buttonTypes = setOf("net.minecraft.client.gui.components.Button", "net.minecraft.network.chat.Component")
+    private val buttonNames = setOf("net", "Button", "Component")
+    override val registeredRuleIds = setOf(SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY)
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
 
@@ -111,11 +114,73 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         }
         refusals += packetRefusals(root, main, sources, parser)
         refusals += decoratorRefusals(root, main, sources, parser)
+        refusals += buttonRefusals(root, main, sources, parser)
         if (refusals.isEmpty()) return none
         val stable = if (witness == null) sources == Forge1192JavaSources.snapshotWithPeers(root)
             else witness == Forge1192JavaSources.coordinateWitness(root)
         if (!stable) return none
         return PassResult(name, emptyList(), refusals = refusals)
+    }
+
+    // A standalone factory is not a Screen. An older widget constructor
+    // alone does not prove the same narration or tooltip behavior.
+    private fun buttonRefusals(
+        root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
+    ): List<RuleRefusal> {
+        val candidates = sources.filter { (file, source) ->
+            file.startsWith(main) && "Button" in source && "builder" in source && "bounds" in source &&
+                "\\u" !in source && source.none(Character::isIdentifierIgnorable)
+        }
+        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, buttonTypes) != null)
+            return emptyList()
+
+        val missing = mutableListOf<RuleRefusal>()
+        for ((file, source) in candidates) {
+            val parsed = parser.parse(source)
+            if (!parsed.isSuccessful) continue
+            val unit = parsed.result.orElse(null) ?: continue
+            if (!closedNames(unit, buttonNames) || buttonTypes.any { owner ->
+                    unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString != owner
+                }) continue
+            val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
+            if (!host.isFinal || host.isInterface || host.extendedTypes.isNotEmpty() ||
+                host.implementedTypes.isNotEmpty() || host.typeParameters.isNotEmpty() ||
+                host.fields.any { field -> field.variables.any { it.nameAsString == "Button" } } ||
+                host.findAll(AnnotationExpr::class.java).isNotEmpty()) continue
+            for (method in host.methods) {
+                val builder = directButtonFactory(method) ?: continue
+                val line = builder.name.begin.orElse(null)?.line ?: continue
+                missing += RuleRefusal(BUTTON_FACTORY, file, line,
+                    "Button.builder(Component, Button.OnPress) is unavailable on Forge 1.19.2; " +
+                        "review the widget construction, tooltip and narration explicitly. No constructor inferred.")
+            }
+        }
+        return missing
+    }
+
+    private fun directButtonFactory(method: MethodDeclaration): MethodCallExpr? {
+        if (!method.isStatic || method.type.toString() != "Button" || method.receiverParameter.isPresent ||
+            method.typeParameters.isNotEmpty() || method.parameters.any { it.isVarArgs }) return null
+        val types = method.parameters.associate { it.nameAsString to it.type.toString() }
+        if (types.size != method.parameters.size || "Button" in types) return null
+        val statement = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+        val build = statement.expression.orElse(null) as? MethodCallExpr ?: return null
+        val bounds = build.scope.orElse(null) as? MethodCallExpr ?: return null
+        val builder = bounds.scope.orElse(null) as? MethodCallExpr ?: return null
+        if (build.nameAsString != "build" || build.arguments.isNotEmpty() ||
+            bounds.nameAsString != "bounds" || bounds.arguments.size != 4 ||
+            builder.nameAsString != "builder" || builder.arguments.size != 2 ||
+            listOf(build, bounds, builder).any { it.typeArguments.isPresent } ||
+            (builder.scope.orElse(null) as? NameExpr)?.nameAsString != "Button") return null
+        val label = builder.arguments[0] as? NameExpr ?: return null
+        val action = builder.arguments[1] as? NameExpr ?: return null
+        if (types[label.nameAsString] != "Component" || types[action.nameAsString] != "Button.OnPress") return null
+        for (value in bounds.arguments) {
+            if (value.isIntegerLiteralExpr) continue
+            val name = value as? NameExpr ?: return null
+            if (types[name.nameAsString] != "int") return null
+        }
+        return builder
     }
 
     // Removing GuiGraphics would discard the rendering context. Report the

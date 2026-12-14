@@ -44,7 +44,10 @@ class Forge1192WorldCallDiagnosticsTest {
         applied.refusals.forEach {
             assertEquals(file, it.file)
             assertTrue(it.ruleId in pass.registeredRuleIds)
-            if (it.ruleId == decorator) {
+            if (it.ruleId == buttonFactory) {
+                assertTrue("Button.builder(Component, Button.OnPress) is unavailable" in it.reason)
+                assertTrue("No constructor inferred." in it.reason)
+            } else if (it.ruleId == decorator) {
                 assertTrue("IItemDecorator.render(Font, ItemStack, int, int, float)" in it.reason)
                 assertTrue("GuiGraphics overload does not implement it" in it.reason)
             } else if (it.ruleId == packet) {
@@ -203,6 +206,67 @@ class Forge1192WorldCallDiagnosticsTest {
         val unit = nestedUnit()
         unit.resolve("src/main/java/example/Foreign.kt").writeText("package example")
         check(sample)
+    }
+
+    private val buttonFactory = "forge1192-button-builder-factory"
+    private val factory = """
+        package example;
+        import net.minecraft.client.gui.components.Button;
+        import net.minecraft.network.chat.Component;
+        public final class Query {
+            private Query() {}
+            public static Button make(Component label, Button.OnPress press, int x, int y) {
+                return Button.builder(label, press).bounds(x, y, 120, 20).build();
+            }
+        }
+    """.trimIndent()
+
+    @Test fun identifiesTheTypedFactoryWithoutRewritingTheWidget() {
+        check(factory, 7 to buttonFactory)
+        check(factory.replace("press", "action").replace("make(", "other(int width, ")
+            .replace("120, 20", "width, 24"), 7 to buttonFactory)
+    }
+
+    @Test fun unrelatedButtonImportsAndValueBindingsAreNotNativeFactories() {
+        check(factory.replace("net.minecraft.client.gui.components.Button", "widgets.Button"))
+        check(factory.replace("net.minecraft.network.chat.Component", "local.Component"))
+        check(factory.replace("components.Button;", "components.*;"))
+        check(factory.replace("private Query()", "private static Adapter Button; private Query()"))
+        check(factory.replace("make(", "make(Adapter Button, "))
+        check(factory.replace("class Query", "class Query<Button>"))
+    }
+
+    @Test fun avoidsScreensAndOpenBuilderShapes() {
+        check(factory.replace("class Query", "class Query extends Screen"))
+        check(factory.replace("class Query", "class Query implements Owner"))
+        check(factory.replace("public static", "public"))
+        check(factory.replace("Button.OnPress press", "Runnable press"))
+        check(factory.replace("builder(label, press)", "builder(label, p -> run())"))
+        check(factory.replace(".bounds(x", ".bounds(readX()"))
+        check(factory.replace(".build()", ".tooltip(hover).build()"))
+        check(factory.replace("return Button.", "touch(); return Button."))
+        check(factory.replace("return Button.", "return widgets.Button."))
+    }
+
+    @Test fun theButtonOwnerCensusChecksPeersWithoutBlockingUnrelatedPackages() {
+        val peer = root.resolve("src/main/java/widgets/Button.java")
+        peer.parent.createDirectories()
+        peer.writeText("package widgets; public class Button {}")
+        check(factory, 7 to buttonFactory)
+        peer.writeText("package net.minecraft.client.gui.components; public class Button {}")
+        check(factory)
+        check(sample, 7 to light, 8 to solid)
+        assertEquals("package net.minecraft.client.gui.components; public class Button {}", peer.readText())
+    }
+
+    @Test fun nestedFactoriesOnlyDisproveNativeOwnership() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val other = factory.replace("Query", "Peer")
+        peer.writeText(other)
+        check(factory, 7 to buttonFactory)
+        assertEquals(other, peer.readText())
+        peer.writeText("package net.minecraft.network.chat; interface Component {}")
+        check(factory)
     }
 
     private val decorator = "forge1192-item-decorator-render"
