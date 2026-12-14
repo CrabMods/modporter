@@ -21,6 +21,7 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -185,6 +186,7 @@ internal class ForgeRegistryFieldRenames private constructor(
                 is ReturnStmt -> slot.expression.orElse(null) === value
                 is VariableDeclarator -> slot.initializer.orElse(null) === value
                 is MethodCallExpr -> slot.arguments.any { it === value }
+                is ObjectCreationExpr -> directHolderArguments(unit, owner, slot, imports.keys)
                 else -> false
             }
             if (!direct) return null
@@ -209,6 +211,41 @@ internal class ForgeRegistryFieldRenames private constructor(
             after.replace(start, start + change.before.length, change.after)
         }
         return after.toString() to spans.toSortedMap().values.toList()
+    }
+
+    /**
+     * The original imported values are also arguments when a simple generic holder
+     * returns a new instance of itself. Require a single unbounded, one-to-one
+     * constructor: no overload choice, implicit receiver or mixed argument list.
+     */
+    private fun directHolderArguments(
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, call: ObjectCreationExpr, imports: Set<String>,
+    ): Boolean {
+        val returned = call.parentNode.orElse(null) as? ReturnStmt ?: return false
+        if (returned.expression.orElse(null) !== call || call.scope.isPresent || call.anonymousClassBody.isPresent ||
+            call.typeArguments.isPresent || call.type.scope.isPresent || !call.type.isUsingDiamondOperator ||
+            call.type.nameAsString != owner.nameAsString || owner.isAbstract) return false
+
+        val constructor = owner.constructors.singleOrNull() ?: return false
+        val variables = owner.typeParameters
+        if (constructor.nameAsString != owner.nameAsString || constructor.receiverParameter.isPresent ||
+            variables.size != imports.size || call.arguments.size != imports.size ||
+            constructor.parameters.size != imports.size || unit.findAll(TypeParameter::class.java).size != variables.size)
+            return false
+
+        val names = mutableSetOf(owner.nameAsString.javaLookupKey())
+        val arguments = mutableSetOf<String>()
+        for (i in variables.indices) {
+            val variable = variables[i]
+            val parameter = constructor.parameters[i]
+            val type = parameter.type as? ClassOrInterfaceType ?: return false
+            val argument = call.arguments[i] as? NameExpr ?: return false
+            if (variable.typeBound.isNotEmpty() || !names.add(variable.nameAsString.javaLookupKey()) ||
+                parameter.isVarArgs || type.scope.isPresent || type.typeArguments.isPresent ||
+                type.nameAsString != variable.nameAsString ||
+                argument.nameAsString !in imports || !arguments.add(argument.nameAsString)) return false
+        }
+        return true
     }
 
     /** Only name segments, never evaluated receivers, participate in a fully qualified type use. */
