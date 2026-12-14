@@ -300,7 +300,15 @@ internal object Forge1192SettingsPanel {
             if (target.typeAsString.substringAfterLast('.') in virtual + classes) return false
         }
         val mentions = unit.findAll(SimpleName::class.java).filter { it.identifier in classes }
-        if (unit.imports.any { it.name.identifier in classes }) return false
+        val imports = unit.imports.filter { it.name.identifier in classes }
+        // A single imported type can be used as a call receiver only.
+        // Checking every SimpleName below also rejects a field or parameter
+        // that would make the same spelling denote an instance instead.
+        val imported = if (imports.isEmpty()) null else {
+            val decl = imports.singleOrNull() ?: return false
+            if (decl.isStatic || decl.isAsterisk || mentions.isEmpty()) return false
+            plans.singleOrNull { it.takesContext && it.owner == decl.nameAsString } ?: return false
+        }
         // An explicit static import stores a Name chain, not a SimpleName
         // owner. A different peer may still call that factory unqualified.
         for (decl in unit.imports) {
@@ -312,9 +320,15 @@ internal object Forge1192SettingsPanel {
                 return false
         }
         for (token in mentions) {
-            val owner = token.parentNode.orElse(null) as? FieldAccessExpr ?: return false
+            val owner = token.parentNode.orElse(null) as? Expression ?: return false
             val call = owner.parentNode.orElse(null) as? MethodCallExpr ?: return false
-            val plan = plans.singleOrNull { it.owner == owner.toString() } ?: return false
+            val plan = if (imported == null) {
+                if (owner !is FieldAccessExpr) return false
+                plans.singleOrNull { it.owner == owner.toString() } ?: return false
+            } else {
+                if (owner !is NameExpr || owner.nameAsString != imported.owner.substringAfterLast('.')) return false
+                imported
+            }
             val first = plan.owner.substringBefore('.')
             if (call.scope.orElse(null) !== owner || call.nameAsString != plan.factory ||
                 call.typeArguments.isPresent || call.parentNode.orElse(null) !is ExpressionStmt ||

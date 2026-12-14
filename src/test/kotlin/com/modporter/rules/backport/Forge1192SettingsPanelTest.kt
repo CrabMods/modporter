@@ -228,6 +228,68 @@ class Forge1192SettingsPanelTest {
         }
     }
 
+    private val named = """
+        package app;
+        import view.Menu;
+        class Entry {
+            private static final Entry Local = new Entry();
+            private void attach($context ignored) {}
+            public static void bind($context value) { Menu.attach(value); }
+        }
+    """.trimIndent()
+
+    @Test fun preserveSingleImportedFactoryWithDirectCaller() {
+        val path = putMenu(suppliedMenu)
+        val peer = put("src/main/java/app/Entry.java", named)
+        val dry = pass.analyze(dir)
+        assertEquals(1, dry.changeCount, dry.toString())
+        assertEquals(suppliedMenu, path.readText())
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(named, peer.readText())
+        assertTrue("owner.registerExtensionPoint(" in path.readText())
+        assertTrue("modporterButton(" in path.readText())
+        assertEquals(0, pass.apply(dir).changeCount)
+    }
+
+    @Test fun rejectShadowedImportedReceiverEvenWithAnIndependentMainCaller() {
+        val path = putMenu(suppliedMenu)
+        val good = put("src/main/java/app/Other.java", direct.replace("Entry", "Other"))
+        for (bad in listOf(
+            named.replace("Entry Local =", "Entry Menu ="),
+            named.replace("class Entry", "class Entry extends Parent"),
+            named.replace("value", "Menu"),
+            named.replace("import view.Menu;", "import other.Menu;"),
+            named.replace("import view.Menu;", "import view.*;"),
+            named.replace("import view.Menu;", "import view.Menu; import static other.Widget.*;"),
+            named.replace("Menu.attach(value)", "Menu.attach(select(value))"),
+            named.replace("Menu.attach(value)", "view.Menu.attach(value)"),
+            named.replace("Menu.attach(value)", "Local.attach(value)"),
+            named.replace("Entry Local = new Entry()", "Menu Local = null"),
+        )) {
+            val peer = put("src/main/java/app/Entry.java", bad)
+            holdSupplied(path)
+            assertEquals(bad, peer.readText())
+            assertEquals(direct.replace("Entry", "Other"), good.readText())
+        }
+    }
+
+    @Test fun singleImportStillNeedsTypedFactoryAndMainCaller() {
+        val path = putMenu(suppliedMenu)
+        val secondary = named.replace("Entry", "Peer")
+        val peer = putPeer(secondary)
+        holdSupplied(path)
+        assertEquals(secondary, peer.readText())
+        val main = put("src/main/java/app/Entry.java", named.replace("Menu.attach(value)", "Menu.attach()"))
+        putPeer("package app; class Peer {}")
+        putMenu(input)
+        val dry = pass.analyze(dir)
+        assertEquals(0, dry.changeCount)
+        assertEquals(1, dry.refusals.size)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(input, path.readText())
+        assertEquals(named.replace("Menu.attach(value)", "Menu.attach()"), main.readText())
+    }
+
     @Test fun checkSingleMemberStaticCallsEvenWhenTheMainCallerIsProved() {
         val good = put("src/main/java/app/Entry.java", direct)
         val hidden = """
