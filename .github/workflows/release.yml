@@ -469,6 +469,8 @@ jobs:
           author_email=$(git show -s --format=%ae "$RELEASE_COMMIT")
           synced_files=(
             README.md
+            docs/ARCHITECTURE.md
+            docs/BENCHMARKING.md
             skills/modporter/SKILL.md
             examples/github-workflows/modporter-port.yml
           )

@@ -10,7 +10,7 @@ general migration rule with focused regression coverage. Keep original
 authors, source licenses, and resource provenance intact.
 
 Run the public build with the heap and compiler options in the
-[README build command](README.md#build-and-test). Changes to
+[README build command](README.md#architecture--building-from-source). Changes to
 runtime behavior also need the relevant native project checks. Record what
 was tested: compilation, server/client loading, item-interface rendering,
 and any specific gameplay or integration scenarios exercised.

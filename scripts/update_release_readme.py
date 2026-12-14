@@ -1,8 +1,11 @@
-"""Synchronize README, skill, and example workflow from release and catalog metadata.
+"""Synchronize living repository docs from release, route, profile, pack, and catalog metadata.
 
 Single source of truth shared with https://crabmods.com/tools/modporter:
 - src/main/resources/routes/migrations.json
 - src/main/resources/platforms/profiles.json
+- src/main/resources/rules/packs.json
+- src/test/resources/benchmarks/real-mods.tsv
+- settings.gradle.kts
 - docs/tested-mods.json
 - docs/strict-*.json
 """
@@ -24,6 +27,9 @@ DOWNLOAD_RE = re.compile(
 )
 STRICT_FILE_RE = re.compile(r"^strict-(\d+)\.(\d+)\.(\d+)\.json$")
 GITHUB_REPO_RE = re.compile(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+SETTINGS_PROJECT_DIR_RE = re.compile(
+    r'project\("(:[^"]+)"\)\.projectDir\s*=\s*file\("([^"]+)"\)'
+)
 
 LOADER_LABELS = {
     "forge": "Forge",
@@ -48,8 +54,12 @@ class SyncContext:
     tag: str
     routes: list[dict]
     profiles: dict[str, dict]
+    profile_list: list[dict]
+    packs: dict[str, dict]
     catalog: dict
     strict_by_route: dict[tuple[str, str], dict]
+    backend_modules: dict[str, str]
+    benchmark_targets: list[dict]
 
     @property
     def version(self) -> str:
@@ -81,21 +91,26 @@ def parse_endpoint(value: str) -> tuple[str, str, str]:
     return loader, label, version.strip()
 
 
-def needs_legacy_sdk(start: str, end: str) -> bool:
-    return start == "forge@1.7.10" and end == "forge@1.8.9"
+def route_requires_sdk_lock(route: dict, packs: dict[str, dict] | None = None) -> bool:
+    if packs:
+        for pack_id in route.get("rulePacks") or []:
+            if (packs.get(pack_id) or {}).get("requiresSdkPair") is True:
+                return True
+        return False
+    return route.get("from") == "forge@1.7.10" and route.get("to") == "forge@1.8.9"
 
 
-def cli_flags_for_route(route: dict) -> list[str]:
+def cli_flags_for_route(route: dict, packs: dict[str, dict] | None = None) -> list[str]:
     flags: list[str] = []
     if str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE":
         flags.append("--experimental")
-    if needs_legacy_sdk(route["from"], route["to"]):
+    if route_requires_sdk_lock(route, packs):
         flags.append("--sdk-lock ./sdk.json")
     return flags
 
 
-def format_cli_flags(route: dict) -> str:
-    flags = cli_flags_for_route(route)
+def format_cli_flags(route: dict, packs: dict[str, dict] | None = None) -> str:
+    flags = cli_flags_for_route(route, packs)
     return f"`{' '.join(flags)}`" if flags else "*(default)*"
 
 
@@ -197,18 +212,59 @@ def load_strict_receipts(docs_dir: Path) -> dict[tuple[str, str], dict]:
     return by_route
 
 
+def load_backend_modules(root: Path) -> dict[str, str]:
+    """Map relative backend directory paths (e.g. backends/neoforge-1.21.1-to-neoforge-26.1.2) to Gradle subprojects."""
+    settings = root / "settings.gradle.kts"
+    if not settings.is_file():
+        return {}
+    text = settings.read_text(encoding="utf-8-sig")
+    return {match[2].rstrip("/"): match[1] for match in SETTINGS_PROJECT_DIR_RE.finditer(text)}
+
+
+def load_benchmark_targets(root: Path) -> list[dict]:
+    manifest = root / "src/test/resources/benchmarks/real-mods.tsv"
+    if not manifest.is_file():
+        return []
+    rows: list[dict] = []
+    for raw in manifest.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 8:
+            continue
+        rows.append({
+            "id": parts[0],
+            "displayName": parts[1],
+            "provider": parts[2],
+            "location": parts[3],
+            "ref": parts[4],
+            "subdir": parts[5],
+            "required": parts[6].lower() == "true",
+            "dependencies": parts[7],
+        })
+    return rows
+
+
 def load_context(root: Path, tag: str) -> SyncContext:
     routes = json.loads((root / "src/main/resources/routes/migrations.json").read_text(encoding="utf-8-sig"))
-    profiles_list = json.loads((root / "src/main/resources/platforms/profiles.json").read_text(encoding="utf-8-sig"))
-    profiles = {entry["platform"]: entry for entry in profiles_list}
+    profile_list = json.loads((root / "src/main/resources/platforms/profiles.json").read_text(encoding="utf-8-sig"))
+    profiles = {entry["platform"]: entry for entry in profile_list}
+    packs_file = root / "src/main/resources/rules/packs.json"
+    packs_list = json.loads(packs_file.read_text(encoding="utf-8-sig")) if packs_file.is_file() else []
+    packs = {entry["id"]: entry for entry in packs_list}
     catalog = json.loads((root / "docs/tested-mods.json").read_text(encoding="utf-8-sig"))
     strict_by_route = load_strict_receipts(root / "docs")
     return SyncContext(
         tag=tag,
         routes=routes,
         profiles=profiles,
+        profile_list=profile_list,
+        packs=packs,
         catalog=catalog,
         strict_by_route=strict_by_route,
+        backend_modules=load_backend_modules(root),
+        benchmark_targets=load_benchmark_targets(root),
     )
 
 
@@ -301,7 +357,7 @@ def format_breakdown(stats: dict[str, int]) -> str:
     return ", ".join(parts)
 
 
-def format_route_coverage_cell(route: dict, ctx: SyncContext) -> str:
+def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: str = "") -> str:
     key = (route["from"], route["to"])
     stats = route_catalog_stats(route, ctx.catalog, ctx.profiles)
     strict = ctx.strict_by_route.get(key)
@@ -314,7 +370,10 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext) -> str:
         breakdown = format_breakdown(stats)
         return f"{count_label} ({breakdown})" if breakdown else count_label
 
-    link = f"[{strict['tag']}]({strict['path']})"
+    href = f"{link_prefix}{strict['path']}"
+    if link_prefix == "../" and strict["path"].startswith("docs/"):
+        href = strict["path"].removeprefix("docs/")
+    link = f"[{strict['tag']}]({href})"
     if strict["kind"] == "modern-gametest":
         return f"{count_label} ({link}: `{strict['passed']}/{strict['total']}`, `{strict['gameTests']}` GameTests)"
     if strict["kind"] == "exact-jar":
@@ -414,6 +473,34 @@ def format_public_port_cell(mod: dict) -> str:
     return "Local benchmark only"
 
 
+def route_jdk_exports(route: dict, ctx: SyncContext) -> list[int]:
+    """Return JDK major versions that must be exported as MODPORTER_JAVA_<N>_HOME for this route."""
+    if route_requires_sdk_lock(route, ctx.packs):
+        return []
+    src_java = (ctx.profiles.get(route["from"]) or {}).get("javaRelease")
+    dst_java = (ctx.profiles.get(route["to"]) or {}).get("javaRelease")
+    exports: list[int] = []
+    if isinstance(src_java, int) and src_java >= 21 and isinstance(dst_java, int) and dst_java != src_java:
+        exports.append(src_java)
+    if isinstance(dst_java, int) and dst_java >= 25:
+        exports.append(dst_java)
+    return exports
+
+
+def _chained_mods_summary(ctx: SyncContext) -> tuple[list[str], list[str] | None]:
+    chained_mods: list[str] = []
+    chain_example: list[str] | None = None
+    for mod in ordered_mods(ctx.catalog):
+        evidence = mod.get("chainEvidence") or {}
+        versions = evidence.get("versions") or []
+        if len(versions) >= 3 and evidence.get("intermediateInput") == "modporter-output":
+            name = mod["name"]["en"] if isinstance(mod.get("name"), dict) else str(mod.get("name") or mod["slug"])
+            chained_mods.append(name)
+            if chain_example is None:
+                chain_example = [str(v) for v in versions]
+    return chained_mods, chain_example
+
+
 def render_header_links(ctx: SyncContext) -> str:
     total_mods = len(ctx.catalog.get("mods") or [])
     return "\n".join([
@@ -435,23 +522,14 @@ def render_routes_section(ctx: SyncContext) -> str:
         _, dst_loader, dst_ver = parse_endpoint(route["to"])
         status = "Available" if str(route.get("status", "AVAILABLE")).upper() == "AVAILABLE" else "Experimental"
         target_stack = format_target_stack(ctx.profiles.get(route["to"]))
-        flags = format_cli_flags(route)
+        flags = format_cli_flags(route, ctx.packs)
         coverage = format_route_coverage_cell(route, ctx)
         lines.append(
             f"| **{src_loader} `{src_ver}` -> {dst_loader} `{dst_ver}`** | {status} | "
             f"{target_stack} | {flags} | {coverage} |"
         )
 
-    chained_mods: list[str] = []
-    chain_example: list[str] | None = None
-    for mod in ordered_mods(ctx.catalog):
-        evidence = mod.get("chainEvidence") or {}
-        versions = evidence.get("versions") or []
-        if len(versions) >= 3 and evidence.get("intermediateInput") == "modporter-output":
-            name = mod["name"]["en"] if isinstance(mod.get("name"), dict) else str(mod.get("name") or mod["slug"])
-            chained_mods.append(name)
-            if chain_example is None:
-                chain_example = [str(v) for v in versions]
+    chained_mods, chain_example = _chained_mods_summary(ctx)
     if chained_mods and chain_example:
         hops = ", then ".join(f"`{a} -> {b}`" for a, b in zip(chain_example, chain_example[1:]))
         lines.extend([
@@ -477,51 +555,64 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         f"java -jar {jar} plan --src ./my-mod --from {first_route['from']} --to {first_route['to']}",
     ]
 
-    has_legacy_sdk = False
+    sdk_routes: list[str] = []
+    extra_java_homes: list[int] = []
     for idx, route in enumerate(ctx.routes):
         letter = chr(ord("a") + idx)
         _, src_loader, src_ver = parse_endpoint(route["from"])
         _, dst_loader, dst_ver = parse_endpoint(route["to"])
-        target = ctx.profiles.get(route["to"]) or {}
-        java_rel = target.get("javaRelease")
-        gradle_ver = target.get("gradleVersion")
+        src_profile = ctx.profiles.get(route["from"]) or {}
+        dst_profile = ctx.profiles.get(route["to"]) or {}
+        src_java = src_profile.get("javaRelease")
+        dst_java = dst_profile.get("javaRelease")
+        gradle_ver = dst_profile.get("gradleVersion")
         is_exp = str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE"
+        needs_sdk = route_requires_sdk_lock(route, ctx.packs)
         out_dir = f"./out-{dst_ver}"
+        exports = route_jdk_exports(route, ctx)
+        for j in exports:
+            if j not in extra_java_homes:
+                extra_java_homes.append(j)
 
         cmd_lines.append("")
-        if route["from"] == "forge@1.20.1" and route["to"] == "neoforge@1.21.1":
-            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Java {java_rel or 21}; auto-resolves SDKs)")
-            cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']}")
-        elif route["from"] == "neoforge@1.21.1" and route["to"] == "neoforge@26.1.2":
-            gradle_note = f" / Gradle {gradle_ver}" if gradle_ver else ""
-            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental; JDK 21 source -> Java {java_rel or 25}{gradle_note})")
-            cmd_lines.append("export MODPORTER_JAVA_21_HOME=/path/to/jdk-21")
-            cmd_lines.append(f"export MODPORTER_JAVA_{java_rel or 25}_HOME=/path/to/jdk-{java_rel or 25}")
-            cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental")
-        elif needs_legacy_sdk(route["from"], route["to"]):
-            has_legacy_sdk = True
-            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental; Java {java_rel or 8} target; requires sdk.json)")
+        if needs_sdk:
+            sdk_routes.append(f"`{src_ver} -> {dst_ver}`")
+            qual = f"Experimental; Java {dst_java or 8} target; requires sdk.json"
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} ({qual})")
             cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
             cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --offline --sdk-lock ./sdk.json")
-        else:
-            tag_parts = ["Experimental"] if is_exp else []
-            if java_rel:
-                tag_parts.append(f"Java {java_rel}")
-            suffix = f" ({'; '.join(tag_parts)})" if tag_parts else ""
+        elif exports:
+            gradle_note = f" / Gradle {gradle_ver}" if gradle_ver else ""
+            qual_parts = ["Experimental"] if is_exp else []
+            qual_parts.append(f"JDK {src_java} source -> Java {dst_java}{gradle_note}")
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} ({'; '.join(qual_parts)})")
+            for j in exports:
+                cmd_lines.append(f"export MODPORTER_JAVA_{j}_HOME=/path/to/jdk-{j}")
             extra = " --experimental" if is_exp else ""
-            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver}{suffix}")
+            cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']}{extra}")
+        else:
+            qual_parts = ["Experimental"] if is_exp else []
+            if dst_java:
+                qual_parts.append(f"Java {dst_java}")
+            if route["from"] == "forge@1.20.1" and route["to"] == "neoforge@1.21.1":
+                qual_parts.append("auto-resolves SDKs")
+            extra = " --experimental" if is_exp else ""
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} ({'; '.join(qual_parts)})")
             cmd_lines.append(f"java -jar {jar} port --src ./my-mod --out {out_dir} \\")
             cmd_lines.append(f"  --from {route['from']} --to {route['to']}{extra}")
 
+    env_names = ["`MODPORTER_JAVA_21_HOME`"] + [
+        f"`MODPORTER_JAVA_{j}_HOME`" for j in extra_java_homes if j != 21
+    ]
+    sdk_note = (
+        f" For {', '.join(sdk_routes)}, prepare `sdk.json` first ([SDK guide](docs/legacy-world-validation.md))."
+        if sdk_routes
+        else ""
+    )
     notes = [
-        "- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` (and `MODPORTER_JAVA_25_HOME` for `26.1.2`) when those JDKs are not your active `JAVA_HOME`; `--out` must be outside `--src`."
-        + (
-            " For `1.7.10 -> 1.8.9`, prepare `sdk.json` first ([SDK guide](docs/legacy-world-validation.md))."
-            if has_legacy_sdk
-            else ""
-        ),
+        f"- **Toolchains & SDKs**: Set {' / '.join(env_names)} when those JDKs are not your active `JAVA_HOME`; "
+        f"`--out` must be outside `--src`.{sdk_note}",
         "- **Skill & CI**: Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) "
         "or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.",
     ]
@@ -593,6 +684,111 @@ def render_benchmarks_section(ctx: SyncContext) -> str:
     return "\n".join(lines)
 
 
+def render_arch_layout(ctx: SyncContext) -> str:
+    entries = [("src/", "CLI, route registry, planner, executor and provider API")]
+    for route in ctx.routes:
+        rel = f"backends/{route['id']}"
+        module = ctx.backend_modules.get(rel)
+        assembly = f"Gradle subproject {module}" if module else "root Gradle source set"
+        extra = ", requires --sdk-lock" if route_requires_sdk_lock(route, ctx.packs) else ""
+        desc = f"{route['from']} -> {route['to']} ({route.get('status', 'AVAILABLE')}; {assembly}{extra})"
+        entries.append((f"  {route['id']}/", desc))
+
+    width = max(len(label) for label, _ in entries) + 4
+    lines = ["```text", f"{entries[0][0].ljust(width)}{entries[0][1]}", "backends/"]
+    for label, desc in entries[1:]:
+        lines.append(f"{label.ljust(width)}{desc}")
+    lines.append("```")
+    return "\n".join(lines)
+
+
+def render_arch_profiles(ctx: SyncContext) -> str:
+    lines = [
+        "| Platform | Java | Mapping Mode | Loader | Gradle / Build Plugin | Pack Formats |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for profile in ctx.profile_list:
+        platform = f"`{profile['platform']}`"
+        java_rel = f"Java `{profile['javaRelease']}`"
+        mapping = f"`{profile['mappingMode']}`"
+        loader = f"`{profile['loaderVersion']}`" if profile.get("loaderVersion") else "—"
+        build_parts: list[str] = []
+        if profile.get("gradleVersion"):
+            build_parts.append(f"Gradle `{profile['gradleVersion']}`")
+        if profile.get("buildPlugin") and profile.get("buildPluginVersion"):
+            plugin = PLUGIN_LABELS.get(profile["buildPlugin"], profile["buildPlugin"])
+            build_parts.append(f"{plugin} `{profile['buildPluginVersion']}`")
+        build_cell = ", ".join(build_parts) if build_parts else "—"
+        pack_parts: list[str] = []
+        if profile.get("dataPackFormat") is not None:
+            minor = f".{profile['dataPackMinor']}" if profile.get("dataPackMinor") is not None else ""
+            pack_parts.append(f"data `{profile['dataPackFormat']}{minor}`")
+        if profile.get("resourcePackFormat") is not None:
+            minor = f".{profile['resourcePackMinor']}" if profile.get("resourcePackMinor") is not None else ""
+            pack_parts.append(f"res `{profile['resourcePackFormat']}{minor}`")
+        pack_cell = ", ".join(pack_parts) if pack_parts else "—"
+        lines.append(f"| {platform} | {java_rel} | {mapping} | {loader} | {build_cell} | {pack_cell} |")
+    return "\n".join(lines)
+
+
+def render_arch_routes(ctx: SyncContext) -> str:
+    lines = [
+        "| Source | Target | Status | Rule Packs | Validation Profile | CLI Flags |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for route in ctx.routes:
+        packs_cell = ", ".join(f"`{p}`" for p in (route.get("rulePacks") or [])) or "—"
+        flags = format_cli_flags(route, ctx.packs)
+        lines.append(
+            f"| `{route['from']}` | `{route['to']}` | `{route.get('status', 'AVAILABLE')}` | "
+            f"{packs_cell} | `{route.get('validationProfile', '—')}` | {flags} |"
+        )
+    return "\n".join(lines)
+
+
+def render_arch_validation(ctx: SyncContext) -> str:
+    total_mods = len(ctx.catalog.get("mods") or [])
+    milestone = ctx.catalog.get("milestone") or ctx.version
+    lines = [
+        f"Current strict coverage across **{len(ctx.routes)}** registered routes "
+        f"(**{total_mods}** mods in [tested-mods.json](tested-mods.json), milestone `v{str(milestone).lstrip('v')}`):",
+        "",
+    ]
+    for route in ctx.routes:
+        coverage = format_route_coverage_cell(route, ctx, link_prefix="../")
+        lines.append(f"- `{route['from']} -> {route['to']}` (`{route.get('status', 'AVAILABLE')}`): {coverage}")
+
+    chained_mods, chain_example = _chained_mods_summary(ctx)
+    if chained_mods and chain_example:
+        lines.append(
+            f"- Sequential multi-hop `{chain_example[0]} -> {chain_example[-1]}`: "
+            f"verified end-to-end on {', '.join(chained_mods)}."
+        )
+    return "\n".join(lines)
+
+
+def render_benchmark_targets_section(ctx: SyncContext) -> str:
+    lines = [
+        "| Target | Provider | Source / Pin | Required | Dependencies |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for row in ctx.benchmark_targets:
+        provider = f"`{row['provider']}`"
+        if row["provider"] == "missing":
+            source_cell = "Known future target (skipped unless strict mode is enabled)"
+        elif row["provider"] == "snapshot":
+            source_cell = f"SHA-256 `{row['ref'][:12]}…`"
+        else:
+            repo_match = GITHUB_REPO_RE.fullmatch(row["location"])
+            repo_label = repo_match[1] if repo_match else row["location"]
+            ref_short = row["ref"][:8] if re.fullmatch(r"[0-9a-f]{40}", row["ref"]) else row["ref"]
+            source_cell = f"`{repo_label}@{ref_short}`"
+        req = "yes" if row["required"] else "no"
+        deps = f"`{row['dependencies']}`" if row["dependencies"] and row["dependencies"] != "-" else "—"
+        lines.append(f"| {row['displayName']} | {provider} | {source_cell} | {req} | {deps} |")
+    return "\n".join(lines)
+
+
 def replace_marker_block(text: str, marker: str, body: str) -> str:
     start_tag = f"<!-- modporter:auto:{marker}:start -->"
     end_tag = f"<!-- modporter:auto:{marker}:end -->"
@@ -614,6 +810,18 @@ def render_readme(readme: str, ctx: SyncContext) -> str:
     return updated
 
 
+def render_architecture(text: str, ctx: SyncContext) -> str:
+    updated = replace_marker_block(text, "arch-layout", render_arch_layout(ctx))
+    updated = replace_marker_block(updated, "arch-profiles", render_arch_profiles(ctx))
+    updated = replace_marker_block(updated, "arch-routes", render_arch_routes(ctx))
+    updated = replace_marker_block(updated, "arch-validation", render_arch_validation(ctx))
+    return updated
+
+
+def render_benchmarking(text: str, ctx: SyncContext) -> str:
+    return replace_marker_block(text, "benchmark-targets", render_benchmark_targets_section(ctx))
+
+
 def render_skill_routes(ctx: SyncContext) -> str:
     lines = [
         "| From | To | Status | Target Stack | CLI Flags |",
@@ -622,7 +830,7 @@ def render_skill_routes(ctx: SyncContext) -> str:
     for route in ctx.routes:
         status = "Available" if str(route.get("status", "AVAILABLE")).upper() == "AVAILABLE" else "Experimental"
         stack = format_target_stack(ctx.profiles.get(route["to"]))
-        flags = format_cli_flags(route)
+        flags = format_cli_flags(route, ctx.packs)
         lines.append(f"| `{route['from']}` | `{route['to']}` | {status} | {stack} | {flags} |")
 
     if any(r["from"] == "forge@1.20.1" and r["to"] == "neoforge@1.21.1" for r in ctx.routes) and any(
@@ -640,22 +848,27 @@ def render_skill_workflow(ctx: SyncContext) -> str:
     jar = ctx.jar_name
     toolchain_lines = ["- **Running ModPorter CLI**: Java 17+."]
     for route in ctx.routes:
-        target = ctx.profiles.get(route["to"]) or {}
-        java_rel = target.get("javaRelease")
-        gradle_ver = target.get("gradleVersion")
-        if route["from"] == "neoforge@1.21.1" and route["to"] == "neoforge@26.1.2":
+        src_profile = ctx.profiles.get(route["from"]) or {}
+        dst_profile = ctx.profiles.get(route["to"]) or {}
+        src_java = src_profile.get("javaRelease")
+        dst_java = dst_profile.get("javaRelease")
+        gradle_ver = dst_profile.get("gradleVersion")
+        exports = route_jdk_exports(route, ctx)
+        if route_requires_sdk_lock(route, ctx.packs):
             toolchain_lines.append(
-                f"- **`{route['from']}` -> `{route['to']}`**: Set `MODPORTER_JAVA_21_HOME` (source `1.21.1` classpath resolution) "
-                f"and `MODPORTER_JAVA_{java_rel or 25}_HOME` (target Java {java_rel or 25} / Gradle {gradle_ver or '9.2.1'} compile gate)."
-            )
-        elif needs_legacy_sdk(route["from"], route["to"]):
-            toolchain_lines.append(
-                f"- **`{route['from']}` -> `{route['to']}`**: Java {java_rel or 8} to compile/test the generated legacy Gradle project; "
+                f"- **`{route['from']}` -> `{route['to']}`**: Java {dst_java or 8} to compile/test the generated legacy Gradle project; "
                 "prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`)."
+            )
+        elif exports:
+            env_list = " and ".join(f"`MODPORTER_JAVA_{j}_HOME`" for j in exports)
+            gradle_text = f" / Gradle {gradle_ver}" if gradle_ver else ""
+            toolchain_lines.append(
+                f"- **`{route['from']}` -> `{route['to']}`**: Set {env_list} "
+                f"(source Java {src_java} classpath resolution and target Java {dst_java}{gradle_text} compile gate)."
             )
         else:
             toolchain_lines.append(
-                f"- **`{route['from']}` -> `{route['to']}`**: Java {java_rel or 21} (`MODPORTER_JAVA_{java_rel or 21}_HOME` if not active `JAVA_HOME`) to resolve SDKs and build the generated project."
+                f"- **`{route['from']}` -> `{route['to']}`**: Java {dst_java or 21} (`MODPORTER_JAVA_{dst_java or 21}_HOME` if not active `JAVA_HOME`) to resolve SDKs and build the generated project."
             )
 
     plan_lines = []
@@ -667,7 +880,7 @@ def render_skill_workflow(ctx: SyncContext) -> str:
         plan_lines.append(
             f"java -jar {jar} plan --src ./input-mod --from {route['from']} --to {route['to']}"
         )
-        if needs_legacy_sdk(route["from"], route["to"]):
+        if route_requires_sdk_lock(route, ctx.packs):
             port_blocks.append("\n".join([
                 f"# Route: {src_loader} {src_ver} -> {dst_loader} {dst_ver} (Experimental)",
                 f"java -jar {jar} port \\",
@@ -756,8 +969,8 @@ def render_skill(skill: str, ctx: SyncContext) -> str:
 
 
 def render_example_workflow(ctx: SyncContext) -> str:
-    auto_routes = [route for route in ctx.routes if not needs_legacy_sdk(route["from"], route["to"])]
-    legacy_routes = [route for route in ctx.routes if needs_legacy_sdk(route["from"], route["to"])]
+    auto_routes = [route for route in ctx.routes if not route_requires_sdk_lock(route, ctx.packs)]
+    sdk_routes = [route for route in ctx.routes if route_requires_sdk_lock(route, ctx.packs)]
     if not auto_routes:
         raise ValueError("Expected at least one zero-install route for the example workflow")
 
@@ -778,10 +991,10 @@ def render_example_workflow(ctx: SyncContext) -> str:
         f"# Synced by scripts/update_release_readme.py for ModPorter {ctx.tag}.",
         "# Zero-install cloud routes: " + ", ".join(f"{r['from']} -> {r['to']}" for r in auto_routes) + ".",
     ]
-    if legacy_routes:
-        legacy_list = ", ".join(f"{r['from']} -> {r['to']}" for r in legacy_routes)
+    if sdk_routes:
+        sdk_list = ", ".join(f"{r['from']} -> {r['to']}" for r in sdk_routes)
         header_lines.append(
-            f"# SDK-locked experimental routes ({legacy_list}) require prepared Forge development SDKs; "
+            f"# SDK-locked experimental routes ({sdk_list}) require prepared Forge development SDKs; "
             "see docs/legacy-world-validation.md."
         )
 
@@ -952,11 +1165,15 @@ def sync_repository_docs(
     tag: str | None = None,
     *,
     readme_path: Path | None = None,
+    architecture_path: Path | None = None,
+    benchmarking_path: Path | None = None,
     skill_path: Path | None = None,
     workflow_path: Path | None = None,
     check: bool = False,
 ) -> list[Path]:
     readme_file = readme_path or (root / "README.md")
+    arch_file = architecture_path or (root / "docs/ARCHITECTURE.md")
+    bench_file = benchmarking_path or (root / "docs/BENCHMARKING.md")
     skill_file = skill_path or (root / "skills/modporter/SKILL.md")
     workflow_file = workflow_path or (root / "examples/github-workflows/modporter-port.yml")
 
@@ -971,6 +1188,20 @@ def sync_repository_docs(
     updated_readme = render_readme(readme_text, ctx)
     if _write_if_changed(readme_file, updated_readme, readme_eol, check):
         changed.append(readme_file)
+
+    if arch_file.exists():
+        arch_text, arch_eol = _read_text_with_eol(arch_file)
+        if "<!-- modporter:auto:arch-layout:start -->" in arch_text:
+            updated_arch = render_architecture(arch_text, ctx)
+            if _write_if_changed(arch_file, updated_arch, arch_eol, check):
+                changed.append(arch_file)
+
+    if bench_file.exists():
+        bench_text, bench_eol = _read_text_with_eol(bench_file)
+        if "<!-- modporter:auto:benchmark-targets:start -->" in bench_text:
+            updated_bench = render_benchmarking(bench_text, ctx)
+            if _write_if_changed(bench_file, updated_bench, bench_eol, check):
+                changed.append(bench_file)
 
     if skill_file.exists():
         skill_text, skill_eol = _read_text_with_eol(skill_file)
@@ -992,6 +1223,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("tag", nargs="?", default=None, help="Optional published release tag (vMAJOR.MINOR.PATCH)")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--readme", type=Path, default=None)
+    parser.add_argument("--architecture", type=Path, default=None)
+    parser.add_argument("--benchmarking", type=Path, default=None)
     parser.add_argument("--skill", type=Path, default=None)
     parser.add_argument("--workflow", type=Path, default=None)
     parser.add_argument("--check", action="store_true", help="Exit non-zero if any synced doc is out of date")
@@ -1001,6 +1234,8 @@ def main(argv: list[str] | None = None) -> int:
         args.root.resolve(),
         args.tag,
         readme_path=args.readme,
+        architecture_path=args.architecture,
+        benchmarking_path=args.benchmarking,
         skill_path=args.skill,
         workflow_path=args.workflow,
         check=args.check,

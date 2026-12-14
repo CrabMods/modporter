@@ -36,7 +36,7 @@ Or build from a local checkout (JDK 17 & 21, Python): `./mod-build.ps1 gradle sh
 
 - **Running ModPorter CLI**: Java 17+.
 - **`forge@1.20.1` -> `neoforge@1.21.1`**: Java 21 (`MODPORTER_JAVA_21_HOME` if not active `JAVA_HOME`) to resolve SDKs and build the generated project.
-- **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` (source `1.21.1` classpath resolution) and `MODPORTER_JAVA_25_HOME` (target Java 25 / Gradle 9.2.1 compile gate).
+- **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` and `MODPORTER_JAVA_25_HOME` (source Java 21 classpath resolution and target Java 25 / Gradle 9.2.1 compile gate).
 - **`forge@1.7.10` -> `forge@1.8.9`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` (see `docs/legacy-world-validation.md`).
 
 ## 3. Standard Migration Workflow

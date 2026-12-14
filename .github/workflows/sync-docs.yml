@@ -9,6 +9,9 @@ on:
       - docs/strict-*.json
       - src/main/resources/routes/migrations.json
       - src/main/resources/platforms/profiles.json
+      - src/main/resources/rules/packs.json
+      - src/test/resources/benchmarks/real-mods.tsv
+      - settings.gradle.kts
       - scripts/update_release_readme.py
   workflow_dispatch:
     inputs:
@@ -46,6 +49,8 @@ jobs:
           set -euo pipefail
           synced_files=(
             README.md
+            docs/ARCHITECTURE.md
+            docs/BENCHMARKING.md
             skills/modporter/SKILL.md
             examples/github-workflows/modporter-port.yml
           )

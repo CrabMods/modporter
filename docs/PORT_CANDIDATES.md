@@ -5,7 +5,7 @@ an original-author target artifact is unavailable. They retain their upstream
 identity, attribution and license. The migration report identifies the ModPorter
 origin. Mod repositories and public references use the CrabMods organization.
 
-A generated NeoForge 1.21.1 source project is a normal input to the planned
+A generated NeoForge 1.21.1 source project is a normal input to the experimental
 1.21.1 -> 26.1.2 route. It does not require a special source marker. Source and
 artifact validation must still identify their exact revisions and bytes.
 

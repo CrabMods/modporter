@@ -57,7 +57,7 @@ java -jar modporter-0.5.5-all.jar port --src ./my-mod --out ./out-1.8.9 \
   --from forge@1.7.10 --to forge@1.8.9 --experimental --offline --sdk-lock ./sdk.json
 ```
 
-- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` (and `MODPORTER_JAVA_25_HOME` for `26.1.2`) when those JDKs are not your active `JAVA_HOME`; `--out` must be outside `--src`. For `1.7.10 -> 1.8.9`, prepare `sdk.json` first ([SDK guide](docs/legacy-world-validation.md)).
+- **Toolchains & SDKs**: Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`; `--out` must be outside `--src`. For `1.7.10 -> 1.8.9`, prepare `sdk.json` first ([SDK guide](docs/legacy-world-validation.md)).
 - **Skill & CI**: Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.
 <!-- modporter:auto:quickstart:end -->
 

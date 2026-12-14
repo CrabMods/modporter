@@ -237,17 +237,27 @@ For the full success gate, prefer:
 
 ## Current Benchmark Targets
 
-| Target | Provider | Notes |
-|--------|----------|-------|
-| ConstructionWand | `git` | Required baseline target |
-| InstantWorldMirror | `git` | Public benchmark target from `CrabMods/InstantWorldMirror` branch `1.20.1` |
-| HotBath | `git` | Public benchmark target from `CrabMods/hotBath` branch `1.20.1`; publishes a temporary benchmark jar for dependents |
-| ShowerCore | `git` | Public benchmark target from `CrabMods/ShowerCore` branch `1.20.1`; depends on `hotbath`, whose dependency jar is staged automatically |
-| Sakura Mod | `git` | Public benchmark target from upstream `0999312/Sakura_mod` branch `1.20.1` with broad API coverage |
-| Twilight Forest | `git` | Public large-mod target from official `TeamTwilight/twilightforest` branch `1.20.1`; compare failures against their official `1.21.1` branch |
-| The Aether | `git` | Public large-mod target from official `The-Aether-Team/The-Aether` branch `1.20.1-develop` |
-| Beyond the Veil | `git` | Public large-mod target from `valeriotor/Beyond-The-Veil` branch `1.20` |
-| Radios, LeaningTower, VillagerTourism, ping_system | `missing` | Known future targets; skipped unless strict mode is enabled |
+Synced from `src/test/resources/benchmarks/real-mods.tsv`:
+
+<!-- modporter:auto:benchmark-targets:start -->
+| Target | Provider | Source / Pin | Required | Dependencies |
+| --- | --- | --- | --- | --- |
+| ConstructionWand | `git` | `Theta-Dev/ConstructionWand@bc64f11a` | yes | — |
+| InstantWorldMirror | `git` | `crabsatellite/InstantWorldMirror@eeeafdb6` | yes | — |
+| HotBath | `git` | `crabsatellite/hotBath@7d284519` | yes | — |
+| ShowerCore | `git` | `crabsatellite/ShowerCore@2f17206e` | yes | `hotbath` |
+| Sakura Mod | `git` | `0999312/Sakura_mod@0201301e` | yes | — |
+| Twilight Forest | `git` | `TeamTwilight/twilightforest@1bc3a4c2` | yes | — |
+| The Aether | `git` | `The-Aether-Team/The-Aether@2f0be3a5` | yes | — |
+| Beyond the Veil | `git` | `valeriotor/Beyond-The-Veil@f86887c1` | yes | — |
+| StarMeowCraft | `git` | `rawchickenNEG/StarMeowCraft@77c9f63b` | yes | — |
+| Create | `snapshot` | SHA-256 `d6a7482014bf…` | yes | — |
+| WorldEdit | `prepared-worldedit` | `EngineHub/WorldEdit@b04ab0e2` | yes | — |
+| Radios | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| LeaningTower | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| VillagerTourism | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+| ping_system | `missing` | Known future target (skipped unless strict mode is enabled) | no | — |
+<!-- modporter:auto:benchmark-targets:end -->
 
 The intended iteration loop is:
 
