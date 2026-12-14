@@ -51,6 +51,34 @@ class Forge1192CustomRecipesTest {
         assertTrue(next.errors.isEmpty() && next.changes.isEmpty(), next.toString())
     }
 
+    @Test fun `rejects serializer type capture before touching any recipe signature`() {
+        val file = root.resolve("src/main/java/test").createDirectories().resolve("WandRecipe.java")
+        val header = "class WandRecipe extends CustomRecipe {"
+        for (declaration in listOf(
+            "$header private interface SimpleRecipeSerializer<X> {}",
+            "$header static final class SimpleCraftingRecipeSerializer<X> {}",
+            "$header enum SimpleRecipeSerializer { VALUE }",
+            "class WandRecipe<SimpleRecipeSerializer> extends CustomRecipe {",
+            "class WandRecipe extends CustomRecipe implements AdditionalTypes {"
+        )) {
+            val source = reviewed.replace(header, declaration)
+            file.writeText(source)
+            val preview = Forge1192CustomRecipes.analyze(root)
+            assertTrue(preview.errors.single().contains("serializer type conflict"), preview.toString())
+            assertTrue(preview.changes.isEmpty())
+            assertEquals(source, file.readText())
+            assertEquals(preview, Forge1192CustomRecipes.apply(root))
+            assertEquals(source, file.readText())
+        }
+        // A value name alone cannot capture a type in a field or constructor.
+        val control = reviewed.replace(header, "$header static final int SimpleRecipeSerializer = 7;")
+        file.writeText(control)
+        val applied = Forge1192CustomRecipes.apply(root)
+        assertTrue(applied.errors.isEmpty() && applied.changes.size == 3, applied.toString())
+        assertContains(file.readText(), "static final int SimpleRecipeSerializer = 7;")
+        assertContains(file.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+    }
+
     @Test fun `does not drop used category or registry access or unidentified constructor`() {
         val dir = root.resolve("src/main/java/test").createDirectories()
         val good = dir.resolve("A.java")
@@ -131,7 +159,12 @@ class Forge1192CustomRecipesTest {
             }
         """.trimIndent()
         recipe.writeText(recipeText)
-        for (bad in listOf(ownerText.replace("WandRecipe::new", "OtherRecipe::new"),
+        val registrar = "public class Serializers {"
+        for (bad in listOf(
+            ownerText.replace(registrar, "$registrar private interface SimpleRecipeSerializer<T> {}"),
+            ownerText.replace(registrar, "public class Serializers extends UnresolvedParent {"),
+            ownerText.replace(registrar, "$registrar SimpleRecipeSerializer<?> existing;"),
+            ownerText.replace("WandRecipe::new", "OtherRecipe::new"),
             ownerText.replace("ForgeRegistries.RECIPE_SERIALIZERS", "ForgeRegistries.BLOCKS"))) {
             owner.writeText(bad)
             val refusal = Forge1192CustomRecipes.apply(root)

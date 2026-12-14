@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -41,6 +42,23 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
         unit.imports.filter { !it.isStatic && !it.isAsterisk && it.nameAsString == name }
 
     private data class ExternalBinding(val path: Path, val unit: CompilationUnit, val constructor: ObjectCreationExpr)
+
+    /** A member type wins over a single-type import in either field declaration.
+     * Type uses do not include the member declaration itself. Do not infer the
+     * absence of inherited member types through an unreviewed parent either.
+     */
+    private fun serializerNamesBound(recipe: ClassOrInterfaceDeclaration, binding: ExternalBinding?): Boolean {
+        val owner = if (binding == null) recipe else
+            binding.unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        if (owner.isInterface || owner.implementedTypes.isNotEmpty() ||
+            (binding != null && owner.extendedTypes.isNotEmpty())) return false
+        val target = nativeSerializer.substringAfterLast('.')
+        val names = setOf(serializer.substringAfterLast('.'), target)
+        if (owner.nameAsString in names || owner.typeParameters.any { it.nameAsString in names } ||
+            owner.members.filterIsInstance<TypeDeclaration<*>>().any { it.nameAsString in names }) return false
+        // The added import must not rebind an existing type in the registrar.
+        return binding == null || binding.unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == target }
+    }
 
     /** An additional source constructor call or method reference needs its own migration. */
     private fun soleConstructorReference(
@@ -178,6 +196,7 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 if (imports(serializer).size > 1) return fail("ambiguous serializer import")
                 val binding = if (local) null else (externalBinding(unit, type, files, parser)
                     ?: return fail("unique typed external Forge serializer binding"))
+                if (!serializerNamesBound(type, binding)) return fail("serializer type conflict or unproved inherited owner")
                 if ((binding != null && binding.path in outputs) || file in outputs) return fail("overlapping serializer registrations")
                 val ctor = type.constructors.singleOrNull() ?: return fail("one constructor")
                 if (ctor.parameters.map { it.type.asString() } != listOf("ResourceLocation", "CraftingBookCategory")) return fail("constructor parameters")
