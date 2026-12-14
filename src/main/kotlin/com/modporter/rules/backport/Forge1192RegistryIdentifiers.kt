@@ -23,6 +23,13 @@ import java.nio.file.Path
  * in the 1.19.2 API, including versions without Forge's newer factory. It returns
  * null on invalid input and a blank namespace acquires "minecraft" on the older
  * engine. Only non-empty, statically valid Java string constants may cross here.
+ *
+ * For one argument, only a direct literal with an explicit, valid namespace and
+ * path is eligible. tryParse invokes the same constructor and cannot take its
+ * invalid-ID null branch here. At the same static field, new and invokestatic
+ * actively initialize the same class. Only loading the literal may precede
+ * that use, not a caller expression, field access or other class initializer.
+ * This is not a claim about allocation failures or identical instruction order.
  */
 internal object Forge1192RegistryIdentifiers {
     const val ID = "forge1192-registry-constant-identifier"
@@ -90,16 +97,27 @@ internal object Forge1192RegistryIdentifiers {
                     if (!field.isStatic || !field.isFinal) continue
                     for (variable in field.variables) {
                         val init = variable.initializer.orElse(null) as? ObjectCreationExpr ?: continue
-                        if (variable.type.asString() != TYPE || init.type.asString() != TYPE || init.arguments.size != 2) continue
+                        if (variable.type.asString() != TYPE || init.type.asString() != TYPE) continue
+                        val serialized = init.arguments.size == 1
+                        if (serialized) {
+                            val token = init.arguments[0] as? StringLiteralExpr ?: continue
+                            val id = token.value
+                            if (token.tokenRange.orElse(null)?.toString() != "\"$id\"") continue
+                            val split = id.indexOf(':')
+                            if (split <= 0 || !alphabet[0].matches(id.substring(0, split)) ||
+                                !alphabet[1].matches(id.substring(split + 1))) continue
+                        } else if (init.arguments.size != 2) continue
                         val range = init.range.orElse(null) ?: return hold(1, "Missing resource identifier span")
                         val line = range.begin.line
                         if (pkg == null || file != java.resolve(pkg.replace('.', '/')).resolve(type.nameAsString + ".java") ||
                             type.isInterface || type.extendedTypes.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
                             !unbound(type, TYPE) || init.scope.isPresent || init.typeArguments.isPresent ||
                             init.anonymousClassBody.isPresent || unit.imports.any { it.isStatic || it.isAsterisk } ||
-                            "\\u" in projected || projected.any(Character::isIdentifierIgnorable))
+                            "\\u" in projected || projected.any(Character::isIdentifierIgnorable)) {
+                            if (serialized) continue
                             return hold(line, "Cannot prove the native registry ID constructor or its static factory receiver")
-                        if (!init.arguments.indices.all { i ->
+                        }
+                        if (!serialized && !init.arguments.indices.all { i ->
                                 val literal = constant(init.arguments[i])
                                 literal != null && alphabet[i].matches(literal)
                             }) return hold(line, "Registry ID needs non-empty valid string constants; tryBuild would hide failure")
@@ -108,10 +126,13 @@ internal object Forge1192RegistryIdentifiers {
                         val last = init.type.end.orElse(null) ?: return hold(line, "Missing identifier end")
                         val end = lines.getOrNull(last.line - 1)?.plus(last.column)
                             ?: return hold(line, "Invalid identifier end")
-                        if (start !in 0 until end || end > projected.length || !prefix.matches(projected.substring(start, end)))
+                        if (start !in 0 until end || end > projected.length || !prefix.matches(projected.substring(start, end))) {
+                            if (serialized) continue
                             return hold(line, "Keep non-trivial constructor spelling and comments intact")
+                        }
                         val change = Change(file, line, "Preserve a proved constant registry ID without a removal-marked constructor",
-                            projected.substring(start, end), "$TYPE.tryBuild", Confidence.HIGH, ID)
+                            projected.substring(start, end), if (serialized) "$TYPE.tryParse" else "$TYPE.tryBuild",
+                            Confidence.HIGH, ID)
                         edits += Edit(start, end, change)
                     }
                 }

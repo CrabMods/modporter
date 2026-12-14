@@ -93,6 +93,66 @@ class Forge1192RegistryIdentifiersTest {
         assertEquals(use, java.readText())
     }
 
+    private fun serialized(argument: String) = use.replace("Keys.DOMAIN, PATH", argument)
+        .replace("new ResourceLocation(\"else\", \"test_2\")", "KEY")
+
+    private fun retarget(body: String) = body.replace("import net.minecraft.core.registries.BuiltInRegistries;\n", "")
+        .replace("BuiltInRegistries.CUSTOM_STAT", "Registry.CUSTOM_STAT")
+
+    @Test fun serializedLiteralKeepsItsArgumentAndFieldPosition() {
+        file("names/Keys", module)
+        for (argument in listOf("\"x:y\"", "/* keep */ \"sample_mod:events/step.a-b\"")) {
+            val body = serialized(argument)
+            val java = file("example/Meter", body)
+            val dry = pass.analyze(root)
+            assertEquals(2, dry.changeCount, dry.toString())
+            assertEquals(body, java.readText())
+            assertEquals(dry, pass.apply(root))
+            assertEquals(retarget(body).replace("new ResourceLocation(", "ResourceLocation.tryParse("), java.readText())
+            assertEquals(0, pass.apply(root).changeCount)
+        }
+    }
+
+    @Test fun implicitAndInvalidIdentifiersKeepTheirConstructor() {
+        file("names/Keys", module)
+        for (id in listOf("", "path", ":path", "x:", "x::y", "Upper:path", "x:bad path", "x/y:z", "s:\\141")) {
+            val body = serialized("\"$id\"")
+            val java = file("example/Meter", body)
+            assertEquals(1, pass.apply(root).changeCount, body)
+            assertEquals(retarget(body), java.readText())
+        }
+    }
+
+    @Test fun noArgumentEvaluationMovesAheadOfResourceLocationInitialization() {
+        val peer = module.replace("sample_mod", "sample_mod:path")
+            .replace("class Keys {", "class Keys { public static String next() { return DOMAIN; }")
+        val other = file("names/Keys", peer)
+        for (argument in listOf("Keys.next()", "Keys.DOMAIN", "PATH", "\"x:\" + \"y\"", "(\"x:y\")")) {
+            val body = serialized(argument).replace("events/step.a-b", "sample_mod:path")
+            val java = file("example/Meter", body)
+            assertEquals(1, pass.apply(root).changeCount, body)
+            assertEquals(retarget(body), java.readText())
+            assertEquals(peer, other.readText())
+        }
+    }
+
+    @Test fun noUnrelatedOrShadowedSerializedReceiver() {
+        file("names/Keys", module)
+        val direct = serialized("\"x:y\"")
+        for (body in listOf(
+            direct.replace("class Meter {", "class Meter { static Object ResourceLocation;"),
+            direct.replace("new ResourceLocation", "new /* keep */ ResourceLocation"),
+        )) {
+            val java = file("example/Meter", body)
+            assertEquals(1, pass.apply(root).changeCount, body)
+            assertEquals(retarget(body), java.readText())
+        }
+        val unrelated = retarget(direct)
+        val java = file("example/Meter", unrelated)
+        assertEquals(0, pass.apply(root).changeCount)
+        assertEquals(unrelated, java.readText())
+    }
+
     @Test fun noGlobalConstructorRewrite() {
         val skipped = use.replace("BuiltInRegistries.CUSTOM_STAT", "Registry.CUSTOM_STAT")
             .replace("import net.minecraft.core.registries.BuiltInRegistries;\n", "")
