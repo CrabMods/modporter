@@ -1,6 +1,8 @@
 package com.modporter.rules.backport
 
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.RuleOutcome
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -150,8 +152,8 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(swapped, file.readText())
     }
 
-    @Test fun metadataCannotMoveToAnotherGenerator() {
-        val source = launcher.replace("import net.minecraft.data.PackOutput;", """
+    private fun metadataLauncher() =
+        launcher.replace("import net.minecraft.data.PackOutput;", """
             import net.minecraft.data.PackOutput;
             import net.minecraft.data.metadata.PackMetadataGenerator;
             import net.minecraft.SharedConstants;
@@ -164,6 +166,9 @@ class Forge1192DatagenOutputBindingTest {
                 "        Map<PackType, Integer> formats = Map.of(PackType.SERVER_DATA, SharedConstants.getCurrentVersion().getPackVersion(PackType.SERVER_DATA));\n" +
                 "        meta.add(PackMetadataSection.TYPE, new PackMetadataSection(Component.literal(\"test\"), SharedConstants.getCurrentVersion().getPackVersion(PackType.CLIENT_RESOURCES), formats));\n" +
                 "        gen.addProvider(true, meta);")
+
+    @Test fun metadataCannotMoveToAnotherGenerator() {
+        val source = metadataLauncher()
         held(Forge1192PackMetadata, source)
         val file = java("Register", source.replace("gen = next;\n        ", ""))
         val plan = Forge1192PackMetadata.analyze(root)
@@ -173,5 +178,113 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(plan, Forge1192PackMetadata.apply(root))
         assertEquals(dry, Forge1192DataProviders.apply(root))
         assertTrue("PackOutput" !in file.readText())
+    }
+
+    private val registration = "if (event.includeServer()) gen.addProvider(true, meta);"
+    private fun guarded(): String {
+        root.resolve("build.gradle").writeText("""
+            plugins {
+                id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+            }
+            minecraft {
+                mappings channel: mapping_channel, version: mapping_version
+            }
+            dependencies {
+                minecraft "net.minecraftforge:forge:${'$'}{minecraft_version}-${'$'}{forge_version}"
+            }
+        """.trimIndent() + "\n")
+        return metadataLauncher().replace("gen = next;\n        ", "")
+            .replace("gen.addProvider(true, meta);", registration)
+    }
+
+    @Test fun guardedMetadataKeepsRegistrationConditionalAfterConstruction() {
+        val source = guarded()
+        val file = java("Register", source)
+        val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(1, dry.totalChanges)
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(RuleOutcome("forge1192-native-pack-metadata", true, 1, 0, 0, 0),
+            dry.passResults.first().ruleOutcomes().single())
+        assertEquals(source, file.readText())
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val text = file.readText()
+        assertEquals(1, text.lines().count { it.trim() == registration })
+        val rest = text.replace(registration, "")
+        assertTrue("addProvider(" !in rest && "includeServer(" !in rest)
+        assertTrue("PackOutput" !in text && "PackMetadataGenerator" !in text)
+        val construction = text.indexOf("new net.minecraft.data.DataProvider()")
+        val write = text.indexOf("() -> gen.getOutputFolder().resolve(\"pack.mcmeta\")")
+        assertTrue(construction >= 0 && write > construction && text.indexOf(registration) > write)
+        assertTrue("DataProvider.saveStable(output, contents, metadataFile.get());" in text)
+        val idle = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, idle.totalErrors)
+        assertEquals(0, idle.totalChanges)
+        assertEquals(RuleOutcome("forge1192-native-pack-metadata", true, 0, 0, 0, 0),
+            idle.passResults.first().ruleOutcomes().single())
+        assertEquals(text, file.readText())
+    }
+
+    @Test fun aRenamedGuardUsesTheExistingWriterWithoutChangingTheDirectRoute() {
+        val source = guarded().replace(" event)", " request)")
+            .replace("event.get", "request.get").replace("event.include", "request.include")
+            .replace(Regex("\\bgen\\b"), "producer").replace(Regex("\\bmeta\\b"), "writer")
+        val direct = "producer.addProvider(true, writer);"
+        val gate = "if (request.includeServer()) $direct"
+        val file = java("Register", source)
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        val after = file.readText()
+        assertTrue(gate in after && "producer.getOutputFolder()" in after)
+        file.writeText(source.replace(gate, direct))
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        assertEquals(after.replace(gate, direct), file.readText())
+    }
+
+    @Test fun guardedMetadataStillRefusesChangedInputs() {
+        val source = guarded()
+        for (edit in listOf("gen = next;", "((gen)) = next;", "event = null;", "output = next.getPackOutput();")) {
+            held(Forge1192PackMetadata,
+                source.replace("        PackMetadataGenerator meta", "        $edit\n        PackMetadataGenerator meta"))
+        }
+    }
+
+    private fun blocked(source: String) {
+        val file = java("Register", source)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertTrue(dry.errorCount > 0 && dry.changes.isEmpty() && dry.fallbacks.isEmpty(), dry.toString())
+        assertEquals(source, file.readText())
+    }
+
+    @Test fun conditionalRegistrationDoesNotAbsorbOtherActions() {
+        val source = guarded()
+        for (alternative in listOf(
+            "$registration else return;",
+            registration.replace("true", "false"),
+            registration.replace("true", "event.includeClient()"),
+            registration.replace("gen.addProvider", "next.addProvider"),
+            registration.replace("event.includeServer()", "event.includeClient()"),
+            registration.replace("event.includeServer()", "other.includeServer()"),
+            registration.replace("gen.addProvider", "{ gen.addProvider") + " }",
+            registration.replace("gen.addProvider", "/* keep */ gen.addProvider"),
+            registration.replace("gen.addProvider", "\n            gen.addProvider"),
+        )) blocked(source.replace(registration, alternative))
+    }
+
+    @Test fun conditionalRegistrationRequiresClosedOwnersAndUnshadowedCapture() {
+        val source = guarded()
+        for (name in listOf("dataFormat", "resourceFormat", "packDescription")) {
+            blocked(source.replace(Regex("\\bgen\\b"), name))
+        }
+        blocked(source.replace("output", "captured").replace(Regex("\\bgen\\b"), "output"))
+        blocked(source.replace("static DataGenerator next;", "static class PackMetadataSection {}"))
+        blocked(source.replace("        PackMetadataGenerator meta", "        Object copy = output;\n        PackMetadataGenerator meta"))
+        root.resolve("build.gradle").writeText(root.resolve("build.gradle").readText() +
+            "sourceSets.main.java.srcDir 'build/generated'\n")
+        blocked(source)
+        val original = guarded()
+        java("Peer", "package net.minecraft.data; class DataGenerator {}")
+        blocked(original)
     }
 }

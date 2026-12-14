@@ -3,20 +3,28 @@ package com.modporter.rules.backport
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 
 /** Retarget only a closed, typed native pack metadata registrar, not other PackOutput consumers. */
 internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
     override val name = "Forge 1.19.2 native pack metadata provider"
     override val order = 29
+    private const val ID = "forge1192-native-pack-metadata"
+    override val registeredRuleIds = setOf(ID)
     private const val writerName = "modporterWritePackMetadata1192"
     private const val modern = "net.minecraft.data.metadata.PackMetadataGenerator"
     private val owners = setOf(modern, "net.minecraft.SharedConstants", "net.minecraft.data.DataGenerator",
@@ -54,7 +62,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
                 meta.initializer.orElse(null)?.toString() != "new PackMetadataGenerator(${output.nameAsString})")
                 return reject("exact handler sources")
             if (!Forge1192DatagenOutputBinding.stable(method, meta, gen, output))
-                return Forge1192DatagenOutputBinding.refuse(name, "forge1192-native-pack-metadata", file, meta)
+                return Forge1192DatagenOutputBinding.refuse(name, ID, file, meta)
             val providerStatement = meta.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt ?: return reject("local declaration")
             val index = stmt.indexOf(providerStatement)
             if (index < 0 || stmt.size != index + 4) return reject("metadata must be the last contiguous registration")
@@ -75,7 +83,9 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
             val desc = section.arguments[0] as? MethodCallExpr ?: return reject("literal component constructor")
             if (desc.nameAsString !in setOf("literal", "translatable") || desc.scope.orElse(null)?.toString() != "Component" ||
                 desc.arguments.singleOrNull()?.isStringLiteralExpr != true) return reject("literal component constructor")
-            val register = (stmt.last() as? ExpressionStmt)?.expression as? MethodCallExpr ?: return reject("one Forge registration")
+            val guard = stmt.last() as? IfStmt
+            val registration = guard?.thenStmt ?: stmt.last()
+            val register = (registration as? ExpressionStmt)?.expression as? MethodCallExpr ?: return reject("one Forge registration")
             if (register.nameAsString != "addProvider" || register.scope.orElse(null)?.toString() != gen.nameAsString ||
                 register.arguments.size != 2 || (register.arguments[1] as? NameExpr)?.nameAsString != meta.nameAsString)
                 return reject("one Forge registration")
@@ -92,11 +102,34 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
             val lines = source.split('\n')
             if (lines[importLine - 1].trim() != "import $modern;" || from <= importLine ||
                 lines[from - 1].trimStart().substringBefore(' ').trim() != "PackMetadataGenerator" ||
-                lines[to - 1].trimEnd().lastOrNull() != ';' ||
-                !lines[to - 1].trimStart().startsWith("${gen.nameAsString}.addProvider("))
+                lines[to - 1].trimEnd().lastOrNull() != ';')
                 return reject("exact statement boundaries")
             val indent = lines[from - 1].takeWhile(Char::isWhitespace)
-            val replacement = writer(gen.nameAsString, meta.nameAsString, flag.toString(), desc.toString()).prependIndent(indent)
+            val call = "${gen.nameAsString}.addProvider($flag, ${meta.nameAsString});"
+            val finalLine = if (guard == null) {
+                if (!lines[to - 1].trimStart().startsWith("${gen.nameAsString}.addProvider("))
+                    return reject("exact statement boundaries")
+                call
+            } else {
+                // A false gate makes NO call. Keep the entire conditional after construction,
+                // never lower it to addProvider(event.includeServer(), meta).
+                val gate = guard.condition as? MethodCallExpr ?: return reject("direct server guard")
+                if (guard.elseStmt.isPresent || gate.nameAsString != "includeServer" ||
+                    (gate.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
+                    gate.arguments.isNotEmpty() || gate.typeArguments.isPresent || register.typeArguments.isPresent ||
+                    !flag.isBooleanLiteralExpr || !flag.asBooleanLiteralExpr().value ||
+                    lines[to - 1] != indent + "if ($event.includeServer()) $call")
+                    return reject("exact conditional Forge registration")
+                if (stmt.drop(index).withIndex().any { (offset, part) ->
+                        val span = part.range.orElseThrow()
+                        span.begin.line != from + offset || span.end.line != span.begin.line ||
+                            lines[span.begin.line - 1].trim() != part.tokenRange.orElseThrow().toString()
+                    } || unit.allContainedComments.any { it.range.orElseThrow().begin.line in from..to })
+                    return reject("isolated conditional metadata statements")
+                if (!closedGuardedOwner(root, cls, gen.nameAsString)) return reject("conditional metadata owners")
+                lines[to - 1].removePrefix(indent)
+            }
+            val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString()).prependIndent(indent)
             val removed = linkedSetOf(importLine)
             // A standalone launcher has no remaining PackOutput.  A mixed launcher retains
             // the original declaration and import for the separate provider provenance gate.
@@ -111,7 +144,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
                     return reject("exact unused output statement boundaries")
                 removed += declarationLine
                 removed += outputImportLine
-            }
+            } else if (guard != null) return reject("single-use conditional metadata output")
             val close = cls.range.orElseThrow().end.line
             if (close <= to || lines[close-1].trim() != "}") return reject("exact class boundary")
             val helper = nativeWriter().prependIndent("    ")
@@ -120,13 +153,53 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
             if (result.contains("PackMetadataGenerator")) return reject("untranslated metadata owner")
             outputs[file] = result
             changes += Change(file, from, "Restore one native Forge pack metadata provider and its exact registration gate",
-                "PackMetadataGenerator", "DataProvider.saveStable + native PackMetadataSection round trip", Confidence.HIGH, "forge1192-native-pack-metadata")
+                "PackMetadataGenerator", "DataProvider.saveStable + native PackMetadataSection round trip", Confidence.HIGH, ID)
         }
         publish(outputs)
         return PassResult(name, changes)
     }
 
-    private fun writer(gen: String, name: String, flag: String, description: String): String = """
+    // The generated provider captures the local in run(CachedOutput output). Do not
+    // let its parameter or its fields hide that local, or infer an SDK owner by spelling.
+    private fun closedGuardedOwner(root: Path, cls: ClassOrInterfaceDeclaration, generator: String): Boolean {
+        if (generator in setOf("output", "dataFormat", "packDescription", "resourceFormat") ||
+            cls.isInterface || cls.extendedTypes.isNotEmpty() || cls.implementedTypes.isNotEmpty()) return false
+        val unit = cls.findCompilationUnit().orElse(null) ?: return false
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        val reserved = owners.map { it.substringAfterLast('.') }.toSet() +
+            setOf("net", "com", "java", "Integer", "String", "Override")
+        if (unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier in reserved && it.nameAsString !in owners } ||
+            unit.findAll(TypeDeclaration::class.java).any { it.nameAsString in reserved } ||
+            unit.findAll(TypeParameter::class.java).any { it.nameAsString in reserved } ||
+            unit.findAll(Parameter::class.java).any { it.nameAsString in reserved } ||
+            unit.findAll(VariableDeclarator::class.java).any { it.nameAsString in reserved }) return false
+        val sdk = owners + setOf("net.minecraft.data.DataProvider", "net.minecraft.data.CachedOutput",
+            "com.google.gson.JsonObject", "com.mojang.bridge.game.PackType", "$pkg.Integer", "$pkg.String", "$pkg.Override")
+        return defaultLauncher(root) && Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+    }
+
+    // The census only covers src. Do not authorize the new route on an unexamined
+    // source set, including one under build/ that an ordinary copy would omit.
+    private fun defaultLauncher(root: Path): Boolean {
+        val build = root.resolve("build.gradle")
+        if (!Files.isRegularFile(build, NOFOLLOW_LINKS) || Files.exists(root.resolve("build.gradle.kts"), NOFOLLOW_LINKS) ||
+            !Forge1192GroovyLayout.singleProject(root) || !Forge1192JavaSources.closedRoot(root)) return false
+        val layout = try {
+            Forge1192GroovyLayout.validated(Files.readString(build), 0)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        if (layout.children.map { it.head }.toSet() != setOf("plugins", "minecraft", "dependencies")) return false
+        val mc = layout.one("minecraft")
+        val mapping = mc.lines.singleOrNull()?.text ?: return false
+        return mc.children.isEmpty() && mapping in setOf(
+            "mappings channel: mapping_channel, version: mapping_version",
+            "mappings channel: project.mapping_channel, version: project.mapping_version") &&
+            layout.one("dependencies").lines.singleOrNull()?.text?.replace("\${project.", "\${") ==
+            "minecraft \"net.minecraftforge:forge:\${minecraft_version}-\${forge_version}\""
+    }
+
+    private fun writer(gen: String, name: String, registration: String, description: String): String = """
         net.minecraft.data.DataProvider $name = new net.minecraft.data.DataProvider() {
             private final int dataFormat = net.minecraft.SharedConstants.getCurrentVersion().getPackVersion(com.mojang.bridge.game.PackType.DATA);
             private final net.minecraft.network.chat.Component packDescription = $description;
@@ -138,7 +211,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass {
                 $writerName(output, () -> $gen.getOutputFolder().resolve("pack.mcmeta"), packDescription, resourceFormat, dataFormat);
             }
         };
-        $gen.addProvider($flag, $name);
+        $registration
     """.trimIndent()
 
     private fun nativeWriter(): String = """
