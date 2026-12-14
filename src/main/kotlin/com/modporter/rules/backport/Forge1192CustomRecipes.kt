@@ -69,7 +69,8 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
     /** The external registrar is rewritten, not third-party callback invocations.
      * A same-named call on a different parameter is not a consumer. A simple
      * type with no decisive single import remains a possible recipe owner.
-     * This is a veto on direct formal and type receivers, not alias analysis.
+     * Only direct formals, type receivers and explicit fields on this are
+     * considered here. This is a veto, not alias analysis.
      */
     private fun mayCallOldAssemble(unit: CompilationUnit, owner: String): Boolean {
         val simple = owner.substringAfterLast('.')
@@ -81,10 +82,35 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
             if (type.scope.isPresent) return type.nameWithScope == owner
             return single == null || single.nameAsString == owner
         }
+        // A bare this selects the nearest declaring class, not an enclosing
+        // class's field. Do not infer inherited or anonymous class members.
+        fun recipeField(scope: Node?): Boolean {
+            var fieldScope = scope
+            while (true) fieldScope = (fieldScope as? EnclosedExpr)?.inner ?: break
+            val field = fieldScope as? FieldAccessExpr ?: return false
+            val self = field.scope as? ThisExpr ?: return false
+            if (self.typeName.isPresent) return false
+            var parent: Node? = field.parentNode.orElse(null)
+            while (parent != null && parent !is TypeDeclaration<*>) {
+                if (parent is ObjectCreationExpr && parent.anonymousClassBody.isPresent) return false
+                parent = parent.parentNode.orElse(null)
+            }
+            val declaring = parent as? ClassOrInterfaceDeclaration ?: return false
+            return declaring.fields.any { member ->
+                member.variables.any { variable ->
+                    val type = variable.type as? ClassOrInterfaceType
+                    variable.nameAsString == field.nameAsString && type != null && mayNameRecipe(type)
+                }
+            }
+        }
+        for (call in unit.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString == "assemble" && call.arguments.size == 2 && recipeField(call.scope.orElse(null))) return true
+        }
         // An unbound reference can take the recipe as its first SAM argument.
         // No parameter or call expression at this site needs to name a receiver.
         for (reference in unit.findAll(MethodReferenceExpr::class.java)) {
             if (reference.identifier != "assemble") continue
+            if (recipeField(reference.scope)) return true
             val type = (reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType ?: continue
             if (mayNameRecipe(type)) return true
         }

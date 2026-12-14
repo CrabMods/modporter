@@ -389,6 +389,85 @@ class Forge1192CustomRecipesTest {
         "java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> sample(WandRecipe bound, Caller peer)"
     ).replace("return peer.assemble(inv, access);", "return peer::assemble;")
 
+    private val fieldUsage = """
+        package example.usage;
+        import example.craft.WandRecipe;
+        import net.minecraft.core.RegistryAccess;
+        import net.minecraft.world.inventory.CraftingContainer;
+        import net.minecraft.world.item.ItemStack;
+
+        public final class Caller {
+            private final WandRecipe bound;
+            private final Caller peer = this;
+
+            public Caller(WandRecipe bound) {
+                this.bound = bound;
+            }
+
+            public ItemStack assemble(CraftingContainer inv, RegistryAccess access) {
+                return inv.getItem(0).copy();
+            }
+
+            public ItemStack sample(CraftingContainer inv, RegistryAccess access) {
+                return this.peer.assemble(inv, access);
+            }
+
+            public java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> reference() {
+                return this.peer::assemble;
+            }
+        }
+    """.trimIndent()
+
+    @Test fun holdsDirectCallsAndReferencesOnDeclaredRecipeFields() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val recipeText = recipe.readText()
+        val ownerText = owner.readText()
+        val call = fieldUsage.replace("this.peer.assemble", "this.bound.assemble")
+        val reference = fieldUsage.replace("this.peer::assemble", "this.bound::assemble")
+        val both = fieldUsage.replace("this.peer", "this.bound")
+        for (source in listOf(
+            call, reference, both,
+            call.replace("this.bound.assemble", "(this.bound).assemble"),
+            reference.replace("this.bound::assemble", "(this.bound)::assemble"),
+            both.replace("import example.craft.WandRecipe;", "").replace("WandRecipe", "example.craft.WandRecipe")
+        )) {
+            caller.writeText(source)
+            val preview = Forge1192CustomRecipes.analyze(root)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isNotEmpty(), preview.toString())
+            assertEquals(preview, Forge1192CustomRecipes.apply(root))
+            assertEquals(recipeText, recipe.readText())
+            assertEquals(ownerText, owner.readText())
+            assertEquals(source, caller.readText())
+        }
+    }
+
+    @Test fun permitsUnrelatedFieldCallsAndRespectsTheNearestDeclaringClass() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val source = fieldUsage.removeSuffix("}") + """
+            java.util.function.IntSupplier marker() { return this.bound::hashCode; }
+            final class Nested {
+                private final Caller bound = Caller.this;
+                ItemStack sample(CraftingContainer inv, RegistryAccess access) {
+                    return this.bound.assemble(inv, access);
+                }
+                java.util.function.BiFunction<CraftingContainer, RegistryAccess, ItemStack> reference() {
+                    return this.bound::assemble;
+                }
+            }
+        }
+        """.trimIndent()
+        caller.writeText(source)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "assemble(CraftingContainer inv)")
+        assertContains(owner.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+        assertEquals(source, caller.readText())
+    }
+
     private val unboundUsage = """
         package example.usage;
         import example.craft.WandRecipe;
