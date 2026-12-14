@@ -3,8 +3,11 @@ package com.modporter.rules.backport
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -63,10 +66,41 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
         return binding == null || binding.unit.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == target }
     }
 
-    /** An additional source constructor call or method reference needs its own migration. */
-    private fun soleConstructorReference(
+    /** The external registrar is rewritten, not third-party callback invocations.
+     * A same-named call on a different parameter is not a consumer. A simple
+     * type with no decisive single import remains a possible recipe owner.
+     * This is a veto on direct formal receivers, not alias analysis.
+     */
+    private fun mayCallOldAssemble(unit: CompilationUnit, owner: String): Boolean {
+        val simple = owner.substringAfterLast('.')
+        val single = unit.imports.singleOrNull {
+            !it.isStatic && !it.isAsterisk && it.name.identifier == simple
+        }
+        for (callable in unit.findAll(CallableDeclaration::class.java)) {
+            val names = callable.parameters.mapNotNull { parameter ->
+                val type = parameter.type as? ClassOrInterfaceType ?: return@mapNotNull null
+                if (parameter.isVarArgs || type.nameAsString != simple) return@mapNotNull null
+                if (type.scope.isPresent) {
+                    if (type.nameWithScope != owner) return@mapNotNull null
+                } else if (single != null && single.nameAsString != owner) return@mapNotNull null
+                parameter.nameAsString
+            }
+            if (names.isEmpty()) continue
+            for (call in callable.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "assemble" || call.arguments.size != 2) continue
+                var receiver = call.scope.orElse(null)
+                while (receiver is EnclosedExpr) receiver = receiver.inner
+                if (receiver is NameExpr && receiver.nameAsString in names) return true
+            }
+        }
+        return false
+    }
+
+    /** Reject extra construction sites and unhandled external assembly calls. */
+    private fun closedSourceUses(
         recipeName: String, authorizedPath: Path, authorizedUnit: CompilationUnit,
-        authorizedReference: MethodReferenceExpr, files: Map<Path, String>, parser: JavaParser
+        authorizedReference: MethodReferenceExpr, files: Map<Path, String>, parser: JavaParser,
+        externalOwner: String? = null
     ): Boolean {
         for ((path, text) in files) {
             // Java accepts Unicode escapes before tokenization, so the raw text alone does not bound the scan.
@@ -80,6 +114,7 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 if (!parsed.isSuccessful || parsed.result.isEmpty) return false
                 parsed.result.get()
             }
+            if (externalOwner != null && mayCallOldAssemble(candidate, externalOwner)) return false
             if (candidate.findAll(ClassOrInterfaceDeclaration::class.java).any { declaration ->
                     declaration.extendedTypes.any { it.nameAsString == recipeName }
                 } || candidate.findAll(ObjectCreationExpr::class.java).any { it.type.nameAsString == recipeName } ||
@@ -161,7 +196,7 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
             regUnit.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "SimpleCraftingRecipeSerializer" } != 1)
             return null
 
-        if (!soleConstructorReference(recipeName, registrarPath, regUnit, call, files, parser)) return null
+        if (!closedSourceUses(recipeName, registrarPath, regUnit, call, files, parser, "$recipePackage.$recipeName")) return null
         return ExternalBinding(registrarPath, regUnit, ctor)
     }
 
@@ -372,6 +407,15 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
             unit.findAll(MethodReferenceExpr::class.java).size == 1
     }
 
+    // JavaParser may represent an ambiguous name before :: as a TypeExpr,
+    // even when javac binds the receiver to the parameter being removed.
+    private fun mayCaptureReceiver(body: Node, parameter: String): Boolean =
+        body.findAll(MethodReferenceExpr::class.java).any { reference ->
+            if (reference.identifier == "new") return@any false
+            val owner = (reference.scope as? TypeExpr)?.type as? ClassOrInterfaceType ?: return@any false
+            owner.scope.isEmpty && owner.typeArguments.isEmpty && owner.nameAsString == parameter
+        }
+
     override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult {
         val raw = Forge1192DatagenSourcePass.readSources(projectDir)
         if (raw.values.none { "SimpleCraftingRecipeSerializer" in it && "ShapedRecipeBuilder" in it })
@@ -422,6 +466,9 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                     assemble.type.asString() != "ItemStack" || (local && assemble.annotations.none { it.nameAsString == "Override" }) || assemble.body.isEmpty) return fail("assemble callback")
                 val droppedAccess = assemble.parameters[1].nameAsString
                 if (assemble.findAll(NameExpr::class.java).any { it.nameAsString == droppedAccess }) return fail("registry access consumed")
+                if (mayCaptureReceiver(ctor.body, droppedCategory) ||
+                    mayCaptureReceiver(assemble.body.get(), droppedAccess))
+                    return fail("method reference may use a removed parameter")
                 val allTypes = unit.findAll(ClassOrInterfaceType::class.java)
                 if (allTypes.count { it.nameAsString == "CraftingBookCategory" } != 1 ||
                     allTypes.count { it.nameAsString == "RegistryAccess" } != 1 ||
@@ -440,7 +487,7 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 if (reference.identifier != "new" || reference.scope.toString() != type.nameAsString ||
                     actualSerializer.type.asString() != "SimpleCraftingRecipeSerializer<${type.nameAsString}>" ||
                     !serializerTypes.any { it === initializer.type }) return fail("serializer bound to same recipe constructor")
-                if (!soleConstructorReference(type.nameAsString, file, unit, reference, files, parser))
+                if (!closedSourceUses(type.nameAsString, file, unit, reference, files, parser))
                     return fail("additional source recipe constructor use")
                 val consumers = Forge1192SpecialRecipeConsumers.plan(root, files, file, unit, type, actualSerializer)
                     ?: if (deferredConsumer(root, files, parser, file, unit, type, actualSerializer.nameAsString, table)) {

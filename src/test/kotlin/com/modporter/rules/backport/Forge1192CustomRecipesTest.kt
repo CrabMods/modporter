@@ -246,6 +246,44 @@ class Forge1192CustomRecipesTest {
         assertContains(file.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
     }
 
+    @Test fun refusesMethodReferencesOnRemovedParameters() {
+        val java = root.resolve("src/main/java/test").createDirectories().resolve("WandRecipe.java")
+        val forward = "super(id, category);"
+        val result = "return inv.getItem(0).copy();"
+        val marker = "java.util.function.IntSupplier marker = "
+        for (variant in listOf(
+            reviewed.replace(forward, "$forward ${marker}category::hashCode;"),
+            reviewed.replace(result, "${marker}access::hashCode; $result")
+        )) {
+            java.writeText(variant)
+            val preview = Forge1192CustomRecipes.analyze(root)
+            assertTrue(preview.changes.isEmpty(), preview.toString())
+            assertContains(preview.errors.single(), "method reference")
+            assertEquals(variant, java.readText())
+            assertEquals(preview, Forge1192CustomRecipes.apply(root))
+            assertEquals(variant, java.readText())
+        }
+    }
+
+    @Test fun preservesReferencesOnRetainedParameters() {
+        val java = root.resolve("src/main/java/test").createDirectories().resolve("WandRecipe.java")
+        val forward = "super(id, category);"
+        val result = "return inv.getItem(0).copy();"
+        val first = "java.util.function.IntSupplier first = id::hashCode;"
+        val second = "java.util.function.IntSupplier second = inv::hashCode;"
+        val text = "String label = \"access::hashCode\";"
+        val source = reviewed.replace(forward, "$forward $first").replace(result, "$second $text $result")
+        java.writeText(source)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(source, java.readText())
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(java.readText(), first)
+        assertContains(java.readText(), second)
+        assertContains(java.readText(), text)
+    }
+
     @Test fun `does not drop used category or registry access or unidentified constructor`() {
         val dir = root.resolve("src/main/java/test").createDirectories()
         val good = dir.resolve("A.java")
@@ -293,7 +331,7 @@ class Forge1192CustomRecipesTest {
         assertEquals(3, Forge1192CustomRecipes.apply(root).changes.size)
     }
 
-    @Test fun `links a unique external Forge registration without rewriting unrelated owners`() {
+    private fun externalFixture(): Pair<Path, Path> {
         val recipe = root.resolve("src/main/java/example/craft").createDirectories().resolve("WandRecipe.java")
         val owner = root.resolve("src/main/java/example/setup").createDirectories().resolve("Serializers.java")
         val recipeText = """
@@ -326,6 +364,65 @@ class Forge1192CustomRecipesTest {
             }
         """.trimIndent()
         recipe.writeText(recipeText)
+        owner.writeText(ownerText)
+        return recipe to owner
+    }
+
+    private val usage = """
+        package example.usage;
+        import example.craft.WandRecipe;
+        import net.minecraft.core.RegistryAccess;
+        import net.minecraft.world.inventory.CraftingContainer;
+        import net.minecraft.world.item.ItemStack;
+
+        final class Caller {
+            ItemStack assemble(CraftingContainer inv, RegistryAccess access) { return inv.getItem(0).copy(); }
+            void other(WandRecipe peer) {}
+            ItemStack sample(WandRecipe bound, Caller peer, CraftingContainer inv, RegistryAccess access) {
+                return peer.assemble(inv, access);
+            }
+        }
+    """.trimIndent()
+
+    @Test fun refusesDirectTwoArgumentAssemblyOnExternalRecipeParameters() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        val recipeText = recipe.readText()
+        val ownerText = owner.readText()
+        val bound = usage.replace("peer.assemble", "bound.assemble")
+        for (source in listOf(
+            bound,
+            bound.replace("bound.assemble", "(bound).assemble"),
+            bound.replace("import example.craft.WandRecipe;", "").replace("WandRecipe", "example.craft.WandRecipe"),
+            bound.replace("import example.craft.WandRecipe;", "import example.craft.*;")
+        )) {
+            caller.writeText(source)
+            val preview = Forge1192CustomRecipes.analyze(root)
+            assertTrue(preview.changes.isEmpty() && preview.errors.isNotEmpty(), preview.toString())
+            assertEquals(preview, Forge1192CustomRecipes.apply(root))
+            assertEquals(recipeText, recipe.readText())
+            assertEquals(ownerText, owner.readText())
+            assertEquals(source, caller.readText())
+        }
+    }
+
+    @Test fun unrelatedFormalWithSameNameInAnotherMethodDoesNotBlockAssembly() {
+        val (recipe, owner) = externalFixture()
+        val caller = root.resolve("src/main/java/example/usage").createDirectories().resolve("Caller.java")
+        caller.writeText(usage)
+        val preview = Forge1192CustomRecipes.analyze(root)
+        assertTrue(preview.errors.isEmpty(), preview.toString())
+        assertEquals(3, preview.changes.size)
+        assertEquals(preview, Forge1192CustomRecipes.apply(root))
+        assertContains(recipe.readText(), "assemble(CraftingContainer inv)")
+        assertContains(owner.readText(), "new SimpleRecipeSerializer<>(WandRecipe::new)")
+        assertEquals(usage, caller.readText())
+    }
+
+    @Test fun `links a unique external Forge registration without rewriting unrelated owners`() {
+        val (recipe, owner) = externalFixture()
+        val recipeText = recipe.readText()
+        val ownerText = owner.readText()
         val registrar = "public class Serializers {"
         for (bad in listOf(
             ownerText.replace(registrar, "$registrar private interface SimpleRecipeSerializer<T> {}"),
