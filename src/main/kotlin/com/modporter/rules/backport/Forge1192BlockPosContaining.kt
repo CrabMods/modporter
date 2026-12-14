@@ -426,4 +426,6 @@ internal object Forge1192BlockPosContaining : Pass {
         return !returned.typeArguments.isPresent && (returned.nameWithScope == position ||
             (returned.nameWithScope == "Position" && exactlyImported(unit, position)))
     }
+
+    override val registeredRuleIds = setOf(id)
 }

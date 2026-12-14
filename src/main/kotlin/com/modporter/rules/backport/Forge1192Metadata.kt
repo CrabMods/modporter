@@ -363,4 +363,11 @@ internal object Forge1192Metadata : Pass {
             }
         }
     }
+
+    override val registeredRuleIds = setOf(
+        "forge1192-dual-native-pack",
+        "forge1192-toml-loaderVersion",
+        "forge1192-toml-versionRange",
+        "forge1192-toml-redundant-type",
+    )
 }

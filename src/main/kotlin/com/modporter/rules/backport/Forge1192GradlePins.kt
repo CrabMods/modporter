@@ -107,4 +107,14 @@ internal object Forge1192GradlePins : PlannedChangesAwarePass {
         if (write) outputs.forEach { (file, output) -> if (file.readText() != output) file.writeText(output) }
         return PassResult(name, changes)
     }
+
+    override val registeredRuleIds = setOf(
+        "forge1192-gradle-plugin",
+        "forge1192-gradle-wrapper",
+        "forge1192-gradle-legacy-classpath",
+        "forge1192-dependency-jei_version",
+        "forge1192-dependency-botania",
+        "forge1192-datagen-existing-mod",
+        "forge1192-jei-required-dev-runtime",
+    )
 }

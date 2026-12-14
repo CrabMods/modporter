@@ -292,4 +292,13 @@ internal object Forge1192VersionProperties : PlannedChangesAwarePass {
         if (write && changes.isNotEmpty()) file.writeText(edited.toString())
         return PassResult(name, changes)
     }
+
+    override val registeredRuleIds = setOf(
+        "forge1192-properties-minecraft",
+        "forge1192-properties-forge",
+        "forge1192-properties-mapping",
+        "forge1192-properties-minecraftRange",
+        "forge1192-properties-forgeRange",
+        "forge1192-properties-loaderRange",
+    )
 }
