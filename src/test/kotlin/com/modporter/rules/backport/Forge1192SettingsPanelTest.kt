@@ -84,6 +84,55 @@ class Forge1192SettingsPanelTest {
         assertEquals(0, pass.apply(dir).changeCount)
     }
 
+    @Test fun keepImportedSaveExpressionAtTheOriginalPressSite() {
+        for (action in listOf("ignored -> Preferences.STORE.save()", "clicked -> Preferences.OTHER.save(/* once */)")) {
+            val before = input.replace("ignored -> onClose()", action)
+            val path = putMenu(before)
+            val dry = pass.analyze(dir)
+            assertEquals(1, dry.changeCount, dry.toString())
+            assertEquals(before, path.readText())
+            assertEquals(dry, pass.apply(dir))
+            val out = path.readText()
+            assertEquals(1, out.split(action).size - 1)
+            assertTrue("modporterButton(CommonComponents.GUI_DONE, $action, width / 2 - 100, height / 2 + 14, 200, 20)" in out)
+            assertTrue("/* preserve */ Preferences.STORE.save();" in out)
+            assertTrue(before.substringAfter("public static void attach()").substringBefore("private static Component") in out)
+            assertEquals(0, pass.apply(dir).changeCount)
+        }
+    }
+
+    private fun refusePress(action: String) {
+        val before = input.replace("ignored -> onClose()", action)
+        val path = putMenu(before)
+        val dry = pass.analyze(dir)
+        assertEquals(0, dry.changeCount, action)
+        assertEquals(1, dry.refusals.size, action)
+        assertEquals(dry, pass.apply(dir))
+        assertEquals(before, path.readText(), action)
+    }
+
+    @Test fun rejectUnprovedSaveExpressionScopes() {
+        for (action in listOf(
+            "key -> Unknown.STORE.save()",
+            "key -> Button.STORE.save()",
+            "Preferences -> Preferences.STORE.save()",
+            "key -> key.STORE.save()",
+            "key -> Preferences.save()",
+            "key -> Preferences.DEFAULT.STORE.save()",
+            "key -> Preferences.lookup().save()",
+        )) refusePress(action)
+    }
+
+    @Test fun rejectOtherPressCallsEvenWithAnImportedStore() {
+        for (action in listOf(
+            "key -> Preferences.STORE.save(true)",
+            "key -> Preferences.STORE.<Object>save()",
+            "key -> Preferences.STORE.flush()",
+            "key -> Preferences.STORE.set(!Preferences.STORE.get())",
+            "Preferences.STORE::save",
+        )) refusePress(action)
+    }
+
     @Test fun coveredWidthsIncludeTheCapsAndOddLastColumn() {
         for (width in listOf(40, 41, 199, 200, 201, 220, 359, 361, 519, 520)) {
             val path = putMenu(input.replace("239, 20", "$width, 20"))

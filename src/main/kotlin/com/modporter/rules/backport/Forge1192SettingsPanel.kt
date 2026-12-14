@@ -110,7 +110,14 @@ internal object Forge1192SettingsPanel {
     private fun press(action: LambdaExpr, helper: String?, imports: Set<String>): Boolean {
         val widget = action.parameters.singleOrNull() ?: return false
         if (!widget.type.isUnknownType || widget.nameAsString in imports || widget.nameAsString in reserved) return false
-        if (action.expressionBody.orElse(null)?.direct("onClose", 0) != null) return true
+        val expression = action.expressionBody.orElse(null)
+        if (expression != null) {
+            if (expression.direct("onClose", 0) != null) return true
+            // Same imported-field save as in the block below. Keep the lambda
+            // intact so the field is read on press, not during widget creation.
+            val save = expression.call("save", 0) ?: return false
+            return value(save.scope.orElse(null) ?: return false, imports)
+        }
         val body = action.body as? BlockStmt ?: return false
         if (body.statements.isEmpty()) return false
         for (stmt in body.statements) {
