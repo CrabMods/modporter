@@ -51,7 +51,56 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
         assertTrue(out.contains("return modporterArmorResult1 == null ? modporterArmorEntryFallback : modporterArmorResult1;"))
     }
 
-    private fun rewrite(member: String, expression: String = "(original = null)"): String {
+    @Test fun mainTargetDeclarationPreservesTheHook() {
+        assertTargetConflict("src/main/java")
+    }
+
+    @Test fun generatedTargetDeclarationPreservesTheHook() {
+        assertTargetConflict("src/generated/java")
+    }
+
+    @Test fun unavailableCensusDoesNotBypassTheOwnerGuard() {
+        declareInterface("src/main/java", "net.minecraftforge.client.extensions.common")
+        project.resolve("src/generated/java").createDirectories()
+            .resolve("Unfinished.java").writeText("public class Unfinished {")
+        assertRetained("armor source-owner census unavailable")
+    }
+
+    @Test fun sameSimpleNameInAnotherPackageAllowsTheHook() {
+        declareInterface("src/main/java", "example.client")
+        val out = rewrite("")
+        assertTrue(out.contains("import net.minecraftforge.client.extensions.common.IClientItemExtensions;"))
+        assertTrue(out.contains("getHumanoidArmorModel("))
+    }
+
+    private fun declareInterface(root: String, namespace: String) {
+        project.resolve(root).resolve(namespace.replace('.', '/')).createDirectories()
+            .resolve("IClientItemExtensions.java")
+            .writeText("package $namespace; public interface IClientItemExtensions {}")
+    }
+
+    private fun assertTargetConflict(root: String) {
+        val namespace = "net.minecraftforge.client.extensions.common"
+        declareInterface(root, namespace)
+        assertRetained("project declares $namespace.IClientItemExtensions")
+    }
+
+    private fun assertRetained(why: String) {
+        val file = writeHook("", "(original = null)")
+        val input = file.readText()
+        val pass = ForgeArmorItemExtensions()
+        val expected = listOf("${project.relativize(file)}: $why; armor import left unchanged")
+        val analyze = pass.analyze(project)
+        assertEquals(0, analyze.changeCount)
+        assertEquals(expected, analyze.skipped)
+        assertEquals(input, file.readText())
+        val apply = pass.apply(project)
+        assertEquals(0, apply.changeCount)
+        assertEquals(expected, apply.skipped)
+        assertEquals(input, file.readText())
+    }
+
+    private fun writeHook(member: String, expression: String): Path {
         val input = """
             import java.util.function.Consumer;
             import net.minecraft.client.model.HumanoidModel;
@@ -79,6 +128,12 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
         """.trimIndent()
         val file = project.resolve("src/main/java").createDirectories().resolve("ArmorFallbackReassignment.java")
         file.writeText(input)
+        return file
+    }
+
+    private fun rewrite(member: String, expression: String = "(original = null)"): String {
+        val file = writeHook(member, expression)
+        val input = file.readText()
         val pass = ForgeArmorItemExtensions()
         val analyze = pass.analyze(project)
         assertEquals(1, analyze.changeCount)

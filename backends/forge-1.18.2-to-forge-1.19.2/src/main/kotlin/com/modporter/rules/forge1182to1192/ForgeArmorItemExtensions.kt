@@ -63,6 +63,7 @@ internal class ForgeArmorItemExtensions : Pass {
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
+        val declarations = lazy(LazyThreadSafetyMode.NONE) { sourceDeclaredOwners(project, java) }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
@@ -70,6 +71,14 @@ internal class ForgeArmorItemExtensions : Pass {
                 if (old !in text || "getArmorModel" !in text) continue
                 try {
                     val (edits, receipt) = plan(text, file, java, parser)
+                    if (edits.isNotEmpty()) {
+                        val owners = declarations.value
+                        if (owners == null || next in owners) {
+                            val why = if (owners == null) "armor source-owner census unavailable" else "project declares $next"
+                            skipped += "${project.relativize(file)}: $why; armor import left unchanged"
+                            continue
+                        }
+                    }
                     if (apply && edits.isNotEmpty()) output.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
                         source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                     })
