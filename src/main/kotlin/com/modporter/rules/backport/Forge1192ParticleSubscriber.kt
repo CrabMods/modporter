@@ -242,6 +242,14 @@ internal object Forge1192ParticleSubscriber {
             require(call.nameAsString == MODERN && call.arguments.size == 2 && call.typeArguments.isEmpty)
             require((call.scope.orElse(null) as? NameExpr)?.nameAsString == receiver)
             require(call.findAll(NameExpr::class.java).count { it.nameAsString == receiver } == 1)
+            // JavaParser can represent event::method as a TypeExpr. A reference
+            // rooted at the event may capture it in the deferred sprite factory.
+            // A constructor's scope is necessarily a type, not that variable.
+            for (ref in call.findAll(MethodReferenceExpr::class.java)) {
+                if (ref.identifier == "new" || !ref.scope.isTypeExpr) continue
+                val owner = ref.scope.asTypeExpr().type as? ClassOrInterfaceType ?: continue
+                require(owner.nameWithScope.substringBefore('.') != receiver)
+            }
             simpleType(call.getArgument(0), support)
             spriteFactory(call.getArgument(1))
             calls += call

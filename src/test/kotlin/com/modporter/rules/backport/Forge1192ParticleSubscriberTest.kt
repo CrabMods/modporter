@@ -222,6 +222,30 @@ class Forge1192ParticleSubscriberTest {
         )) holds(body)
     }
 
+    @Test fun aBoundEventReferenceHoldsTheWholeFactoryGroup() {
+        for (ref in listOf("registration::hashCode", "registration /* event */ ::hashCode",
+            "registration.supplier::get", "(registration)::hashCode")) {
+            holds(hook.replace("set, Catalog.WAVE.get()", "set, $ref"))
+        }
+        val other = hook.replace("registration", "callback")
+        holds(other.replace("set, Catalog.WAVE.get()", "set, callback::hashCode"))
+    }
+
+    @Test fun aConstructorTypeOrSelectedNameIsNotAnEventCapture() {
+        write("main/java/smoke/client/registration.java", "package smoke.client; final class registration {}")
+        for (ref in listOf("registration::new", "Provider::registration", "Provider.registration::get")) {
+            val body = hook.replace("set, Catalog.WAVE.get()", "set, $ref")
+            val target = project(body)
+            val dry = pass.analyze(root)
+            assertTrue(dry.errors.isEmpty(), dry.toString())
+            assertEquals(2, dry.changeCount)
+            assertEquals(dry, pass.apply(root))
+            assertEquals(body.replace(".registerSpriteSet(", ".register(")
+                .replace("ObservedProvider::new", cast + "ObservedProvider::new")
+                .replace("set -> new", cast + "set -> new"), target.readText())
+        }
+    }
+
     @Test fun requiresActualSimpleParticleRegistryFields() {
         holds(types = table.replace("public static final RegistryObject", "public static RegistryObject"))
         holds(types = table.replace("RegistryObject<SimpleParticleType> WAVE", "RegistryObject<Other> WAVE"))
