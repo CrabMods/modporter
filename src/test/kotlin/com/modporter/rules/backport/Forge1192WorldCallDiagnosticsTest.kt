@@ -44,7 +44,13 @@ class Forge1192WorldCallDiagnosticsTest {
         applied.refusals.forEach {
             assertEquals(file, it.file)
             assertTrue(it.ruleId in pass.registeredRuleIds)
-            if (it.ruleId == fightWrite) {
+            if (it.ruleId == originRead) {
+                assertTrue("EnderDragon.getFightOrigin() is unavailable" in it.reason)
+                assertTrue("fixed position" in it.reason)
+            } else if (it.ruleId == originWrite) {
+                assertTrue("EnderDragon.setFightOrigin(BlockPos) is unavailable" in it.reason)
+                assertTrue("discard the origin update" in it.reason)
+            } else if (it.ruleId == fightWrite) {
                 assertTrue("ServerLevel.setDragonFight(EndDragonFight) is unavailable" in it.reason)
                 assertTrue("does not install" in it.reason)
             } else if (it.ruleId == arenaCheck) {
@@ -276,6 +282,73 @@ class Forge1192WorldCallDiagnosticsTest {
         assertEquals(duplicate, peer.readText())
         peer.writeText("package net.minecraft.server.level; public class ServerLevel {}")
         check(arena)
+    }
+
+    private val originRead = "forge1192-ender-dragon-origin-read"
+    private val originWrite = "forge1192-ender-dragon-origin-write"
+    private val origin = """
+        package example;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+        public final class Query {
+            static BlockPos change(EnderDragon source, BlockPos supplied) {
+                EnderDragon dragon = source;
+                BlockPos next = supplied;
+                BlockPos previous = dragon.getFightOrigin();
+                dragon.setFightOrigin(next);
+                return previous;
+            }
+        }
+    """.trimIndent()
+
+    @Test fun reportsOriginReadAndWriteIndependentlyWithoutSubstitution() {
+        check(origin, 8 to originRead, 9 to originWrite)
+        check(origin.replace("dragon.getFightOrigin()", "supplied"), 9 to originWrite)
+        check(origin.replace("dragon.setFightOrigin(next);", ""), 8 to originRead)
+    }
+
+    @Test fun requiresTheExactDragonAndPositionOwners() {
+        check(origin.replace("net.minecraft.world.entity.boss.enderdragon.", "standalone."))
+        check(origin.replace("net.minecraft.core.", "standalone."))
+        check(origin.replace("net.minecraft.core.BlockPos;", "net.minecraft.core.*;"))
+        check(origin.replace("class Query {", "class Query<EnderDragon> {"))
+        check(origin.replace("class Query {", "class Query { static class BlockPos {}"))
+        check(origin.replace("class Query {", "class Query extends Base {"))
+    }
+
+    @Test fun requiresInitializedEarlierLocalsForOriginCalls() {
+        check(origin.replace("EnderDragon dragon", "var dragon"))
+        check(origin.replace(" = source;", ";"))
+        check(origin.replace("dragon.get", "source.get").replace("dragon.set", "source.set"))
+        check(origin.replace("BlockPos next", "var next"), 8 to originRead)
+        check(origin.replace("setFightOrigin(next)", "setFightOrigin(supplied)"), 8 to originRead)
+        check(origin.replace("return previous;", "Object dragon = null; return previous;"))
+    }
+
+    @Test fun avoidsUnrelatedOriginOverloadsAndNestedOrComputedCalls() {
+        check(origin.replace("getFightOrigin()", "getFightOrigin(next)")
+            .replace("setFightOrigin(next)", "setFightOrigin(next, true)"))
+        check(origin.replace("dragon.getFightOrigin()", "select(dragon.getFightOrigin())")
+            .replace("setFightOrigin(next)", "setFightOrigin(select(next))"))
+        check(origin.replace("BlockPos previous", "var previous")
+            .replace("dragon.setFightOrigin(next);", "if (ready) dragon.setFightOrigin(next);"))
+        check(origin.replace("dragon.getFightOrigin()", "dragon.<BlockPos>getFightOrigin()")
+            .replace("dragon.setFightOrigin(next);", "Runnable run = () -> dragon.setFightOrigin(next);"))
+    }
+
+    @Test fun onlyMainOriginCallsCanBeReportedAndPeerDeclarationsCanVeto() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val other = origin.replace("class Query", "class Peer")
+        peer.writeText(other)
+        check(origin, 8 to originRead, 9 to originWrite)
+        assertEquals(other, peer.readText())
+        peer.writeText("package net.minecraft.core; public class BlockPos {}")
+        check(origin)
+        check(arena, 8 to fightWrite, 9 to arenaCheck)
+        peer.writeText("package net.minecraft.world.entity.boss.enderdragon; public class EnderDragon {}")
+        check(origin)
+        peer.writeText("package net.minecraft.world.level.dimension.end; public class EndDragonFight {}")
+        check(origin, 8 to originRead, 9 to originWrite)
     }
 
     private val buttonFactory = "forge1192-button-builder-factory"

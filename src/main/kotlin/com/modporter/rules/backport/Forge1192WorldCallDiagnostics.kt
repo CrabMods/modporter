@@ -59,8 +59,15 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val FIGHT = "net.minecraft.world.level.dimension.end.EndDragonFight"
     private val fightTypes = setOf(SERVER, FIGHT)
     private val fightNames = setOf("net", "ServerLevel", "EndDragonFight")
+    private const val ORIGIN_READ = "forge1192-ender-dragon-origin-read"
+    private const val ORIGIN_WRITE = "forge1192-ender-dragon-origin-write"
+    private const val DRAGON = "net.minecraft.world.entity.boss.enderdragon.EnderDragon"
+    private const val POSITION = "net.minecraft.core.BlockPos"
+    private val originTypes = setOf(DRAGON, POSITION)
+    private val originNames = setOf("net", "EnderDragon", "BlockPos")
     override val registeredRuleIds = setOf(
         SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY, FIGHT_WRITE, ARENA_CHECK,
+        ORIGIN_READ, ORIGIN_WRITE,
     )
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
@@ -131,30 +138,43 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         return PassResult(name, emptyList(), refusals = refusals)
     }
 
-    // These are mutations, not getter aliases. Report only the two known
-    // signatures on explicitly imported locals; do not synthesize state.
+    // A fight and its origin are separate contracts. Check their owners
+    // independently: a shadow of one must not silence the other.
     private fun fightRefusals(
         root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
     ): List<RuleRefusal> {
+        fun hasFightCall(source: String) = "setDragonFight" in source || "skipArenaLoadedCheck" in source
+        fun hasOriginCall(source: String) = "getFightOrigin" in source || "setFightOrigin" in source
         val candidates = sources.filter { (file, source) ->
-            file.startsWith(main) && ("setDragonFight" in source || "skipArenaLoadedCheck" in source) &&
+            file.startsWith(main) && (hasFightCall(source) || hasOriginCall(source)) &&
                 "\\u" !in source && source.none(Character::isIdentifierIgnorable)
         }
-        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, fightTypes) != null)
-            return emptyList()
+        val checkFight = candidates.values.any { hasFightCall(it) } &&
+            Forge1192NativeOwnerCensus.conflict(root, fightTypes) == null
+        val checkOrigin = candidates.values.any { hasOriginCall(it) } &&
+            Forge1192NativeOwnerCensus.conflict(root, originTypes) == null
+        if (!checkFight && !checkOrigin) return emptyList()
 
         val missing = mutableListOf<RuleRefusal>()
         for ((file, source) in candidates) {
             val parsed = parser.parse(source)
             if (!parsed.isSuccessful) continue
             val unit = parsed.result.orElse(null) ?: continue
-            if (!closedNames(unit, fightNames)) continue
+            val fights = checkFight && hasFightCall(source) && closedNames(unit, fightNames)
+            val origins = checkOrigin && hasOriginCall(source) && closedNames(unit, originNames) &&
+                originTypes.all { owner ->
+                    unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString == owner
+                }
+            if (!fights && !origins) continue
             val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
             if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) continue
             for (method in host.methods) {
                 val body = method.body.orElse(null) ?: continue
                 for (statement in body.statements) {
-                    val call = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: continue
+                    if (statement !is ExpressionStmt) continue
+                    if (origins) originRefusal(unit, file, method, body, statement)?.let { missing += it }
+                    if (!fights) continue
+                    val call = statement.expression as? MethodCallExpr ?: continue
                     if (call.typeArguments.isPresent) continue
                     val receiver = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: continue
                     val line = call.name.begin.orElse(null)?.line ?: continue
@@ -179,6 +199,42 @@ internal object Forge1192WorldCallDiagnostics : Pass {
             }
         }
         return missing
+    }
+
+    // Restrict the read to a directly initialized BlockPos and the write
+    // to a bare statement. A constant origin is not a stateful property.
+    private fun originRefusal(
+        unit: CompilationUnit, file: Path, method: MethodDeclaration, body: BlockStmt, statement: ExpressionStmt,
+    ): RuleRefusal? {
+        val expr = statement.expression
+        val call = when (expr) {
+            is VariableDeclarationExpr -> {
+                val local = expr.variables.singleOrNull() ?: return null
+                if (local.type.toString() != "BlockPos") return null
+                val read = local.initializer.orElse(null) as? MethodCallExpr ?: return null
+                if (read.nameAsString != "getFightOrigin" || read.arguments.isNotEmpty()) return null
+                read
+            }
+            is MethodCallExpr -> {
+                if (expr.nameAsString != "setFightOrigin") return null
+                val pos = expr.arguments.singleOrNull() as? NameExpr ?: return null
+                if (!bound(unit, method, body, statement, pos.nameAsString, POSITION, allowQualified = false)) return null
+                expr
+            }
+            else -> return null
+        }
+        if (call.typeArguments.isPresent) return null
+        val dragon = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
+        if (!bound(unit, method, body, statement, dragon, DRAGON, allowQualified = false)) return null
+        val line = call.name.begin.orElse(null)?.line ?: return null
+        return if (expr is VariableDeclarationExpr)
+            RuleRefusal(ORIGIN_READ, file, line,
+                "EnderDragon.getFightOrigin() is unavailable on Forge 1.19.2; " +
+                    "a fixed position cannot represent a per-dragon origin.")
+        else
+            RuleRefusal(ORIGIN_WRITE, file, line,
+                "EnderDragon.setFightOrigin(BlockPos) is unavailable on Forge 1.19.2; " +
+                    "dropping this call would discard the origin update.")
     }
 
     // A standalone factory is not a Screen. An older widget constructor
