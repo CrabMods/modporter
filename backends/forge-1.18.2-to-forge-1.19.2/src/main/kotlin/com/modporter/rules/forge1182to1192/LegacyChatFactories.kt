@@ -12,14 +12,17 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -189,6 +192,8 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                 val previous = source.substring(start, end)
                 val matchingPrefix = Regex("""new[ \t\r\n]+${Regex.escape(call.type.nameWithScope)}""")
                 if (!matchingPrefix.matches(previous)) refuse("comments or unusual tokens in constructor prefix")
+                if (supported == null && noticeAuthority == null && componentPatternShadowsFactory(call))
+                    refuse("Component name is locally shadowed")
                 val next = "Component.${api.factory}"
                 factories += Edit(start, end, next)
                 receipts += Change(file, range.begin.line, "Use the target Component factory", previous, next,
@@ -207,6 +212,21 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         val result = (factories + importEdits).sortedByDescending(Edit::start)
             .fold(source) { body, edit -> body.replaceRange(edit.start, edit.end, edit.text) }
         return Result(result, receipts)
+    }
+
+    // A positive instanceof pattern is definitely in scope in its then arm,
+    // not in the else arm or an unrelated method in the same compilation unit.
+    private fun componentPatternShadowsFactory(site: ObjectCreationExpr): Boolean {
+        var child: Node = site
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return false
+            if (parent is IfStmt && parent.thenStmt === child) {
+                val test = parent.condition as? InstanceOfExpr
+                val binding = test?.pattern?.orElse(null) as? TypePatternExpr
+                if (binding?.name?.identifier == "Component") return true
+            }
+            child = parent
+        }
     }
 
     /**
