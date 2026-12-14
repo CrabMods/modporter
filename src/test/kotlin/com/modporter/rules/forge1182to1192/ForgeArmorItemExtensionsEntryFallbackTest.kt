@@ -205,6 +205,47 @@ class ForgeArmorItemExtensionsEntryFallbackTest {
         assertTrue(out.contains(expression))
     }
 
+    @Test fun preservesASelfReferenceOnAGroupedCallReceiver() {
+        val file = writeHook(deferredMembers, "(defer(this::getArmorModel)).orElse(original)")
+        assertSkipped(file, "this::getArmorModel can expose the original null result; armor hook left unchanged")
+    }
+
+    @Test fun preservesAReferenceOnGroupedThis() {
+        val file = writeHook(deferredMembers, "defer((this)::getArmorModel).orElse(original)")
+        assertSkipped(file, "this::getArmorModel can expose the original null result; armor hook left unchanged")
+    }
+
+    @Test fun followsOnlyGroupedCallReceiversBackToTheReference() {
+        val expression = "((defer(((this))::getArmorModel)).next()).orElse(original)"
+        val file = writeHook(deferredMembers, expression)
+        assertSkipped(file, "this::getArmorModel can expose the original null result; armor hook left unchanged")
+    }
+
+    @Test fun keepsAGroupedReferenceOnAnotherObject() {
+        val member = deferredMembers + " class Preview { $otherMethod } Preview other = new Preview();"
+        val expression = "(defer((other)::getArmorModel)).orElse(original)"
+        val out = rewrite(member, expression)
+        assertTrue(out.contains(member))
+        assertTrue(out.contains("getHumanoidArmorModel("))
+        assertTrue(out.contains(expression))
+    }
+
+    @Test fun groupedQualifiedThisStillBelongsToTheEnclosingItem() {
+        val expression = "(defer((ArmorFallbackReassignment.this)::getArmorModel)).orElse(original)"
+        val out = rewrite(deferredMembers + " " + otherMethod, expression)
+        assertTrue(out.contains("getHumanoidArmorModel("))
+        assertTrue(out.contains(expression))
+    }
+
+    @Test fun groupedCallReceiverDoesNotDescendIntoAnAnonymousClass() {
+        val member = deferredMembers + " class Preview { $otherMethod }"
+        val expression =
+            "(new Preview() { Deferred keep() { return defer((this)::getArmorModel); } }.keep()).orElse(original)"
+        val out = rewrite(member, expression)
+        assertTrue(out.contains("getHumanoidArmorModel("))
+        assertTrue(out.contains(expression))
+    }
+
     @Test fun mainSourceDeclarationPreservesTheHook() {
         declareSourceHook("src/main/java", "net.minecraftforge.client")
         assertRetained("project declares net.minecraftforge.client.IItemRenderProperties")

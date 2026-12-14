@@ -215,13 +215,14 @@ internal class ForgeArmorItemExtensions : Pass {
                 for (argument in call.arguments) {
                     val arg = withoutParentheses(argument)
                     if (arg !is MethodReferenceExpr || arg.identifier != "getArmorModel" || arg.typeArguments.isPresent) continue
-                    val self = arg.scope as? ThisExpr ?: continue
+                    val self = withoutParentheses(arg.scope) as? ThisExpr ?: continue
                     if (!self.typeName.isPresent) {
                         throw Refusal("this::getArmorModel can expose the original null result; armor hook left unchanged")
                     }
                 }
                 // Follow only calls in the receiver chain, not nested argument or anonymous class bodies.
-                call = call.scope.orElse(null) as? MethodCallExpr
+                val callReceiver = call.scope.orElse(null) ?: break
+                call = withoutParentheses(callReceiver) as? MethodCallExpr
             }
             val before = exit.begin.orElseThrow()
             val from = offset(before)
