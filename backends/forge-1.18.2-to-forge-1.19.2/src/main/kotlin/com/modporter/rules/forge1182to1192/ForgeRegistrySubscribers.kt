@@ -95,6 +95,9 @@ internal class ForgeRegistrySubscribers : Pass {
                     throw Refusal("authored source declares the historical Forge registry event owner")
                 if (edits.isNotEmpty() && observerOwners.value?.contains(next) == true)
                     throw Refusal("authored source declares the target Forge registry event owner")
+                if (edits.isNotEmpty() &&
+                    observerOwners.value?.contains("net.minecraftforge.registries.ForgeRegistries") == true)
+                    throw Refusal("authored source declares the Forge registry key owner")
                 if (apply && edits.isNotEmpty()) output.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
                     source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                 })
