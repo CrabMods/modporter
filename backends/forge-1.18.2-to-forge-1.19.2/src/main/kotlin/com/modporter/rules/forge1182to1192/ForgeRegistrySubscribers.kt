@@ -126,8 +126,12 @@ internal class ForgeRegistrySubscribers : Pass {
             unit.findAll(TypeParameter::class.java).map { it.nameAsString.javaLookupKey() }
         for (qualified in listOf(old, payload, mod, subscribe)) {
             val name = qualified.substringAfterLast('.')
-            val imported = unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == name }
-            requireShape(imported != null && !imported.isStatic && !imported.isAsterisk && imported.nameAsString == qualified)
+            if (qualified == subscribe && method.annotations.singleOrNull()?.nameAsString == subscribe) {
+                requireShape(unit.imports.none { it.isAsterisk || it.name.identifier.javaLookupKey() == name })
+            } else {
+                val imported = unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == name }
+                requireShape(imported != null && !imported.isStatic && !imported.isAsterisk && imported.nameAsString == qualified)
+            }
             requireShape(name !in declared)
         }
         // Dropping the old import must not strand an otherwise equivalent spelling.
@@ -157,8 +161,19 @@ internal class ForgeRegistrySubscribers : Pass {
             unit.findAll(TypeParameter::class.java).map { it.nameAsString }
         fun importsNative(simple: String, qualified: String) =
             simple !in typeNames && imports[simple]?.singleOrNull()?.nameAsString == qualified
+        val methods = unit.findAll(MethodDeclaration::class.java)
+        val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
+        val importedListener = importsNative("SubscribeEvent", subscribe)
+        // The qualified form is only a single marker on a stock sound notification.
+        // It still goes through the MOD bus, namespace and source-owner checks.
+        val qualifiedListener = if (importedListener) null else methods.singleOrNull { method ->
+            method.annotations.any { it.name.identifier.javaLookupKey() == "SubscribeEvent" }
+        }?.takeIf { method ->
+            val marker = method.annotations.singleOrNull()
+            marker != null && marker.isMarkerAnnotationExpr && marker.nameAsString == subscribe
+        }
         requireShape("RegistryEvent" !in typeNames && "net" !in typeNames &&
-            importsNative("SubscribeEvent", "net.minecraftforge.eventbus.api.SubscribeEvent") &&
+            (importedListener || qualifiedListener != null) &&
             unit.findAll(VariableDeclarator::class.java).none { it.nameAsString == "net" } &&
             unit.findAll(Parameter::class.java).none { it.nameAsString == "net" })
 
@@ -178,7 +193,7 @@ internal class ForgeRegistrySubscribers : Pass {
         }
         val modifications = mutableListOf(edit(oldImport, ""))
         val changes = mutableListOf<Change>()
-        for (method in unit.findAll(MethodDeclaration::class.java)) {
+        for (method in methods) {
             val param = method.parameters.singleOrNull() ?: continue
             val type = param.type as? ClassOrInterfaceType ?: continue
             if (type.nameWithScope != "RegistryEvent.Register") continue
@@ -189,8 +204,9 @@ internal class ForgeRegistrySubscribers : Pass {
             val observer = modBusObservers[getRegistryType]
             val (qualified, key) = observer ?: nativeTypes[getRegistryType] ?: throw Refusal()
             requireShape(importsNative(qualified.substringAfterLast('.'), qualified))
-            requireShape(method.isPublic && !method.isSynchronized && method.type.isVoidType && !param.isVarArgs &&
-                method.annotations.any { it.nameAsString == "SubscribeEvent" })
+            requireShape(method.isPublic && !method.isSynchronized && method.type.isVoidType && !param.isVarArgs)
+            if (importedListener) requireShape(method.annotations.any { it.nameAsString == "SubscribeEvent" })
+            else requireShape(method === qualifiedListener && getRegistryType == "SoundEvent" && observer != null)
             if (hasUnprovedInheritedQualifier(method))
                 throw Refusal("unproved inherited namespace for generated Forge registry selector")
             val body = method.body.orElse(null) ?: throw Refusal()
@@ -211,7 +227,10 @@ internal class ForgeRegistrySubscribers : Pass {
             changes += Change(file, type.begin.orElseThrow().line, "Keep registry-specific dispatch before the old body",
                 type.asString(), "$next with $key filter", Confidence.MEDIUM, "forge-filtered-registry-subscriber")
         }
-        if (changes.isEmpty()) return emptyList<Edit>() to emptyList()
+        if (changes.isEmpty()) {
+            requireShape(importedListener)
+            return emptyList<Edit>() to emptyList()
+        }
         requireShape(unit.findAll(SimpleName::class.java).filter { it.identifier == "RegistryEvent" }.all { token ->
             val pos = offset(token.begin.orElseThrow())
             modifications.any { pos in it.start until it.end }
