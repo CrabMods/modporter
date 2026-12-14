@@ -35,6 +35,114 @@ class Forge1192CustomRecipesTest {
         }
     """.trimIndent()
 
+    private val catalog = """
+        package shelf;
+        import net.minecraft.world.item.crafting.RecipeSerializer;
+        import net.minecraftforge.registries.DeferredRegister;
+        import net.minecraftforge.registries.RegistryObject;
+        import net.minecraftforge.registries.ForgeRegistries;
+        import test.Ash;
+        import test.Ivy;
+        public final class Catalog {
+            public static final DeferredRegister<RecipeSerializer<?>> LIST =
+                DeferredRegister.create(ForgeRegistries.RECIPE_SERIALIZERS, "garden");
+            public static final RegistryObject<RecipeSerializer<Ash>> FIRST =
+                LIST.register("ash", () -> Ash.SERIALIZER);
+            public static final RegistryObject<RecipeSerializer<Ivy>> NEXT =
+                LIST.register("vine", () -> Ivy.MAKER);
+        }
+    """.trimIndent()
+
+    private fun entry(name: String, codec: String) = reviewed
+        .replace("package test;", "package test;\nimport net.minecraft.world.item.crafting.RecipeSerializer;")
+        .replace("class WandRecipe", "public final class WandRecipe")
+        .replace("static final", "public static final")
+        .replace("WandRecipe(ResourceLocation", "public WandRecipe(ResourceLocation")
+        .replace("WandRecipe", name).replace("SERIALIZER", codec)
+        .dropLast(1) + "    @Override public RecipeSerializer<?> getSerializer() { return $codec; }\n}"
+
+    private fun bind(table: String, next: String, extra: String = ""): Map<Path, String> {
+        val java = root.resolve("src/main/java")
+        val graph = linkedMapOf(
+            java.resolve("test/Ash.java") to entry("Ash", "SERIALIZER"),
+            java.resolve("test/Ivy.java") to next,
+            java.resolve("shelf/Catalog.java") to table,
+            java.resolve("other/Peer.java") to "package other; $extra"
+        )
+        graph.forEach { (p, text) -> p.parent.createDirectories(); p.writeText(text) }
+        return graph
+    }
+
+    @Test fun deferredLocalSuppliersPreserveDirectGettersAndTableBytes() {
+        val graph = bind(catalog, entry("Ivy", "MAKER"), "class Peer { /* Catalog */ }")
+        val plan = Forge1192CustomRecipes.analyze(root)
+        assertTrue(plan.errors.isEmpty(), plan.toString())
+        assertEquals(6, plan.changes.size)
+        assertEquals(graph, graph.mapValues { it.key.readText() })
+        assertEquals(plan, Forge1192CustomRecipes.apply(root))
+        for ((file, before) in graph) {
+            val after = file.readText()
+            if (file.parent.fileName.toString() != "test") assertEquals(before, after)
+            else {
+                assertEquals(before.substringAfter("getSerializer()"), after.substringAfter("getSerializer()"))
+                assertContains(after, "SimpleRecipeSerializer<")
+                assertFalse("CraftingBookCategory" in after || "RegistryAccess" in after)
+            }
+        }
+        assertTrue(Forge1192CustomRecipes.analyze(root).changes.isEmpty())
+    }
+
+    private fun rejectGroup(graph: Map<Path, String>) {
+        val plan = Forge1192CustomRecipes.analyze(root)
+        assertTrue(plan.errors.isNotEmpty() && plan.changes.isEmpty(), plan.toString())
+        assertEquals(plan, Forge1192CustomRecipes.apply(root))
+        assertEquals(graph, graph.mapValues { it.key.readText() })
+    }
+
+    @Test fun crossedGettersUnboundPeersAliasesAndLaterFailedCallbacksStayAtomic() {
+        val ivy = entry("Ivy", "MAKER")
+        for (bad in listOf(
+            ivy.replace("return MAKER;", "return Ash.SERIALIZER;"),
+            ivy.replace("return MAKER;", "return shelf.Catalog.NEXT.get();"),
+            ivy.replace("return MAKER;", "return shelf.Catalog.FIRST.get();"),
+            ivy.replace("package test;", "package elsewhere;"),
+            ivy.replace("package test;", "package test; import shelf.*;"),
+            ivy.replace("import net.minecraft.world.item.crafting.CustomRecipe;", ""),
+            ivy.replace("return inv", "access.toString(); return inv"),
+            ivy.replace("return inv", "Object copy = MAKER; return inv"),
+            ivy.replace("return inv", "shelf.Catalog.NEXT.get(); return inv"),
+            ivy.replace("return inv", "Object alias = this; return inv"),
+            ivy.replace(" class Ivy", " class Ivy<SimpleRecipeSerializer>"),
+            ivy.replace("return inv", "super.isSpecial(); return inv"),
+            ivy.replace("package test;", "package test; import shelf.Catalog;")
+                .replace("return MAKER;", "return Catalog.NEXT.get();")
+        )) rejectGroup(bind(catalog, bad))
+    }
+
+    @Test fun deferredGroupNeedsUniqueKeysExactOwnersAndClosedConsumers() {
+        val ivy = entry("Ivy", "MAKER")
+        for (bad in listOf(
+            catalog.replace("Ivy.MAKER", "Ivy.SERIALIZER"),
+            catalog.replace("Ivy.MAKER", "Ash.SERIALIZER"),
+            catalog.replace("() -> Ivy.MAKER", "Ivy::factory"),
+            catalog.replace("\"vine\"", "\"ash\""),
+            catalog.replace("RecipeSerializer<Ivy>", "RecipeSerializer<?>"),
+            catalog.replace("LIST.register(\"vine\"", "Registry.LIST.register(\"vine\""),
+            catalog.replace("class Catalog", "class Catalog extends Parent"),
+            catalog.replace("ForgeRegistries.RECIPE_SERIALIZERS", "ForgeRegistries.RECIPE_TYPES"),
+            catalog.replace("import test.Ivy;", "import other.Ivy;"),
+            catalog.replace("import test.Ivy;", "import test.*;"),
+            catalog.replace("\"garden\"", "Names.MOD_ID"),
+            catalog.replace(" NEXT =", " Ash =")
+        )) rejectGroup(bind(bad, ivy))
+        for (peer in listOf(
+            "class Peer { Object alias = test.Ash.SERIALIZER; }",
+            "class Peer { Object copy = shelf.Catalog.LIST; }",
+            "class Peer { SpecialRecipeBuilder writer; }",
+            "class Peer { Object alias = test.\\u0049vy.MAKER; }"
+        )) rejectGroup(bind(catalog, ivy, peer))
+    }
+
     @Test fun `adapts target callback but keeps implementation and constructor reference`() {
         val java = root.resolve("src/main/java/test").createDirectories().resolve("WandRecipe.java")
         java.writeText(reviewed)

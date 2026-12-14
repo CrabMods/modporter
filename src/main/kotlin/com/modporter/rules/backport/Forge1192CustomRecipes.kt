@@ -10,6 +10,9 @@ import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.NameExpr
@@ -162,6 +165,145 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
         return ExternalBinding(registrarPath, regUnit, ctor)
     }
 
+    private data class DeferredSlot(val registrar: String, val recipe: String, val codec: String)
+
+    /**
+     * Close a field-only table of lazy suppliers reading local serializers.
+     * No registration is synthesized, moved or eagerly resolved. Every slot
+     * must be discharged by the corresponding recipe before publishing any edit.
+     */
+    private fun deferredTable(
+        root: Path, files: Map<Path, String>, parser: JavaParser, recipeName: String
+    ): Map<Path, DeferredSlot>? {
+        if (!Forge1192JavaSources.closedRoot(root) || files.values.any { text ->
+                "\\u" in text || text.any { Character.isIdentifierIgnorable(it) }
+            }) return null
+        // This lexical filter only locates candidates. The complete syntax,
+        // declarations, imports, source paths and every consumer are checked below.
+        val index = files.entries.singleOrNull { (_, text) ->
+            recipeName in text && "DeferredRegister" in text && "RegistryObject" in text
+        }?.key ?: return null
+        val java = root.resolve("src/main/java")
+        val source = files[index] ?: return null
+        val parsed = parser.parse(source)
+        if (!parsed.isSuccessful || parsed.result.isEmpty) return null
+        val unit = parsed.result.get()
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return null
+        val registrar = "$pkg.${owner.nameAsString}"
+        if (index != java.resolve(registrar.replace('.', '/') + ".java") ||
+            registrar.startsWith("net.minecraft.") || registrar.startsWith("net.minecraftforge.") ||
+            !owner.isPublic || !owner.isFinal ||
+            owner.isInterface || owner.annotations.isNotEmpty() || owner.extendedTypes.isNotEmpty() ||
+            owner.implementedTypes.isNotEmpty() || owner.typeParameters.isNotEmpty() ||
+            owner.members.size != owner.fields.size || unit.imports.any { it.isStatic || it.isAsterisk }) return null
+        val fields = owner.fields.map {
+            if (!it.isPublic || !it.isStatic || !it.isFinal || it.annotations.isNotEmpty()) return null
+            it.variables.singleOrNull() ?: return null
+        }
+        val ids = fields.map { it.nameAsString }.toSet()
+        val required = mutableSetOf(deferred, registryObject, forgeRegistries, recipeSerializer)
+        if (ids.size != fields.size || owner.nameAsString in ids ||
+            unit.imports.any { it.name.identifier in ids || it.name.identifier == owner.nameAsString }) return null
+        if (unit.imports.map { it.name.identifier }.distinct().size != unit.imports.size) return null
+        val table = fields.firstOrNull() ?: return null
+        val create = table.initializer.orElse(null) as? MethodCallExpr ?: return null
+        if (table.type.asString() != "DeferredRegister<RecipeSerializer<?>>" || create.typeArguments.isPresent ||
+            create.nameAsString != "create" || (create.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister" ||
+            create.arguments.size != 2 || create.arguments[0].toString() != "ForgeRegistries.RECIPE_SERIALIZERS" ||
+            !create.arguments[1].isStringLiteralExpr) return null
+        val namespace = create.arguments[1].asStringLiteralExpr().value
+        if (!namespace.matches(Regex("[a-z][a-z0-9_]{1,63}"))) return null
+        val keys = mutableSetOf<String>()
+        val slots = linkedMapOf<Path, DeferredSlot>()
+        for (entry in fields.drop(1)) {
+            val call = entry.initializer.orElse(null) as? MethodCallExpr ?: return null
+            if (call.nameAsString != "register" || call.typeArguments.isPresent || call.arguments.size != 2 ||
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString != table.nameAsString ||
+                !call.arguments[0].isStringLiteralExpr) return null
+            val key = call.arguments[0].asStringLiteralExpr().value
+            if (!Forge1192SpecialRecipeData.acceptedId("$namespace:$key") || !keys.add(key)) return null
+            val lambda = call.arguments[1] as? LambdaExpr ?: return null
+            val ref = lambda.expressionBody.orElse(null) as? FieldAccessExpr ?: return null
+            val name = (ref.scope as? NameExpr)?.nameAsString ?: return null
+            if (lambda.parameters.isNotEmpty() || ref.typeArguments.isPresent ||
+                entry.type.asString() != "RegistryObject<RecipeSerializer<$name>>") return null
+            val recipe = unit.imports.singleOrNull { it.name.identifier == name }?.nameAsString ?: return null
+            if (recipe.startsWith("net.minecraft.") || recipe.startsWith("net.minecraftforge.")) return null
+            val file = java.resolve(recipe.replace('.', '/') + ".java")
+            if (!required.add(recipe) || file !in files || file == index || file in slots) return null
+            slots[file] = DeferredSlot(registrar, recipe, ref.nameAsString)
+        }
+        if (slots.isEmpty() || unit.imports.size != required.size || required.any { imports(unit, it).size != 1 }) return null
+        val owners = slots.values.map { it.recipe.substringAfterLast('.') }.toSet() + owner.nameAsString
+        val watched = owners + setOf("SpecialRecipeBuilder", "SimpleCraftingRecipeSerializer", "RECIPE_SERIALIZERS",
+            "RecipeSerializer", "getSerializer")
+        val stock = setOf(custom, category, access, serializer, nativeSerializer, deferred, registryObject, forgeRegistries,
+            recipeSerializer, "net.minecraft.resources.ResourceLocation", "net.minecraft.world.inventory.CraftingContainer",
+            "net.minecraft.world.item.ItemStack")
+        for ((path, text) in files) {
+            if (path == index || path in slots) continue
+            if (watched.none { it in text } && stock.none { it.substringAfterLast('.') in text }) continue
+            val other = parser.parse(text)
+            if (!other.isSuccessful || other.result.isEmpty ||
+                other.result.get().findAll(SimpleName::class.java).any { it.identifier in watched }) return null
+            val peer = other.result.get()
+            val at = peer.packageDeclaration.orElse(null)?.nameAsString.orEmpty()
+            if (peer.types.any { "$at.${it.nameAsString}" in stock }) return null
+        }
+        return slots
+    }
+
+    private fun deferredConsumer(
+        root: Path, files: Map<Path, String>, parser: JavaParser, file: Path,
+        unit: CompilationUnit, type: ClassOrInterfaceDeclaration, codec: String,
+        table: MutableMap<Path, DeferredSlot>
+    ): Boolean {
+        if (!type.isPublic || !type.isFinal || type.typeParameters.isNotEmpty() || type.annotations.isNotEmpty() ||
+            type.fields.size != 1 || type.members.size != 2 + type.methods.size ||
+            unit.imports.any { it.isStatic || it.isAsterisk } ||
+            unit.imports.map { it.name.identifier }.distinct().size != unit.imports.size ||
+            imports(unit, recipeSerializer).size != 1 || imports(unit, custom).size != 1 ||
+            type.fields.single().variables.singleOrNull()?.nameAsString != codec) return false
+        val field = type.fields.single()
+        val ctor = type.constructors.single()
+        val init = field.variables.singleOrNull()?.initializer?.orElse(null) as? ObjectCreationExpr ?: return false
+        if (init.type.asString() !in setOf("SimpleCraftingRecipeSerializer<>",
+                "SimpleCraftingRecipeSerializer<${type.nameAsString}>") || init.scope.isPresent ||
+            init.typeArguments.isPresent || init.anonymousClassBody.isPresent) return false
+        if (!field.isStatic || !field.isFinal || !field.isPublic ||
+            field.annotations.isNotEmpty() || !ctor.isPublic || ctor.typeParameters.isNotEmpty() ||
+            ctor.body.statements.size != 1 || ctor.parameters.any { it.isVarArgs } ||
+            type.findAll(FieldAccessExpr::class.java).any { it.nameAsString == codec } ||
+            type.methods.any { !it.isPublic || it.isStatic || it.typeParameters.isNotEmpty() ||
+                it.parameters.any { p -> p.isVarArgs } || it.nameAsString !in setOf(
+                    "getSerializer", "matches", "assemble", "canCraftInDimensions") }) return false
+        val getter = type.getMethodsByName("getSerializer").singleOrNull() ?: return false
+        if (getter.parameters.isNotEmpty() || getter.type.asString() != "RecipeSerializer<?>" ||
+            getter.annotations.singleOrNull()?.nameAsString != "Override") return false
+        val ret = getter.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return false
+        val read = ret.expression.orElse(null) as? NameExpr ?: return false
+        if (read.nameAsString != codec ||
+            type.findAll(NameExpr::class.java).singleOrNull { it.nameAsString == codec } !== read) return false
+        if (table.isEmpty()) table.putAll(deferredTable(root, files, parser, type.nameAsString) ?: return false)
+        val pkg = unit.packageDeclaration.orElse(null)?.nameAsString ?: return false
+        val slot = table[file] ?: return false
+        if (slot.recipe != "$pkg.${type.nameAsString}" || slot.codec != codec) return false
+        // In particular, no read through an inherited field, a registry handle
+        // or a sibling's codec, even if Java's wildcard return type accepts it.
+        val peers = table.values.filter { it != slot }.map { it.recipe.substringAfterLast('.') }.toSet()
+        val reserved = peers + setOf(slot.registrar.substringAfterLast('.'), "SpecialRecipeBuilder", "RECIPE_SERIALIZERS")
+        return unit.imports.none { it.name.identifier in setOf(type.nameAsString, "Override") } &&
+            unit.findAll(SimpleName::class.java).none { it.identifier in reserved } &&
+            unit.findAll(TypeDeclaration::class.java).size == 1 &&
+            unit.findAll(ObjectCreationExpr::class.java).none { it.anonymousClassBody.isPresent } &&
+            unit.findAll(ThisExpr::class.java).isEmpty() && unit.findAll(SuperExpr::class.java).isEmpty() &&
+            unit.findAll(MethodCallExpr::class.java).none {
+                it.scope.isEmpty || it.nameAsString in setOf("getSerializer", "isSpecial", "showNotification")
+            } &&
+            unit.findAll(MethodReferenceExpr::class.java).size == 1
+    }
+
     override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult {
         val raw = Forge1192DatagenSourcePass.readSources(projectDir)
         if (raw.values.none { "SimpleCraftingRecipeSerializer" in it && "ShapedRecipeBuilder" in it })
@@ -177,6 +319,8 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
         val outputs = linkedMapOf<Path, String>()
         if (!Files.isDirectory(source)) return PassResult(name, emptyList())
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
+        val table = linkedMapOf<Path, DeferredSlot>()
+        val bound = mutableSetOf<Path>()
         val files = content
         for ((file, before) in files) {
                 if (!before.contains("CustomRecipe") || !before.contains("CraftingBookCategory")) continue
@@ -231,7 +375,10 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 if (!soleConstructorReference(type.nameAsString, file, unit, reference, files, parser))
                     return fail("additional source recipe constructor use")
                 val consumers = Forge1192SpecialRecipeConsumers.plan(root, files, file, unit, type, actualSerializer)
-                    ?: return fail("open special serializer consumer or constructed recipe graph")
+                    ?: if (deferredConsumer(root, files, parser, file, unit, type, actualSerializer.nameAsString, table)) {
+                        bound.add(file)
+                        emptyMap()
+                    } else return fail("open special serializer consumer or constructed recipe graph")
                 for ((owner, target) in consumers) {
                     if (owner in outputs) return fail("overlapping special recipe consumers")
                     edits += Change(owner, 1, "Preserve the typed special recipe callback, category and native server gate",
@@ -272,6 +419,8 @@ internal object Forge1192CustomRecipes : Forge1192DatagenSourcePass, PlannedChan
                 }
                 outputs[file] = LexicalPreservingPrinter.print(unit)
         }
+        if (table.keys != bound) return PassResult(name, emptyList(),
+            errors = listOf("Unproved recipe adaptation (unbound deferred serializer): ${table.keys.first { it !in bound }}"))
         if (outputs.isNotEmpty()) publish(outputs)
         return PassResult(name, edits)
     }
