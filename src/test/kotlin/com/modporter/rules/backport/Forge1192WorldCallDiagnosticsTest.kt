@@ -44,7 +44,13 @@ class Forge1192WorldCallDiagnosticsTest {
         applied.refusals.forEach {
             assertEquals(file, it.file)
             assertTrue(it.ruleId in pass.registeredRuleIds)
-            if (it.ruleId == teleport) {
+            if (it.ruleId == features) {
+                assertTrue("ServerLevel.enabledFeatures() is unavailable" in it.reason)
+                assertTrue("no feature flags inferred" in it.reason)
+            } else if (it.ruleId == sequences) {
+                assertTrue("ServerLevel.getRandomSequences() is unavailable" in it.reason)
+                assertTrue("getRandom() returns a RandomSource" in it.reason)
+            } else if (it.ruleId == teleport) {
                 assertTrue("ServerPlayer.teleportTo has no seven-argument overload" in it.reason)
                 assertTrue("six-argument ServerLevel overload" in it.reason)
             } else if (it.ruleId == originRead) {
@@ -285,6 +291,80 @@ class Forge1192WorldCallDiagnosticsTest {
         assertEquals(duplicate, peer.readText())
         peer.writeText("package net.minecraft.server.level; public class ServerLevel {}")
         check(arena)
+    }
+
+    private val features = "forge1192-server-level-features"
+    private val sequences = "forge1192-server-level-random-sequences"
+    private val reads = """
+        package example;
+        import net.minecraft.server.level.ServerLevel;
+        public final class Query {
+            static Object flags(ServerLevel source) {
+                ServerLevel level = source;
+                return level.enabledFeatures();
+            }
+            static Object sequences(ServerLevel source) {
+                ServerLevel level = source;
+                return level.getRandomSequences();
+            }
+        }
+    """.trimIndent()
+
+    @Test fun reportsBothLevelReadsWithoutChoosingAReplacement() {
+        check(reads, 6 to features, 10 to sequences)
+        check(reads.replace("enabledFeatures()", "getRandom()"), 10 to sequences)
+        check(reads.replace("getRandomSequences()", "getRandom()"), 6 to features)
+    }
+
+    @Test fun requiresTheExactServerLevelReadOwner() {
+        check(reads.replace("net.minecraft.server.level", "nearby"))
+        check(reads.replace("level.ServerLevel;", "level.*;"))
+        check(reads.replace("class Query", "class Query<ServerLevel>"))
+        check(reads.replace("class Query {", "class Query { static class ServerLevel {}"))
+        check(reads.replace("class Query", "class Query extends Parent"))
+    }
+
+    @Test fun requiresDirectInitializedLevelLocals() {
+        check(reads.replace("ServerLevel level", "var level"))
+        check(reads.replace("level = source", "level"))
+        check(reads.replace("return level.", "return source."))
+        check(reads.replace("return level.", "return select(level)."))
+        check(reads.replace("level = source;", "level = source, second = source;"))
+    }
+
+    @Test fun ignoresNonmatchingLevelReadOverloadsAndTypeArguments() {
+        check(reads.replace("enabledFeatures()", "enabledFeatures(1)"), 10 to sequences)
+        check(reads.replace("getRandomSequences()", "getRandomSequences(1)"), 6 to features)
+        check(reads.replace("return level.", "return level.<Object>"))
+        check(reads.replace("enabledFeatures()", "getRandom()").replace("getRandomSequences()", "getRandom()"))
+    }
+
+    @Test fun avoidsNestedAndIndirectLevelReads() {
+        check(reads.replace("return level.", "if (ready) return level."))
+        check(reads.replace("return level.", "return () -> level."))
+        check(reads.replace("return level.", "return wrap(level.").replace("();", "());"))
+    }
+
+    @Test fun nestedLevelDeclarationsCanVetoButNotContributeReads() {
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        val other = reads.replace("class Query", "class Peer")
+        peer.writeText(other)
+        check(reads, 6 to features, 10 to sequences)
+        assertEquals(other, peer.readText())
+        peer.writeText("package net.minecraft.server.level; public class ServerLevel {}")
+        check(reads)
+        peer.writeText("package nearby; public class ServerLevel {}")
+        check(reads, 6 to features, 10 to sequences)
+    }
+
+    @Test fun aPlayerShadowOnlyVetoesTravelOnAMixedServer() {
+        val mixed = travel.substringBeforeLast("\n}") + reads.substringAfter("class Query {")
+        check(mixed, 9 to teleport, 13 to features, 17 to sequences)
+        val peer = nestedUnit().resolve("src/main/java/example/Peer.java")
+        peer.writeText("package net.minecraft.server.level; public class ServerPlayer {}")
+        check(mixed, 13 to features, 17 to sequences)
+        peer.writeText("package net.minecraft.server.level; public class ServerLevel {}")
+        check(mixed)
     }
 
     private val teleport = "forge1192-server-player-teleport"

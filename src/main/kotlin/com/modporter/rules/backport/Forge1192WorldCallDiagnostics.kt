@@ -56,6 +56,9 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private const val FIGHT_WRITE = "forge1192-server-level-fight-write"
     private const val ARENA_CHECK = "forge1192-dragon-fight-arena-check"
     private const val SERVER = "net.minecraft.server.level.ServerLevel"
+    private const val FEATURES = "forge1192-server-level-features"
+    private const val SEQUENCES = "forge1192-server-level-random-sequences"
+    private val levelNames = setOf("net", "ServerLevel")
     private const val TELEPORT = "forge1192-server-player-teleport"
     private const val PLAYER = "net.minecraft.server.level.ServerPlayer"
     private val travelTypes = setOf(PLAYER, SERVER)
@@ -71,7 +74,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
     private val originNames = setOf("net", "EnderDragon", "BlockPos")
     override val registeredRuleIds = setOf(
         SOLID, LIGHT, PACKET, DECORATOR, REPLACE, BUTTON_FACTORY, FIGHT_WRITE, ARENA_CHECK,
-        ORIGIN_READ, ORIGIN_WRITE, TELEPORT,
+        ORIGIN_READ, ORIGIN_WRITE, TELEPORT, FEATURES, SEQUENCES,
     )
     private val owners = setOf(STATE, CHUNK)
     private val reserved = setOf("net", "BlockState", "LevelChunk")
@@ -135,7 +138,7 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         refusals += decoratorRefusals(root, main, sources, parser)
         refusals += buttonRefusals(root, main, sources, parser)
         refusals += fightRefusals(root, main, sources, parser)
-        refusals += teleportRefusals(root, main, sources, parser)
+        refusals += serverRefusals(root, main, sources, parser)
         if (refusals.isEmpty()) return none
         val stable = if (witness == null) sources == Forge1192JavaSources.snapshotWithPeers(root)
             else witness == Forge1192JavaSources.coordinateWitness(root)
@@ -143,28 +146,39 @@ internal object Forge1192WorldCallDiagnostics : Pass {
         return PassResult(name, emptyList(), refusals = refusals)
     }
 
-    // The target has no seven-argument overload. Removing the extra
-    // expression could discard both caller intent and argument evaluation.
-    private fun teleportRefusals(
+    // Both contracts require ServerLevel. An unrelated shadow of ServerPlayer
+    // can veto the teleport finding, but must not hide a direct level query.
+    private fun serverRefusals(
         root: Path, main: Path, sources: Map<Path, String>, parser: JavaParser,
     ): List<RuleRefusal> {
+        fun hasRead(text: String) = "enabledFeatures" in text || "getRandomSequences" in text
         val candidates = sources.filter { (file, source) ->
-            file.startsWith(main) && "teleportTo" in source &&
+            file.startsWith(main) && ("teleportTo" in source || hasRead(source)) &&
                 "\\u" !in source && source.none(Character::isIdentifierIgnorable)
         }
-        if (candidates.isEmpty() || Forge1192NativeOwnerCensus.conflict(root, travelTypes) != null) return emptyList()
+        val checkTravel = candidates.values.any { "teleportTo" in it } &&
+            Forge1192NativeOwnerCensus.conflict(root, travelTypes) == null
+        val checkReads = candidates.values.any { hasRead(it) } &&
+            Forge1192NativeOwnerCensus.conflict(root, setOf(SERVER)) == null
+        if (!checkTravel && !checkReads) return emptyList()
         val missing = mutableListOf<RuleRefusal>()
         for ((file, source) in candidates) {
             val parsed = parser.parse(source)
             if (!parsed.isSuccessful) continue
             val unit = parsed.result.orElse(null) ?: continue
-            if (!closedNames(unit, travelNames)) continue
+            val travel = checkTravel && "teleportTo" in source && closedNames(unit, travelNames)
+            val reads = checkReads && hasRead(source) && closedNames(unit, levelNames)
+            if (!travel && !reads) continue
             val host = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: continue
             if (host.isInterface || host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) continue
             for (method in host.methods) {
                 val body = method.body.orElse(null) ?: continue
                 for (statement in body.statements) {
-                    if (statement !is ExpressionStmt) continue
+                    if (reads && statement is ReturnStmt) {
+                        levelReadRefusal(unit, file, method, body, statement)?.let { missing += it }
+                    }
+                    // Do not discard argument evaluation to fit the older overload.
+                    if (!travel || statement !is ExpressionStmt) continue
                     val call = statement.expression as? MethodCallExpr ?: continue
                     if (call.nameAsString != "teleportTo" || call.typeArguments.isPresent || call.arguments.size != 7) continue
                     val player = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: continue
@@ -179,6 +193,24 @@ internal object Forge1192WorldCallDiagnostics : Pass {
             }
         }
         return missing
+    }
+
+    private fun levelReadRefusal(
+        unit: CompilationUnit, file: Path, method: MethodDeclaration, body: BlockStmt, statement: ReturnStmt,
+    ): RuleRefusal? {
+        val call = statement.expression.orElse(null) as? MethodCallExpr ?: return null
+        if (call.typeArguments.isPresent || call.arguments.isNotEmpty()) return null
+        val receiver = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: return null
+        val line = call.name.begin.orElse(null)?.line ?: return null
+        if (!bound(unit, method, body, statement, receiver, SERVER, allowQualified = false)) return null
+        return when (call.nameAsString) {
+            "enabledFeatures" -> RuleRefusal(FEATURES, file, line,
+                "ServerLevel.enabledFeatures() is unavailable on Forge 1.19.2; no feature flags inferred.")
+            "getRandomSequences" -> RuleRefusal(SEQUENCES, file, line,
+                "ServerLevel.getRandomSequences() is unavailable on Forge 1.19.2; " +
+                    "getRandom() returns a RandomSource, not the sequence registry.")
+            else -> null
+        }
     }
 
     // A fight and its origin are separate contracts. Check their owners
