@@ -113,6 +113,9 @@ internal object Forge1192GameTestPlayers : Pass {
         }
         val type = unit.types.single() as ClassOrInterfaceDeclaration
         require(!type.isInterface && type.isPublic && type.typeParameters.isEmpty())
+        // An inherited member type can hide the imported Player. The apparent
+        // reader then has a different signature and a parent overload may win.
+        require(type.extendedTypes.isEmpty() && type.implementedTypes.isEmpty())
         require(unit.findAll(TypeDeclaration::class.java).size == 1)
         val method = type.methods.single { it.nameAsString == read.method }
         require(method.isStatic && method.isPublic && method.body.isPresent &&
@@ -260,8 +263,9 @@ internal object Forge1192GameTestPlayers : Pass {
         val inputs = main.filterValues { HELPER in it && SUITE in it && (SURVIVAL in it || (CONSTRUCTOR in it && "new" in it)) }
         if (inputs.isEmpty()) return PassResult(name, emptyList())
         var at = inputs.keys.first()
+        var checkingActorRead = false
         fun hold() = PassResult(name, emptyList(), refusals = listOf(RuleRefusal(
-            if (SURVIVAL in inputs[at].orEmpty()) ACTOR else SESSION, at, 1,
+            if (checkingActorRead || SURVIVAL in inputs[at].orEmpty()) ACTOR else SESSION, at, 1,
             "Require a closed native GameTest helper and non-escaping synthetic player roles"
         )))
         val snapshot = Forge1192JavaSources.snapshotWithPeers(root) ?: return hold()
@@ -303,9 +307,11 @@ internal object Forge1192GameTestPlayers : Pass {
                 for (type in u.types.filter { it.nameAsString in wanted }) {
                     val pkg = u.packageDeclaration.orElse(null)?.nameAsString ?: continue
                     for (read in readers.filter { it.owner == "$pkg.${type.nameAsString}" }) {
+                        checkingActorRead = true
                         require(file in main && proved.add(read))
                         require("\\u" !in text && !escape.containsMatchIn(text))
                         verifyReader(u, read)
+                        checkingActorRead = false
                     }
                 }
                 require(u.findAll(ClassOrInterfaceDeclaration::class.java).none { t ->

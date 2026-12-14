@@ -158,6 +158,45 @@ class Forge1192GameTestPlayersTest {
         assertEquals("package other; class Player {}", peer.readText())
     }
 
+    @Test fun inheritedMemberTypesCanHideTheInspectedPlayerOverload() {
+        val reader = path.resolveSibling("LocalRead.java")
+        val base = path.resolveSibling("ReadBase.java")
+        val oneHop = source.replace("player.getMainHandItem()", "LocalRead.read(player)")
+        val body = """
+            package verify;
+            import net.minecraft.world.entity.player.Player;
+            import net.minecraft.world.item.ItemStack;
+            public class LocalRead extends ReadBase {
+                public static ItemStack read(Player actor) { return actor.getUseItem(); }
+            }
+        """.trimIndent()
+        val parent = """
+            package verify;
+            import net.minecraft.world.item.ItemStack;
+            public class ReadBase {
+                public static class Player {
+                    public ItemStack getUseItem() { return null; }
+                }
+                public static ItemStack read(net.minecraft.world.entity.player.Player unused) {
+                    return inheritedMarker();
+                }
+                private static ItemStack inheritedMarker() { return null; }
+            }
+        """.trimIndent()
+        put(oneHop)
+        reader.writeText(body)
+        base.writeText(parent)
+        val dry = gate.analyze(root)
+        assertEquals(0, dry.changes.size)
+        assertEquals("forge1192-game-test-survival-actor", dry.refusals.single().ruleId)
+        val applied = gate.apply(root)
+        assertEquals(dry.refusals, applied.refusals)
+        assertTrue(applied.changes.isEmpty())
+        assertEquals(oneHop, path.readText())
+        assertEquals(body, reader.readText())
+        assertEquals(parent, base.readText())
+    }
+
     @Test fun permitOneResolvedInventoryReadAndNoActorEscape() {
         val pathReader = path.resolveSibling("HeldItems.java")
         val read = """
@@ -189,6 +228,7 @@ class Forge1192GameTestPlayersTest {
             read.replace("actor.getUseItem()", "actor.getInventory().getSelected()"),
             read.replace("getMainHandItem()", "getMainHandItem(true)"),
             read.replace("public static", "public"),
+            read.replace("public class HeldItems {", "public class HeldItems implements Other {"),
             read.replace("package verify;", "package missing;"),
             read.replace("import net.minecraft.world.entity.player.Player;", "import other.Player;")
         )) {
