@@ -172,7 +172,8 @@ internal object Forge1192CommandFeedback : Pass {
         if (calls.isEmpty()) return emptyList()
         require("\\u" !in source && '\u0000' !in source && ENTRY !in source)
         require(unit.imports.none { it.isAsterisk || it.isStatic })
-        require(unit.imports.count { it.nameAsString == STACK } == 1)
+        val stackImports = unit.imports.count { it.nameAsString == STACK }
+        require(stackImports <= 1)
         require(unit.imports.none { it.nameAsString !in imports && it.name.identifier in protectedNames })
         val type = requireNotNull(unit.types.singleOrNull() as? ClassOrInterfaceDeclaration)
         require(type.isPublic && !type.isInterface && type.extendedTypes.isEmpty() && type.implementedTypes.isEmpty())
@@ -191,8 +192,12 @@ internal object Forge1192CommandFeedback : Pass {
             val method = requireNotNull(call.findAncestor(MethodDeclaration::class.java).orElse(null))
             require(method.parentNode.orElse(null) === type && method.isStatic && method.typeParameters.isEmpty())
             val receiver = requireNotNull(call.scope.orElse(null))
-            val direct = receiver is NameExpr && parameter(method, receiver.nameAsString, "CommandSourceStack")
+            // A fully qualified parameter identifies its owner without a simple import.
+            // Keep every context/local inference behind the original direct import gate.
+            val direct = receiver is NameExpr && (parameter(method, receiver.nameAsString, STACK) ||
+                stackImports == 1 && parameter(method, receiver.nameAsString, "CommandSourceStack"))
             if (!direct) {
+                require(stackImports == 1)
                 require(when (receiver) {
                     is NameExpr -> localStack(receiver.nameAsString, method, call)
                     is MethodCallExpr -> contextSource(receiver, method)

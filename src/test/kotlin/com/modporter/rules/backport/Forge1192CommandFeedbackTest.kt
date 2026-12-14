@@ -63,6 +63,47 @@ class Forge1192CommandFeedbackTest {
         assertEquals(before, good.readText())
     }
 
+    private val qualified = """
+        package sample;
+        public final class Calls {
+            static void reply(net.minecraft.commands.CommandSourceStack sender) {
+                sender /* original */ .sendSuccess(() -> message(1), admin());
+            }
+        }
+    """.trimIndent()
+
+    @Test fun bindsQualifiedParameterWithoutInferringASimpleImport() {
+        val file = source("Calls", qualified)
+        val dry = rule.analyze(dir)
+        assertEquals(2, dry.changeCount)
+        assertTrue(dry.refusals.isEmpty())
+        assertEquals(qualified, file.readText())
+        assertEquals(dry, rule.apply(dir))
+        val text = file.readText()
+        assertTrue("modporter\$sendSuccess(sender /* original */ , () -> message(1), admin());" in text)
+        assertTrue("private static void modporter\$sendSuccess(net.minecraft.commands.CommandSourceStack stack," in text)
+        assertFalse("import " in text)
+        assertTrue(rule.apply(dir).changes.isEmpty())
+    }
+
+    @Test fun qualifiedReceiverDoesNotLicenseAnotherUnboundReceiver() {
+        for (body in listOf(
+            qualified.replace("package sample;", "package sample;\nimport foreign.net;"),
+            qualified.replace("Stack sender", "Stack sender, CommandSourceStack unbound")
+                .replace("admin());", "admin()); unbound.sendSuccess(() -> message(2), false);"),
+            qualified.replace("sender /*", "sender = another(); sender /*"),
+            qualified.replace("class Calls", "class Calls extends Parent"),
+            qualified.replace("class Calls", "class Calls<net>"),
+            qualified.replace("package sample;", "package sample;\nimport other.*;")
+        )) held(body)
+    }
+
+    @Test fun rejectsSamePackageRootEvenForQualifiedSpelling() {
+        val peer = source("Names", "package sample; class net {}")
+        held(qualified)
+        assertEquals("package sample; class net {}", peer.readText())
+    }
+
     @Test fun rejectsAmbiguousOrReassignedScopeWithoutPartialWrites() {
         for (body in listOf(
             original.replace("CommandContext<CommandSourceStack>", "CommandContext<Other>"),
