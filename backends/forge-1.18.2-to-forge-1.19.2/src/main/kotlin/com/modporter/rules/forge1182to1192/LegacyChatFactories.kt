@@ -11,6 +11,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -267,9 +268,13 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
         var child: Node = site
         while (true) {
             val parent = child.parentNode.orElse(null) ?: return false
-            if (parent is IfStmt && parent.thenStmt === child) {
-                val test = parent.condition as? InstanceOfExpr
-                val binding = test?.pattern?.orElse(null) as? TypePatternExpr
+            val test = when {
+                parent is IfStmt && parent.thenStmt === child -> parent.condition
+                parent is ConditionalExpr && parent.thenExpr === child -> parent.condition
+                else -> null
+            }
+            if (test is InstanceOfExpr) {
+                val binding = test.pattern.orElse(null) as? TypePatternExpr
                 if (binding?.name?.identifier == "Component") return true
             }
             child = parent

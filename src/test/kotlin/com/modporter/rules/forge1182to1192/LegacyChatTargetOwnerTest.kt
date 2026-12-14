@@ -416,4 +416,63 @@ class LegacyChatTargetOwnerTest {
         """,
         conflict = false,
     )
+
+    private fun checkPatternArm(statement: String, shadowed: Boolean) {
+        val caption = root.resolve("src/main/java/eta/Caption.java")
+        Files.createDirectories(caption.parent)
+        val source = """
+            package eta;
+            import net.minecraft.network.chat.Component;
+            import net.minecraft.network.chat.TranslatableComponent;
+            final class Caption {
+                static final class Translator {
+                    int calls;
+                    Component translatable(String key) { calls++; return null; }
+                }
+                Component describe(Object value) {
+                    $statement
+                }
+            }
+        """.trimIndent() + "\n"
+        Files.writeString(caption, source)
+
+        val pass = LegacyChatFactories()
+        val preview = pass.analyze(root)
+        assertEquals(source, Files.readString(caption))
+        assertEquals(preview, pass.apply(root))
+        assertTrue(preview.errors.isEmpty())
+        assertTrue(preview.acceptedMatches.isEmpty())
+        if (shadowed) {
+            val path = root.relativize(caption)
+            assertEquals("$path: Component name is locally shadowed", preview.skipped.single())
+            assertTrue(preview.changes.isEmpty())
+            assertEquals(source, Files.readString(caption))
+        } else {
+            assertTrue(preview.skipped.isEmpty())
+            assertEquals(1, preview.changes.size)
+            val expected = source.replace("import net.minecraft.network.chat.TranslatableComponent;", "")
+                .replace("new TranslatableComponent(", "Component.translatable(")
+            assertEquals(expected, Files.readString(caption))
+        }
+    }
+
+    @Test fun patternInTheTrueArmWouldCaptureTheFactoryReceiver() = checkPatternArm(
+        """return value instanceof Translator Component ? new TranslatableComponent("title.key") : null;""",
+        shadowed = true,
+    )
+
+    @Test fun samePatternIsOutOfScopeInTheFalseArm() = checkPatternArm(
+        """return value instanceof Translator Component ? null : new TranslatableComponent("title.key");""",
+        shadowed = false,
+    )
+
+    @Test fun otherPatternNameDoesNotCaptureTheTrueArmReceiver() = checkPatternArm(
+        """return value instanceof Translator translator ? new TranslatableComponent("title.key") : null;""",
+        shadowed = false,
+    )
+
+    @Test fun positiveIfPatternStillShadowsTheFactoryReceiver() = checkPatternArm(
+        """if (value instanceof Translator Component) return new TranslatableComponent("title.key"); return null;""",
+        shadowed = true,
+    )
 }
