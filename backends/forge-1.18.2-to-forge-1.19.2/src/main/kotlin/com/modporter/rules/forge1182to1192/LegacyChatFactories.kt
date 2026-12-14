@@ -121,9 +121,16 @@ internal class LegacyChatFactories(private val supported: Set<String>? = null) :
                     "$chatPackage.*" !in source || apis.none { it.simpleName in source })) continue
                 try {
                     val migration = plan(file, source, sourceRoot, parser, sourceAncestry) ?: continue
-                    // The generated import must not point to an authored replacement.
-                    if (migration.importsTranslationTarget && declarations.value?.contains(component) == true)
-                        refuse("project declares $component; chat import left unchanged")
+                    // Check both ends before replacing the constructor and introducing the import.
+                    if (migration.importsTranslationTarget) {
+                        val owners = declarations.value
+                            ?: refuse("cannot establish project chat owners; chat import left unchanged")
+                        if (component in owners)
+                            refuse("project declares $component; chat import left unchanged")
+                        val legacy = "$chatPackage.TranslatableComponent"
+                        if (legacy in owners)
+                            refuse("project declares $legacy; chat import left unchanged")
+                    }
                     if (apply) {
                         val sink = ordinaryOutput
                         if (sink == null) Files.writeString(file, migration.source) else sink.writeString(file, migration.source)
