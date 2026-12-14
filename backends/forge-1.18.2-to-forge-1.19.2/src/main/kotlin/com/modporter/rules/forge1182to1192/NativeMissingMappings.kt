@@ -63,7 +63,10 @@ internal class NativeMissingMappings : Pass {
         require(sites.keys.all { site -> edits.count { it.start == site } == 1 })
         return AttestedDraft(edits,sites)
     }
-    private class Refusal : IllegalArgumentException()
+    private class Refusal : IllegalArgumentException {
+        constructor() : super()
+        constructor(detail: String) : super(detail)
+    }
     private fun requireShape(ok: Boolean) { if (!ok) throw Refusal() }
 
     private fun migrate(project: Path, apply: Boolean): PassResult {
@@ -90,8 +93,9 @@ internal class NativeMissingMappings : Pass {
                         if (sink == null) Files.writeString(file, updated) else sink.writeString(file, updated)
                     }
                     changes.addAll(receipts)
-                } catch (_: Refusal) {
-                    skipped += "${project.relativize(file)}: missing-mappings handler is not a proven registry-only subscriber"
+                } catch (failure: Refusal) {
+                    val reason = failure.message ?: "missing-mappings handler is not a proven registry-only subscriber"
+                    skipped += "${project.relativize(file)}: $reason"
                 }
             }
         }
@@ -169,6 +173,10 @@ internal class NativeMissingMappings : Pass {
             edits += edit(type, target)
             edits += edit(localType, "$target.Mapping<$kind>")
             if (typedSites == null) {
+                // In an expression a statically imported field can hide the imported type.
+                if (unit.imports.any { it.isStatic && !it.isAsterisk && it.name.identifier == "ForgeRegistries" }) {
+                    throw Refusal("explicit static import may shadow ForgeRegistries in the generated mapping key")
+                }
                 edits += edit(iterable, "${receiver.nameAsString}.getAllMappings(ForgeRegistries.Keys.$key)")
             } else {
                 val pos = offset(iterable.begin.orElseThrow())
