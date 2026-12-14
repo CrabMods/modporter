@@ -66,7 +66,18 @@ internal object Forge1192SettingsPanel {
         val arg = parameters.singleOrNull() ?: return null
         if (!isStatic || !isPublic || !type.isVoidType || typeParameters.isNotEmpty() ||
             annotations.isNotEmpty() || receiverParameter.isPresent || arg.isVarArgs ||
-            arg.annotations.isNotEmpty() || arg.type.toString() != CONTEXT || arg.nameAsString in reserved) return null
+            arg.annotations.isNotEmpty() || arg.nameAsString in reserved) return null
+        if (arg.type.toString() != CONTEXT) {
+            // A declaration in scope can hide even an exact single-type import.
+            // Check the factory and each forwarding unit independently.
+            val simple = CONTEXT.substringAfterLast('.')
+            if (arg.type.toString() != simple) return null
+            val unit = findCompilationUnit().orElse(null) ?: return null
+            val decl = unit.imports.singleOrNull { it.name.identifier == simple } ?: return null
+            if (decl.isStatic || decl.isAsterisk || decl.nameAsString != CONTEXT ||
+                unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == simple } ||
+                unit.findAll(TypeParameter::class.java).any { it.nameAsString == simple }) return null
+        }
         return arg.nameAsString
     }
 
@@ -184,7 +195,7 @@ internal object Forge1192SettingsPanel {
             type.extendedTypes.singleOrNull()?.asString() != "Screen" || type.members.size != type.methods.size + 2 ||
             imports.size != unit.imports.size || unit.imports.any { it.isAsterisk || it.isStatic } ||
             !imports.values.containsAll(setOf(GRAPHICS, SCREEN, COMPONENT, BUTTON)) ||
-            imports.any { (id, name) -> id in reserved && name !in setOf(GRAPHICS, SCREEN, COMPONENT, BUTTON, COMMON) } ||
+            imports.any { (id, name) -> id in reserved && name !in setOf(GRAPHICS, SCREEN, COMPONENT, BUTTON, COMMON, CONTEXT) } ||
             unit.findAll(TypeParameter::class.java).isNotEmpty() || unit.findAll(Parameter::class.java).any {
                 it.nameAsString in reserved || it.nameAsString in imports || it.isVarArgs || it.annotations.isNotEmpty()
             } || unit.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "GuiGraphics" } != 1 ||
@@ -212,6 +223,9 @@ internal object Forge1192SettingsPanel {
         val close = type.getMethodsByName("onClose").singleOrNull() ?: return null
         val render = type.getMethodsByName("render").singleOrNull() ?: return null
         val register = type.methods.singleOrNull { factory(it, type.nameAsString) } ?: return null
+        // Do not admit a new import on the legacy getter or on an unrelated method.
+        if (CONTEXT in imports.values &&
+            register.parameters.singleOrNull()?.typeAsString != CONTEXT.substringAfterLast('.')) return null
         val extra = type.methods.filterNot { it === init || it === close || it === render || it === register }
         if (extra.size > 1 || !extra.all(::caption)) return null
         val helper = extra.singleOrNull()?.nameAsString

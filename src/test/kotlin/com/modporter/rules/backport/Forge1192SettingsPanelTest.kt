@@ -290,6 +290,73 @@ class Forge1192SettingsPanelTest {
         assertEquals(named.replace("Menu.attach(value)", "Menu.attach()"), main.readText())
     }
 
+    private val shortFactory = suppliedMenu.replace("package view;", "package view;\nimport $context;")
+        .replace("$context owner", "ModLoadingContext owner")
+    private val shortPeer = named.replace("import view.Menu;", "import view.Menu;\nimport $context;")
+        .replace("class Entry {", "class Entry { static abstract class ShadowContext extends $context {}")
+        .replace("$context value", "ModLoadingContext value")
+
+    @Test fun proveImportedContextAtEachDeclarationIndependently() {
+        for ((menu, peer) in listOf(shortFactory to shortPeer, shortFactory to direct, suppliedMenu to shortPeer)) {
+            val path = putMenu(menu)
+            val other = put("src/main/java/app/Entry.java", peer)
+            val dry = pass.analyze(dir)
+            assertEquals(1, dry.changeCount, dry.toString())
+            assertEquals(menu, path.readText())
+            assertEquals(dry, pass.apply(dir))
+            val out = path.readText()
+            val region = menu.substringAfter("this.parent = source;").substringBefore("private static Component")
+            assertTrue(region in out && "modporterButton(" in out)
+            assertFalse("$context.get()" in out)
+            assertEquals(peer, other.readText())
+            assertEquals(0, pass.apply(dir).changeCount)
+        }
+    }
+
+    @Test fun anExactImportDoesNotProveTheBoundForwardingType() {
+        val path = putMenu(shortFactory)
+        val good = direct.replace("Entry", "Second")
+        val other = put("src/main/java/app/Second.java", good)
+        for (text in listOf(
+            shortPeer.replace("class ShadowContext", "class ModLoadingContext"),
+            shortPeer.replace("import $context;", ""),
+            shortPeer.replace("import $context;", "import other.ModLoadingContext;"),
+            shortPeer.replace("import $context;", "import net.minecraftforge.fml.*;"),
+            shortPeer.replace("import $context;", "import $context; import other.ModLoadingContext;"),
+            shortPeer.replace("Menu.attach(value)", "Menu.attach(select(value))"),
+            shortPeer.replace("class Entry {", "class Entry extends Foreign {"),
+        )) {
+            val peer = put("src/main/java/app/Entry.java", text)
+            val dry = pass.analyze(dir)
+            assertEquals(0, dry.changeCount, text)
+            assertEquals(Forge1192SettingsPanel.ID, dry.refusals.single().ruleId)
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(shortFactory, path.readText())
+            assertEquals(text, peer.readText())
+            assertEquals(good, other.readText())
+        }
+    }
+
+    @Test fun onlyUseTheContextImportForTheExactExistingArgument() {
+        val peer = put("src/main/java/app/Entry.java", shortPeer)
+        for (text in listOf(
+            shortFactory.replace("import $context;", "import other.ModLoadingContext;"),
+            shortFactory.replace("import $context;", "import net.minecraftforge.fml.*;"),
+            shortFactory.replace("ModLoadingContext owner", "ModLoadingContext... owner"),
+            shortFactory.replace("owner.registerExtensionPoint", "lookup(owner).registerExtensionPoint"),
+            shortFactory.replace("ModLoadingContext owner", "$context owner"),
+            input.replace("package view;", "package view;\nimport $context;"),
+        )) {
+            val path = putMenu(text)
+            val dry = pass.analyze(dir)
+            assertEquals(0, dry.changeCount, text)
+            assertEquals(1, dry.refusals.size)
+            assertEquals(dry, pass.apply(dir))
+            assertEquals(text, path.readText())
+            assertEquals(shortPeer, peer.readText())
+        }
+    }
+
     @Test fun checkSingleMemberStaticCallsEvenWhenTheMainCallerIsProved() {
         val good = put("src/main/java/app/Entry.java", direct)
         val hidden = """
