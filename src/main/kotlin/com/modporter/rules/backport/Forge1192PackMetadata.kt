@@ -12,6 +12,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -102,22 +103,26 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                     it.type.isVarType && it.initializer.orElse(null)?.toString() == constructor
             } ?: return reject("one metadata provider")
             val inferredProvider = meta.type.isVarType
-            val inferredRegistration = inferred || inferredGenerator || inferredProvider
-            if (inferredRegistration && ("\\u" in source || source.any(Character::isIdentifierIgnorable)))
-                return reject("literal Java identifiers for inferred metadata")
+            // A final local keeps its modifier. Require the same single-use,
+            // closed proof as for an inferred provider, even with an explicit type.
+            val finalProvider = (meta.parentNode.orElse(null) as? VariableDeclarationExpr)?.isFinal == true
+            val bindingKind = if (finalProvider) "final" else "inferred"
+            val strictRegistration = inferred || inferredGenerator || inferredProvider || finalProvider
+            if (strictRegistration && ("\\u" in source || source.any(Character::isIdentifierIgnorable)))
+                return reject("literal Java identifiers for $bindingKind metadata")
             if (gen.initializer.orElse(null)?.toString() != "$event.getGenerator()" ||
                 output.initializer.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                 meta.initializer.orElse(null)?.toString() != constructor)
                 return reject("exact handler sources")
             // Infer only from the bound native generator and a single-argument
             // constructor. A reference receiver may be a TypeExpr, not a NameExpr.
-            val stable = if (inferredRegistration) {
+            val stable = if (strictRegistration) {
                 val creation = meta.initializer.orElse(null) as? ObjectCreationExpr ?: return reject("native constructor")
                 val use = creation.arguments.singleOrNull() as? NameExpr ?: return reject("direct output argument")
                 val soleRead = if (inferred) Forge1192DatagenOutputBinding.onlyInferredReads(unit, output, listOf(use))
                     else Forge1192DatagenOutputBinding.onlyTagOutputReads(unit, output, listOf(use))
                 if (creation.scope.isPresent || creation.typeArguments.isPresent || creation.anonymousClassBody.isPresent || !soleRead)
-                    return reject("single-use inferred metadata output")
+                    return reject("single-use $bindingKind metadata output")
                 if (inferred) Forge1192DatagenOutputBinding.stableInferredLanguage(method, creation, gen, output)
                 else if (inferredGenerator) Forge1192DatagenOutputBinding.stableMetadataFactory(method, creation, gen, output)
                 else Forge1192DatagenOutputBinding.stable(method, creation, gen, output)
@@ -130,6 +135,10 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             if (!providerStatement.expression.isVariableDeclarationExpr ||
                 providerStatement.expression.asVariableDeclarationExpr().variables.singleOrNull() !== meta)
                 return reject("single metadata provider declarator")
+            val providerType = if (inferredProvider) "var" else "PackMetadataGenerator"
+            if (finalProvider && providerStatement.tokenRange.orElseThrow().toString() !=
+                "final $providerType ${meta.nameAsString} = $constructor;")
+                return reject("plain final metadata provider declaration")
             // In a terminal server block even construction is conditional. Replace only its
             // own statements: never hoist the provider or turn this into a boolean argument.
             val whole = (top.lastOrNull() as? IfStmt)?.takeIf { outer ->
@@ -201,20 +210,20 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // Keep plain calls for it and for an inferred provider; the exact
             // server guard below still determines when construction happens.
             val mixedFactory = inferredGenerator && !inferred
-            if ((inferredProvider || mixedFactory || inferredOrInlineFormats || registrationBlock != null) && guard != null &&
+            if ((inferredProvider || finalProvider || mixedFactory || inferredOrInlineFormats || registrationBlock != null) && guard != null &&
                 (section.scope.isPresent || section.typeArguments.isPresent ||
                     add.typeArguments.isPresent || desc.typeArguments.isPresent))
                 return reject("plain guarded metadata writer")
-            val inferredCall = (inferredRegistration || inferredOrInlineFormats) && guard == null
+            val strictCall = (strictRegistration || inferredOrInlineFormats) && guard == null
             val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                 val scope = it.scope.orElse(null)
-                val eventSelector = if (inferredCall)
+                val eventSelector = if (strictCall)
                     (scope as? NameExpr)?.nameAsString == event && !it.typeArguments.isPresent
                 else scope?.toString() == event
                 eventSelector && it.arguments.isEmpty() && it.nameAsString in setOf("includeClient", "includeServer")
             } == true
-            if (inferredCall && (!condition || register.typeArguments.isPresent))
-                return reject("conditional inferred metadata registration")
+            if (strictCall && (!condition || register.typeArguments.isPresent))
+                return reject("conditional $bindingKind metadata registration")
             if (!condition || unit.findAll(NameExpr::class.java).count { it.nameAsString == meta.nameAsString } != 2 ||
                 formats != null && unit.findAll(NameExpr::class.java).count { it.nameAsString == formats.nameAsString } != 1)
                 return reject("closed metadata owner and real Forge inclusion gate")
@@ -224,10 +233,10 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val importLine = unit.imports.single { it.nameAsString == modern }.range.orElseThrow().begin.line
             val lines = source.split('\n')
             if (lines[importLine - 1].trim() != "import $modern;" || from <= importLine ||
-                lines[from - 1].trimStart().substringBefore(' ').trim() != (if (inferredProvider) "var" else "PackMetadataGenerator") ||
+                lines[from - 1].trimStart().substringBefore(' ').trim() != (if (finalProvider) "final" else providerType) ||
                 lines[to - 1].trimEnd().lastOrNull() != ';')
                 return reject("exact statement boundaries")
-            if (guard == null && !inferredRegistration) {
+            if (guard == null && !strictRegistration) {
                 // This route permits multi-line statements. Its line-based replacement
                 // must cover only the AST span from the declaration to the final call.
                 // Another statement before it or class members after it may share a line.
@@ -238,17 +247,17 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             }
             val indent = lines[from - 1].takeWhile(Char::isWhitespace)
             val call = "${gen.nameAsString}.addProvider($flag, ${meta.nameAsString});"
-            val isolated = (guard == null && !inferredCall) ||
+            val isolated = (guard == null && !strictCall) ||
                 rewritten.drop(index).withIndex().all { (offset, part) ->
                     val span = part.range.orElseThrow()
                     span.begin.line == from + offset && span.end.line == span.begin.line &&
                         lines[span.begin.line - 1].trim() == part.tokenRange.orElseThrow().toString()
                 } && unit.allContainedComments.none { it.range.orElseThrow().begin.line in from..to }
             val finalLine = if (guard == null) {
-                if (inferredCall && (!isolated || lines[to - 1] != indent + call ||
+                if (strictCall && (!isolated || lines[to - 1] != indent + call ||
                     section.scope.isPresent || section.typeArguments.isPresent ||
                     add.typeArguments.isPresent || desc.typeArguments.isPresent))
-                    return reject("isolated inferred metadata statements")
+                    return reject("isolated $bindingKind metadata statements")
                 if (!lines[to - 1].trimStart().startsWith("${gen.nameAsString}.addProvider("))
                     return reject("exact statement boundaries")
                 call
@@ -294,8 +303,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 return reject("unmigrated getPackOutput invocation")
             // Direct registrations can retain the author's name by moving only
             // the generated member. Require the same native owner proof first.
-            if (guard == null && (inferredCall || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
-                return reject(if (inferredCall) "direct inferred metadata owners" else "direct metadata capture owners")
+            if (guard == null && (strictCall || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
+                return reject(if (strictCall) "direct $bindingKind metadata owners" else "direct metadata capture owners")
             // A name before a dot can be a value even with a matching type
             // import. A static field access can still read a volatile receiver;
             // Map.of can instead call a project object or a nested factory.
@@ -343,10 +352,12 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // resolved as values first, including captured pattern variables.
             // java occurs only in type positions, not as an expression here.
             if (mayHideReceiver("net", "com")) return reject("metadata package receiver binding")
-            val prefix = if (guard == null && !inferredCall && gen.nameAsString !in generatedBindings)
+            val prefix = if (guard == null && !strictCall && gen.nameAsString !in generatedBindings)
                 directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
             else ""
-            val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString(), prefix, inlineFormats = formats == null).prependIndent(indent)
+            val modifier = if (finalProvider) "final " else ""
+            val bodyText = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString(), prefix, inlineFormats = formats == null)
+            val replacement = (modifier + bodyText).prependIndent(indent)
             val removed = linkedSetOf(importLine)
             // A standalone launcher has no remaining PackOutput.  A mixed launcher retains
             // the original declaration and import for the separate provider provenance gate.
@@ -371,7 +382,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 }
                 removed += declarationLine
                 if (outputImportLine != null) removed += outputImportLine
-            } else if (inferredCall) return reject("single-use inferred metadata output")
+            } else if (strictCall) return reject("single-use $bindingKind metadata output")
             else if (guard != null) return reject("single-use conditional metadata output")
             val close = cls.range.orElseThrow().end.line
             if (close <= to || lines[close-1].trim() != "}") return reject("exact class boundary")

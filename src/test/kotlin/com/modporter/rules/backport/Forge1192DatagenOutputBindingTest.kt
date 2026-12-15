@@ -6872,7 +6872,8 @@ class Forge1192DatagenOutputBindingTest {
         blocked(input.replace("import net.minecraft.data.metadata.PackMetadataGenerator;",
             "import net.minecraft.data.metadata.PackMetadataGenerator;\nimport sample.*;"))
         blocked(input.replace("class Register {", "class Register {\n    static class PackMetadataGenerator {}"))
-        blocked(input.replace("var meta =", "final var meta ="))
+        blocked(input.replace("var meta =", "@Deprecated final var meta ="))
+        blocked(input.replace("var meta =", "touch(); final var meta ="))
         blocked(input.replace("var meta =", "touch(); var meta ="))
     }
 
@@ -7995,5 +7996,194 @@ class Forge1192DatagenOutputBindingTest {
         val receiver = "java.util.Objects.requireNonNull(gen, event::toString)"
         val observers = checkedInvocation(receiver) + " " + checkedBoundReference(receiver)
         checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), observers.replace("getPackOutput", "toString")))
+    }
+
+    private fun withFinalWriter(source: String): String {
+        val head = source.lines().single { "meta = new PackMetadataGenerator(output);" in it }.trimStart()
+        return source.replace(head, "final $head")
+    }
+
+    private fun checkFinalWriter(source: String) {
+        fun move(text: String): String {
+            val file = java("Register", text)
+            val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+            val plan = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, plan.totalErrors, plan.toString())
+            assertEquals(listOf(1, 0), plan.passResults.map { it.changeCount })
+            assertEquals(text, file.readText())
+            assertEquals(plan.passResults, Pipeline(passes).run(root).passResults)
+            val result = file.readText()
+            val idle = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, idle.totalErrors, idle.toString())
+            assertEquals(0, idle.totalChanges)
+            assertEquals(result, file.readText())
+            return result
+        }
+        val regular = move(source)
+        val head = "net.minecraft.data.DataProvider meta = new net.minecraft.data.DataProvider()"
+        assertTrue(regular.indexOf(head) >= 0 && regular.indexOf(head) == regular.lastIndexOf(head))
+        assertEquals(regular.replace(head, "final $head"), move(withFinalWriter(source)))
+    }
+
+    @Test fun aFinalInferredWriterStillCallsAddProviderWithFalse() {
+        checkFinalWriter(inferPackWriter(directArgument("false")))
+    }
+
+    @Test fun aFinalTypedWriterKeepsBothArgumentSelectorsAfterConstruction() {
+        for (selector in listOf("event.includeServer()", "event.includeClient()"))
+            checkFinalWriter(directArgument(selector))
+    }
+
+    @Test fun aFinalInferredWriterKeepsItsInlineVersionReads() {
+        checkFinalWriter(inlineVersionMap(inferPackWriter(directArgument("true"))))
+    }
+
+    @Test fun aFinalWriterCannotLeaveItsServerArm() {
+        checkFinalWriter(inlineVersionMap(guardAll(guarded())))
+        checkFinalWriter(inferPackWriter(guardAll(guarded())))
+    }
+
+    @Test fun aFinalVarWithInferredRootsKeepsAnOuterWriterAndBracedRegistration() {
+        checkFinalWriter(inlineVersionMap(bracketRegistration(inferredMetadata(inferPackWriter(mixedServer(false))))))
+    }
+
+    @Test fun aFinalDeclarationMustNotContainOtherInitializersOrAnnotations() {
+        val code = withFinalWriter(argumentMetadata())
+        blocked(code.replace("final PackMetadataGenerator", "@Deprecated final PackMetadataGenerator"))
+        blocked(code.replace("final PackMetadataGenerator", "final /* retain */ PackMetadataGenerator"))
+        blocked(code.replace("new PackMetadataGenerator(output);",
+            "new PackMetadataGenerator(output), retained[] = new PackMetadataGenerator[1];"))
+    }
+
+    @Test fun aFinalMetadataDeclarationCannotConsumeAnotherStatement() {
+        val input = withFinalWriter(argumentMetadata())
+        blocked(input.replace("final PackMetadataGenerator meta", "touch(); final PackMetadataGenerator meta"))
+        blocked(input.replace("gen.addProvider(event.includeServer(), meta);",
+            "gen.addProvider(event.includeServer(), meta); } static int reads; static int count() { return ++reads;"))
+    }
+
+    @Test fun aFinalWriterMustNotRetireAnotherReadOrReferenceOfItsOutput() {
+        val source = withFinalWriter(argumentMetadata())
+        for (use in listOf("Object saved = output;", "java.util.function.Supplier<String> saved = output::toString;"))
+            blocked(source.replace("final PackMetadataGenerator meta", "$use\n        final PackMetadataGenerator meta"))
+    }
+
+    @Test fun aFinalWriterCannotAbsorbAProjectFactoryOrGetter() {
+        preserveFormatReceiver(withFinalWriter(inlineVersionMap(guardedFormatLookup(argumentMetadata()))))
+        val call = withQualifiedObservation(withFinalWriter(argumentMetadata()), "Object observed = java.util.Objects.requireNonNull(gen).getPackOutput();")
+        blocked(call)
+    }
+
+    @Test fun aFinalWriterDoesNotProveOwnershipBySpelling() {
+        val source = withFinalWriter(argumentMetadata())
+        blocked(source.replace("class Register {", "class Register {\n    static class PackMetadataGenerator {}"))
+        blocked(source.replace("import java.util.Map;", "import java.util.*;"))
+        blocked(source.replace("new PackMetadataGenerator(output)", "new PackMetadataGenerator(output) {}"))
+    }
+
+    private val checkedWithType = "java.util.Objects.<net.minecraft.data.DataGenerator>requireNonNull(gen)"
+
+    @Test fun anExplicitGeneratorTypeOnAnImportedCheckRetainsTheInvocation() {
+        val call = checkedInvocation("Objects.<DataGenerator>requireNonNull(gen)")
+        heldQualifiedObservation(call, false, importedObjects = true)
+    }
+
+    @Test fun anExplicitGeneratorTypeOnAQualifiedCheckRetainsTheReference() {
+        heldQualifiedObservation(checkedBoundReference(checkedWithType), true)
+    }
+
+    @Test fun anExplicitGeneratorTypePersistsThroughCheckedLocalCopies() {
+        val init = "Objects.<DataGenerator>requireNonNull(gen, () -> event.toString())"
+        heldQualifiedObservation("final var prior = $init; var mirror = prior; $aliasRef", true, importedObjects = true)
+    }
+
+    @Test fun nestedChecksDoNotHideAnExplicitGeneratorType() {
+        val receiver = "java.util.Objects.requireNonNull(($checkedWithType), event::toString)"
+        heldQualifiedObservation(checkedBoundReference(receiver), true)
+        heldQualifiedObservation(checkedInvocation(receiver), false)
+    }
+
+    @Test fun anExplicitGeneratorTypeDoesNotRequireAnIdentityArgument() {
+        val receiver = "java.util.Objects.<DataGenerator>requireNonNull(event.getGenerator(), event.toString())"
+        heldQualifiedObservation(checkedInvocation(receiver), false)
+        heldQualifiedObservation("var mirror = $receiver; $aliasRef", true)
+    }
+
+    @Test fun anExplicitEventTypeSelectsTheReacquiredGeneratorApi() {
+        val receiver = "java.util.Objects.<GatherDataEvent>requireNonNull(event)"
+        heldQualifiedObservation(checkedBoundReference("$receiver.getGenerator()"), true)
+        heldQualifiedObservation("var checked = $receiver; $checkedRead", false)
+    }
+
+    @Test fun aFinalWriterCannotRetireAnExplicitlyCheckedMethodReference() {
+        for (source in listOf(argumentMetadata(), inferPackWriter(argumentMetadata()))) {
+            val observation = checkedBoundReference(checkedWithType)
+            val original = withQualifiedObservation(withFinalWriter(source), observation)
+            val file = java("Register", original)
+            val dry = Forge1192PackMetadata.analyze(root)
+            assertEquals(listOf("Unproved native pack metadata (unmigrated getPackOutput method reference): $file"), dry.errors)
+            assertTrue(dry.changes.isEmpty())
+            assertEquals(original, file.readText())
+            assertEquals(dry, Forge1192PackMetadata.apply(root))
+            assertEquals(original, file.readText())
+        }
+    }
+
+    @Test fun anExplicitWitnessCanHoldEveryProviderInTheLauncher() {
+        val receiver = checkedWithType.replace("(gen)", "(producer)")
+        checkTypedGetter(withReference(typedGroup, checkedInvocation(receiver)), true)
+    }
+
+    @Test fun theSoundLauncherSeesAnExplicitCheckedReference() {
+        chimes()
+        val receiver = checkedWithType.replace("(gen)", "(producer)")
+        getterHeld(withReference(soundLauncher, checkedBoundReference(receiver)), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aGenericProjectCheckCanReturnADifferentTypeFromItsWitness() {
+        java("shadow/Objects", """
+            package sample.shadow;
+            public final class Objects {
+                private static int checks;
+                public static <T> Objects requireNonNull(T input) { ++checks; return new Objects(); }
+                public Object getPackOutput() { return checks; }
+            }
+        """)
+        val source = argumentMetadata().replace("import java.util.Map;", "import java.util.Map;\nimport sample.shadow.Objects;")
+        val receiver = "Objects.<DataGenerator>requireNonNull(gen)"
+        val uses = checkedInvocation(receiver) + " " + checkedBoundReference(receiver)
+        checkInlineVersionMap(withQualifiedObservation(source, uses))
+        checkFinalWriter(withQualifiedObservation(source, checkedBoundReference(receiver)))
+    }
+
+    @Test fun aShadowingValueCanStillSelectAGenericProjectCheck() {
+        val source = withProjectCheck(argumentMetadata()).replace("Checker requireNonNull(Object input)",
+            "<T> Checker requireNonNull(T input)").replace("import java.util.Map;", "import java.util.Map;\nimport java.util.Objects;")
+        val site = "Checker Objects = new Checker(); final var mirror = Objects.<DataGenerator>requireNonNull(gen);"
+        checkInlineVersionMap(withQualifiedObservation(source, "$site $aliasRead $aliasRef"))
+    }
+
+    @Test fun anExplicitProjectWitnessDoesNotAdmitTheSdkGetter() {
+        java("shadow/DataGenerator", """
+            package sample.shadow;
+            public final class DataGenerator {
+                private int reads;
+                public Object getPackOutput() { return ++reads; }
+            }
+        """)
+        val receiver = "java.util.Objects.<sample.shadow.DataGenerator>requireNonNull(new sample.shadow.DataGenerator())"
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), "var mirror = $receiver; $aliasRead $aliasRef"))
+    }
+
+    @Test fun aGenericCheckDoesNotPreventAnUnrelatedMemberRead() {
+        val reads = checkedInvocation(checkedWithType) + " " + checkedBoundReference(checkedWithType)
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), reads.replace("getPackOutput", "toString")))
+    }
+
+    @Test fun aNestedProjectFieldIsNotAnOuterExplicitlyCheckedLocal() {
+        val source = typedGroup.replace("static Object getPackOutput()", "Object getPackOutput()")
+        val prefix = "var mirror = " + checkedWithType.replace("(gen)", "(producer);")
+        checkTypedGetter(withReference(source, "$prefix Object inner = new Object() { " +
+            "Register mirror = new Register(); $aliasRead $aliasRef };"), false)
     }
 }

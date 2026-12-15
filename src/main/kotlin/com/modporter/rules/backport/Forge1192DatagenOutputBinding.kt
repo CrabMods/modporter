@@ -722,7 +722,7 @@ internal object Forge1192DatagenOutputBinding {
         }
         // An inline cast selects the event API, not the identity of the event.
         // A nested owner may inherit its own type with the same simple name.
-        return receiverCast(method, scope, sdk) && sameReceiverOwner(method, call)
+        return typedReceiver(root, method, scope, sdk) && sameReceiverOwner(method, call)
     }
 
     // A lexical block (also a lambda body) does not introduce a member type.
@@ -761,10 +761,20 @@ internal object Forge1192DatagenOutputBinding {
             unit.findAll(TypeParameter::class.java).none { it.nameAsString == root }
     }
 
-    // With var the type of a cast initializer selects the receiver's API.
-    // Prove only the member owner; do not infer what object the cast returns.
-    private fun receiverCast(method: MethodDeclaration, value: Expression, sdk: String): Boolean {
-        val type = (value as? CastExpr)?.type as? ClassOrInterfaceType ?: return false
+    // A cast or an explicit JDK requireNonNull<T> fixes the receiver API.
+    // Check the witness, not the operand: its own type may be narrower.
+    // Do not remove a check or infer the result type of a project helper.
+    private fun typedReceiver(root: Path, method: MethodDeclaration, value: Expression, sdk: String): Boolean {
+        val type = when (value) {
+            is CastExpr -> value.type
+            is MethodCallExpr -> {
+                val witness = value.typeArguments.orElse(null)?.singleOrNull() ?: return false
+                if (!jdkCheck(root, method, value) || Forge1192NativeOwnerCensus.conflict(root, setOf(sdk)) != null)
+                    return false
+                witness
+            }
+            else -> return false
+        } as? ClassOrInterfaceType ?: return false
         if (qualifiedReceiver(method, type, sdk)) return true
         val simple = sdk.substringAfterLast('.')
         if (type.nameWithScope != simple || type.typeArguments.isPresent) return false
@@ -774,32 +784,29 @@ internal object Forge1192DatagenOutputBinding {
         return !owner.isStatic && owner.nameAsString == sdk
     }
 
-    // In a var initializer or as the receiver of a call/reference, all
-    // three JDK overloads infer T from the first argument. This is a type
-    // check only: keep the null check, eager message and lazy supplier intact.
-    // A project method of the same name can return a different type.
-    private fun checkedValue(root: Path, method: MethodDeclaration, value: Expression): Expression? {
-        val call = value as? MethodCallExpr ?: return null
-        if (call.nameAsString != "requireNonNull" || call.typeArguments.isPresent ||
-            call.arguments.size !in 1..2 || !sameReceiverOwner(method, call)) return null
-        val unit = receiverHost(method) ?: return null
+    // The three JDK overloads return T. Keep the null check, eager message
+    // and lazy supplier intact. A namesake project method may return anything.
+    private fun jdkCheck(root: Path, method: MethodDeclaration, call: MethodCallExpr): Boolean {
+        if (call.nameAsString != "requireNonNull" ||
+            call.arguments.size !in 1..2 || !sameReceiverOwner(method, call)) return false
+        val unit = receiverHost(method) ?: return false
         val owner = "java.util.Objects"
         val receiver = when (val scope = call.scope.orElse(null)) {
             is NameExpr -> {
-                if (scope.nameAsString != "Objects") return null
+                if (scope.nameAsString != "Objects") return false
                 val direct = unit.imports.singleOrNull { !it.isAsterisk && it.name.identifier == "Objects" }
-                    ?: return null
-                if (direct.isStatic || direct.nameAsString != owner) return null
+                    ?: return false
+                if (direct.isStatic || direct.nameAsString != owner) return false
                 "Objects"
             }
             is FieldAccessExpr -> {
-                val util = scope.scope as? FieldAccessExpr ?: return null
-                val head = util.scope as? NameExpr ?: return null
+                val util = scope.scope as? FieldAccessExpr ?: return false
+                val head = util.scope as? NameExpr ?: return false
                 if (scope.nameAsString != "Objects" || util.nameAsString != "util" || head.nameAsString != "java" ||
-                    scope.typeArguments.isPresent || util.typeArguments.isPresent) return null
+                    scope.typeArguments.isPresent || util.typeArguments.isPresent) return false
                 "java"
             }
-            else -> return null
+            else -> return false
         }
         // A name before a dot can be a value even in the presence of a
         // single-type import. Check both namespaces, including flow variables.
@@ -810,15 +817,19 @@ internal object Forge1192DatagenOutputBinding {
             unit.findAll(TypePatternExpr::class.java).any { hides(it.nameAsString) } ||
             unit.findAll(TypeDeclaration::class.java).any { hides(it.nameAsString) } ||
             unit.findAll(TypeParameter::class.java).any { hides(it.nameAsString) } ||
-            Forge1192NativeOwnerCensus.conflict(root, setOf(owner)) != null) return null
-        return call.arguments[0]
+            Forge1192NativeOwnerCensus.conflict(root, setOf(owner)) != null) return false
+        return true
     }
 
     private fun receiverSource(root: Path, method: MethodDeclaration, initial: Expression): Expression {
         var value = initial
         while (true) {
             while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
-            value = checkedValue(root, method, value) ?: return value
+            // Only a check without an explicit T can propagate the operand's
+            // API through a var or an immediate receiver. Stop at a witness.
+            val call = value as? MethodCallExpr ?: return value
+            if (call.typeArguments.isPresent || !jdkCheck(root, method, call)) return value
+            value = call.arguments[0]
         }
     }
 
@@ -827,11 +838,13 @@ internal object Forge1192DatagenOutputBinding {
     private fun checkedGeneratorApi(
         root: Path, method: MethodDeclaration, origin: SimpleName, receiver: Expression
     ): Boolean {
-        val argument = checkedValue(root, method, receiver) ?: return false
-        return when (val source = receiverSource(root, method, argument)) {
+        if (receiver !is MethodCallExpr) return false
+        val sdk = "net.minecraft.data.DataGenerator"
+        val source = receiverSource(root, method, receiver)
+        if (source === receiver) return typedReceiver(root, method, source, sdk)
+        return when (source) {
             is NameExpr -> usesReceiverApi(root, method, origin, source.nameAsString, receiver)
-            is CastExpr -> receiverCast(method, source, "net.minecraft.data.DataGenerator")
-            else -> eventGenerator(root, method, source)
+            else -> typedReceiver(root, method, source, sdk) || eventGenerator(root, method, source)
         }
     }
 
@@ -880,7 +893,7 @@ internal object Forge1192DatagenOutputBinding {
                         var source = variable.initializer.orElse(null) ?: return false
                         while (source.isEnclosedExpr) source = source.asEnclosedExpr().inner
                         if (variable.type.isVarType) source = receiverSource(root, method, source)
-                        if (variable.type.isVarType && receiverCast(method, source, sdk) &&
+                        if (variable.type.isVarType && typedReceiver(root, method, source, sdk) &&
                             sameReceiverOwner(method, parent)) return true
                         if (!event && eventGenerator(root, method, source)) return true
                         sought = (source as? NameExpr)?.nameAsString ?: return false
