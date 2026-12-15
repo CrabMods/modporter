@@ -1,0 +1,1043 @@
+== get net.minecraftforge.client.event.ClientChatReceivedEvent#message
+$r.getMessage()
+
+== set net.minecraftforge.client.event.ClientChatReceivedEvent#message
+$r.setMessage($v)
+
+== get net.minecraftforge.client.event.ClientChatReceivedEvent#type
+$r.getType()
+
+== get net.minecraftforge.client.event.DrawBlockHighlightEvent#context
+$r.getContext()
+
+== get net.minecraftforge.client.event.DrawBlockHighlightEvent#partialTicks
+$r.getPartialTicks()
+
+== get net.minecraftforge.client.event.DrawBlockHighlightEvent#player
+$r.getPlayer()
+
+== get net.minecraftforge.client.event.DrawBlockHighlightEvent#subID
+$r.getSubID()
+
+== get net.minecraftforge.client.event.DrawBlockHighlightEvent#target
+$r.getTarget()
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent#entity
+$r.getEntity()
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent#renderPartialTicks
+$r.getRenderPartialTicks()
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent#renderer
+$r.getRenderer()
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup#pitch
+$r.getPitch()
+
+== set net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup#pitch
+$r.setPitch($v)
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup#roll
+$r.getRoll()
+
+== set net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup#roll
+$r.setRoll($v)
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup#yaw
+$r.getYaw()
+
+== set net.minecraftforge.client.event.EntityViewRenderEvent$CameraSetup#yaw
+$r.setYaw($v)
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$FogColors#blue
+$r.getBlue()
+
+== set net.minecraftforge.client.event.EntityViewRenderEvent$FogColors#blue
+$r.setBlue($v)
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$FogColors#green
+$r.getGreen()
+
+== set net.minecraftforge.client.event.EntityViewRenderEvent$FogColors#green
+$r.setGreen($v)
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$FogColors#red
+$r.getRed()
+
+== set net.minecraftforge.client.event.EntityViewRenderEvent$FogColors#red
+$r.setRed($v)
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$FogDensity#density
+$r.getDensity()
+
+== set net.minecraftforge.client.event.EntityViewRenderEvent$FogDensity#density
+$r.setDensity($v)
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$RenderFogEvent#farPlaneDistance
+$r.getFarPlaneDistance()
+
+== get net.minecraftforge.client.event.EntityViewRenderEvent$RenderFogEvent#fogMode
+$r.getFogMode()
+
+== get net.minecraftforge.client.event.FOVUpdateEvent#entity
+$r.getEntity()
+
+== get net.minecraftforge.client.event.FOVUpdateEvent#fov
+$r.getFov()
+
+== get net.minecraftforge.client.event.FOVUpdateEvent#newfov
+$r.getNewfov()
+
+== set net.minecraftforge.client.event.FOVUpdateEvent#newfov
+$r.setNewfov($v)
+
+== get net.minecraftforge.client.event.GuiOpenEvent#gui
+$r.getGui()
+
+== set net.minecraftforge.client.event.GuiOpenEvent#gui
+$r.setGui($v)
+
+== get net.minecraftforge.client.event.GuiScreenEvent#gui
+$r.getGui()
+
+== get net.minecraftforge.client.event.GuiScreenEvent$ActionPerformedEvent#button
+$r.getButton()
+
+== set net.minecraftforge.client.event.GuiScreenEvent$ActionPerformedEvent#button
+$r.setButton($v)
+
+== get net.minecraftforge.client.event.GuiScreenEvent$ActionPerformedEvent#buttonList
+$r.getButtonList()
+
+== set net.minecraftforge.client.event.GuiScreenEvent$ActionPerformedEvent#buttonList
+$r.setButtonList($v)
+
+== get net.minecraftforge.client.event.GuiScreenEvent$DrawScreenEvent#mouseX
+$r.getMouseX()
+
+== get net.minecraftforge.client.event.GuiScreenEvent$DrawScreenEvent#mouseY
+$r.getMouseY()
+
+== get net.minecraftforge.client.event.GuiScreenEvent$DrawScreenEvent#renderPartialTicks
+$r.getRenderPartialTicks()
+
+== get net.minecraftforge.client.event.GuiScreenEvent$InitGuiEvent#buttonList
+$r.getButtonList()
+
+== set net.minecraftforge.client.event.GuiScreenEvent$InitGuiEvent#buttonList
+$r.setButtonList($v)
+
+== get net.minecraftforge.client.event.ModelBakeEvent#modelLoader
+$r.getModelLoader()
+
+== get net.minecraftforge.client.event.ModelBakeEvent#modelManager
+$r.getModelManager()
+
+== get net.minecraftforge.client.event.ModelBakeEvent#modelRegistry
+$r.getModelRegistry()
+
+== get net.minecraftforge.client.event.MouseEvent#button
+$r.getButton()
+
+== get net.minecraftforge.client.event.MouseEvent#buttonstate
+$r.isButtonstate()
+
+== get net.minecraftforge.client.event.MouseEvent#dwheel
+$r.getDwheel()
+
+== get net.minecraftforge.client.event.MouseEvent#dx
+$r.getDx()
+
+== get net.minecraftforge.client.event.MouseEvent#dy
+$r.getDy()
+
+== get net.minecraftforge.client.event.MouseEvent#nanoseconds
+$r.getNanoseconds()
+
+== get net.minecraftforge.client.event.MouseEvent#x
+$r.getX()
+
+== get net.minecraftforge.client.event.MouseEvent#y
+$r.getY()
+
+== get net.minecraftforge.client.event.RenderBlockOverlayEvent#blockForOverlay
+$r.getBlockForOverlay()
+
+== get net.minecraftforge.client.event.RenderBlockOverlayEvent#blockPos
+$r.getBlockPos()
+
+== get net.minecraftforge.client.event.RenderBlockOverlayEvent#overlayType
+$r.getOverlayType()
+
+== get net.minecraftforge.client.event.RenderBlockOverlayEvent#player
+$r.getPlayer()
+
+== get net.minecraftforge.client.event.RenderBlockOverlayEvent#renderPartialTicks
+$r.getRenderPartialTicks()
+
+== get net.minecraftforge.client.event.RenderGameOverlayEvent#partialTicks
+$r.getPartialTicks()
+
+== get net.minecraftforge.client.event.RenderGameOverlayEvent#resolution
+$r.getResolution()
+
+== get net.minecraftforge.client.event.RenderGameOverlayEvent#type
+$r.getType()
+
+== get net.minecraftforge.client.event.RenderGameOverlayEvent$Chat#posX
+$r.getPosX()
+
+== set net.minecraftforge.client.event.RenderGameOverlayEvent$Chat#posX
+$r.setPosX($v)
+
+== get net.minecraftforge.client.event.RenderGameOverlayEvent$Chat#posY
+$r.getPosY()
+
+== set net.minecraftforge.client.event.RenderGameOverlayEvent$Chat#posY
+$r.setPosY($v)
+
+== get net.minecraftforge.client.event.RenderGameOverlayEvent$Text#left
+$r.getLeft()
+
+== get net.minecraftforge.client.event.RenderGameOverlayEvent$Text#right
+$r.getRight()
+
+== get net.minecraftforge.client.event.RenderHandEvent#context
+$r.getContext()
+
+== get net.minecraftforge.client.event.RenderHandEvent#partialTicks
+$r.getPartialTicks()
+
+== get net.minecraftforge.client.event.RenderHandEvent#renderPass
+$r.getRenderPass()
+
+== get net.minecraftforge.client.event.RenderItemInFrameEvent#entityItemFrame
+$r.getEntityItemFrame()
+
+== get net.minecraftforge.client.event.RenderItemInFrameEvent#item
+$r.getItem()
+
+== get net.minecraftforge.client.event.RenderItemInFrameEvent#renderer
+$r.getRenderer()
+
+== get net.minecraftforge.client.event.RenderLivingEvent#entity
+$r.getEntity()
+
+== get net.minecraftforge.client.event.RenderLivingEvent#renderer
+$r.getRenderer()
+
+== get net.minecraftforge.client.event.RenderLivingEvent#x
+$r.getX()
+
+== get net.minecraftforge.client.event.RenderLivingEvent#y
+$r.getY()
+
+== get net.minecraftforge.client.event.RenderLivingEvent#z
+$r.getZ()
+
+== get net.minecraftforge.client.event.RenderPlayerEvent#partialRenderTick
+$r.getPartialRenderTick()
+
+== get net.minecraftforge.client.event.RenderPlayerEvent#renderer
+$r.getRenderer()
+
+== get net.minecraftforge.client.event.RenderPlayerEvent#x
+$r.getX()
+
+== get net.minecraftforge.client.event.RenderPlayerEvent#y
+$r.getY()
+
+== get net.minecraftforge.client.event.RenderPlayerEvent#z
+$r.getZ()
+
+== set net.minecraftforge.client.event.RenderPlayerEvent$SetArmorModel#result
+$r.setResult($v)
+
+== get net.minecraftforge.client.event.RenderPlayerEvent$SetArmorModel#slot
+$r.getSlot()
+
+== get net.minecraftforge.client.event.RenderPlayerEvent$SetArmorModel#stack
+$r.getStack()
+
+== set net.minecraftforge.client.event.RenderPlayerEvent$Specials$Pre#renderCape
+$r.setRenderCape($v)
+
+== set net.minecraftforge.client.event.RenderPlayerEvent$Specials$Pre#renderHelmet
+$r.setRenderHelmet($v)
+
+== set net.minecraftforge.client.event.RenderPlayerEvent$Specials$Pre#renderItem
+$r.setRenderItem($v)
+
+== get net.minecraftforge.client.event.RenderWorldLastEvent#context
+$r.getContext()
+
+== get net.minecraftforge.client.event.RenderWorldLastEvent#partialTicks
+$r.getPartialTicks()
+
+== get net.minecraftforge.client.event.TextureStitchEvent#map
+$r.getMap()
+
+== get net.minecraftforge.client.event.sound.PlaySoundEvent#name
+$r.getName()
+
+== get net.minecraftforge.client.event.sound.PlaySoundEvent#sound
+$r.getSound()
+
+== get net.minecraftforge.client.event.sound.SoundEvent#manager
+$r.getManager()
+
+== get net.minecraftforge.client.event.sound.SoundEvent$SoundSourceEvent#name
+$r.getName()
+
+== get net.minecraftforge.client.event.sound.SoundEvent$SoundSourceEvent#sound
+$r.getSound()
+
+== get net.minecraftforge.client.event.sound.SoundEvent$SoundSourceEvent#uuid
+$r.getUuid()
+
+== get net.minecraftforge.common.ForgeChunkManager$ForceChunkEvent#location
+$r.getLocation()
+
+== get net.minecraftforge.common.ForgeChunkManager$ForceChunkEvent#ticket
+$r.getTicket()
+
+== get net.minecraftforge.common.ForgeChunkManager$UnforceChunkEvent#location
+$r.getLocation()
+
+== get net.minecraftforge.common.ForgeChunkManager$UnforceChunkEvent#ticket
+$r.getTicket()
+
+== get net.minecraftforge.common.brewing.AbstractBrewingRecipe#ingredient
+$r.getIngredient()
+
+== get net.minecraftforge.common.brewing.AbstractBrewingRecipe#input
+$r.getInput()
+
+== get net.minecraftforge.common.brewing.AbstractBrewingRecipe#output
+$r.getOutput()
+
+== get net.minecraftforge.common.config.Property#comment
+$r.getComment()
+
+== set net.minecraftforge.common.config.Property#comment
+$r.setComment($v)
+
+== get net.minecraftforge.common.util.BlockSnapshot#dimId
+$r.getDimId()
+
+== get net.minecraftforge.common.util.BlockSnapshot#flag
+$r.getFlag()
+
+== set net.minecraftforge.common.util.BlockSnapshot#flag
+$r.setFlag($v)
+
+== get net.minecraftforge.common.util.BlockSnapshot#meta
+$r.getMeta()
+
+== get net.minecraftforge.common.util.BlockSnapshot#pos
+$r.getPos()
+
+== get net.minecraftforge.common.util.BlockSnapshot#replacedBlock
+$r.getReplacedBlock()
+
+== set net.minecraftforge.common.util.BlockSnapshot#replacedBlock
+$r.setReplacedBlock($v)
+
+== get net.minecraftforge.common.util.BlockSnapshot#world
+$r.getWorld()
+
+== set net.minecraftforge.common.util.BlockSnapshot#world
+$r.setWorld($v)
+
+== get net.minecraftforge.event.AnvilUpdateEvent#cost
+$r.getCost()
+
+== set net.minecraftforge.event.AnvilUpdateEvent#cost
+$r.setCost($v)
+
+== get net.minecraftforge.event.AnvilUpdateEvent#left
+$r.getLeft()
+
+== get net.minecraftforge.event.AnvilUpdateEvent#materialCost
+$r.getMaterialCost()
+
+== set net.minecraftforge.event.AnvilUpdateEvent#materialCost
+$r.setMaterialCost($v)
+
+== get net.minecraftforge.event.AnvilUpdateEvent#name
+$r.getName()
+
+== get net.minecraftforge.event.AnvilUpdateEvent#output
+$r.getOutput()
+
+== set net.minecraftforge.event.AnvilUpdateEvent#output
+$r.setOutput($v)
+
+== get net.minecraftforge.event.AnvilUpdateEvent#right
+$r.getRight()
+
+== get net.minecraftforge.event.CommandEvent#command
+$r.getCommand()
+
+== get net.minecraftforge.event.CommandEvent#exception
+$r.getException()
+
+== set net.minecraftforge.event.CommandEvent#exception
+$r.setException($v)
+
+== get net.minecraftforge.event.CommandEvent#parameters
+$r.getParameters()
+
+== set net.minecraftforge.event.CommandEvent#parameters
+$r.setParameters($v)
+
+== get net.minecraftforge.event.CommandEvent#sender
+$r.getSender()
+
+== get net.minecraftforge.event.ServerChatEvent#component
+$r.getComponent()
+
+== set net.minecraftforge.event.ServerChatEvent#component
+$r.setComponent($v)
+
+== get net.minecraftforge.event.ServerChatEvent#message
+$r.getMessage()
+
+== get net.minecraftforge.event.ServerChatEvent#player
+$r.getPlayer()
+
+== get net.minecraftforge.event.ServerChatEvent#username
+$r.getUsername()
+
+== get net.minecraftforge.event.entity.EntityEvent#entity
+$r.getEntity()
+
+== get net.minecraftforge.event.entity.EntityEvent$CanUpdate#canUpdate
+$r.getCanUpdate()
+
+== set net.minecraftforge.event.entity.EntityEvent$CanUpdate#canUpdate
+$r.setCanUpdate($v)
+
+== get net.minecraftforge.event.entity.EntityEvent$EnteringChunk#newChunkX
+$r.getNewChunkX()
+
+== set net.minecraftforge.event.entity.EntityEvent$EnteringChunk#newChunkX
+$r.setNewChunkX($v)
+
+== get net.minecraftforge.event.entity.EntityEvent$EnteringChunk#newChunkZ
+$r.getNewChunkZ()
+
+== set net.minecraftforge.event.entity.EntityEvent$EnteringChunk#newChunkZ
+$r.setNewChunkZ($v)
+
+== get net.minecraftforge.event.entity.EntityEvent$EnteringChunk#oldChunkX
+$r.getOldChunkX()
+
+== set net.minecraftforge.event.entity.EntityEvent$EnteringChunk#oldChunkX
+$r.setOldChunkX($v)
+
+== get net.minecraftforge.event.entity.EntityEvent$EnteringChunk#oldChunkZ
+$r.getOldChunkZ()
+
+== set net.minecraftforge.event.entity.EntityEvent$EnteringChunk#oldChunkZ
+$r.setOldChunkZ($v)
+
+== get net.minecraftforge.event.entity.EntityJoinWorldEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.entity.EntityMountEvent#entityBeingMounted
+$r.getEntityBeingMounted()
+
+== get net.minecraftforge.event.entity.EntityMountEvent#entityMounting
+$r.getEntityMounting()
+
+== get net.minecraftforge.event.entity.EntityMountEvent#worldObj
+$r.getWorldObj()
+
+== get net.minecraftforge.event.entity.EntityStruckByLightningEvent#lightning
+$r.getLightning()
+
+== get net.minecraftforge.event.entity.EntityTravelToDimensionEvent#dimension
+$r.getDimension()
+
+== get net.minecraftforge.event.entity.PlaySoundAtEntityEvent#pitch
+$r.getPitch()
+
+== set net.minecraftforge.event.entity.PlaySoundAtEntityEvent#pitch
+$r.setPitch($v)
+
+== get net.minecraftforge.event.entity.PlaySoundAtEntityEvent#volume
+$r.getVolume()
+
+== set net.minecraftforge.event.entity.PlaySoundAtEntityEvent#volume
+$r.setVolume($v)
+
+== get net.minecraftforge.event.entity.item.ItemEvent#entityItem
+$r.getEntityItem()
+
+== get net.minecraftforge.event.entity.item.ItemExpireEvent#extraLife
+$r.getExtraLife()
+
+== set net.minecraftforge.event.entity.item.ItemExpireEvent#extraLife
+$r.setExtraLife($v)
+
+== get net.minecraftforge.event.entity.item.ItemTossEvent#player
+$r.getPlayer()
+
+== get net.minecraftforge.event.entity.living.EnderTeleportEvent#attackDamage
+$r.getAttackDamage()
+
+== set net.minecraftforge.event.entity.living.EnderTeleportEvent#attackDamage
+$r.setAttackDamage($v)
+
+== get net.minecraftforge.event.entity.living.EnderTeleportEvent#targetX
+$r.getTargetX()
+
+== set net.minecraftforge.event.entity.living.EnderTeleportEvent#targetX
+$r.setTargetX($v)
+
+== get net.minecraftforge.event.entity.living.EnderTeleportEvent#targetY
+$r.getTargetY()
+
+== set net.minecraftforge.event.entity.living.EnderTeleportEvent#targetY
+$r.setTargetY($v)
+
+== get net.minecraftforge.event.entity.living.EnderTeleportEvent#targetZ
+$r.getTargetZ()
+
+== set net.minecraftforge.event.entity.living.EnderTeleportEvent#targetZ
+$r.setTargetZ($v)
+
+== get net.minecraftforge.event.entity.living.LivingAttackEvent#source
+$r.getSource()
+
+== get net.minecraftforge.event.entity.living.LivingDeathEvent#source
+$r.getSource()
+
+== get net.minecraftforge.event.entity.living.LivingDropsEvent#drops
+$r.getDrops()
+
+== get net.minecraftforge.event.entity.living.LivingDropsEvent#lootingLevel
+$r.getLootingLevel()
+
+== get net.minecraftforge.event.entity.living.LivingDropsEvent#recentlyHit
+$r.isRecentlyHit()
+
+== get net.minecraftforge.event.entity.living.LivingDropsEvent#source
+$r.getSource()
+
+== get net.minecraftforge.event.entity.living.LivingEvent#entityLiving
+$r.getEntityLiving()
+
+== get net.minecraftforge.event.entity.living.LivingFallEvent#damageMultiplier
+$r.getDamageMultiplier()
+
+== set net.minecraftforge.event.entity.living.LivingFallEvent#damageMultiplier
+$r.setDamageMultiplier($v)
+
+== get net.minecraftforge.event.entity.living.LivingFallEvent#distance
+$r.getDistance()
+
+== set net.minecraftforge.event.entity.living.LivingFallEvent#distance
+$r.setDistance($v)
+
+== get net.minecraftforge.event.entity.living.LivingHealEvent#amount
+$r.getAmount()
+
+== set net.minecraftforge.event.entity.living.LivingHealEvent#amount
+$r.setAmount($v)
+
+== get net.minecraftforge.event.entity.living.LivingHurtEvent#source
+$r.getSource()
+
+== get net.minecraftforge.event.entity.living.LivingPackSizeEvent#maxPackSize
+$r.getMaxPackSize()
+
+== set net.minecraftforge.event.entity.living.LivingPackSizeEvent#maxPackSize
+$r.setMaxPackSize($v)
+
+== get net.minecraftforge.event.entity.living.LivingSetAttackTargetEvent#target
+$r.getTarget()
+
+== get net.minecraftforge.event.entity.living.LivingSpawnEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.entity.living.LivingSpawnEvent#x
+$r.getX()
+
+== get net.minecraftforge.event.entity.living.LivingSpawnEvent#y
+$r.getY()
+
+== get net.minecraftforge.event.entity.living.LivingSpawnEvent#z
+$r.getZ()
+
+== get net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#attacker
+$r.getAttacker()
+
+== get net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#customSummonedAid
+$r.getCustomSummonedAid()
+
+== set net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#customSummonedAid
+$r.setCustomSummonedAid($v)
+
+== get net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#summonChance
+$r.getSummonChance()
+
+== get net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#x
+$r.getX()
+
+== get net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#y
+$r.getY()
+
+== get net.minecraftforge.event.entity.living.ZombieEvent$SummonAidEvent#z
+$r.getZ()
+
+== get net.minecraftforge.event.entity.minecart.MinecartCollisionEvent#collider
+$r.getCollider()
+
+== get net.minecraftforge.event.entity.minecart.MinecartEvent#minecart
+$r.getMinecart()
+
+== get net.minecraftforge.event.entity.minecart.MinecartInteractEvent#player
+$r.getPlayer()
+
+== get net.minecraftforge.event.entity.minecart.MinecartUpdateEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.entity.player.AnvilRepairEvent#breakChance
+$r.getBreakChance()
+
+== set net.minecraftforge.event.entity.player.AnvilRepairEvent#breakChance
+$r.setBreakChance($v)
+
+== get net.minecraftforge.event.entity.player.AnvilRepairEvent#left
+$r.getLeft()
+
+== get net.minecraftforge.event.entity.player.AnvilRepairEvent#output
+$r.getOutput()
+
+== get net.minecraftforge.event.entity.player.AnvilRepairEvent#right
+$r.getRight()
+
+== get net.minecraftforge.event.entity.player.ArrowLooseEvent#bow
+$r.getBow()
+
+== get net.minecraftforge.event.entity.player.ArrowLooseEvent#charge
+$r.getCharge()
+
+== set net.minecraftforge.event.entity.player.ArrowLooseEvent#charge
+$r.setCharge($v)
+
+== get net.minecraftforge.event.entity.player.AttackEntityEvent#target
+$r.getTarget()
+
+== get net.minecraftforge.event.entity.player.BonemealEvent#block
+$r.getBlock()
+
+== get net.minecraftforge.event.entity.player.BonemealEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.entity.player.BonemealEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.entity.player.EntityItemPickupEvent#item
+$r.getItem()
+
+== get net.minecraftforge.event.entity.player.FillBucketEvent#target
+$r.getTarget()
+
+== get net.minecraftforge.event.entity.player.FillBucketEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.entity.player.ItemTooltipEvent#itemStack
+$r.getItemStack()
+
+== get net.minecraftforge.event.entity.player.ItemTooltipEvent#toolTip
+$r.getToolTip()
+
+== get net.minecraftforge.event.entity.player.PlayerDestroyItemEvent#original
+$r.getOriginal()
+
+== get net.minecraftforge.event.entity.player.PlayerDropsEvent#entityPlayer
+$r.getEntityPlayer()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent#entityPlayer
+$r.getEntityPlayer()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#newSpeed
+$r.getNewSpeed()
+
+== set net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#newSpeed
+$r.setNewSpeed($v)
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#originalSpeed
+$r.getOriginalSpeed()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#pos
+$r.getPos()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed#state
+$r.getState()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$Clone#original
+$r.getOriginal()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$Clone#wasDeath
+$r.isWasDeath()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$LoadFromFile#playerDirectory
+$r.getPlayerDirectory()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$LoadFromFile#playerUUID
+$r.getPlayerUUID()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$NameFormat#displayname
+$r.getDisplayname()
+
+== set net.minecraftforge.event.entity.player.PlayerEvent$NameFormat#displayname
+$r.setDisplayname($v)
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$NameFormat#username
+$r.getUsername()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$SaveToFile#playerDirectory
+$r.getPlayerDirectory()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$SaveToFile#playerUUID
+$r.getPlayerUUID()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$StartTracking#target
+$r.getTarget()
+
+== get net.minecraftforge.event.entity.player.PlayerEvent$StopTracking#target
+$r.getTarget()
+
+== get net.minecraftforge.event.entity.player.PlayerFlyableFallEvent#distance
+$r.getDistance()
+
+== set net.minecraftforge.event.entity.player.PlayerFlyableFallEvent#distance
+$r.setDistance($v)
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#face
+$r.getFace()
+
+== get net.minecraftforge.event.entity.player.PlayerInteractEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.entity.player.EntityInteractEvent#target
+$r.getTarget()
+
+== get net.minecraftforge.event.entity.player.PlayerPickupXpEvent#orb
+$r.getOrb()
+
+== get net.minecraftforge.event.entity.player.PlayerSetSpawnEvent#forced
+$r.isForced()
+
+== get net.minecraftforge.event.entity.player.PlayerSetSpawnEvent#newSpawn
+$r.getNewSpawn()
+
+== get net.minecraftforge.event.entity.player.PlayerSleepInBedEvent#pos
+$r.getPos()
+
+== set net.minecraftforge.event.entity.player.PlayerSleepInBedEvent#result
+$r.setResult($v)
+
+== get net.minecraftforge.event.entity.player.SleepingLocationCheckEvent#sleepingLocation
+$r.getSleepingLocation()
+
+== get net.minecraftforge.event.entity.player.UseHoeEvent#current
+$r.getCurrent()
+
+== get net.minecraftforge.event.entity.player.UseHoeEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.entity.player.UseHoeEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.terraingen.BiomeEvent#biome
+$r.getBiome()
+
+== get net.minecraftforge.event.terraingen.BiomeEvent$BiomeColor#newColor
+$r.getNewColor()
+
+== set net.minecraftforge.event.terraingen.BiomeEvent$BiomeColor#newColor
+$r.setNewColor($v)
+
+== get net.minecraftforge.event.terraingen.BiomeEvent$BiomeColor#originalColor
+$r.getOriginalColor()
+
+== get net.minecraftforge.event.terraingen.BiomeEvent$CreateDecorator#newBiomeDecorator
+$r.getNewBiomeDecorator()
+
+== set net.minecraftforge.event.terraingen.BiomeEvent$CreateDecorator#newBiomeDecorator
+$r.setNewBiomeDecorator($v)
+
+== get net.minecraftforge.event.terraingen.BiomeEvent$CreateDecorator#originalBiomeDecorator
+$r.getOriginalBiomeDecorator()
+
+== get net.minecraftforge.event.terraingen.BiomeEvent$GetVillageBlockID#original
+$r.getOriginal()
+
+== get net.minecraftforge.event.terraingen.BiomeEvent$GetVillageBlockID#replacement
+$r.getReplacement()
+
+== set net.minecraftforge.event.terraingen.BiomeEvent$GetVillageBlockID#replacement
+$r.setReplacement($v)
+
+== get net.minecraftforge.event.terraingen.DecorateBiomeEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.terraingen.DecorateBiomeEvent#rand
+$r.getRand()
+
+== get net.minecraftforge.event.terraingen.DecorateBiomeEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.terraingen.DecorateBiomeEvent$Decorate#type
+$r.getType()
+
+== get net.minecraftforge.event.terraingen.InitMapGenEvent#newGen
+$r.getNewGen()
+
+== set net.minecraftforge.event.terraingen.InitMapGenEvent#newGen
+$r.setNewGen($v)
+
+== get net.minecraftforge.event.terraingen.InitMapGenEvent#originalGen
+$r.getOriginalGen()
+
+== get net.minecraftforge.event.terraingen.InitMapGenEvent#type
+$r.getType()
+
+== get net.minecraftforge.event.terraingen.OreGenEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.terraingen.OreGenEvent#rand
+$r.getRand()
+
+== get net.minecraftforge.event.terraingen.OreGenEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.terraingen.OreGenEvent$GenerateMinable#generator
+$r.getGenerator()
+
+== get net.minecraftforge.event.terraingen.OreGenEvent$GenerateMinable#type
+$r.getType()
+
+== get net.minecraftforge.event.terraingen.PopulateChunkEvent#chunkX
+$r.getChunkX()
+
+== get net.minecraftforge.event.terraingen.PopulateChunkEvent#chunkZ
+$r.getChunkZ()
+
+== get net.minecraftforge.event.terraingen.PopulateChunkEvent#hasVillageGenerated
+$r.isHasVillageGenerated()
+
+== get net.minecraftforge.event.terraingen.PopulateChunkEvent#rand
+$r.getRand()
+
+== get net.minecraftforge.event.terraingen.PopulateChunkEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.terraingen.PopulateChunkEvent$Populate#type
+$r.getType()
+
+== get net.minecraftforge.event.terraingen.SaplingGrowTreeEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.terraingen.SaplingGrowTreeEvent#rand
+$r.getRand()
+
+== get net.minecraftforge.event.terraingen.WorldTypeEvent#worldType
+$r.getWorldType()
+
+== get net.minecraftforge.event.terraingen.WorldTypeEvent$BiomeSize#newSize
+$r.getNewSize()
+
+== set net.minecraftforge.event.terraingen.WorldTypeEvent$BiomeSize#newSize
+$r.setNewSize($v)
+
+== get net.minecraftforge.event.terraingen.WorldTypeEvent$BiomeSize#originalSize
+$r.getOriginalSize()
+
+== get net.minecraftforge.event.terraingen.WorldTypeEvent$InitBiomeGens#newBiomeGens
+$r.getNewBiomeGens()
+
+== set net.minecraftforge.event.terraingen.WorldTypeEvent$InitBiomeGens#newBiomeGens
+$r.setNewBiomeGens($v)
+
+== get net.minecraftforge.event.terraingen.WorldTypeEvent$InitBiomeGens#originalBiomeGens
+$r.getOriginalBiomeGens()
+
+== get net.minecraftforge.event.terraingen.WorldTypeEvent$InitBiomeGens#seed
+$r.getSeed()
+
+== get net.minecraftforge.event.world.BlockEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.event.world.BlockEvent#state
+$r.getState()
+
+== get net.minecraftforge.event.world.BlockEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.world.BlockEvent$HarvestDropsEvent#dropChance
+$r.getDropChance()
+
+== set net.minecraftforge.event.world.BlockEvent$HarvestDropsEvent#dropChance
+$r.setDropChance($v)
+
+== get net.minecraftforge.event.world.BlockEvent$HarvestDropsEvent#drops
+$r.getDrops()
+
+== get net.minecraftforge.event.world.BlockEvent$HarvestDropsEvent#fortuneLevel
+$r.getFortuneLevel()
+
+== get net.minecraftforge.event.world.BlockEvent$HarvestDropsEvent#harvester
+$r.getHarvester()
+
+== get net.minecraftforge.event.world.BlockEvent$PlaceEvent#player
+$r.getPlayer()
+
+== get net.minecraftforge.event.world.ChunkWatchEvent#chunk
+$r.getChunk()
+
+== get net.minecraftforge.event.world.ChunkWatchEvent#player
+$r.getPlayer()
+
+== get net.minecraftforge.event.world.ExplosionEvent#explosion
+$r.getExplosion()
+
+== get net.minecraftforge.event.world.ExplosionEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.world.NoteBlockEvent$Change#oldNote
+$r.getOldNote()
+
+== get net.minecraftforge.event.world.NoteBlockEvent$Change#oldOctave
+$r.getOldOctave()
+
+== get net.minecraftforge.event.world.NoteBlockEvent$Play#instrument
+$r.getInstrument()
+
+== set net.minecraftforge.event.world.NoteBlockEvent$Play#instrument
+$r.setInstrument($v)
+
+== get net.minecraftforge.event.world.WorldEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.event.world.WorldEvent$CreateSpawnPosition#settings
+$r.getSettings()
+
+== get net.minecraftforge.event.world.WorldEvent$PotentialSpawns#list
+$r.getList()
+
+== get net.minecraftforge.event.world.WorldEvent$PotentialSpawns#pos
+$r.getPos()
+
+== get net.minecraftforge.event.world.WorldEvent$PotentialSpawns#type
+$r.getType()
+
+== get net.minecraftforge.fluids.FluidEvent#fluid
+$r.getFluid()
+
+== get net.minecraftforge.fluids.FluidEvent#pos
+$r.getPos()
+
+== get net.minecraftforge.fluids.FluidEvent#world
+$r.getWorld()
+
+== get net.minecraftforge.fluids.FluidEvent$FluidDrainingEvent#amount
+$r.getAmount()
+
+== get net.minecraftforge.fluids.FluidEvent$FluidDrainingEvent#tank
+$r.getTank()
+
+== get net.minecraftforge.fluids.FluidEvent$FluidFillingEvent#amount
+$r.getAmount()
+
+== get net.minecraftforge.fluids.FluidEvent$FluidFillingEvent#tank
+$r.getTank()
+
+== get net.minecraftforge.fluids.FluidRegistry$FluidRegisterEvent#fluidID
+$r.getFluidID()
+
+== get net.minecraftforge.fluids.FluidRegistry$FluidRegisterEvent#fluidName
+$r.getFluidName()
+
+== get net.minecraftforge.fluids.UniversalBucket#capacity
+$r.getCapacity()
+
+== get net.minecraftforge.fluids.UniversalBucket#empty
+$r.getEmpty()
+
+== get net.minecraftforge.fluids.UniversalBucket#nbtSensitive
+$r.isNbtSensitive()
+
+== get net.minecraftforge.fml.client.event.ConfigChangedEvent#configID
+$r.getConfigID()
+
+== get net.minecraftforge.fml.client.event.ConfigChangedEvent#modID
+$r.getModID()
+
+== get net.minecraftforge.fml.client.event.ConfigChangedEvent#requiresMcRestart
+$r.isRequiresMcRestart()
+
+== get net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent#expectedFingerprint
+$r.getExpectedFingerprint()
+
+== get net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent#fingerprints
+$r.getFingerprints()
+
+== get net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent#source
+$r.getSource()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent#handler
+$r.getHandler()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent#manager
+$r.getManager()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent$ClientConnectedToServerEvent#connectionType
+$r.getConnectionType()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent$CustomNetworkEvent#wrappedEvent
+$r.getWrappedEvent()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent$CustomPacketEvent#packet
+$r.getPacket()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent$CustomPacketEvent#reply
+$r.getReply()
+
+== set net.minecraftforge.fml.common.network.FMLNetworkEvent$CustomPacketEvent#reply
+$r.setReply($v)
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent$CustomPacketRegistrationEvent#operation
+$r.getOperation()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent$CustomPacketRegistrationEvent#registrations
+$r.getRegistrations()
+
+== get net.minecraftforge.fml.common.network.FMLNetworkEvent$CustomPacketRegistrationEvent#side
+$r.getSide()
+
+== get net.minecraftforge.items.SlotItemHandler#itemHandler
+$r.getItemHandler()
+
+== get net.minecraftforge.items.wrapper.InvWrapper#inv
+$r.getInv()
+
+== get net.minecraftforge.items.wrapper.PlayerArmorInvWrapper#inventoryPlayer
+$r.getInventoryPlayer()
+
+== get net.minecraftforge.items.wrapper.PlayerMainInvWrapper#inventoryPlayer
+$r.getInventoryPlayer()
+
+== get net.minecraftforge.oredict.OreDictionary$OreRegisterEvent#Name
+$r.getName()
+
+== get net.minecraftforge.oredict.OreDictionary$OreRegisterEvent#Ore
+$r.getOre()

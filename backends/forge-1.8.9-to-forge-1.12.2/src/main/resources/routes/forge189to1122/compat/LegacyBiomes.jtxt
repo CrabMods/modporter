@@ -1,0 +1,146 @@
+// AT: public-f net.minecraft.world.biome.Biome field_76791_y # biomeName
+// AT: public-f net.minecraft.world.biome.Biome field_76748_D # baseHeight
+// AT: public-f net.minecraft.world.biome.Biome field_76749_E # heightVariation
+// AT: public-f net.minecraft.world.biome.Biome field_76750_F # temperature
+// AT: public-f net.minecraft.world.biome.Biome field_76751_G # rainfall
+// AT: public-f net.minecraft.world.biome.Biome field_76759_H # waterColor
+// AT: public-f net.minecraft.world.biome.Biome field_76766_R # enableSnow
+// AT: public-f net.minecraft.world.biome.Biome field_76765_S # enableRain
+package $C;
+
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.biome.Biome;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
+
+public final class LegacyBiomes {
+    public static class Height {
+        public float rootHeight;
+        public float variation;
+
+        public Height(float rootHeight, float variation) {
+            this.rootHeight = rootHeight;
+            this.variation = variation;
+        }
+
+        public Height attenuate() {
+            return new Height(this.rootHeight * 0.9F, this.variation * 0.9F);
+        }
+    }
+
+    private static final Map<Biome, Integer> LEGACY_IDS =
+        Collections.synchronizedMap(new IdentityHashMap<Biome, Integer>());
+    private static final Map<Biome, Boolean> AUTO_REGISTER =
+        Collections.synchronizedMap(new IdentityHashMap<Biome, Boolean>());
+
+    private LegacyBiomes() {}
+
+    public static Biome.BiomeProperties createProperties(int id) {
+        return new Biome.BiomeProperties("biome_" + id);
+    }
+
+    public static void initBiome(Biome biome, int id, boolean register) {
+        if (biome != null) {
+            LEGACY_IDS.put(biome, Integer.valueOf(id));
+            AUTO_REGISTER.put(biome, Boolean.valueOf(register));
+        }
+    }
+
+    public static void ensureRegistered(Biome biome) {
+        if (biome == null || !Boolean.TRUE.equals(AUTO_REGISTER.get(biome)) || biome.getRegistryName() != null) {
+            return;
+        }
+        Integer legacyId = LEGACY_IDS.get(biome);
+        int id = legacyId != null ? legacyId.intValue() : 0;
+        String rawName = biome.biomeName;
+        if (rawName == null || rawName.isEmpty() || rawName.startsWith("biome_")) {
+            return;
+        }
+        String sanitized = LegacyWorlds.sanitizeStateName(rawName);
+        ResourceLocation loc = LegacyGameRegistry.qualify(sanitized);
+        if (ForgeRegistries.BIOMES.containsKey(loc)) {
+            loc = LegacyGameRegistry.qualify(sanitized + "_" + id);
+        }
+        biome.setRegistryName(loc);
+        ForgeRegistries.BIOMES.register(biome);
+    }
+
+    public static void ensureRegisteredFallback(Biome biome) {
+        if (biome == null || !Boolean.TRUE.equals(AUTO_REGISTER.get(biome)) || biome.getRegistryName() != null) {
+            return;
+        }
+        ensureRegistered(biome);
+        if (biome.getRegistryName() != null) {
+            return;
+        }
+        Integer legacyId = LEGACY_IDS.get(biome);
+        int id = legacyId != null ? legacyId.intValue() : 0;
+        ResourceLocation loc = LegacyGameRegistry.qualify("biome_" + id);
+        biome.setRegistryName(loc);
+        ForgeRegistries.BIOMES.register(biome);
+    }
+
+    public static <T extends Biome> T setBiomeName(T biome, String name) {
+        if (biome != null) {
+            biome.biomeName = name;
+            ensureRegistered(biome);
+        }
+        return biome;
+    }
+
+    public static <T extends Biome> T setHeight(T biome, Height height) {
+        if (biome != null && height != null) {
+            biome.baseHeight = height.rootHeight;
+            biome.heightVariation = height.variation;
+        }
+        return biome;
+    }
+
+    public static <T extends Biome> T setTemperatureRainfall(T biome, float temperature, float rainfall) {
+        if (biome != null) {
+            biome.temperature = temperature;
+            biome.rainfall = rainfall;
+        }
+        return biome;
+    }
+
+    public static <T extends Biome> T setColor(T biome, int color) {
+        return biome;
+    }
+
+    public static <T extends Biome> T setColor(T biome, int color, boolean unused) {
+        return biome;
+    }
+
+    public static <T extends Biome> T setDisableRain(T biome) {
+        if (biome != null) {
+            biome.enableRain = false;
+        }
+        return biome;
+    }
+
+    public static <T extends Biome> T setEnableSnow(T biome) {
+        if (biome != null) {
+            biome.enableSnow = true;
+        }
+        return biome;
+    }
+
+    public static <T extends Biome> T setFillerBlockMetadata(T biome, int meta) {
+        return biome;
+    }
+
+    public static int getBiomeId(Biome biome) {
+        if (biome == null) {
+            return 0;
+        }
+        int id = Biome.getIdForBiome(biome);
+        if (id >= 0) {
+            return id;
+        }
+        Integer legacy = LEGACY_IDS.get(biome);
+        return legacy != null ? legacy.intValue() : 0;
+    }
+}

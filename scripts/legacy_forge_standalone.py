@@ -151,7 +151,17 @@ afterEvaluate {{
     return jars[0], home
 
 
-def run_legacy(work, cache, jar, java8, java17, env):
+def _export_189_sdk(export_dir: Path, target_sdk: Path, source_classpath: list[Path]) -> None:
+    src_dir = export_dir / "source"
+    libs_dir = export_dir / "source-libs"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    libs_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(target_sdk, src_dir / target_sdk.name)
+    for lib in source_classpath:
+        shutil.copyfile(lib, libs_dir / lib.name)
+
+
+def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None):
     work = work.resolve()
     check(not work.exists(), "A clean legacy workspace is required")
     work.mkdir(parents=True)
@@ -168,6 +178,8 @@ def run_legacy(work, cache, jar, java8, java17, env):
         try:
             source, _ = bootstrap(work, env, java8, SOURCE, local.server_port, metadata)
             target, target_home = bootstrap(work, env, java8, TARGET, local.server_port, metadata)
+            if export_189_sdk_dir is not None:
+                _export_189_sdk(Path(export_189_sdk_dir), target, [work / p for p in metadata["sourceClasspath"]])
             return build_fixture(work, jar, source, target, target_home, metadata, env, java8, java17, local.server_port)
         finally:
             local.shutdown()

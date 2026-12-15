@@ -1,0 +1,30 @@
+package $C;
+
+import java.util.HashMap;
+import java.util.Map;
+
+public class LegacyLongHashMap<V> {
+    private final Map<Long, V> map = new HashMap<Long, V>();
+
+    public LegacyLongHashMap() {}
+
+    public int getNumHashElements() {
+        return map.size();
+    }
+
+    public V getValueByKey(long key) {
+        return map.get(key);
+    }
+
+    public boolean containsItem(long key) {
+        return map.containsKey(key);
+    }
+
+    public void add(long key, V value) {
+        map.put(key, value);
+    }
+
+    public V remove(long key) {
+        return map.remove(key);
+    }
+}

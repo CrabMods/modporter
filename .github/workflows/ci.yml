@@ -92,6 +92,9 @@ jobs:
       - name: Check Forge 1.8.9 production rule scope
         run: python -B scripts/verify_legacy_rule_scope.py
 
+      - name: Check Forge 1.12.2 production rule scope
+        run: python -B scripts/verify_forge1122_rule_scope.py
+
       - name: Test public build and publication tools
         run: python -B -m unittest discover -s scripts/tests -p "test_*.py"
 
@@ -120,6 +123,8 @@ jobs:
           }
           python -B scripts/verify_legacy_rule_scope.py --jar $jars[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "Legacy backend archive scope failed" }
+          python -B scripts/verify_forge1122_rule_scope.py --jar $jars[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "Forge 1.12.2 backend archive scope failed" }
           $hash = (Get-FileHash $jars[0] -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($jars[0].Name)" |
             Set-Content "build/libs/SHA256SUMS" -Encoding ascii

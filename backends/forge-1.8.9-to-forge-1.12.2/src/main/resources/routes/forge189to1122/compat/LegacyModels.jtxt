@@ -1,0 +1,575 @@
+// AT: public net.minecraft.client.renderer.ItemRenderer field_187469_f # equippedProgressMainHand
+// AT: public net.minecraft.client.renderer.ItemRenderer field_187470_g # prevEquippedProgressMainHand
+// AT: public net.minecraft.client.renderer.ItemRenderer func_187464_b()V # setLightmap
+// AT: public net.minecraft.client.renderer.ItemRenderer func_187458_c(F)V # rotateArm
+// AT: public net.minecraft.client.renderer.ItemRenderer func_187456_a(FFLnet/minecraft/util/EnumHandSide;)V # renderArmFirstPerson
+// AT: public net.minecraft.client.renderer.RenderItem field_175058_l # notRenderingEffectsInGUI
+package $C;
+
+import com.google.common.base.Optional;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import java.io.IOException;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import javax.vecmath.Matrix4f;
+import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.model.ModelBiped;
+import net.minecraft.client.renderer.ItemMeshDefinition;
+import net.minecraft.client.renderer.ItemModelMesher;
+import net.minecraft.client.renderer.RenderItem;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
+import net.minecraft.client.renderer.block.model.ItemOverride;
+import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.client.renderer.block.model.ModelBakery;
+import net.minecraft.client.renderer.block.model.ModelResourceLocation;
+import net.minecraft.client.renderer.block.statemap.IStateMapper;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.World;
+import net.minecraftforge.client.event.ModelBakeEvent;
+import net.minecraftforge.client.event.ModelRegistryEvent;
+import net.minecraftforge.client.model.IModel;
+import net.minecraftforge.client.model.ModelLoader;
+import net.minecraftforge.client.model.ModelLoaderRegistry;
+import net.minecraftforge.client.model.pipeline.UnpackedBakedQuad;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.common.model.IModelPart;
+import net.minecraftforge.common.model.IModelState;
+import net.minecraftforge.common.model.TRSRTransformation;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+import org.apache.commons.lang3.tuple.Pair;
+
+public final class LegacyModels {
+    public interface SmartItemHandler {
+        IBakedModel handleItemState(ItemStack stack);
+    }
+
+    public interface SmartBlockModel extends IBakedModel {
+        IBakedModel handleBlockState(IBlockState state);
+    }
+
+    private static final ThreadLocal<java.util.Set<Class<?>>> ACTIVE_SMART_BLOCK_MODELS =
+        new ThreadLocal<java.util.Set<Class<?>>>() {
+            @Override
+            protected java.util.Set<Class<?>> initialValue() {
+                return new java.util.HashSet<Class<?>>();
+            }
+        };
+
+    private LegacyModels() {}
+
+    public static ItemOverrideList itemOverrides(final SmartItemHandler handler) {
+        return new ItemOverrideList(Collections.<ItemOverride>emptyList()) {
+            @Override
+            public IBakedModel handleItemState(IBakedModel original, ItemStack stack, World world, EntityLivingBase entity) {
+                IBakedModel result = handler.handleItemState(stack);
+                return result != null ? result : original;
+            }
+        };
+    }
+
+    public static Optional<TRSRTransformation> applyState(IModelState state, Optional<? extends IModelPart> part) {
+        java.util.Optional<? extends IModelPart> javaPart = part != null && part.isPresent()
+            ? java.util.Optional.<IModelPart>of(part.get())
+            : java.util.Optional.<IModelPart>empty();
+        java.util.Optional<TRSRTransformation> result = state.apply(javaPart);
+        return result.isPresent() ? Optional.of(result.get()) : Optional.<TRSRTransformation>absent();
+    }
+
+    public static UnpackedBakedQuad buildQuad(UnpackedBakedQuad.Builder builder) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.getTextureMapBlocks() != null) {
+            builder.setTexture(mc.getTextureMapBlocks().getMissingSprite());
+        }
+        return builder.build();
+    }
+
+    public static ModelBiped.ArmPose armPoseFromLegacy(int heldItem) {
+        switch (heldItem) {
+            case 1:
+                return ModelBiped.ArmPose.ITEM;
+            case 3:
+                return ModelBiped.ArmPose.BLOCK;
+            case 4:
+                return ModelBiped.ArmPose.BOW_AND_ARROW;
+            default:
+                return ModelBiped.ArmPose.EMPTY;
+        }
+    }
+
+    public static int legacyFromArmPose(ModelBiped.ArmPose pose) {
+        if (pose == null) {
+            return 0;
+        }
+        switch (pose) {
+            case ITEM:
+                return 1;
+            case BLOCK:
+                return 3;
+            case BOW_AND_ARROW:
+                return 4;
+            default:
+                return 0;
+        }
+    }
+
+    public static void addVariantName(Item item, String... names) {
+        if (item == null) {
+            return;
+        }
+        if (names == null || names.length == 0) {
+            ModelBakery.registerItemVariants(item);
+            return;
+        }
+        ResourceLocation[] locs = new ResourceLocation[names.length];
+        for (int i = 0; i < names.length; i++) {
+            locs[i] = new ResourceLocation(names[i]);
+        }
+        ModelBakery.registerItemVariants(item, locs);
+    }
+
+    public static IModel getModel(ResourceLocation location) throws IOException {
+        try {
+            return ModelLoaderRegistry.getModel(location);
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException(e);
+        }
+    }
+
+    public static void renderItemForEntity(
+        RenderItem renderItem,
+        ItemStack stack,
+        EntityLivingBase entity,
+        ItemCameraTransforms.TransformType transform
+    ) {
+        if (renderItem == null || LegacyItemStacks.isEmpty(stack)) {
+            return;
+        }
+        if (entity == null) {
+            renderItem.renderItem(stack, transform);
+        } else {
+            renderItem.renderItem(stack, entity, transform, false);
+        }
+    }
+
+    public static final class ModelRegistryHandler {
+        private final Runnable task;
+        private boolean ran;
+
+        public ModelRegistryHandler(Runnable task) {
+            this.task = task;
+        }
+
+        @SubscribeEvent
+        public void onRegisterModels(ModelRegistryEvent event) {
+            if (!ran) {
+                ran = true;
+                task.run();
+            }
+        }
+    }
+
+    public static void onModelRegistry(final Runnable task) {
+        if (task == null) {
+            return;
+        }
+        MinecraftForge.EVENT_BUS.register(new ModelRegistryHandler(task));
+    }
+
+    public static final class RenderManagerReadyHandler {
+        private final Runnable task;
+        private boolean ran;
+
+        public RenderManagerReadyHandler(Runnable task) {
+            this.task = task;
+        }
+
+        private void tryRun() {
+            if (ran) {
+                return;
+            }
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.getRenderManager() != null && mc.getRenderItem() != null) {
+                ran = true;
+                MinecraftForge.EVENT_BUS.unregister(this);
+                task.run();
+                net.minecraftforge.fml.client.registry.RenderingRegistry.loadEntityRenderers(mc.getRenderManager().entityRenderMap);
+            }
+        }
+
+        @SubscribeEvent
+        public void onModelBake(ModelBakeEvent event) {
+            tryRun();
+        }
+
+        @SubscribeEvent
+        public void onClientTick(TickEvent.ClientTickEvent event) {
+            tryRun();
+        }
+    }
+
+    public static void onRenderManagerReady(final Runnable task) {
+        if (task == null) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null && mc.getRenderManager() != null && mc.getRenderItem() != null) {
+            task.run();
+            net.minecraftforge.fml.client.registry.RenderingRegistry.loadEntityRenderers(mc.getRenderManager().entityRenderMap);
+            return;
+        }
+        MinecraftForge.EVENT_BUS.register(new RenderManagerReadyHandler(task));
+    }
+
+    public static ItemModelMesher itemModelMesher(RenderItem renderItem) {
+        return renderItem != null ? renderItem.getItemModelMesher() : null;
+    }
+
+    public static void registerItemMesh(ItemModelMesher mesher, Item item, ItemMeshDefinition mesh) {
+        if (item == null || mesh == null) {
+            return;
+        }
+        if (mesher != null) {
+            mesher.register(item, mesh);
+        } else {
+            ModelLoader.setCustomMeshDefinition(item, mesh);
+            try {
+                ModelResourceLocation sample = mesh.getModelLocation(new ItemStack(item));
+                if (sample != null) {
+                    ModelBakery.registerItemVariants(item, sample);
+                }
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    public static void registerItemModel(ItemModelMesher mesher, Item item, int meta, ModelResourceLocation location) {
+        if (item == null || location == null) {
+            return;
+        }
+        if (mesher != null) {
+            mesher.register(item, meta, location);
+        } else {
+            ModelLoader.setCustomModelResourceLocation(item, meta, location);
+        }
+    }
+
+    public static List<BakedQuad> invokeSmartBlockModel(
+        SmartBlockModel self,
+        IBlockState state,
+        EnumFacing side,
+        long rand
+    ) {
+        if (self == null || state == null) {
+            return null;
+        }
+        java.util.Set<Class<?>> active = ACTIVE_SMART_BLOCK_MODELS.get();
+        Class<?> cls = self.getClass();
+        if (!active.add(cls)) {
+            return null;
+        }
+        try {
+            IBakedModel next = self.handleBlockState(state);
+            if (next != null && next != self) {
+                List<BakedQuad> quads = next.getQuads(state, side, rand);
+                return quads != null ? quads : Collections.<BakedQuad>emptyList();
+            }
+        } finally {
+            active.remove(cls);
+        }
+        return null;
+    }
+
+    public static List<BakedQuad> invokeSmartBlockModel(
+        java.util.function.Function<IBlockState, IBakedModel> handler,
+        IBakedModel self,
+        IBlockState state,
+        EnumFacing side,
+        long rand
+    ) {
+        if (handler == null || self == null || state == null) {
+            return null;
+        }
+        java.util.Set<Class<?>> active = ACTIVE_SMART_BLOCK_MODELS.get();
+        Class<?> cls = self.getClass();
+        if (!active.add(cls)) {
+            return null;
+        }
+        try {
+            IBakedModel next = handler.apply(state);
+            if (next != null && next != self) {
+                List<BakedQuad> quads = next.getQuads(state, side, rand);
+                return quads != null ? quads : Collections.<BakedQuad>emptyList();
+            }
+        } finally {
+            active.remove(cls);
+        }
+        return null;
+    }
+
+    public static List<BakedQuad> getFaceQuads(IBakedModel model, EnumFacing face) {
+        return model != null ? model.getQuads(null, face, 0L) : Collections.<BakedQuad>emptyList();
+    }
+
+    public static List<BakedQuad> getGeneralQuads(IBakedModel model) {
+        return model != null ? model.getQuads(null, null, 0L) : Collections.<BakedQuad>emptyList();
+    }
+
+    public static BakedQuad bakedQuad(int[] vertexData, int tintIndex, EnumFacing face) {
+        return new BakedQuad(vertexData, tintIndex, face, Minecraft.getMinecraft().getTextureMapBlocks().getMissingSprite());
+    }
+
+    public static <T> java.util.Optional<T> toJavaOptional(Optional<T> opt) {
+        return opt != null && opt.isPresent() ? java.util.Optional.of(opt.get()) : java.util.Optional.<T>empty();
+    }
+
+    public static void setCustomStateMapper(Block block, final IStateMapper delegate) {
+        if (block == null) {
+            return;
+        }
+        LegacyGameRegistry.markCustomStateMapper(block);
+        if (delegate == null) {
+            ModelLoader.setCustomStateMapper(block, null);
+            return;
+        }
+        ModelLoader.setCustomStateMapper(block, new IStateMapper() {
+            @Override
+            public Map<IBlockState, ModelResourceLocation> putStateModelLocations(Block blockIn) {
+                Map<IBlockState, ModelResourceLocation> raw = delegate.putStateModelLocations(blockIn);
+                if (raw == null || raw.isEmpty()) {
+                    return Collections.<IBlockState, ModelResourceLocation>emptyMap();
+                }
+                Map<IBlockState, ModelResourceLocation> filtered = new LinkedHashMap<IBlockState, ModelResourceLocation>(raw.size());
+                for (Map.Entry<IBlockState, ModelResourceLocation> entry : raw.entrySet()) {
+                    ModelResourceLocation loc = entry.getValue();
+                    if (loc != null && !"null".equals(loc.getResourcePath())) {
+                        filtered.put(entry.getKey(), loc);
+                    }
+                }
+                return filtered;
+            }
+        });
+    }
+
+    public static <T> Optional<T> toGuavaOptional(java.util.Optional<? extends T> opt) {
+        return opt != null && opt.isPresent() ? Optional.<T>of(opt.get()) : Optional.<T>absent();
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static int blockRenderColor(Block block, IBlockState state) {
+        if (state == null) {
+            return 0xFFFFFF;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.getBlockColors() == null) {
+            return 0xFFFFFF;
+        }
+        int c = mc.getBlockColors().colorMultiplier(state, null, null, 0);
+        return c == -1 ? 0xFFFFFF : c;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static float getEquippedProgress(net.minecraft.client.renderer.ItemRenderer ir) {
+        return ir == null ? 0.0F : ir.equippedProgressMainHand;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static float getPrevEquippedProgress(net.minecraft.client.renderer.ItemRenderer ir) {
+        return ir == null ? 0.0F : ir.prevEquippedProgressMainHand;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void setItemRendererLightmap(net.minecraft.client.renderer.ItemRenderer ir) {
+        if (ir != null) {
+            ir.setLightmap();
+        }
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void rotateItemRendererArm(net.minecraft.client.renderer.ItemRenderer ir, float partialTicks) {
+        if (ir != null) {
+            ir.rotateArm(partialTicks);
+        }
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void renderPlayerArm(net.minecraft.client.renderer.ItemRenderer ir, float equippedProgress, float swingProgress) {
+        if (ir != null) {
+            ir.renderArmFirstPerson(equippedProgress, swingProgress, net.minecraft.util.EnumHandSide.RIGHT);
+        }
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static void renderWorldDirections(net.minecraft.client.renderer.EntityRenderer renderer, float partialTicks) {
+    }
+
+    public static class BakedMultiModel implements IBakedModel {
+        private final IBakedModel base;
+        private final ImmutableMap<String, IBakedModel> parts;
+
+        public BakedMultiModel(IBakedModel base, ImmutableMap<String, IBakedModel> parts) {
+            this(null, true, base, parts);
+        }
+
+        public BakedMultiModel(ResourceLocation location, boolean perspective, IBakedModel base, ImmutableMap<String, IBakedModel> parts) {
+            this.base = base;
+            this.parts = parts != null ? parts : ImmutableMap.<String, IBakedModel>of();
+        }
+
+        public IBakedModel getBaseModel() {
+            return this.base;
+        }
+
+        public Map<String, IBakedModel> getParts() {
+            return this.parts;
+        }
+
+        @Override
+        public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+            ImmutableList.Builder<BakedQuad> out = ImmutableList.builder();
+            if (this.base != null) {
+                List<BakedQuad> baseQuads = this.base.getQuads(state, side, rand);
+                if (baseQuads != null) {
+                    out.addAll(baseQuads);
+                }
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    List<BakedQuad> partQuads = part.getQuads(state, side, rand);
+                    if (partQuads != null) {
+                        out.addAll(partQuads);
+                    }
+                }
+            }
+            return out.build();
+        }
+
+        @Override
+        public boolean isAmbientOcclusion() {
+            if (this.base != null) {
+                return this.base.isAmbientOcclusion();
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    return part.isAmbientOcclusion();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean isGui3d() {
+            if (this.base != null) {
+                return this.base.isGui3d();
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    return part.isGui3d();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean isBuiltInRenderer() {
+            return false;
+        }
+
+        @Override
+        public TextureAtlasSprite getParticleTexture() {
+            if (this.base != null) {
+                return this.base.getParticleTexture();
+            }
+            for (IBakedModel part : this.parts.values()) {
+                if (part != null) {
+                    return part.getParticleTexture();
+                }
+            }
+            Minecraft mc = Minecraft.getMinecraft();
+            return mc != null && mc.getTextureMapBlocks() != null ? mc.getTextureMapBlocks().getMissingSprite() : null;
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public ItemCameraTransforms getItemCameraTransforms() {
+            return this.base != null ? this.base.getItemCameraTransforms() : ItemCameraTransforms.DEFAULT;
+        }
+
+        @Override
+        public ItemOverrideList getOverrides() {
+            return this.base != null ? this.base.getOverrides() : ItemOverrideList.NONE;
+        }
+
+        @Override
+        public Pair<? extends IBakedModel, Matrix4f> handlePerspective(ItemCameraTransforms.TransformType cameraTransformType) {
+            if (this.base != null) {
+                Pair<? extends IBakedModel, Matrix4f> inner = this.base.handlePerspective(cameraTransformType);
+                return Pair.of(this, inner != null ? inner.getRight() : null);
+            }
+            return Pair.of(this, null);
+        }
+    }
+
+    public static void setNotRenderingEffectsInGUI(RenderItem renderItem, boolean isNot) {
+        if (renderItem != null) {
+            renderItem.notRenderingEffectsInGUI = isNot;
+        }
+    }
+
+    public static net.minecraft.client.renderer.block.model.SimpleBakedModel newSimpleBakedModel(
+        List<BakedQuad> general,
+        List<List<BakedQuad>> faces,
+        boolean ao,
+        boolean gui3d,
+        TextureAtlasSprite tex,
+        ItemCameraTransforms transforms
+    ) {
+        Map<EnumFacing, List<BakedQuad>> faceMap = new java.util.EnumMap<EnumFacing, List<BakedQuad>>(EnumFacing.class);
+        EnumFacing[] values = EnumFacing.values();
+        for (int i = 0; i < values.length; i++) {
+            List<BakedQuad> q = (faces != null && i < faces.size() && faces.get(i) != null)
+                ? faces.get(i)
+                : Collections.<BakedQuad>emptyList();
+            faceMap.put(values[i], q);
+        }
+        return new net.minecraft.client.renderer.block.model.SimpleBakedModel(
+            general != null ? general : Collections.<BakedQuad>emptyList(),
+            faceMap,
+            ao,
+            gui3d,
+            tex,
+            transforms != null ? transforms : ItemCameraTransforms.DEFAULT,
+            ItemOverrideList.NONE
+        );
+    }
+
+    public static boolean renderEntityWithPosYaw(
+        net.minecraft.client.renderer.entity.RenderManager rm,
+        net.minecraft.entity.Entity entity,
+        double x,
+        double y,
+        double z,
+        float yaw,
+        float partialTicks
+    ) {
+        if (rm == null || entity == null) {
+            return false;
+        }
+        rm.renderEntity(entity, x, y, z, yaw, partialTicks, false);
+        return true;
+    }
+}

@@ -1,0 +1,61 @@
+package $C;
+
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import net.minecraft.entity.passive.AbstractHorse;
+import net.minecraft.entity.passive.EntityDonkey;
+import net.minecraft.entity.passive.EntityHorse;
+import net.minecraft.entity.passive.EntityMule;
+import net.minecraft.entity.passive.EntitySkeletonHorse;
+import net.minecraft.entity.passive.EntityZombieHorse;
+
+public final class LegacyHorses {
+    private static final Map<AbstractHorse, Integer> HORSE_TYPES =
+        Collections.synchronizedMap(new WeakHashMap<AbstractHorse, Integer>());
+
+    private LegacyHorses() {}
+
+    public static int getHorseType(AbstractHorse horse) {
+        if (horse == null) {
+            return 0;
+        }
+        Integer stored = HORSE_TYPES.get(horse);
+        if (stored != null) {
+            return stored.intValue();
+        }
+        if (horse instanceof EntityZombieHorse) return 3;
+        if (horse instanceof EntitySkeletonHorse) return 4;
+        if (horse instanceof EntityDonkey) return 1;
+        if (horse instanceof EntityMule) return 2;
+        return 0;
+    }
+
+    public static void setHorseType(AbstractHorse horse, int type) {
+        if (horse != null) {
+            HORSE_TYPES.put(horse, Integer.valueOf(type));
+        }
+    }
+
+    public static boolean isAdult(AbstractHorse horse) {
+        return horse != null && !horse.isChild();
+    }
+
+    public static boolean isUndead(AbstractHorse horse) {
+        return horse instanceof EntityZombieHorse || horse instanceof EntitySkeletonHorse || getHorseType(horse) >= 3;
+    }
+
+    public static void makeRearWithSound(AbstractHorse horse) {
+        if (horse != null) {
+            horse.makeMad();
+        }
+    }
+
+    public static boolean hasLayeredTexture(EntityHorse horse) {
+        return horse != null && getHorseType(horse) == 0;
+    }
+
+    public static boolean hasTexture(EntityHorse horse) {
+        return horse != null && horse.getHorseTexture() != null;
+    }
+}

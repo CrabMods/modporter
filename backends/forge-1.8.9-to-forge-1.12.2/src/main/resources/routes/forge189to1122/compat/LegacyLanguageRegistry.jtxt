@@ -1,0 +1,14 @@
+package $C;
+
+public final class LegacyLanguageRegistry {
+    private static final LegacyLanguageRegistry INSTANCE = new LegacyLanguageRegistry();
+
+    private LegacyLanguageRegistry() {}
+
+    public static LegacyLanguageRegistry instance() {
+        return INSTANCE;
+    }
+
+    public static void addName(Object object, String name) {
+    }
+}

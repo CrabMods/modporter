@@ -1,0 +1,577 @@
+// AT: public net.minecraft.entity.passive.EntityTameable field_70911_d # aiSit
+// AT: public net.minecraft.entity.monster.EntitySlime func_70799_a(IZ)V # setSlimeSize
+package $C;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.enchantment.EnchantmentProtection;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityList;
+import net.minecraft.entity.EntityLiving;
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.ai.EntityAISit;
+import net.minecraft.entity.monster.EntitySkeleton;
+import net.minecraft.entity.monster.EntitySlime;
+import net.minecraft.entity.monster.EntitySpider;
+import net.minecraft.entity.monster.EntityWitherSkeleton;
+import net.minecraft.entity.passive.AbstractHorse;
+import net.minecraft.entity.passive.EntityTameable;
+import net.minecraft.entity.projectile.EntityArrow;
+import net.minecraft.entity.projectile.EntityTippedArrow;
+import net.minecraft.inventory.ClickType;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.item.ItemStack;
+import net.minecraft.pathfinding.PathNavigate;
+import net.minecraft.pathfinding.PathNavigateGround;
+import net.minecraft.potion.Potion;
+import net.minecraft.util.EnumHand;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.world.World;
+
+public final class LegacyEntities {
+    public interface BossMarker {}
+
+    public static final class BossStatus {
+        public static float healthScale;
+        public static int statusBarTime;
+        public static String bossName;
+        public static boolean hasColorModifier;
+
+        private BossStatus() {}
+
+        public static void setBossStatus(Object displayData, boolean hasColorModifierIn) {
+            if (displayData instanceof EntityLivingBase) {
+                EntityLivingBase living = (EntityLivingBase) displayData;
+                float max = living.getMaxHealth();
+                healthScale = max > 0.0F ? living.getHealth() / max : 0.0F;
+                bossName = living.getDisplayName().getFormattedText();
+            }
+            statusBarTime = 100;
+            hasColorModifier = hasColorModifierIn;
+        }
+    }
+
+    private static final Map<Integer, Class<? extends Entity>> CUSTOM_ID_TO_CLASS =
+        new LinkedHashMap<Integer, Class<? extends Entity>>();
+
+    private LegacyEntities() {}
+
+    public static boolean isBoss(Object obj) {
+        return obj instanceof BossMarker || (obj instanceof Entity && !((Entity) obj).isNonBoss());
+    }
+
+    public static Entity getRiddenByEntity(Entity entity) {
+        if (entity == null) {
+            return null;
+        }
+        List<Entity> passengers = entity.getPassengers();
+        return passengers.isEmpty() ? null : passengers.get(0);
+    }
+
+    public static void mountEntity(Entity rider, Entity target) {
+        if (rider == null) {
+            return;
+        }
+        if (target == null) {
+            rider.dismountRidingEntity();
+        } else {
+            rider.startRiding(target, true);
+        }
+    }
+
+    public static void mountOrDismount(Runnable dismount, Runnable mount, Entity target) {
+        if (target == null) {
+            dismount.run();
+        } else {
+            mount.run();
+        }
+    }
+
+    public static void updateRiderPosition(Entity vehicle) {
+        Entity passenger = getRiddenByEntity(vehicle);
+        if (passenger != null) {
+            vehicle.updatePassenger(passenger);
+        }
+    }
+
+    public static EntityEquipmentSlot equipmentSlot(int legacySlot) {
+        switch (legacySlot) {
+            case 1: return EntityEquipmentSlot.FEET;
+            case 2: return EntityEquipmentSlot.LEGS;
+            case 3: return EntityEquipmentSlot.CHEST;
+            case 4: return EntityEquipmentSlot.HEAD;
+            case 0:
+            default: return EntityEquipmentSlot.MAINHAND;
+        }
+    }
+
+    public static EntityEquipmentSlot armorSlot(int armorIndex) {
+        return equipmentSlot(armorIndex + 1);
+    }
+
+    public static int equipmentSlotIndex(EntityEquipmentSlot slot) {
+        if (slot == null) {
+            return 0;
+        }
+        switch (slot) {
+            case FEET: return 1;
+            case LEGS: return 2;
+            case CHEST: return 3;
+            case HEAD: return 4;
+            default: return 0;
+        }
+    }
+
+    public static boolean isEating(Entity entity) {
+        return entity instanceof EntityLivingBase && ((EntityLivingBase) entity).isHandActive();
+    }
+
+    public static void setEating(Entity entity, boolean eating) {
+        if (entity instanceof EntityLivingBase) {
+            EntityLivingBase living = (EntityLivingBase) entity;
+            if (eating) {
+                living.setActiveHand(EnumHand.MAIN_HAND);
+            } else {
+                living.resetActiveHand();
+            }
+        }
+    }
+
+    public static int getSkeletonType(Entity entity) {
+        return entity instanceof EntityWitherSkeleton ? 1 : 0;
+    }
+
+    public static EntityAISit aiSit(EntityTameable entity) {
+        if (entity == null) {
+            return null;
+        }
+        if (entity.aiSit == null) {
+            entity.aiSit = new EntityAISit(entity);
+        }
+        return entity.aiSit;
+    }
+
+    public static void setOwnerId(EntityTameable entity, String uuidString) {
+        if (entity == null) {
+            return;
+        }
+        if (uuidString == null || uuidString.trim().isEmpty()) {
+            entity.setOwnerId(null);
+            return;
+        }
+        try {
+            entity.setOwnerId(UUID.fromString(uuidString.trim()));
+        } catch (IllegalArgumentException e) {
+            entity.setOwnerId(null);
+        }
+    }
+
+    public static void setAvoidsWater(PathNavigate nav, boolean avoids) {
+        if (nav instanceof PathNavigateGround) {
+            ((PathNavigateGround) nav).setCanSwim(!avoids);
+        }
+    }
+
+    public static boolean getAvoidsWater(PathNavigate nav) {
+        return !(nav instanceof PathNavigateGround) || !((PathNavigateGround) nav).getCanSwim();
+    }
+
+    public static void setSlimeSize(EntitySlime slime, int size) {
+        if (slime != null) {
+            slime.setSlimeSize(size, true);
+        }
+    }
+
+    public static void setRiddenByEntity(Entity vehicle, Entity rider) {
+        if (vehicle == null) {
+            return;
+        }
+        if (rider == null) {
+            vehicle.removePassengers();
+        } else {
+            rider.startRiding(vehicle, true);
+        }
+    }
+
+    public static void noop() {}
+
+    public static EntityTippedArrow createArrow(World world, EntityLivingBase shooter, float velocity) {
+        EntityTippedArrow arrow = new EntityTippedArrow(world, shooter);
+        arrow.shoot(shooter, shooter.rotationPitch, shooter.rotationYaw, 0.0F, velocity, 1.0F);
+        return arrow;
+    }
+
+    public static EntityTippedArrow createAimedArrow(World world, EntityLivingBase shooter, EntityLivingBase target, float velocity, float inaccuracy) {
+        EntityTippedArrow arrow = new EntityTippedArrow(world, shooter);
+        double d0 = target.posX - shooter.posX;
+        double d1 = target.getEntityBoundingBox().minY + (double) (target.height / 3.0F) - arrow.posY;
+        double d2 = target.posZ - shooter.posZ;
+        double d3 = (double) MathHelper.sqrt(d0 * d0 + d2 * d2);
+        arrow.shoot(d0, d1 + d3 * 0.20000000298023224D, d2, velocity, inaccuracy);
+        return arrow;
+    }
+
+    public static void initArrow(EntityArrow arrow, EntityLivingBase shooter, float velocity) {
+        if (arrow != null && shooter != null) {
+            arrow.shoot(shooter, shooter.rotationPitch, shooter.rotationYaw, 0.0F, velocity, 1.0F);
+        }
+    }
+
+    public static void initAimedArrow(EntityArrow arrow, EntityLivingBase shooter, EntityLivingBase target, float velocity, float inaccuracy) {
+        if (arrow != null && shooter != null && target != null) {
+            double d0 = target.posX - shooter.posX;
+            double d1 = target.getEntityBoundingBox().minY + (double) (target.height / 3.0F) - arrow.posY;
+            double d2 = target.posZ - shooter.posZ;
+            double d3 = (double) MathHelper.sqrt(d0 * d0 + d2 * d2);
+            arrow.shoot(d0, d1 + d3 * 0.20000000298023224D, d2, velocity, inaccuracy);
+        }
+    }
+
+    public static String getOwnerIdString(AbstractHorse horse) {
+        UUID id = horse == null ? null : horse.getOwnerUniqueId();
+        return id == null ? "" : id.toString();
+    }
+
+    public static String getOwnerIdString(net.minecraft.entity.IEntityOwnable ownable) {
+        UUID id = ownable == null ? null : ownable.getOwnerId();
+        return id == null ? "" : id.toString();
+    }
+
+    public static UUID parseUuidOrNull(String id) {
+        if (id == null || id.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            return UUID.fromString(id.trim());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    public static void setSkeletonType(EntitySkeleton skeleton, int type) {
+    }
+
+    public static int spiderGroupPotionId(EntitySpider.GroupData data) {
+        return data != null && data.effect != null ? Potion.getIdFromPotion(data.effect) : 0;
+    }
+
+    public static double blastDamageReduction(Entity entity, double damage) {
+        return entity instanceof EntityLivingBase ? EnchantmentProtection.getBlastDamageReduction((EntityLivingBase) entity, damage) : damage;
+    }
+
+    public static int respiration(Entity entity) {
+        return entity instanceof EntityLivingBase ? EnchantmentHelper.getRespirationModifier((EntityLivingBase) entity) : 0;
+    }
+
+    public static int armorPosition(ItemStack stack) {
+        return equipmentSlotIndex(EntityLiving.getSlotForItemStack(LegacyItemStacks.nonNull(stack)));
+    }
+
+    public static ClickType clickTypeFromLegacy(int mode) {
+        switch (mode) {
+            case 1: return ClickType.QUICK_MOVE;
+            case 2: return ClickType.SWAP;
+            case 3: return ClickType.CLONE;
+            case 4: return ClickType.THROW;
+            case 5: return ClickType.QUICK_CRAFT;
+            case 6: return ClickType.PICKUP_ALL;
+            case 0:
+            default: return ClickType.PICKUP;
+        }
+    }
+
+    public static int legacyClickMode(ClickType type) {
+        if (type == null) {
+            return 0;
+        }
+        switch (type) {
+            case QUICK_MOVE: return 1;
+            case SWAP: return 2;
+            case CLONE: return 3;
+            case THROW: return 4;
+            case QUICK_CRAFT: return 5;
+            case PICKUP_ALL: return 6;
+            case PICKUP:
+            default: return 0;
+        }
+    }
+
+    public static Entity createEntityByName(String name, World world) {
+        if (name == null || world == null) {
+            return null;
+        }
+        Entity entity = EntityList.createEntityByIDFromName(new ResourceLocation(name), world);
+        if (entity != null) {
+            return entity;
+        }
+        for (ResourceLocation key : EntityList.getEntityNameList()) {
+            String legacy = EntityList.getTranslationName(key);
+            if (name.equals(legacy) || name.equals(key.getResourcePath())) {
+                return EntityList.createEntityByIDFromName(key, world);
+            }
+        }
+        return null;
+    }
+
+    public static ItemStack[] getInventoryArray(EntityLivingBase entity) {
+        if (entity == null) {
+            return new ItemStack[0];
+        }
+        if (entity instanceof net.minecraft.entity.player.EntityPlayer) {
+            return LegacyItemStacks.toArray(((net.minecraft.entity.player.EntityPlayer) entity).inventory.armorInventory);
+        }
+        List<ItemStack> out = new ArrayList<ItemStack>();
+        for (ItemStack stack : entity.getEquipmentAndArmor()) {
+            out.add(stack == null ? ItemStack.EMPTY : stack);
+        }
+        return out.toArray(new ItemStack[0]);
+    }
+
+    public static Map<Class<? extends Entity>, String> classToStringMapping() {
+        Map<Class<? extends Entity>, String> map = new HashMap<Class<? extends Entity>, String>();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                String name = EntityList.getTranslationName(rl);
+                map.put(cls, name != null ? name : rl.toString());
+            }
+        }
+        return map;
+    }
+
+    @SuppressWarnings("rawtypes")
+    public static Map<String, Class> stringToClassMapping() {
+        Map<String, Class> map = new HashMap<String, Class>();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                String name = EntityList.getTranslationName(rl);
+                if (name != null) {
+                    map.put(name, cls);
+                }
+                map.put(rl.toString(), cls);
+            }
+        }
+        return map;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<Integer, Class<? extends Entity>> idToClassMapping() {
+        Map<Integer, Class<? extends Entity>> map = new LinkedHashMap<Integer, Class<? extends Entity>>() {
+            @Override
+            public Class<? extends Entity> put(Integer key, Class<? extends Entity> value) {
+                if (key != null && value != null) {
+                    CUSTOM_ID_TO_CLASS.put(key, value);
+                }
+                return super.put(key, value);
+            }
+        };
+        map.putAll(CUSTOM_ID_TO_CLASS);
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                int id = getIdForClass(cls);
+                if (id >= 0) {
+                    map.put(id, cls);
+                }
+            }
+        }
+        return map;
+    }
+
+    public static Map<Class<? extends Entity>, Integer> classToIdMapping() {
+        Map<Class<? extends Entity>, Integer> map = new HashMap<Class<? extends Entity>, Integer>();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            Class<? extends Entity> cls = EntityList.getClass(rl);
+            if (cls != null) {
+                int id = getIdForClass(cls);
+                if (id >= 0) {
+                    map.put(cls, id);
+                }
+            }
+        }
+        return map;
+    }
+
+    public static Map<Integer, EntityList.EntityEggInfo> entityEggsById() {
+        Map<Integer, EntityList.EntityEggInfo> map = new LinkedHashMap<Integer, EntityList.EntityEggInfo>() {
+            @Override
+            public EntityList.EntityEggInfo put(Integer key, EntityList.EntityEggInfo value) {
+                if (value != null && value.spawnedID != null) {
+                    EntityList.ENTITY_EGGS.put(value.spawnedID, value);
+                    net.minecraftforge.fml.common.registry.EntityEntry entry =
+                        net.minecraftforge.fml.common.registry.ForgeRegistries.ENTITIES.getValue(value.spawnedID);
+                    if (entry != null && entry.getEgg() == null) {
+                        entry.setEgg(value);
+                    }
+                }
+                return super.put(key, value);
+            }
+        };
+        for (Map.Entry<ResourceLocation, EntityList.EntityEggInfo> entry : EntityList.ENTITY_EGGS.entrySet()) {
+            Class<? extends Entity> cls = EntityList.getClass(entry.getKey());
+            if (cls != null) {
+                int id = getIdForClass(cls);
+                if (id >= 0) {
+                    map.put(id, entry.getValue());
+                }
+            }
+        }
+        return map;
+    }
+
+    public static Class<? extends Entity> getClassFromId(int id) {
+        net.minecraftforge.fml.common.registry.EntityEntry entry =
+            net.minecraftforge.registries.GameData.getEntityRegistry().getValue(id);
+        if (entry != null) {
+            return entry.getEntityClass();
+        }
+        return CUSTOM_ID_TO_CLASS.get(id);
+    }
+
+    public static int getIdForClass(Class<? extends Entity> cls) {
+        if (cls == null) {
+            return -1;
+        }
+        net.minecraftforge.fml.common.registry.EntityEntry entry =
+            net.minecraftforge.fml.common.registry.EntityRegistry.getEntry(cls);
+        if (entry != null) {
+            return net.minecraftforge.registries.GameData.getEntityRegistry().getID(entry);
+        }
+        for (Map.Entry<Integer, Class<? extends Entity>> e : CUSTOM_ID_TO_CLASS.entrySet()) {
+            if (e.getValue() == cls) {
+                return e.getKey().intValue();
+            }
+        }
+        return -1;
+    }
+
+    public static EntityList.EntityEggInfo newEntityEggInfo(int id, int primaryColor, int secondaryColor) {
+        Class<? extends Entity> cls = getClassFromId(id);
+        ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
+        if (key == null) {
+            key = new ResourceLocation("modporter", "legacy_entity_" + id);
+        }
+        return new EntityList.EntityEggInfo(key, primaryColor, secondaryColor);
+    }
+
+    public static String getStringFromId(int id) {
+        Class<? extends Entity> cls = getClassFromId(id);
+        ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
+        if (key == null) {
+            return null;
+        }
+        String name = EntityList.getTranslationName(key);
+        return name != null ? name : key.toString();
+    }
+
+    public static int getEntityId(Entity entity) {
+        if (entity == null) {
+            return 0;
+        }
+        int id = getIdForClass(entity.getClass());
+        return id >= 0 ? id : 0;
+    }
+
+    public static Entity spawnCreatureById(World world, int id, double x, double y, double z) {
+        if (world == null) {
+            return null;
+        }
+        Class<? extends Entity> cls = getClassFromId(id);
+        ResourceLocation key = cls != null ? EntityList.getKey(cls) : null;
+        return key != null ? net.minecraft.item.ItemMonsterPlacer.spawnCreature(world, key, x, y, z) : null;
+    }
+
+    public static void setSpawnerEntity(net.minecraft.tileentity.MobSpawnerBaseLogic logic, String legacyName) {
+        if (logic == null || legacyName == null || legacyName.trim().isEmpty()) {
+            return;
+        }
+        String trimmed = legacyName.trim();
+        for (ResourceLocation rl : EntityList.getEntityNameList()) {
+            String trans = EntityList.getTranslationName(rl);
+            if (trimmed.equals(trans) || trimmed.equalsIgnoreCase(rl.toString()) || trimmed.equalsIgnoreCase(rl.getResourcePath())) {
+                logic.setEntityId(rl);
+                return;
+            }
+        }
+        String dotted = trimmed.toLowerCase(java.util.Locale.ROOT);
+        int dot = dotted.indexOf('.');
+        ResourceLocation fallback = dot > 0
+            ? new ResourceLocation(dotted.substring(0, dot), dotted.substring(dot + 1))
+            : new ResourceLocation(dotted);
+        logic.setEntityId(fallback);
+    }
+
+    public static boolean isDead(Object obj) {
+        if (obj instanceof Entity) {
+            return ((Entity) obj).isDead;
+        }
+        if (obj != null && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()) {
+            Boolean alive = ClientParticles.tryIsAlive(obj);
+            if (alive != null) {
+                return !alive.booleanValue();
+            }
+        }
+        return ((Entity) obj).isDead;
+    }
+
+    public static boolean setDead(Object obj, boolean dead) {
+        if (obj instanceof Entity) {
+            return ((Entity) obj).isDead = dead;
+        }
+        if (obj != null && dead && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()
+                && ClientParticles.trySetExpired(obj)) {
+            return true;
+        }
+        return ((Entity) obj).isDead = dead;
+    }
+
+    public static void setDead(Object obj) {
+        if (obj instanceof Entity) {
+            ((Entity) obj).setDead();
+            return;
+        }
+        if (obj != null && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()
+                && ClientParticles.trySetExpired(obj)) {
+            return;
+        }
+        ((Entity) obj).setDead();
+    }
+
+    public static boolean isEntityAlive(Object obj) {
+        if (obj instanceof Entity) {
+            return ((Entity) obj).isEntityAlive();
+        }
+        if (obj != null && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()) {
+            Boolean alive = ClientParticles.tryIsAlive(obj);
+            if (alive != null) {
+                return alive.booleanValue();
+            }
+        }
+        return ((Entity) obj).isEntityAlive();
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    private static final class ClientParticles {
+        static Boolean tryIsAlive(Object obj) {
+            if (obj instanceof net.minecraft.client.particle.Particle) {
+                return Boolean.valueOf(((net.minecraft.client.particle.Particle) obj).isAlive());
+            }
+            return null;
+        }
+
+        static boolean trySetExpired(Object obj) {
+            if (obj instanceof net.minecraft.client.particle.Particle) {
+                ((net.minecraft.client.particle.Particle) obj).setExpired();
+                return true;
+            }
+            return false;
+        }
+    }
+}

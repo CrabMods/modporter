@@ -1,0 +1,540 @@
+package $C;
+
+import net.minecraft.block.Block;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemBlock;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.crafting.IRecipe;
+import net.minecraft.item.crafting.Ingredient;
+import net.minecraft.item.crafting.ShapedRecipes;
+import net.minecraft.item.crafting.ShapelessRecipes;
+import net.minecraft.util.NonNullList;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.Loader;
+import net.minecraftforge.fml.common.ModContainer;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
+import net.minecraftforge.fml.common.registry.GameRegistry;
+import net.minecraftforge.oredict.ShapedOreRecipe;
+import net.minecraftforge.oredict.ShapelessOreRecipe;
+
+public final class LegacyGameRegistry {
+    public enum Type {
+        BLOCK, ITEM
+    }
+
+    public static final class UniqueIdentifier {
+        public final String modId;
+        public final String name;
+
+        public UniqueIdentifier(String modId, String name) {
+            this.modId = modId;
+            this.name = name;
+        }
+
+        @Override
+        public String toString() {
+            return modId + ":" + name;
+        }
+    }
+
+    public static UniqueIdentifier findUniqueIdentifierFor(Item item) {
+        ResourceLocation rl = item == null ? null : item.getRegistryName();
+        return rl == null ? null : new UniqueIdentifier(rl.getResourceDomain(), rl.getResourcePath());
+    }
+
+    public static UniqueIdentifier findUniqueIdentifierFor(Block block) {
+        ResourceLocation rl = block == null ? null : block.getRegistryName();
+        return rl == null ? null : new UniqueIdentifier(rl.getResourceDomain(), rl.getResourcePath());
+    }
+
+    public static ShapedRecipes newShapedRecipes(int width, int height, ItemStack[] inputs, ItemStack output) {
+        int len = inputs == null ? 0 : inputs.length;
+        NonNullList<Ingredient> list = NonNullList.withSize(len, Ingredient.EMPTY);
+        for (int i = 0; i < len; i++) {
+            ItemStack s = inputs[i];
+            if (!LegacyItemStacks.isEmpty(s)) {
+                list.set(i, Ingredient.fromStacks(s));
+            }
+        }
+        return new ShapedRecipes("", width, height, list, LegacyItemStacks.nonNull(output));
+    }
+
+    public static int getRecipeSize(IRecipe recipe) {
+        return recipe == null ? 0 : recipe.getIngredients().size();
+    }
+
+    private static int recipeCounter = 0;
+    private static final java.util.List<Block> REGISTERED_BLOCKS = new java.util.ArrayList<Block>();
+    private static final java.util.Set<Block> CUSTOM_STATE_MAPPED_BLOCKS =
+        java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Block, Boolean>());
+    private static final net.minecraft.item.crafting.CraftingManager CRAFTING_MANAGER =
+        new net.minecraft.item.crafting.CraftingManager();
+    private static boolean clientModelHookRegistered = false;
+
+    private LegacyGameRegistry() {}
+
+    public static net.minecraft.item.crafting.CraftingManager craftingManager() {
+        return CRAFTING_MANAGER;
+    }
+
+    public static java.util.List<IRecipe> getRecipeList() {
+        final java.util.List<IRecipe> backing =
+            new java.util.ArrayList<IRecipe>(ForgeRegistries.RECIPES.getValuesCollection());
+        return new java.util.AbstractList<IRecipe>() {
+            @Override
+            public IRecipe get(int index) {
+                return backing.get(index);
+            }
+
+            @Override
+            public int size() {
+                return backing.size();
+            }
+
+            @Override
+            public void add(int index, IRecipe element) {
+                backing.add(index, element);
+                if (element != null) {
+                    addRecipe(element);
+                }
+            }
+
+            @Override
+            public IRecipe remove(int index) {
+                IRecipe removed = backing.remove(index);
+                if (removed != null && removed.getRegistryName() != null
+                    && ForgeRegistries.RECIPES instanceof net.minecraftforge.registries.IForgeRegistryModifiable) {
+                    net.minecraftforge.registries.IForgeRegistryModifiable<IRecipe> modReg =
+                        (net.minecraftforge.registries.IForgeRegistryModifiable<IRecipe>) ForgeRegistries.RECIPES;
+                    if (!modReg.isLocked()) {
+                        modReg.remove(removed.getRegistryName());
+                    }
+                }
+                return removed;
+            }
+        };
+    }
+
+    public static void markCustomStateMapper(Block block) {
+        if (block == null) {
+            return;
+        }
+        synchronized (REGISTERED_BLOCKS) {
+            CUSTOM_STATE_MAPPED_BLOCKS.add(block);
+        }
+    }
+
+    private static void trackRegisteredBlock(Block block) {
+        if (block == null) {
+            return;
+        }
+        synchronized (REGISTERED_BLOCKS) {
+            REGISTERED_BLOCKS.add(block);
+            if (!clientModelHookRegistered && net.minecraftforge.fml.common.FMLCommonHandler.instance().getSide().isClient()) {
+                clientModelHookRegistered = true;
+                ClientStateHooks.register();
+            }
+        }
+    }
+
+    public static ResourceLocation qualify(String name) {
+        String clean = name == null ? "unnamed" : name.trim().toLowerCase(java.util.Locale.ROOT);
+        if (clean.indexOf(':') >= 0) {
+            return new ResourceLocation(clean);
+        }
+        ModContainer active = Loader.instance().activeModContainer();
+        String domain = active != null ? active.getModId().toLowerCase(java.util.Locale.ROOT) : "minecraft";
+        return new ResourceLocation(domain, clean);
+    }
+
+    public static Item registerItem(Item item, String name) {
+        ResourceLocation id = qualify(name);
+        if (item.getRegistryName() == null) {
+            item.setRegistryName(id);
+        }
+        ForgeRegistries.ITEMS.register(item);
+        LegacyItemColors.registerIfColored(item);
+        return item;
+    }
+
+    public static Item registerItem(Item item, String name, String modId) {
+        String clean = name == null ? "unnamed" : name.trim().toLowerCase(java.util.Locale.ROOT);
+        ResourceLocation id = clean.indexOf(':') >= 0
+            ? new ResourceLocation(clean)
+            : new ResourceLocation((modId == null ? "minecraft" : modId).toLowerCase(java.util.Locale.ROOT), clean);
+        if (item.getRegistryName() == null) {
+            item.setRegistryName(id);
+        }
+        ForgeRegistries.ITEMS.register(item);
+        LegacyItemColors.registerIfColored(item);
+        return item;
+    }
+
+    public static Block registerBlock(Block block, String name) {
+        return registerBlock(block, new ItemBlock(block), name);
+    }
+
+    public static Block registerBlock(Block block, Class<? extends ItemBlock> itemClass, String name) {
+        if (itemClass == null) {
+            return registerBlock(block, (ItemBlock) null, name);
+        }
+        ItemBlock instantiated = instantiateItemBlock(itemClass, block);
+        return registerBlock(block, instantiated != null ? instantiated : new ItemBlock(block), name);
+    }
+
+    private static ItemBlock instantiateItemBlock(Class<? extends ItemBlock> itemClass, Block block) {
+        /* $ITEM_BLOCK_DISPATCH */
+        return null;
+    }
+
+    public static Block registerBlock(Block block, ItemBlock itemBlock, String name) {
+        ResourceLocation id = qualify(name);
+        if (block.getRegistryName() == null) {
+            block.setRegistryName(id);
+        }
+        ForgeRegistries.BLOCKS.register(block);
+        if (itemBlock != null) {
+            if (itemBlock.getRegistryName() == null) {
+                itemBlock.setRegistryName(block.getRegistryName());
+            }
+            ForgeRegistries.ITEMS.register(itemBlock);
+        }
+        trackRegisteredBlock(block);
+        return block;
+    }
+
+    public static void registerTileEntity(Class<? extends net.minecraft.tileentity.TileEntity> tileEntityClass, String id) {
+        if (tileEntityClass == null) {
+            return;
+        }
+        if (net.minecraft.tileentity.TileEntity.getKey(tileEntityClass) == null) {
+            GameRegistry.registerTileEntity(tileEntityClass, qualify(id));
+        }
+    }
+
+    public static void registerTileEntityWithAlternatives(Class<? extends net.minecraft.tileentity.TileEntity> tileEntityClass, String id, String... alternatives) {
+        registerTileEntity(tileEntityClass, id);
+    }
+
+    public static Block findBlock(String modId, String name) {
+        if (modId == null || name == null) {
+            return null;
+        }
+        return ForgeRegistries.BLOCKS.getValue(new ResourceLocation(modId.toLowerCase(java.util.Locale.ROOT), name.toLowerCase(java.util.Locale.ROOT)));
+    }
+
+    public static Item findItem(String modId, String name) {
+        if (modId == null || name == null) {
+            return null;
+        }
+        return ForgeRegistries.ITEMS.getValue(new ResourceLocation(modId.toLowerCase(java.util.Locale.ROOT), name.toLowerCase(java.util.Locale.ROOT)));
+    }
+
+    public static boolean isModLoaded(String modId) {
+        if (modId == null) {
+            return false;
+        }
+        return Loader.isModLoaded(modId) || Loader.isModLoaded(modId.toLowerCase(java.util.Locale.ENGLISH));
+    }
+
+    public static void addRecipe(IRecipe recipe) {
+        if (recipe == null) {
+            return;
+        }
+        if (recipe.getRegistryName() == null) {
+            recipe.setRegistryName(qualify("recipe_" + (++recipeCounter)));
+        }
+        ForgeRegistries.RECIPES.register(recipe);
+    }
+
+    public static IRecipe addShapedRecipe(ItemStack output, Object... params) {
+        ResourceLocation id = qualify("shaped_" + (++recipeCounter));
+        ShapedOreRecipe recipe = new ShapedOreRecipe(id, LegacyItemStacks.nonNull(output), normalizeShapedRecipe(params));
+        recipe.setRegistryName(id);
+        ForgeRegistries.RECIPES.register(recipe);
+        return recipe;
+    }
+
+    public static Object[] normalizeShapedRecipe(Object... recipe) {
+        if (recipe == null || recipe.length == 0) {
+            return recipe;
+        }
+        boolean hasMirrored = recipe[0] instanceof Boolean;
+        Object mirroredVal = hasMirrored ? recipe[0] : null;
+        Object[] src;
+        int idx;
+        if (hasMirrored && recipe.length > 1 && recipe[1] instanceof Object[]) {
+            src = (Object[]) recipe[1];
+            idx = 0;
+        } else if (!hasMirrored && recipe.length == 1 && recipe[0] instanceof Object[]) {
+            src = (Object[]) recipe[0];
+            idx = 0;
+        } else {
+            src = recipe;
+            idx = hasMirrored ? 1 : 0;
+        }
+        java.util.List<String> rows = new java.util.ArrayList<String>();
+        if (idx < src.length && src[idx] instanceof String[]) {
+            for (String s : (String[]) src[idx++]) {
+                if (s != null) {
+                    rows.add(s);
+                }
+            }
+        } else {
+            while (idx < src.length && src[idx] instanceof String) {
+                rows.add((String) src[idx++]);
+            }
+        }
+        if (rows.isEmpty()) {
+            return recipe;
+        }
+        java.util.Set<Character> usedChars = new java.util.HashSet<Character>();
+        for (String row : rows) {
+            for (int c = 0; c < row.length(); c++) {
+                usedChars.add(Character.valueOf(row.charAt(c)));
+            }
+        }
+        java.util.Map<Character, Object> keyMap = new java.util.LinkedHashMap<Character, Object>();
+        int kvIdx = idx;
+        while (kvIdx + 1 < src.length && src[kvIdx] instanceof Character) {
+            Character key = (Character) src[kvIdx];
+            Object val = src[kvIdx + 1];
+            kvIdx += 2;
+            if (key.charValue() == ' ' || !usedChars.contains(key)) {
+                continue;
+            }
+            keyMap.put(key, val);
+        }
+        if (kvIdx != src.length) {
+            return recipe;
+        }
+        java.util.List<Object> out = new java.util.ArrayList<Object>();
+        if (hasMirrored) {
+            out.add(mirroredVal);
+        }
+        for (String row : rows) {
+            StringBuilder sb = new StringBuilder(row.length());
+            for (int c = 0; c < row.length(); c++) {
+                char ch = row.charAt(c);
+                sb.append(keyMap.containsKey(Character.valueOf(ch)) ? ch : ' ');
+            }
+            out.add(sb.toString());
+        }
+        for (java.util.Map.Entry<Character, Object> entry : keyMap.entrySet()) {
+            out.add(entry.getKey());
+            out.add(entry.getValue());
+        }
+        return out.toArray();
+    }
+
+    public static void addShapelessRecipe(ItemStack output, Object... params) {
+        ResourceLocation id = qualify("shapeless_" + (++recipeCounter));
+        ShapelessOreRecipe recipe = new ShapelessOreRecipe(id, LegacyItemStacks.nonNull(output), params);
+        recipe.setRegistryName(id);
+        ForgeRegistries.RECIPES.register(recipe);
+    }
+
+    public static void addSmelting(Item input, ItemStack output, float xp) {
+        GameRegistry.addSmelting(input, LegacyItemStacks.nonNull(output), xp);
+    }
+
+    public static void addSmelting(Block input, ItemStack output, float xp) {
+        GameRegistry.addSmelting(input, LegacyItemStacks.nonNull(output), xp);
+    }
+
+    public static void addSmelting(ItemStack input, ItemStack output, float xp) {
+        GameRegistry.addSmelting(LegacyItemStacks.nonNull(input), LegacyItemStacks.nonNull(output), xp);
+    }
+
+    public static Object[] getOreRecipeInputArray(NonNullList<Ingredient> ingredients) {
+        if (ingredients == null) {
+            return new Object[0];
+        }
+        Object[] out = new Object[ingredients.size()];
+        for (int i = 0; i < ingredients.size(); i++) {
+            out[i] = unwrapIngredient(ingredients.get(i));
+        }
+        return out;
+    }
+
+    public static java.util.ArrayList<Object> getOreRecipeInputList(NonNullList<Ingredient> ingredients) {
+        java.util.ArrayList<Object> out = new java.util.ArrayList<Object>();
+        if (ingredients == null) {
+            return out;
+        }
+        for (Ingredient ing : ingredients) {
+            Object unwrapped = unwrapIngredient(ing);
+            if (unwrapped != null) {
+                out.add(unwrapped);
+            }
+        }
+        return out;
+    }
+
+    private static Object unwrapIngredient(Ingredient ing) {
+        if (ing == null || ing == Ingredient.EMPTY) {
+            return null;
+        }
+        ItemStack[] matching = ing.getMatchingStacks();
+        if (matching == null || matching.length == 0) {
+            return null;
+        }
+        return matching.length == 1 ? matching[0] : java.util.Arrays.asList(matching);
+    }
+
+    private static ItemStack firstMatchingStack(Ingredient ing) {
+        if (ing == null || ing == Ingredient.EMPTY) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack[] matching = ing.getMatchingStacks();
+        return (matching != null && matching.length > 0 && matching[0] != null) ? matching[0] : ItemStack.EMPTY;
+    }
+
+    public static ItemStack[] getRecipeItemStackArray(NonNullList<Ingredient> ingredients) {
+        if (ingredients == null) {
+            return new ItemStack[0];
+        }
+        ItemStack[] out = new ItemStack[ingredients.size()];
+        for (int i = 0; i < ingredients.size(); i++) {
+            out[i] = firstMatchingStack(ingredients.get(i));
+        }
+        return out;
+    }
+
+    public static java.util.List<ItemStack> getRecipeItemStackList(NonNullList<Ingredient> ingredients) {
+        java.util.List<ItemStack> out = new java.util.ArrayList<ItemStack>();
+        if (ingredients == null) {
+            return out;
+        }
+        for (Ingredient ing : ingredients) {
+            if (ing != null && ing != Ingredient.EMPTY) {
+                out.add(firstMatchingStack(ing));
+            }
+        }
+        return out;
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    private static final class ClientStateHooks {
+        private static final net.minecraft.client.renderer.block.statemap.IStateMapper EMPTY_MAPPER =
+            new net.minecraft.client.renderer.block.statemap.IStateMapper() {
+                @Override
+                public java.util.Map<net.minecraft.block.state.IBlockState, net.minecraft.client.renderer.block.model.ModelResourceLocation> putStateModelLocations(Block blockIn) {
+                    return java.util.Collections.<net.minecraft.block.state.IBlockState, net.minecraft.client.renderer.block.model.ModelResourceLocation>emptyMap();
+                }
+            };
+
+        static void register() {
+            net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(new ClientStateHooks());
+        }
+
+        @net.minecraftforge.fml.common.eventhandler.SubscribeEvent(priority = net.minecraftforge.fml.common.eventhandler.EventPriority.LOWEST)
+        public void onRegisterModels(net.minecraftforge.client.event.ModelRegistryEvent event) {
+            java.util.List<Block> blocksSnapshot;
+            java.util.Set<Block> customMappedSnapshot;
+            synchronized (REGISTERED_BLOCKS) {
+                blocksSnapshot = new java.util.ArrayList<Block>(REGISTERED_BLOCKS);
+                customMappedSnapshot = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Block, Boolean>());
+                customMappedSnapshot.addAll(CUSTOM_STATE_MAPPED_BLOCKS);
+            }
+            for (Block block : blocksSnapshot) {
+                if (block == null || customMappedSnapshot.contains(block)) {
+                    continue;
+                }
+                try {
+                    net.minecraft.util.EnumBlockRenderType renderType = block.getRenderType(block.getDefaultState());
+                    if (renderType == net.minecraft.util.EnumBlockRenderType.INVISIBLE) {
+                        net.minecraftforge.client.model.ModelLoader.setCustomStateMapper(block, EMPTY_MAPPER);
+                        Item item = Item.getItemFromBlock(block);
+                        net.minecraft.util.ResourceLocation regName = block.getRegistryName();
+                        if (item != net.minecraft.init.Items.AIR && regName != null
+                            && !hasItemModelResource(regName) && !hasInventoryBlockState(regName)) {
+                            net.minecraft.client.renderer.block.model.ModelBakery.registerItemVariants(item);
+                        }
+                    } else if (renderType == net.minecraft.util.EnumBlockRenderType.ENTITYBLOCK_ANIMATED) {
+                        net.minecraft.util.ResourceLocation regName = block.getRegistryName();
+                        if (regName != null && !hasBlockStateResource(regName)) {
+                            net.minecraftforge.client.model.ModelLoader.setCustomStateMapper(block, EMPTY_MAPPER);
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+
+        private static boolean hasBlockStateResource(net.minecraft.util.ResourceLocation regName) {
+            return hasResource(new net.minecraft.util.ResourceLocation(
+                regName.getResourceDomain(),
+                "blockstates/" + regName.getResourcePath() + ".json"
+            ));
+        }
+
+        private static boolean hasItemModelResource(net.minecraft.util.ResourceLocation regName) {
+            return hasResource(new net.minecraft.util.ResourceLocation(
+                regName.getResourceDomain(),
+                "models/item/" + regName.getResourcePath() + ".json"
+            ));
+        }
+
+        private static boolean hasResource(net.minecraft.util.ResourceLocation loc) {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            if (mc == null || mc.getResourceManager() == null) {
+                return false;
+            }
+            try {
+                net.minecraft.client.resources.IResource res = mc.getResourceManager().getResource(loc);
+                if (res != null) {
+                    try {
+                        res.close();
+                    } catch (java.io.IOException ignored) {
+                    }
+                    return true;
+                }
+            } catch (java.io.IOException ignored) {
+                return false;
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+            return false;
+        }
+
+        private static boolean hasInventoryBlockState(net.minecraft.util.ResourceLocation regName) {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            if (mc == null || mc.getResourceManager() == null) {
+                return false;
+            }
+            net.minecraft.util.ResourceLocation bsLoc = new net.minecraft.util.ResourceLocation(
+                regName.getResourceDomain(),
+                "blockstates/" + regName.getResourcePath() + ".json"
+            );
+            net.minecraft.client.resources.IResource res = null;
+            try {
+                res = mc.getResourceManager().getResource(bsLoc);
+                if (res == null) {
+                    return false;
+                }
+                java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(res.getInputStream(), "UTF-8")
+                );
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.indexOf("\"inventory\"") >= 0) {
+                        return true;
+                    }
+                }
+            } catch (java.io.IOException ignored) {
+                return false;
+            } catch (RuntimeException ignored) {
+                return false;
+            } finally {
+                if (res != null) {
+                    try {
+                        res.close();
+                    } catch (java.io.IOException ignored) {
+                    }
+                }
+            }
+            return false;
+        }
+    }
+}

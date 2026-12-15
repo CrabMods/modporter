@@ -1,0 +1,99 @@
+package $C;
+
+import net.minecraft.enchantment.Enchantment;
+import net.minecraft.enchantment.EnumEnchantmentType;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
+
+public final class LegacyEnchantments {
+    private LegacyEnchantments() {}
+
+    public static Enchantment.Rarity rarityFromWeight(int weight) {
+        if (weight >= 10) {
+            return Enchantment.Rarity.COMMON;
+        }
+        if (weight >= 5) {
+            return Enchantment.Rarity.UNCOMMON;
+        }
+        if (weight >= 2) {
+            return Enchantment.Rarity.RARE;
+        }
+        return Enchantment.Rarity.VERY_RARE;
+    }
+
+    public static EntityEquipmentSlot[] slotsForType(EnumEnchantmentType type) {
+        if (type == null) {
+            return EntityEquipmentSlot.values();
+        }
+        switch (type) {
+            case ARMOR_HEAD:
+                return new EntityEquipmentSlot[] { EntityEquipmentSlot.HEAD };
+            case ARMOR_CHEST:
+                return new EntityEquipmentSlot[] { EntityEquipmentSlot.CHEST };
+            case ARMOR_LEGS:
+                return new EntityEquipmentSlot[] { EntityEquipmentSlot.LEGS };
+            case ARMOR_FEET:
+                return new EntityEquipmentSlot[] { EntityEquipmentSlot.FEET };
+            case ARMOR:
+                return new EntityEquipmentSlot[] {
+                    EntityEquipmentSlot.HEAD,
+                    EntityEquipmentSlot.CHEST,
+                    EntityEquipmentSlot.LEGS,
+                    EntityEquipmentSlot.FEET
+                };
+            case WEAPON:
+            case DIGGER:
+            case BOW:
+            case FISHING_ROD:
+                return new EntityEquipmentSlot[] { EntityEquipmentSlot.MAINHAND };
+            default:
+                return EntityEquipmentSlot.values();
+        }
+    }
+
+    public static void register(Enchantment enchantment, ResourceLocation name) {
+        if (enchantment == null) {
+            return;
+        }
+        if (name != null && enchantment.getRegistryName() == null) {
+            if ("minecraft".equals(name.getResourceDomain())) {
+                net.minecraftforge.fml.common.ModContainer active =
+                    net.minecraftforge.fml.common.Loader.instance().activeModContainer();
+                if (active != null && active.getModId() != null && !active.getModId().isEmpty()
+                    && !"minecraft".equalsIgnoreCase(active.getModId())) {
+                    name = new ResourceLocation(
+                        active.getModId().toLowerCase(java.util.Locale.ENGLISH),
+                        name.getResourcePath()
+                    );
+                }
+            }
+            enchantment.setRegistryName(name);
+        }
+        if (enchantment.getRegistryName() != null && !ForgeRegistries.ENCHANTMENTS.containsKey(enchantment.getRegistryName())) {
+            ForgeRegistries.ENCHANTMENTS.register(enchantment);
+        }
+    }
+
+    public static void addToBookList(Enchantment enchantment) {
+        // 1.12.2 exposes registered enchantments on books via isAllowedOnBooks().
+    }
+
+    public static Enchantment[] enchantmentsList() {
+        int size = 256;
+        for (Enchantment enchantment : Enchantment.REGISTRY) {
+            int id = Enchantment.getEnchantmentID(enchantment);
+            if (id >= size) {
+                size = id + 1;
+            }
+        }
+        Enchantment[] list = new Enchantment[size];
+        for (Enchantment enchantment : Enchantment.REGISTRY) {
+            int id = Enchantment.getEnchantmentID(enchantment);
+            if (id >= 0 && id < list.length) {
+                list[id] = enchantment;
+            }
+        }
+        return list;
+    }
+}

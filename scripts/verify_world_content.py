@@ -101,9 +101,17 @@ def source_drops(manifest):
     return checked
 
 
-def validate_sample(key, sample, originals=None):
+def validate_sample(key, sample, originals=None, canceled_drops=None, self_clearing=None, self_despawning=None, unplaceable_blocks=None):
     require(isinstance(sample, dict) and sample.get("clientLoaded") is True, f"Client did not load {key}")
     if key.startswith("BLOCK/"):
+        block_id = key.split("/", 1)[1]
+        if sample.get("unplaceable") is True:
+            require(block_id in (unplaceable_blocks or ()),
+                    f"Unexpected unplaceable block without manifest binding: {key}")
+            require(sample.get("expected") == block_id and "placed" not in sample,
+                    f"Invalid unplaceable block observation: {key}")
+            return
+        require("unplaceable" not in sample, f"Invalid unplaceable flag on placed block: {key}")
         block = sample.get("placed")
         require(isinstance(block, str) and ID.fullmatch(block) and block != "minecraft:air",
                 f"Missing actual placement of {key}")
@@ -112,8 +120,29 @@ def validate_sample(key, sample, originals=None):
         require(type(sample.get("serverTicks")) is int and sample["serverTicks"] > 0,
                 f"Missing server ticks for {key}")
         if key.startswith("ITEM/"):
+            if sample.get("selfCleared") is True:
+                item = key.split("/", 1)[1]
+                require(item in (self_clearing or ()), f"Unexpected self-clearing item without manifest binding: {key}")
+                require(sample.get("held") is False and sample.get("inputs") == [] and sample.get("serverTicks") >= 10,
+                        f"Invalid self-clearing observation: {key}")
+                if sample.get("dropCancelled") is True and "replacement" not in sample:
+                    require(item in (canceled_drops or ()) and sample.get("onGround") is False,
+                            f"Invalid self-clearing canceled drop: {key}")
+                else:
+                    require(sample.get("onGround") is True, f"Missing onGround observation for {key}")
+                return
+            if "floorContact" in sample:
+                require(sample["floorContact"] == "NATIVE_MOVE_NO_DISPLACEMENT" and sample.get("onGround") is True
+                        and "replacement" not in sample and "dropType" not in sample,
+                        f"Invalid stationary drop collision evidence for {key}")
             require(sample.get("inputs") == INPUTS, f"Missing or repeated interaction targets for {key}")
             require(sample.get("held") is True, f"Missing held observation for {key}")
+            if sample.get("dropCancelled") is True and "replacement" not in sample:
+                item = key.split("/", 1)[1]
+                require(item in (canceled_drops or ()), f"Unexpected canceled drop without manifest binding: {key}")
+                require(sample.get("onGround") is False and sample.get("serverTicks") >= 10,
+                        f"Invalid canceled drop observation: {key}")
+                return
             if "replacement" not in sample:
                 require(sample.get("onGround") is True, f"Missing onGround observation for {key}")
                 return
@@ -127,6 +156,10 @@ def validate_sample(key, sample, originals=None):
                     replacement.get("dropCancelled") is True and _position(replacement.get("position")) and
                     sample["serverTicks"] >= 10 and sample["uuid"] != source["uuid"],
                     f"Target did not reproduce the original drop replacement for {key}")
+        elif sample.get("selfDespawned") is True:
+            mob = key.split("/", 1)[1]
+            require(mob in (self_despawning or ()), f"Unexpected self-despawning mob without manifest binding: {key}")
+            require(sample.get("serverTicks") >= 10, f"Invalid self-despawning observation: {key}")
 
 
 def inherited(number, line, reviewed):
@@ -136,7 +169,7 @@ def inherited(number, line, reviewed):
                               r"|Failed to create screen for menu type:|\[ModPorterContent\])", line))
 
 
-def parse(path, reviewed=(), originals=None):
+def parse(path, reviewed=(), originals=None, canceled_drops=None, self_clearing=None, self_despawning=None, unplaceable_blocks=None):
     inventory = None
     observations = {}
     namespace = None
@@ -170,7 +203,7 @@ def parse(path, reviewed=(), originals=None):
             elif action == "OK":
                 require(active == left, f"Unbound content observation: {left}")
                 sample = json.loads(right)
-                validate_sample(left, sample, originals)
+                validate_sample(left, sample, originals, canceled_drops, self_clearing, self_despawning, unplaceable_blocks)
                 observations[left] = sample
                 active = None
             elif action == "RESTORED":
@@ -191,11 +224,47 @@ def parse(path, reviewed=(), originals=None):
 def verify(logs, harness=None, manifest=None, namespace=None, reviewed=None):
     result = None
     originals = source_drops(manifest)
+    canceled_drops = set((manifest or {}).get("expectedCanceledDrops") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in canceled_drops), "Invalid expectedCanceledDrops")
+    self_clearing = set((manifest or {}).get("expectedSelfClearingItems") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in self_clearing), "Invalid expectedSelfClearingItems")
+    self_despawning = set((manifest or {}).get("expectedSelfDespawningMobs") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in self_despawning), "Invalid expectedSelfDespawningMobs")
+    unplaceable_blocks = set((manifest or {}).get("expectedUnplaceableBlocks") or ())
+    require(all(isinstance(s, str) and ID.fullmatch(s) for s in unplaceable_blocks), "Invalid expectedUnplaceableBlocks")
     for log in logs:
-        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals)
+        observed = parse(log, (reviewed or {}).get(Path(log), ()), originals, canceled_drops, self_clearing, self_despawning, unplaceable_blocks)
         require(result is None or result == observed, "Console and game registry evidence disagree")
         result = observed
     require(result is not None, "Missing registry evidence")
+    if unplaceable_blocks:
+        observed_unplaceable = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("BLOCK/") and s.get("unplaceable") is True
+        }
+        require(observed_unplaceable == unplaceable_blocks,
+                f"Expected unplaceable blocks mismatch: {sorted(observed_unplaceable ^ unplaceable_blocks)}")
+    if canceled_drops:
+        observed_canceled = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("ITEM/") and s.get("dropCancelled") is True and "replacement" not in s
+        }
+        require(observed_canceled == canceled_drops,
+                f"Expected canceled drops mismatch: {sorted(observed_canceled ^ canceled_drops)}")
+    if self_clearing:
+        observed_self_clearing = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("ITEM/") and s.get("selfCleared") is True
+        }
+        require(observed_self_clearing == self_clearing,
+                f"Expected self-clearing items mismatch: {sorted(observed_self_clearing ^ self_clearing)}")
+    if self_despawning:
+        observed_self_despawning = {
+            k.split("/", 1)[1] for k, s in result["observations"].items()
+            if k.startswith("MOB/") and s.get("selfDespawned") is True
+        }
+        require(observed_self_despawning == self_despawning,
+                f"Expected self-despawning mobs mismatch: {sorted(observed_self_despawning ^ self_despawning)}")
     if originals:
         used = {key.split("/", 1)[1] for key, sample in result["observations"].items()
                 if key.startswith("ITEM/") and "replacement" in sample}

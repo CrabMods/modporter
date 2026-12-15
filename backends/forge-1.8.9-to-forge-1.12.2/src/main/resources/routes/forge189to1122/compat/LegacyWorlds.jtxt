@@ -1,0 +1,667 @@
+// AT: public net.minecraft.block.Block func_149672_a(Lnet/minecraft/block/SoundType;)Lnet/minecraft/block/Block; # setSoundType
+// AT: public net.minecraft.world.gen.ChunkGeneratorFlat field_82696_f # structureGenerators
+// AT: public net.minecraft.world.gen.structure.StructureComponent field_74885_f # coordBaseMode
+package $C;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.EnumPushReaction;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.creativetab.CreativeTabs;
+import net.minecraft.dispenser.IBlockSource;
+import net.minecraft.init.Items;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumBlockRenderType;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.NonNullList;
+import net.minecraft.util.math.AxisAlignedBB;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3i;
+import net.minecraft.world.IBlockAccess;
+import net.minecraft.world.World;
+import net.minecraft.world.WorldProvider;
+import net.minecraft.world.biome.Biome;
+import net.minecraft.world.chunk.IChunkProvider;
+import net.minecraft.world.gen.structure.StructureBoundingBox;
+import net.minecraftforge.common.ForgeChunkManager;
+import net.minecraftforge.fml.common.FMLCommonHandler;
+import net.minecraftforge.fml.common.registry.ForgeRegistries;
+import net.minecraftforge.fml.relauncher.Side;
+import net.minecraftforge.fml.relauncher.SideOnly;
+
+public final class LegacyWorlds {
+    private static final Map<Block, AxisAlignedBB> LEGACY_BOUNDS =
+        Collections.synchronizedMap(new IdentityHashMap<Block, AxisAlignedBB>());
+    private static final java.util.Set<Object> CHUNK_CALLBACK_MODS =
+        Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>()));
+    private static final Map<Integer, net.minecraft.world.DimensionType> DIM_TYPES =
+        Collections.synchronizedMap(new java.util.HashMap<Integer, net.minecraft.world.DimensionType>());
+    private static final Map<Class<? extends WorldProvider>, net.minecraft.world.DimensionType> PROVIDER_DIM_TYPES =
+        Collections.synchronizedMap(new java.util.HashMap<Class<? extends WorldProvider>, net.minecraft.world.DimensionType>());
+
+    private LegacyWorlds() {}
+
+    public static void markBlockForUpdate(World world, BlockPos pos) {
+        if (world == null || pos == null) {
+            return;
+        }
+        IBlockState state = world.getBlockState(pos);
+        world.notifyBlockUpdate(pos, state, state, 3);
+    }
+
+    public static int getBlockMetadata(IBlockSource source) {
+        if (source == null) {
+            return 0;
+        }
+        IBlockState state = source.getBlockState();
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    public static IBlockState orBlockState(IBlockState state, IBlockAccess world, BlockPos pos) {
+        return state != null ? state : (world != null && pos != null ? world.getBlockState(pos) : null);
+    }
+
+    public static AxisAlignedBB worldSpaceBox(AxisAlignedBB bb, BlockPos pos) {
+        if (bb == null || bb == Block.NULL_AABB) {
+            return null;
+        }
+        return pos == null ? bb : bb.offset(pos);
+    }
+
+    public static AxisAlignedBB localSpaceBox(AxisAlignedBB bb, BlockPos pos) {
+        if (bb == null) {
+            return Block.NULL_AABB;
+        }
+        return pos == null ? bb : bb.offset(-pos.getX(), -pos.getY(), -pos.getZ());
+    }
+
+    public static int legacyRenderType(EnumBlockRenderType type) {
+        if (type == null) {
+            return 3;
+        }
+        switch (type) {
+            case INVISIBLE: return -1;
+            case LIQUID: return 1;
+            case ENTITYBLOCK_ANIMATED: return 2;
+            case MODEL:
+            default: return 3;
+        }
+    }
+
+    public static EnumBlockRenderType enumRenderType(int legacyType) {
+        switch (legacyType) {
+            case -1: return EnumBlockRenderType.INVISIBLE;
+            case 1: return EnumBlockRenderType.LIQUID;
+            case 2: return EnumBlockRenderType.ENTITYBLOCK_ANIMATED;
+            case 3:
+            default: return EnumBlockRenderType.MODEL;
+        }
+    }
+
+    public static void setBlockBounds(Block block, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        if (block != null) {
+            LEGACY_BOUNDS.put(block, new AxisAlignedBB(minX, minY, minZ, maxX, maxY, maxZ));
+        }
+    }
+
+    public static AxisAlignedBB getBlockBounds(Block block) {
+        AxisAlignedBB box = block != null ? LEGACY_BOUNDS.get(block) : null;
+        return box != null ? box : Block.FULL_BLOCK_AABB;
+    }
+
+    public static void setBlockBoundsBasedOnState(Block block, IBlockAccess world, BlockPos pos) {
+    }
+
+    public static double minX(Block block) { return getBlockBounds(block).minX; }
+    public static double minY(Block block) { return getBlockBounds(block).minY; }
+    public static double minZ(Block block) { return getBlockBounds(block).minZ; }
+    public static double maxX(Block block) { return getBlockBounds(block).maxX; }
+    public static double maxY(Block block) { return getBlockBounds(block).maxY; }
+    public static double maxZ(Block block) { return getBlockBounds(block).maxZ; }
+
+    public static <T extends Block> T setSoundType(T block, net.minecraft.block.SoundType sound) {
+        if (block != null && sound != null) {
+            block.setSoundType(sound);
+        }
+        return block;
+    }
+
+    public static float getBlockHardness(Block block, World world, BlockPos pos) {
+        if (block == null) {
+            return 0.0F;
+        }
+        IBlockState state = (world != null && pos != null) ? world.getBlockState(pos) : block.getDefaultState();
+        return block.getBlockHardness(state, world, pos);
+    }
+
+    public static double setMinX(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(v, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMinY(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, v, b.minZ, b.maxX, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMinZ(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, v, b.maxX, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMaxX(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, b.minZ, v, b.maxY, b.maxZ));
+        return v;
+    }
+
+    public static double setMaxY(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, b.minZ, b.maxX, v, b.maxZ));
+        return v;
+    }
+
+    public static double setMaxZ(Block block, double v) {
+        AxisAlignedBB b = getBlockBounds(block);
+        if (block != null) LEGACY_BOUNDS.put(block, new AxisAlignedBB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, v));
+        return v;
+    }
+
+    public static EnumPushReaction pushReaction(int legacyFlag) {
+        switch (legacyFlag) {
+            case 1: return EnumPushReaction.DESTROY;
+            case 2: return EnumPushReaction.BLOCK;
+            case 3: return EnumPushReaction.IGNORE;
+            case 0:
+            default: return EnumPushReaction.NORMAL;
+        }
+    }
+
+    public static Vec3i structureCenter(StructureBoundingBox box) {
+        if (box == null) {
+            return BlockPos.ORIGIN;
+        }
+        return new BlockPos(
+            box.minX + (box.maxX - box.minX + 1) / 2,
+            box.minY + (box.maxY - box.minY + 1) / 2,
+            box.minZ + (box.maxZ - box.minZ + 1) / 2
+        );
+    }
+
+    public static boolean hasSolidTopSurface(IBlockAccess world, BlockPos pos) {
+        return world != null && pos != null && world.getBlockState(pos).isSideSolid(world, pos, EnumFacing.UP);
+    }
+
+    public static boolean chunkExists(IChunkProvider provider, int x, int z) {
+        return provider != null && provider.getLoadedChunk(x, z) != null;
+    }
+
+    public static String dimensionName(WorldProvider provider) {
+        if (provider == null) {
+            return "Overworld";
+        }
+        int dim = provider.getDimension();
+        if (dim == -1) return "Nether";
+        if (dim == 1) return "The End";
+        if (dim == 0) return "Overworld";
+        return provider.getDimensionType().getName();
+    }
+
+    public static int blockColor(Block block, IBlockAccess world, BlockPos pos, int tintIndex) {
+        return 0xFFFFFF;
+    }
+
+    public static void getSubBlocks(Block block, CreativeTabs tab, List<ItemStack> out) {
+        if (block == null || out == null) {
+            return;
+        }
+        if (out instanceof NonNullList) {
+            block.getSubBlocks(tab, (NonNullList<ItemStack>) out);
+        } else {
+            NonNullList<ItemStack> tmp = NonNullList.create();
+            block.getSubBlocks(tab, tmp);
+            out.addAll(tmp);
+        }
+    }
+
+    public static Biome[] allBiomes() {
+        int maxId = 255;
+        for (Biome biome : ForgeRegistries.BIOMES.getValuesCollection()) {
+            if (biome != null) {
+                int id = Biome.getIdForBiome(biome);
+                if (id > maxId) {
+                    maxId = id;
+                }
+            }
+        }
+        Biome[] out = new Biome[maxId + 1];
+        for (Biome biome : ForgeRegistries.BIOMES.getValuesCollection()) {
+            if (biome != null) {
+                int id = Biome.getIdForBiome(biome);
+                if (id >= 0 && id < out.length) {
+                    out[id] = biome;
+                }
+            }
+        }
+        return out;
+    }
+
+    public static IBlockAccess stateOverlayAccess(final IBlockAccess world, final BlockPos targetPos, final IBlockState state) {
+        if (world == null || state == null || targetPos == null) {
+            return world;
+        }
+        IBlockState existing = world.getBlockState(targetPos);
+        if (existing != null && existing.getBlock() == state.getBlock()) {
+            return world;
+        }
+        return new IBlockAccess() {
+            @Override
+            public net.minecraft.tileentity.TileEntity getTileEntity(BlockPos pos) {
+                return world.getTileEntity(pos);
+            }
+
+            @Override
+            @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+            public int getCombinedLight(BlockPos pos, int lightValue) {
+                return world.getCombinedLight(pos, lightValue);
+            }
+
+            @Override
+            public IBlockState getBlockState(BlockPos pos) {
+                return targetPos.equals(pos) ? state : world.getBlockState(pos);
+            }
+
+            @Override
+            public boolean isAirBlock(BlockPos pos) {
+                return targetPos.equals(pos) ? state.getBlock().isAir(state, world, pos) : world.isAirBlock(pos);
+            }
+
+            @Override
+            @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+            public Biome getBiome(BlockPos pos) {
+                return world.getBiome(pos);
+            }
+
+            @Override
+            public int getStrongPower(BlockPos pos, EnumFacing direction) {
+                return world.getStrongPower(pos, direction);
+            }
+
+            @Override
+            @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+            public net.minecraft.world.WorldType getWorldType() {
+                return world.getWorldType();
+            }
+
+            @Override
+            public boolean isSideSolid(BlockPos pos, EnumFacing side, boolean _default) {
+                return world.isSideSolid(pos, side, _default);
+            }
+        };
+    }
+
+    public static void noop(Object... ignored) {
+    }
+
+    public static String sanitizeStateName(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "value";
+        }
+        String lower = raw.toLowerCase(java.util.Locale.ENGLISH);
+        StringBuilder sb = null;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+            if (!ok) {
+                if (sb == null) {
+                    sb = new StringBuilder(lower.length());
+                    sb.append(lower, 0, i);
+                }
+                sb.append('_');
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? lower : sb.toString();
+    }
+
+    public static void setForcedChunkLoadingCallback(Object mod, ForgeChunkManager.LoadingCallback callback) {
+        if (mod != null) {
+            CHUNK_CALLBACK_MODS.add(mod);
+        }
+        ForgeChunkManager.setForcedChunkLoadingCallback(mod, callback);
+    }
+
+    public static ForgeChunkManager.Ticket requestChunkTicket(Object mod, World world, ForgeChunkManager.Type type) {
+        if (mod == null || world == null || world.isRemote || type == null) {
+            return null;
+        }
+        if (!CHUNK_CALLBACK_MODS.contains(mod)) {
+            CHUNK_CALLBACK_MODS.add(mod);
+            ForgeChunkManager.setForcedChunkLoadingCallback(mod, null);
+        }
+        return ForgeChunkManager.requestTicket(mod, world, type);
+    }
+
+    public static java.io.File getDataDirectory(net.minecraft.server.MinecraftServer server) {
+        if (server != null) {
+            return server.getDataDirectory();
+        }
+        net.minecraft.server.MinecraftServer running = net.minecraftforge.fml.common.FMLCommonHandler.instance().getMinecraftServerInstance();
+        if (running != null) {
+            return running.getDataDirectory();
+        }
+        try {
+            java.io.File savesDir = net.minecraftforge.fml.common.FMLCommonHandler.instance().getSavesDirectory();
+            if (savesDir != null) {
+                java.io.File parent = savesDir.getParentFile();
+                return parent != null ? parent : savesDir;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        java.io.File configDir = net.minecraftforge.fml.common.Loader.instance().getConfigDir();
+        if (configDir != null && configDir.getParentFile() != null) {
+            return configDir.getParentFile();
+        }
+        return new java.io.File(".");
+    }
+
+    public static int blockColor(Block block) {
+        return 0xFFFFFF;
+    }
+
+    public static int getDamageValue(Block block, World world, BlockPos pos) {
+        if (block == null || world == null || pos == null) {
+            return 0;
+        }
+        IBlockState state = world.getBlockState(pos);
+        ItemStack picked = block.getItem(world, pos, state);
+        if (picked != null && !picked.isEmpty()) {
+            return picked.getItemDamage();
+        }
+        return block.damageDropped(state);
+    }
+
+    public static Item itemFromStack(ItemStack stack) {
+        return (stack == null || stack.isEmpty()) ? null : stack.getItem();
+    }
+
+    public static Item getItem(Block block, World world, BlockPos pos) {
+        if (block == null || world == null || pos == null) {
+            return null;
+        }
+        if (FMLCommonHandler.instance().getSide().isClient()) {
+            return ClientBlockItems.getItem(block, world, pos);
+        }
+        Item item = Item.getItemFromBlock(block);
+        return item == Items.AIR ? null : item;
+    }
+
+    @SideOnly(Side.CLIENT)
+    private static final class ClientBlockItems {
+        private static Item getItem(Block block, World world, BlockPos pos) {
+            return itemFromStack(block.getItem(world, pos, world.getBlockState(pos)));
+        }
+    }
+
+    public static boolean canPistonPush(Block block, World world, BlockPos pos, EnumFacing facing, boolean destroyBlocks) {
+        if (block == null || world == null || pos == null || facing == null) {
+            return false;
+        }
+        IBlockState state = world.getBlockState(pos);
+        if (state.getBlock() != block) {
+            state = block.getDefaultState();
+        }
+        return net.minecraft.block.BlockPistonBase.canPush(state, world, pos, facing, destroyBlocks, facing);
+    }
+
+    public static List<net.minecraft.world.gen.structure.MapGenStructure> flatStructureGenerators(
+        net.minecraft.world.gen.ChunkGeneratorFlat gen
+    ) {
+        if (gen == null || gen.structureGenerators == null) {
+            return new ArrayList<net.minecraft.world.gen.structure.MapGenStructure>();
+        }
+        return new ArrayList<net.minecraft.world.gen.structure.MapGenStructure>(gen.structureGenerators.values());
+    }
+
+    public static java.util.Set<net.minecraft.util.math.ChunkPos> activeChunkSet(World world) {
+        java.util.Set<net.minecraft.util.math.ChunkPos> out =
+            new java.util.LinkedHashSet<net.minecraft.util.math.ChunkPos>();
+        if (world == null) {
+            return out;
+        }
+        out.addAll(world.getPersistentChunks().keySet());
+        if (world instanceof net.minecraft.world.WorldServer) {
+            java.util.Iterator<net.minecraft.world.chunk.Chunk> it =
+                ((net.minecraft.world.WorldServer) world).getPlayerChunkMap().getChunkIterator();
+            while (it.hasNext()) {
+                net.minecraft.world.chunk.Chunk chunk = it.next();
+                if (chunk != null) {
+                    out.add(chunk.getPos());
+                }
+            }
+        }
+        return out;
+    }
+
+    public static void notifyBlockOfStateChange(World world, BlockPos pos, Block blockType) {
+        if (world != null && pos != null) {
+            world.neighborChanged(pos, blockType, pos);
+        }
+    }
+
+    public static void addModAccessTransformerJar(java.util.jar.JarFile jar) throws java.io.IOException {
+        if (jar == null) {
+            return;
+        }
+        java.util.jar.Manifest manifest = jar.getManifest();
+        if (manifest == null) {
+            return;
+        }
+        String atList = manifest.getMainAttributes().getValue(
+            net.minecraftforge.fml.common.asm.transformers.ModAccessTransformer.FMLAT
+        );
+        if (atList != null && !atList.trim().isEmpty()) {
+            net.minecraftforge.fml.common.asm.transformers.ModAccessTransformer.addJar(jar, atList);
+        }
+    }
+
+    public static IBlockState defaultStateOrAir(Block block) {
+        return block == null ? net.minecraft.init.Blocks.AIR.getDefaultState() : block.getDefaultState();
+    }
+
+    public static net.minecraft.entity.player.EntityPlayer getClosestPlayer(World world, net.minecraft.entity.Entity entity, double dist) {
+        return (world == null || entity == null) ? null : world.getClosestPlayerToEntity(entity, dist);
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static net.minecraft.entity.player.EntityPlayer getClosestPlayer(World world, net.minecraft.client.particle.Particle p, double dist) {
+        if (world == null || p == null) {
+            return null;
+        }
+        return world.getClosestPlayer(
+            LegacyParticles.posX(p),
+            LegacyParticles.posY(p),
+            LegacyParticles.posZ(p),
+            dist,
+            false
+        );
+    }
+
+    @net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+    public static int getMixedBrightnessForBlock(Block block, IBlockAccess world, BlockPos pos) {
+        return (world != null && pos != null) ? world.getBlockState(pos).getPackedLightmapCoords(world, pos) : 0;
+    }
+
+    public static boolean isBlockSolid(Block block, IBlockAccess world, BlockPos pos, EnumFacing side) {
+        if (world != null && pos != null) {
+            return world.getBlockState(pos).getMaterial().isSolid();
+        }
+        return block != null && block.getDefaultState().getMaterial().isSolid();
+    }
+
+    public static int getMetadataWithOffset(
+        net.minecraft.world.gen.structure.StructureComponent comp,
+        Block block,
+        int meta
+    ) {
+        if (comp == null || comp.coordBaseMode == null || comp.coordBaseMode == EnumFacing.SOUTH) {
+            return meta;
+        }
+        EnumFacing facing = comp.coordBaseMode;
+        if (block instanceof net.minecraft.block.BlockStairs) {
+            if (facing == EnumFacing.NORTH) {
+                if (meta == 2) return 3;
+                if (meta == 3) return 2;
+            } else if (facing == EnumFacing.WEST) {
+                if (meta == 0) return 2;
+                if (meta == 1) return 3;
+                if (meta == 2) return 0;
+                if (meta == 3) return 1;
+            } else if (facing == EnumFacing.EAST) {
+                if (meta == 0) return 2;
+                if (meta == 1) return 3;
+                if (meta == 2) return 1;
+                if (meta == 3) return 0;
+            }
+            return meta;
+        }
+        if (block instanceof net.minecraft.block.BlockDoor) {
+            if (facing == EnumFacing.WEST || facing == EnumFacing.EAST) {
+                return (meta + 1) & 3;
+            }
+            if (facing == EnumFacing.NORTH) {
+                return (meta + 2) & 3;
+            }
+            return meta;
+        }
+        if (facing == EnumFacing.NORTH) {
+            if (meta == 2) return 3;
+            if (meta == 3) return 2;
+        } else if (facing == EnumFacing.WEST) {
+            if (meta == 2) return 4;
+            if (meta == 3) return 5;
+            if (meta == 4) return 2;
+            if (meta == 5) return 3;
+        } else if (facing == EnumFacing.EAST) {
+            if (meta == 2) return 5;
+            if (meta == 3) return 4;
+            if (meta == 4) return 2;
+            if (meta == 5) return 3;
+        }
+        return meta;
+    }
+
+    private static net.minecraft.world.DimensionType findExistingDimensionType(int id) {
+        net.minecraft.world.DimensionType cached = DIM_TYPES.get(Integer.valueOf(id));
+        if (cached != null) {
+            return cached;
+        }
+        for (net.minecraft.world.DimensionType dt : net.minecraft.world.DimensionType.values()) {
+            if (dt.getId() == id) {
+                return dt;
+            }
+        }
+        return null;
+    }
+
+    public static boolean registerProviderType(int id, Class<? extends WorldProvider> provider, boolean keepLoaded) {
+        net.minecraft.world.DimensionType existing = findExistingDimensionType(id);
+        if (existing != null) {
+            DIM_TYPES.put(Integer.valueOf(id), existing);
+            if (provider != null) {
+                PROVIDER_DIM_TYPES.put(provider, existing);
+            }
+            return true;
+        }
+        if (provider == null) {
+            return false;
+        }
+        net.minecraft.world.DimensionType dt = net.minecraft.world.DimensionType.register(
+            "dim_" + id,
+            "_dim" + id,
+            id,
+            provider,
+            keepLoaded
+        );
+        DIM_TYPES.put(Integer.valueOf(id), dt);
+        PROVIDER_DIM_TYPES.put(provider, dt);
+        return true;
+    }
+
+    public static void registerDimension(int id, int providerType) {
+        if (net.minecraftforge.common.DimensionManager.isDimensionRegistered(id)) {
+            return;
+        }
+        net.minecraft.world.DimensionType dt = findExistingDimensionType(providerType);
+        if (dt == null) {
+            dt = net.minecraft.world.DimensionType.OVERWORLD;
+        }
+        net.minecraftforge.common.DimensionManager.registerDimension(id, dt);
+    }
+
+    public static net.minecraft.world.DimensionType dimensionTypeFor(WorldProvider provider) {
+        if (provider != null) {
+            net.minecraft.world.DimensionType byCls = PROVIDER_DIM_TYPES.get(provider.getClass());
+            if (byCls != null) {
+                return byCls;
+            }
+            net.minecraft.world.DimensionType byId = findExistingDimensionType(provider.getDimension());
+            if (byId != null) {
+                return byId;
+            }
+        }
+        return net.minecraft.world.DimensionType.OVERWORLD;
+    }
+
+    public static net.minecraft.world.gen.IChunkGenerator asChunkGenerator(final IChunkProvider provider) {
+        if (provider instanceof net.minecraft.world.gen.IChunkGenerator) {
+            return (net.minecraft.world.gen.IChunkGenerator) provider;
+        }
+        return new net.minecraft.world.gen.IChunkGenerator() {
+            @Override
+            public net.minecraft.world.chunk.Chunk generateChunk(int x, int z) {
+                return provider != null ? provider.provideChunk(x, z) : null;
+            }
+
+            @Override
+            public void populate(int x, int z) {
+            }
+
+            @Override
+            public boolean generateStructures(net.minecraft.world.chunk.Chunk chunkIn, int x, int z) {
+                return false;
+            }
+
+            @Override
+            public List<net.minecraft.world.biome.Biome.SpawnListEntry> getPossibleCreatures(
+                net.minecraft.entity.EnumCreatureType creatureType,
+                BlockPos pos
+            ) {
+                return Collections.emptyList();
+            }
+
+            @Override
+            public BlockPos getNearestStructurePos(World worldIn, String structureName, BlockPos position, boolean findUnexplored) {
+                return null;
+            }
+
+            @Override
+            public void recreateStructures(net.minecraft.world.chunk.Chunk chunkIn, int x, int z) {
+            }
+
+            @Override
+            public boolean isInsideStructure(World worldIn, String structureName, BlockPos pos) {
+                return false;
+            }
+        };
+    }
+}

@@ -1,0 +1,265 @@
+// AT: public-f net.minecraft.item.ItemStack field_151002_e # item
+// AT: public-f net.minecraft.item.ItemStack delegate # delegate
+// AT: public net.minecraft.item.ItemStack func_190923_F()V # updateEmptyState
+// AT: public net.minecraft.item.ItemTool field_77862_b # toolMaterial
+package $C;
+
+import java.util.List;
+import net.minecraft.creativetab.CreativeTabs;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemArmor;
+import net.minecraft.item.ItemMultiTexture;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.util.NonNullList;
+
+public final class LegacyItemStacks {
+    private LegacyItemStacks() {}
+
+    public static void setItem(ItemStack stack, Item item) {
+        if (stack == null || stack == ItemStack.EMPTY) {
+            return;
+        }
+        stack.item = item;
+        stack.delegate = item == null ? null : item.delegate;
+        stack.updateEmptyState();
+    }
+
+    public static Item setRepairItem(Item.ToolMaterial mat, Item item) {
+        if (mat != null && item != null) {
+            mat.setRepairItem(new ItemStack(item, 1, net.minecraftforge.oredict.OreDictionary.WILDCARD_VALUE));
+        }
+        return item;
+    }
+
+    public static Item setRepairItem(ItemArmor.ArmorMaterial mat, Item item) {
+        if (mat != null && item != null) {
+            mat.setRepairItem(new ItemStack(item, 1, net.minecraftforge.oredict.OreDictionary.WILDCARD_VALUE));
+        }
+        return item;
+    }
+
+    public static boolean isEmpty(ItemStack stack) {
+        return stack == null || stack.isEmpty();
+    }
+
+    public static ItemStack nonNull(ItemStack stack) {
+        return stack == null ? ItemStack.EMPTY : stack;
+    }
+
+    public static ItemStack fromItem(Item item) {
+        return item == null ? ItemStack.EMPTY : new ItemStack(item);
+    }
+
+    public static ItemStack copy(ItemStack stack) {
+        return stack == null || stack.isEmpty() ? ItemStack.EMPTY : stack.copy();
+    }
+
+    public static boolean areItemStacksEqual(ItemStack a, ItemStack b) {
+        if (isEmpty(a) && isEmpty(b)) {
+            return true;
+        }
+        if (isEmpty(a) || isEmpty(b)) {
+            return false;
+        }
+        return ItemStack.areItemStacksEqual(a, b);
+    }
+
+    public static boolean areItemsEqual(ItemStack a, ItemStack b) {
+        if (isEmpty(a) && isEmpty(b)) {
+            return true;
+        }
+        if (isEmpty(a) || isEmpty(b)) {
+            return false;
+        }
+        return ItemStack.areItemsEqual(a, b);
+    }
+
+    public static boolean areItemStackTagsEqual(ItemStack a, ItemStack b) {
+        if (isEmpty(a) && isEmpty(b)) {
+            return true;
+        }
+        if (isEmpty(a) || isEmpty(b)) {
+            return false;
+        }
+        return ItemStack.areItemStackTagsEqual(a, b);
+    }
+
+    public static boolean areItemsEqualIgnoreDurability(ItemStack a, ItemStack b) {
+        if (isEmpty(a) && isEmpty(b)) {
+            return true;
+        }
+        if (isEmpty(a) || isEmpty(b)) {
+            return false;
+        }
+        return ItemStack.areItemsEqualIgnoreDurability(a, b);
+    }
+
+    public static ItemStack loadFromNBT(NBTTagCompound compound) {
+        if (compound == null) {
+            return ItemStack.EMPTY;
+        }
+        return new ItemStack(compound);
+    }
+
+    public static NBTTagCompound getSubCompound(ItemStack stack, String key, boolean create) {
+        if (isEmpty(stack) || key == null) {
+            return null;
+        }
+        return create ? stack.getOrCreateSubCompound(key) : stack.getSubCompound(key);
+    }
+
+    public static NonNullList<ItemStack> asNonNullList(List<ItemStack> list) {
+        if (list instanceof NonNullList) {
+            return (NonNullList<ItemStack>) list;
+        }
+        NonNullList<ItemStack> out = NonNullList.create();
+        if (list != null) {
+            for (ItemStack s : list) {
+                out.add(nonNull(s));
+            }
+        }
+        return out;
+    }
+
+    public static NonNullList<ItemStack> toNonNullList(ItemStack[] arr) {
+        if (arr == null) {
+            return NonNullList.create();
+        }
+        NonNullList<ItemStack> out = NonNullList.withSize(arr.length, ItemStack.EMPTY);
+        for (int i = 0; i < arr.length; i++) {
+            out.set(i, nonNull(arr[i]));
+        }
+        return out;
+    }
+
+    public static void getSubItems(Item item, CreativeTabs tab, List<ItemStack> list) {
+        if (item == null || list == null) {
+            return;
+        }
+        CreativeTabs effective = (item.getCreativeTab() == tab || tab == CreativeTabs.SEARCH) ? tab : CreativeTabs.SEARCH;
+        if (list instanceof NonNullList) {
+            item.getSubItems(effective, (NonNullList<ItemStack>) list);
+            return;
+        }
+        NonNullList<ItemStack> tmp = NonNullList.create();
+        item.getSubItems(effective, tmp);
+        list.addAll(tmp);
+    }
+
+    public static ItemStack[] toArray(NonNullList<ItemStack> list) {
+        if (list == null) {
+            return new ItemStack[0];
+        }
+        ItemStack[] arr = new ItemStack[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            arr[i] = list.get(i);
+        }
+        return arr;
+    }
+
+    public static int armorSlotIndex(EntityEquipmentSlot slot) {
+        return slot == null ? 0 : 3 - slot.getIndex();
+    }
+
+    public static EntityEquipmentSlot armorSlotFromIndex(int legacyArmorType) {
+        switch (legacyArmorType) {
+            case 1: return EntityEquipmentSlot.CHEST;
+            case 2: return EntityEquipmentSlot.LEGS;
+            case 3: return EntityEquipmentSlot.FEET;
+            case 0:
+            default: return EntityEquipmentSlot.HEAD;
+        }
+    }
+
+    public static int postInc(ItemStack stack) {
+        int prev = stack.getCount();
+        stack.setCount(prev + 1);
+        return prev;
+    }
+
+    public static int preInc(ItemStack stack) {
+        int next = stack.getCount() + 1;
+        stack.setCount(next);
+        return next;
+    }
+
+    public static int postDec(ItemStack stack) {
+        int prev = stack.getCount();
+        stack.setCount(prev - 1);
+        return prev;
+    }
+
+    public static int preDec(ItemStack stack) {
+        int next = stack.getCount() - 1;
+        stack.setCount(next);
+        return next;
+    }
+
+    public static ItemMultiTexture.Mapper itemMultiTextureMapper(final com.google.common.base.Function<ItemStack, String> fn) {
+        return new ItemMultiTexture.Mapper() {
+            @Override
+            public String apply(ItemStack stack) {
+                if (fn == null) {
+                    return "";
+                }
+                String res = fn.apply(stack);
+                return res != null ? res : "";
+            }
+        };
+    }
+
+    public static int[] getOreIDs(ItemStack stack) {
+        return isEmpty(stack) ? new int[0] : net.minecraftforge.oredict.OreDictionary.getOreIDs(stack);
+    }
+
+    public static NonNullList<ItemStack> asList(ItemStack[] stacks) {
+        return toNonNullList(stacks);
+    }
+
+    public static Item.ToolMaterial getToolMaterial(net.minecraft.item.ItemTool tool) {
+        return tool == null ? null : tool.toolMaterial;
+    }
+
+    public static void readFromNBT(ItemStack target, NBTTagCompound nbt) {
+        if (target == null || target == ItemStack.EMPTY || nbt == null) {
+            return;
+        }
+        ItemStack parsed = new ItemStack(nbt);
+        target.item = parsed.getItem();
+        target.delegate = target.item == null ? null : target.item.delegate;
+        target.setCount(parsed.getCount());
+        target.setItemDamage(parsed.getItemDamage());
+        target.setTagCompound(parsed.getTagCompound());
+        target.updateEmptyState();
+    }
+
+    public static float axeDamage(Item.ToolMaterial material) {
+        if (material == null) {
+            return 6.0F;
+        }
+        switch (material.ordinal()) {
+            case 0: return 6.0F;
+            case 1: return 8.0F;
+            case 2: return 8.0F;
+            case 3: return 8.0F;
+            case 4: return 6.0F;
+            default: return Math.max(6.0F, material.getAttackDamage() + 5.0F);
+        }
+    }
+
+    public static float axeSpeed(Item.ToolMaterial material) {
+        if (material == null) {
+            return -3.0F;
+        }
+        switch (material.ordinal()) {
+            case 0: return -3.2F;
+            case 1: return -3.2F;
+            case 2: return -3.1F;
+            case 3: return -3.0F;
+            case 4: return -3.0F;
+            default: return -3.0F;
+        }
+    }
+}

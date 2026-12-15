@@ -1,0 +1,144 @@
+// AT: public net.minecraft.client.particle.Particle field_190017_n # canCollide
+// AT: public net.minecraft.client.particle.Particle field_187119_C # particleTexture
+// AT: public net.minecraft.client.particle.Particle field_187133_m # isExpired
+// AT: public net.minecraft.client.particle.Particle field_187123_c # prevPosX
+// AT: public net.minecraft.client.particle.Particle field_187124_d # prevPosY
+// AT: public net.minecraft.client.particle.Particle field_187125_e # prevPosZ
+// AT: public net.minecraft.client.particle.Particle field_187126_f # posX
+// AT: public net.minecraft.client.particle.Particle field_187127_g # posY
+// AT: public net.minecraft.client.particle.Particle field_187128_h # posZ
+package $C;
+
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
+import net.minecraft.client.particle.Particle;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.entity.Entity;
+import net.minecraft.util.math.BlockPos;
+
+@net.minecraftforge.fml.relauncher.SideOnly(net.minecraftforge.fml.relauncher.Side.CLIENT)
+public final class LegacyParticles {
+    private static final Map<Particle, float[]> ROTATIONS =
+        Collections.synchronizedMap(new WeakHashMap<Particle, float[]>());
+
+    private LegacyParticles() {}
+
+    private static float[] rot(Particle p) {
+        float[] r = ROTATIONS.get(p);
+        if (r == null) {
+            r = new float[2];
+            ROTATIONS.put(p, r);
+        }
+        return r;
+    }
+
+    public static float getRotationYaw(Particle p) {
+        return p == null ? 0.0F : rot(p)[0];
+    }
+
+    public static float setRotationYaw(Particle p, float v) {
+        if (p != null) {
+            rot(p)[0] = v;
+        }
+        return v;
+    }
+
+    public static float getRotationPitch(Particle p) {
+        return p == null ? 0.0F : rot(p)[1];
+    }
+
+    public static float setRotationPitch(Particle p, float v) {
+        if (p != null) {
+            rot(p)[1] = v;
+        }
+        return v;
+    }
+
+    public static boolean isNoClip(Particle p) {
+        return p != null && !p.canCollide;
+    }
+
+    public static boolean setNoClip(Particle p, boolean noClip) {
+        if (p != null) {
+            p.canCollide = !noClip;
+        }
+        return noClip;
+    }
+
+    public static TextureAtlasSprite getParticleIcon(Particle p) {
+        return p == null ? null : p.particleTexture;
+    }
+
+    public static TextureAtlasSprite setParticleIcon(Particle p, TextureAtlasSprite sprite) {
+        if (p != null) {
+            p.particleTexture = sprite;
+        }
+        return sprite;
+    }
+
+    public static boolean isDead(Particle p) {
+        return p == null || p.isExpired;
+    }
+
+    public static boolean setDead(Particle p, boolean dead) {
+        if (p != null) {
+            p.isExpired = dead;
+        }
+        return dead;
+    }
+
+    public static double posX(Particle p) { return p == null ? 0.0D : p.posX; }
+    public static double posY(Particle p) { return p == null ? 0.0D : p.posY; }
+    public static double posZ(Particle p) { return p == null ? 0.0D : p.posZ; }
+
+    public static double getPrevPosX(Particle p) { return p == null ? 0.0D : p.prevPosX; }
+    public static double getPrevPosY(Particle p) { return p == null ? 0.0D : p.prevPosY; }
+    public static double getPrevPosZ(Particle p) { return p == null ? 0.0D : p.prevPosZ; }
+
+    public static double setPrevPosX(Particle p, double v) {
+        if (p != null) p.prevPosX = v;
+        return v;
+    }
+
+    public static double setPrevPosY(Particle p, double v) {
+        if (p != null) p.prevPosY = v;
+        return v;
+    }
+
+    public static double setPrevPosZ(Particle p, double v) {
+        if (p != null) p.prevPosZ = v;
+        return v;
+    }
+
+    public static boolean pushOutOfBlocks(Particle p, double x, double y, double z) {
+        return false;
+    }
+
+    public static double distanceSq(Particle p, Entity e) {
+        if (p == null || e == null) {
+            return 0.0D;
+        }
+        double dx = p.posX - e.posX;
+        double dy = p.posY - e.posY;
+        double dz = p.posZ - e.posZ;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    public static double distanceSq(Particle p, double x, double y, double z) {
+        if (p == null) {
+            return 0.0D;
+        }
+        double dx = p.posX - x;
+        double dy = p.posY - y;
+        double dz = p.posZ - z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    public static double distanceSqToCenter(Particle p, BlockPos pos) {
+        if (p == null || pos == null) {
+            return 0.0D;
+        }
+        return distanceSq(p, pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D);
+    }
+}

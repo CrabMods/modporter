@@ -1,0 +1,211 @@
+package $C;
+
+import com.google.common.base.Predicate;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Random;
+import net.minecraft.item.ItemStack;
+import net.minecraft.stats.StatBase;
+import net.minecraft.stats.StatList;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.WeightedRandom;
+import net.minecraft.world.storage.loot.LootEntryItem;
+import net.minecraft.world.storage.loot.LootPool;
+import net.minecraft.world.storage.loot.LootTableList;
+import net.minecraft.world.storage.loot.RandomValueRange;
+import net.minecraft.world.storage.loot.conditions.LootCondition;
+import net.minecraft.world.storage.loot.functions.EnchantWithLevels;
+import net.minecraft.world.storage.loot.functions.LootFunction;
+import net.minecraft.world.storage.loot.functions.SetCount;
+import net.minecraft.world.storage.loot.functions.SetDamage;
+import net.minecraft.world.storage.loot.functions.SetMetadata;
+import net.minecraft.world.storage.loot.functions.SetNBT;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.LootTableLoadEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+public class LegacyFishingHooks {
+    private static ArrayList<LegacyWeightedRandomFishable> fish = new ArrayList<LegacyWeightedRandomFishable>();
+    private static ArrayList<LegacyWeightedRandomFishable> junk = new ArrayList<LegacyWeightedRandomFishable>();
+    private static ArrayList<LegacyWeightedRandomFishable> treasure = new ArrayList<LegacyWeightedRandomFishable>();
+    private static boolean registered = false;
+    private static int entryCounter = 0;
+
+    private static synchronized void ensureRegistered() {
+        if (!registered) {
+            MinecraftForge.EVENT_BUS.register(new LootListener());
+            registered = true;
+        }
+    }
+
+    public static synchronized void addFish(LegacyWeightedRandomFishable item) {
+        if (item == null || item.getReturnStack().isEmpty()) {
+            return;
+        }
+        fish.add(item);
+        ensureRegistered();
+    }
+
+    public static synchronized void addJunk(LegacyWeightedRandomFishable item) {
+        if (item == null || item.getReturnStack().isEmpty()) {
+            return;
+        }
+        junk.add(item);
+        ensureRegistered();
+    }
+
+    public static synchronized void addTreasure(LegacyWeightedRandomFishable item) {
+        if (item == null || item.getReturnStack().isEmpty()) {
+            return;
+        }
+        treasure.add(item);
+        ensureRegistered();
+    }
+
+    public static synchronized void removeFish(Predicate<LegacyWeightedRandomFishable> test) {
+        remove(fish.iterator(), test);
+    }
+
+    public static synchronized void removeJunk(Predicate<LegacyWeightedRandomFishable> test) {
+        remove(junk.iterator(), test);
+    }
+
+    public static synchronized void removeTreasure(Predicate<LegacyWeightedRandomFishable> test) {
+        remove(treasure.iterator(), test);
+    }
+
+    public static ItemStack getRandomFishable(Random rand, float chance) {
+        return getRandomFishable(rand, chance, 0, 0);
+    }
+
+    public static synchronized ItemStack getRandomFishable(Random rand, float chance, int luck, int speed) {
+        if (rand == null) {
+            return ItemStack.EMPTY;
+        }
+        float junkChance = 0.1F - luck * 0.025F - speed * 0.01F;
+        float treasureChance = 0.05F + luck * 0.01F - speed * 0.01F;
+        junkChance = clamp(junkChance, 0.0F, 1.0F);
+        treasureChance = clamp(treasureChance, 0.0F, 1.0F);
+
+        if (chance < junkChance) {
+            return pickRandom(rand, junk);
+        }
+        chance -= junkChance;
+        if (chance < treasureChance) {
+            return pickRandom(rand, treasure);
+        }
+        return pickRandom(rand, fish);
+    }
+
+    public static FishableCategory getFishableCategory(float chance, int luck, int speed) {
+        float junkChance = 0.1F - luck * 0.025F - speed * 0.01F;
+        float treasureChance = 0.05F + luck * 0.01F - speed * 0.01F;
+        junkChance = clamp(junkChance, 0.0F, 1.0F);
+        treasureChance = clamp(treasureChance, 0.0F, 1.0F);
+
+        if (chance < junkChance) {
+            return FishableCategory.JUNK;
+        }
+        chance -= junkChance;
+        if (chance < treasureChance) {
+            return FishableCategory.TREASURE;
+        }
+        return FishableCategory.FISH;
+    }
+
+    private static float clamp(float value, float min, float max) {
+        return value < min ? min : (value > max ? max : value);
+    }
+
+    private static ItemStack pickRandom(Random rand, List<LegacyWeightedRandomFishable> pool) {
+        if (pool.isEmpty()) {
+            return ItemStack.EMPTY;
+        }
+        int totalWeight = WeightedRandom.getTotalWeight(pool);
+        if (totalWeight <= 0) {
+            return ItemStack.EMPTY;
+        }
+        LegacyWeightedRandomFishable entry = WeightedRandom.getRandomItem(rand, pool, totalWeight);
+        return entry == null ? ItemStack.EMPTY : entry.getItemStack(rand);
+    }
+
+    private static void remove(Iterator<LegacyWeightedRandomFishable> it, Predicate<LegacyWeightedRandomFishable> test) {
+        if (test == null) {
+            return;
+        }
+        while (it.hasNext()) {
+            if (!test.apply(it.next())) {
+                it.remove();
+            }
+        }
+    }
+
+    public enum FishableCategory {
+        JUNK(StatList.FISH_CAUGHT),
+        TREASURE(StatList.FISH_CAUGHT),
+        FISH(StatList.FISH_CAUGHT);
+
+        public final StatBase stat;
+
+        private FishableCategory(StatBase stat) {
+            this.stat = stat;
+        }
+    }
+
+    public static final class LootListener {
+        @SubscribeEvent
+        public synchronized void onLootTableLoad(LootTableLoadEvent event) {
+            ResourceLocation name = event.getName();
+            List<LegacyWeightedRandomFishable> additions = null;
+            if (LootTableList.GAMEPLAY_FISHING_FISH.equals(name)) {
+                additions = fish;
+            } else if (LootTableList.GAMEPLAY_FISHING_JUNK.equals(name)) {
+                additions = junk;
+            } else if (LootTableList.GAMEPLAY_FISHING_TREASURE.equals(name)) {
+                additions = treasure;
+            }
+            if (additions == null || additions.isEmpty()) {
+                return;
+            }
+            LootPool main = event.getTable().getPool("main");
+            if (main == null) {
+                main = new LootPool(new LootEntryItem[0], new LootCondition[0], new RandomValueRange(1.0F), new RandomValueRange(0.0F), "modporter_fishing");
+                event.getTable().addPool(main);
+            }
+            for (LegacyWeightedRandomFishable entry : additions) {
+                ItemStack stack = entry.getReturnStack();
+                if (stack == null || stack.isEmpty() || entry.itemWeight <= 0) {
+                    continue;
+                }
+                List<LootFunction> funcs = new ArrayList<LootFunction>();
+                int meta = stack.getMetadata();
+                if (meta != 0) {
+                    funcs.add(new SetMetadata(new LootCondition[0], new RandomValueRange((float) meta)));
+                }
+                if (stack.getCount() > 1) {
+                    funcs.add(new SetCount(new LootCondition[0], new RandomValueRange((float) stack.getCount())));
+                }
+                if (stack.hasTagCompound()) {
+                    funcs.add(new SetNBT(new LootCondition[0], stack.getTagCompound().copy()));
+                }
+                if (entry.getMaxDamagePercent() > 0.0F && stack.isItemStackDamageable()) {
+                    float minHealth = clamp(1.0F - entry.getMaxDamagePercent(), 0.0F, 1.0F);
+                    funcs.add(new SetDamage(new LootCondition[0], new RandomValueRange(minHealth, 1.0F)));
+                }
+                if (entry.isEnchantable()) {
+                    funcs.add(new EnchantWithLevels(new LootCondition[0], new RandomValueRange(30.0F), true));
+                }
+                String entryName = "modporter_fish_" + (++entryCounter) + "_" + stack.getItem().getRegistryName();
+                main.addEntry(new LootEntryItem(
+                    stack.getItem(),
+                    entry.itemWeight,
+                    0,
+                    funcs.toArray(new LootFunction[0]),
+                    new LootCondition[0],
+                    entryName
+                ));
+            }
+        }
+    }
+}

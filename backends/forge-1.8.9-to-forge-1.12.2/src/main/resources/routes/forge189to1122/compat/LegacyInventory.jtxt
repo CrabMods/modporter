@@ -1,0 +1,209 @@
+// AT: public-f net.minecraft.entity.player.InventoryPlayer field_70462_a # mainInventory
+// AT: public-f net.minecraft.entity.player.InventoryPlayer field_70460_b # armorInventory
+// AT: public-f net.minecraft.entity.player.InventoryPlayer field_184440_g # allInventories
+// AT: public net.minecraft.entity.player.InventoryPlayer field_194017_h # timesChanged
+package $C;
+
+import java.util.Arrays;
+import net.minecraft.entity.player.InventoryPlayer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.NonNullList;
+
+public final class LegacyInventory {
+    private LegacyInventory() {}
+
+    public static NonNullList<ItemStack> resizeMain(InventoryPlayer inv, int size) {
+        NonNullList<ItemStack> list = NonNullList.<ItemStack>withSize(Math.max(0, size), ItemStack.EMPTY);
+        inv.mainInventory = list;
+        inv.allInventories = Arrays.<NonNullList<ItemStack>>asList(inv.mainInventory, inv.armorInventory, inv.offHandInventory);
+        return list;
+    }
+
+    public static NonNullList<ItemStack> resizeArmor(InventoryPlayer inv, int size) {
+        NonNullList<ItemStack> list = NonNullList.<ItemStack>withSize(Math.max(0, size), ItemStack.EMPTY);
+        inv.armorInventory = list;
+        inv.allInventories = Arrays.<NonNullList<ItemStack>>asList(inv.mainInventory, inv.armorInventory, inv.offHandInventory);
+        return list;
+    }
+
+    public static NonNullList<ItemStack> setMain(InventoryPlayer inv, ItemStack[] src) {
+        int len = src == null ? 0 : src.length;
+        NonNullList<ItemStack> list = resizeMain(inv, len);
+        for (int i = 0; i < len; i++) {
+            list.set(i, LegacyItemStacks.nonNull(src[i]));
+        }
+        return list;
+    }
+
+    public static NonNullList<ItemStack> setArmor(InventoryPlayer inv, ItemStack[] src) {
+        int len = src == null ? 0 : src.length;
+        NonNullList<ItemStack> list = resizeArmor(inv, len);
+        for (int i = 0; i < len; i++) {
+            list.set(i, LegacyItemStacks.nonNull(src[i]));
+        }
+        return list;
+    }
+
+    public static NonNullList<ItemStack> setArmor(InventoryPlayer inv, NonNullList<ItemStack> src) {
+        if (src == null) {
+            return resizeArmor(inv, 0);
+        }
+        NonNullList<ItemStack> list = resizeArmor(inv, src.size());
+        for (int i = 0; i < src.size(); i++) {
+            list.set(i, LegacyItemStacks.nonNull(src.get(i)));
+        }
+        return list;
+    }
+
+    public static NonNullList<ItemStack> setMain(InventoryPlayer inv, NonNullList<ItemStack> src) {
+        if (src == null) {
+            return resizeMain(inv, 0);
+        }
+        NonNullList<ItemStack> list = resizeMain(inv, src.size());
+        for (int i = 0; i < src.size(); i++) {
+            list.set(i, LegacyItemStacks.nonNull(src.get(i)));
+        }
+        return list;
+    }
+
+    public static boolean hasItem(InventoryPlayer inv, Item item) {
+        if (inv == null || item == null) {
+            return false;
+        }
+        for (ItemStack stack : inv.mainInventory) {
+            if (!LegacyItemStacks.isEmpty(stack) && stack.getItem() == item) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean consumeInventoryItem(InventoryPlayer inv, Item item) {
+        if (inv == null || item == null) {
+            return false;
+        }
+        for (int i = 0; i < inv.mainInventory.size(); i++) {
+            ItemStack stack = inv.mainInventory.get(i);
+            if (!LegacyItemStacks.isEmpty(stack) && stack.getItem() == item) {
+                stack.shrink(1);
+                if (stack.isEmpty()) {
+                    inv.mainInventory.set(i, ItemStack.EMPTY);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void setCurrentItem(InventoryPlayer inv, Item item, int meta, boolean matchMeta, boolean isCreative) {
+        if (inv == null || item == null || inv.mainInventory.isEmpty()) {
+            return;
+        }
+        int found = -1;
+        for (int i = 0; i < inv.mainInventory.size(); i++) {
+            ItemStack stack = inv.mainInventory.get(i);
+            if (!LegacyItemStacks.isEmpty(stack) && stack.getItem() == item && (!matchMeta || stack.getMetadata() == meta)) {
+                found = i;
+                break;
+            }
+        }
+        int hotbarSize = Math.min(InventoryPlayer.getHotbarSize(), inv.mainInventory.size());
+        if (hotbarSize <= 0) {
+            return;
+        }
+        if (found >= 0 && found < hotbarSize) {
+            inv.currentItem = found;
+            return;
+        }
+        int targetHotbar = Math.max(0, Math.min(inv.currentItem, hotbarSize - 1));
+        for (int i = 0; i < hotbarSize; i++) {
+            if (LegacyItemStacks.isEmpty(inv.mainInventory.get(i))) {
+                targetHotbar = i;
+                break;
+            }
+        }
+        if (found >= hotbarSize) {
+            ItemStack prev = inv.mainInventory.get(targetHotbar);
+            inv.mainInventory.set(targetHotbar, inv.mainInventory.get(found));
+            inv.mainInventory.set(found, prev);
+            inv.currentItem = targetHotbar;
+        } else if (isCreative) {
+            inv.mainInventory.set(targetHotbar, new ItemStack(item, 1, matchMeta ? Math.max(0, meta) : 0));
+            inv.currentItem = targetHotbar;
+        }
+    }
+
+    private static final java.util.Map<InventoryPlayer, Integer> LAST_TIMES_CHANGED =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<InventoryPlayer, Integer>());
+
+    public static boolean isInventoryChanged(InventoryPlayer inv) {
+        if (inv == null) {
+            return false;
+        }
+        Integer prev = LAST_TIMES_CHANGED.get(inv);
+        int cur = inv.timesChanged;
+        return prev == null || prev.intValue() != cur;
+    }
+
+    public static boolean setInventoryChanged(InventoryPlayer inv, boolean changed) {
+        if (inv != null) {
+            LAST_TIMES_CHANGED.put(inv, Integer.valueOf(changed ? -1 : inv.timesChanged));
+        }
+        return changed;
+    }
+
+    public static ItemStack armorItemInSlot(InventoryPlayer inv, int slot) {
+        if (inv == null || slot < 0 || slot >= inv.armorInventory.size()) {
+            return ItemStack.EMPTY;
+        }
+        return LegacyItemStacks.nonNull(inv.armorInventory.get(slot));
+    }
+
+    public static NonNullList<ItemStack> setContainerStacks(net.minecraft.inventory.Container container, java.util.List<ItemStack> src) {
+        NonNullList<ItemStack> nl = NonNullList.<ItemStack>create();
+        if (src != null) {
+            for (ItemStack s : src) {
+                nl.add(LegacyItemStacks.nonNull(s));
+            }
+        }
+        if (container != null) {
+            container.inventoryItemStacks = nl;
+        }
+        return nl;
+    }
+
+    public static NonNullList<ItemStack> wrapArray(NonNullList<ItemStack> list) {
+        return list != null ? list : NonNullList.<ItemStack>create();
+    }
+
+    public static NonNullList<ItemStack> wrapArray(final ItemStack[] backing) {
+        if (backing == null) {
+            return NonNullList.<ItemStack>create();
+        }
+        return new ArrayBackedItemStackList(backing);
+    }
+
+    private static final class ArrayBackedItemStackList extends NonNullList<ItemStack> {
+        private ArrayBackedItemStackList(final ItemStack[] backing) {
+            super(new java.util.AbstractList<ItemStack>() {
+                @Override
+                public ItemStack get(int index) {
+                    return LegacyItemStacks.nonNull(backing[index]);
+                }
+
+                @Override
+                public ItemStack set(int index, ItemStack element) {
+                    ItemStack prev = LegacyItemStacks.nonNull(backing[index]);
+                    backing[index] = LegacyItemStacks.nonNull(element);
+                    return prev;
+                }
+
+                @Override
+                public int size() {
+                    return backing.length;
+                }
+            }, ItemStack.EMPTY);
+        }
+    }
+}

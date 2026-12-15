@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import zipfile
+import forge1122_standalone as forge1122
 import legacy_forge_standalone as legacy
 from standalone_release_inputs import (
     FIXTURE_ARCHIVE,
@@ -45,11 +46,14 @@ def verify_release_route_coverage(jar):
     legacy_enabled = legacy.ROUTE in enabled
     if legacy_enabled:
         expected.add(legacy.ROUTE)
+    forge1122_enabled = forge1122.ROUTE in enabled
+    if forge1122_enabled:
+        expected.add(forge1122.ROUTE)
     unexpected = sorted(enabled - expected)
     if unexpected:
         raise RuntimeError("No standalone coverage for " + ", ".join(" -> ".join(pair) for pair in unexpected))
     require(enabled == expected, "The release JAR does not enable all independently verified routes")
-    return legacy_enabled
+    return legacy_enabled, forge1122_enabled
 
 
 def java(home, major):
@@ -130,9 +134,11 @@ def main():
     original_sha=sha256(published)
     require(args.checksums.read_text(encoding="ascii").split()==[original_sha,published.name],
             "Packaged release bytes do not match SHA256SUMS")
-    legacy_enabled = verify_release_route_coverage(published)
-    if legacy_enabled:
-        require(args.java_8, "The enabled Forge 1.8.9 route requires --java-8")
+    legacy_enabled, forge1122_enabled = verify_release_route_coverage(published)
+    if legacy_enabled or forge1122_enabled:
+        require(args.java_8, "The enabled legacy Forge routes require --java-8")
+    if forge1122_enabled:
+        require(legacy_enabled, "The enabled Forge 1.8.9 -> 1.12.2 route builds on the 1.8.9 SDK from legacy Forge smoke")
     consumer=work/"consumer"
     consumer.mkdir()
     jar=shutil.copy2(published,consumer/published.name)
@@ -193,7 +199,14 @@ def main():
     if legacy_enabled:
         java8 = args.java_8.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
         cache = args.legacy_cache or work / "raw-legacy-inputs"
-        results.append(legacy.run_legacy(work / "legacy", cache, Path(jar), java8, hosts["17"], env))
+        export_189_dir = (work / "forge189-sdk-export") if forge1122_enabled else None
+        results.append(legacy.run_legacy(work / "legacy", cache, Path(jar), java8, hosts["17"], env,
+                                         export_189_sdk_dir=export_189_dir))
+    if forge1122_enabled:
+        java8 = args.java_8.resolve() / "bin" / ("java.exe" if os.name == "nt" else "java")
+        inputs_root = args.inputs_dir or (work / "forge1122-inputs")
+        results.append(forge1122.run_forge1122(work / "forge1122", work / "forge189-sdk-export",
+                                               inputs_root, Path(jar), java8, hosts["17"], env))
     require(sha256(Path(jar))==original_sha and sha256(published)==original_sha,
             "Release JAR bytes changed during the smoke")
     args.receipt.parent.mkdir(parents=True, exist_ok=True)

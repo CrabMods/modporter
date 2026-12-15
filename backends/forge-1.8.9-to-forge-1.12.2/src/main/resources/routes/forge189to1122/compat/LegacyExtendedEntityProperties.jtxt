@@ -1,0 +1,13 @@
+package $C;
+
+import net.minecraft.entity.Entity;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.world.World;
+
+public interface LegacyExtendedEntityProperties {
+    void saveNBTData(NBTTagCompound compound);
+
+    void loadNBTData(NBTTagCompound compound);
+
+    void init(Entity entity, World world);
+}

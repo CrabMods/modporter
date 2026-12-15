@@ -1,0 +1,190 @@
+package $C;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.Callable;
+import net.minecraft.entity.Entity;
+import net.minecraft.nbt.NBTBase;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.common.capabilities.Capability;
+import net.minecraftforge.common.capabilities.CapabilityInject;
+import net.minecraftforge.common.capabilities.CapabilityManager;
+import net.minecraftforge.common.capabilities.ICapabilitySerializable;
+import net.minecraftforge.event.AttachCapabilitiesEvent;
+import net.minecraftforge.event.entity.EntityJoinWorldEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+public final class LegacyEntityProperties {
+    private static final ResourceLocation KEY = new ResourceLocation("modporter1122", "extended_entity_properties");
+    private static final Map<Entity, Store> PENDING = Collections.synchronizedMap(new WeakHashMap<Entity, Store>());
+
+    @CapabilityInject(Store.class)
+    public static Capability<Store> CAPABILITY = null;
+
+    private static boolean initialized = false;
+
+    private LegacyEntityProperties() {}
+
+    public static synchronized void ensureInitialized() {
+        if (initialized) {
+            return;
+        }
+        initialized = true;
+        CapabilityManager.INSTANCE.register(
+            Store.class,
+            new Capability.IStorage<Store>() {
+                @Override
+                public NBTBase writeNBT(Capability<Store> capability, Store instance, EnumFacing side) {
+                    NBTTagCompound root = new NBTTagCompound();
+                    for (Map.Entry<String, LegacyExtendedEntityProperties> entry : instance.properties.entrySet()) {
+                        NBTTagCompound sub = new NBTTagCompound();
+                        entry.getValue().saveNBTData(sub);
+                        root.setTag(entry.getKey(), sub);
+                    }
+                    return root;
+                }
+
+                @Override
+                public void readNBT(Capability<Store> capability, Store instance, EnumFacing side, NBTBase nbt) {
+                    if (nbt instanceof NBTTagCompound) {
+                        instance.pendingNbt = ((NBTTagCompound) nbt).copy();
+                        for (Map.Entry<String, LegacyExtendedEntityProperties> entry : instance.properties.entrySet()) {
+                            if (instance.pendingNbt.hasKey(entry.getKey(), 10)) {
+                                entry.getValue().loadNBTData(instance.pendingNbt.getCompoundTag(entry.getKey()));
+                            }
+                        }
+                    }
+                }
+            },
+            new Callable<Store>() {
+                @Override
+                public Store call() {
+                    return new Store();
+                }
+            }
+        );
+        MinecraftForge.EVENT_BUS.register(new Hooks());
+    }
+
+    private static Store storeFor(Entity entity) {
+        ensureInitialized();
+        if (CAPABILITY != null && entity.hasCapability(CAPABILITY, null)) {
+            return entity.getCapability(CAPABILITY, null);
+        }
+        Store pending = PENDING.get(entity);
+        if (pending == null) {
+            pending = new Store();
+            PENDING.put(entity, pending);
+        }
+        return pending;
+    }
+
+    public static String register(Entity entity, String identifier, LegacyExtendedEntityProperties props) {
+        if (entity == null || identifier == null || props == null) {
+            return identifier;
+        }
+        Store store = storeFor(entity);
+        store.properties.put(identifier, props);
+        props.init(entity, entity.world);
+        if (store.pendingNbt != null && store.pendingNbt.hasKey(identifier, 10)) {
+            props.loadNBTData(store.pendingNbt.getCompoundTag(identifier));
+        }
+        return identifier;
+    }
+
+    public static LegacyExtendedEntityProperties get(Entity entity, String identifier) {
+        if (entity == null || identifier == null) {
+            return null;
+        }
+        ensureInitialized();
+        if (CAPABILITY != null && entity.hasCapability(CAPABILITY, null)) {
+            Store store = entity.getCapability(CAPABILITY, null);
+            if (store != null && store.properties.containsKey(identifier)) {
+                return store.properties.get(identifier);
+            }
+        }
+        Store pending = PENDING.get(entity);
+        return pending == null ? null : pending.properties.get(identifier);
+    }
+
+    public static final class Store {
+        final Map<String, LegacyExtendedEntityProperties> properties = new LinkedHashMap<String, LegacyExtendedEntityProperties>();
+        NBTTagCompound pendingNbt = null;
+    }
+
+    public static final class Provider implements ICapabilitySerializable<NBTTagCompound> {
+        private final Store store = new Store();
+
+        @Override
+        public boolean hasCapability(Capability<?> capability, EnumFacing facing) {
+            return CAPABILITY != null && capability == CAPABILITY;
+        }
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public <T> T getCapability(Capability<T> capability, EnumFacing facing) {
+            return CAPABILITY != null && capability == CAPABILITY ? (T) store : null;
+        }
+
+        @Override
+        public NBTTagCompound serializeNBT() {
+            return CAPABILITY == null ? new NBTTagCompound()
+                : (NBTTagCompound) CAPABILITY.getStorage().writeNBT(CAPABILITY, store, null);
+        }
+
+        @Override
+        public void deserializeNBT(NBTTagCompound nbt) {
+            if (CAPABILITY != null) {
+                CAPABILITY.getStorage().readNBT(CAPABILITY, store, null, nbt);
+            }
+        }
+    }
+
+    public static final class Hooks {
+        @SubscribeEvent
+        public void onAttach(AttachCapabilitiesEvent<Entity> event) {
+            Provider provider = new Provider();
+            Store early = PENDING.remove(event.getObject());
+            if (early != null) {
+                provider.store.properties.putAll(early.properties);
+                if (early.pendingNbt != null) {
+                    provider.deserializeNBT(early.pendingNbt);
+                }
+            }
+            event.addCapability(KEY, provider);
+        }
+
+        @SubscribeEvent
+        public void onJoinWorld(EntityJoinWorldEvent event) {
+            Store early = PENDING.remove(event.getEntity());
+            if (early != null && CAPABILITY != null && event.getEntity().hasCapability(CAPABILITY, null)) {
+                Store cap = event.getEntity().getCapability(CAPABILITY, null);
+                if (cap != null) {
+                    cap.properties.putAll(early.properties);
+                }
+            }
+        }
+
+        @SubscribeEvent
+        public void onPlayerClone(PlayerEvent.Clone event) {
+            if (CAPABILITY == null) {
+                return;
+            }
+            Store oldStore = event.getOriginal().getCapability(CAPABILITY, null);
+            Store newStore = event.getEntityPlayer().getCapability(CAPABILITY, null);
+            if (oldStore != null && newStore != null) {
+                for (Map.Entry<String, LegacyExtendedEntityProperties> entry : oldStore.properties.entrySet()) {
+                    LegacyExtendedEntityProperties p = entry.getValue();
+                    newStore.properties.put(entry.getKey(), p);
+                    p.init(event.getEntityPlayer(), event.getEntityPlayer().world);
+                }
+            }
+        }
+    }
+}
