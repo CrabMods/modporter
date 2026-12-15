@@ -353,6 +353,82 @@ class NeoBackportH1JavaTest {
         }
     }
 
+    @Test fun itemProofUsesTheActualLexicalConstructorAndNamespace() {
+        init(entryWithRegistry())
+        val (registry, original) = itemRegistry()
+        val nested = "static class Prism extends Item { public Prism(Properties p) { super(p.durability(13)); } }"
+        val other = "static class ModEntry { static final String ID = \"different\"; }"
+        fun withMember(member: String) = original.replace("OrdinaryItems {", "OrdinaryItems {\n    $member")
+        val extended = original.replace("OrdinaryItems {", "OrdinaryItems extends foreign.Carrier {")
+        for (contents in listOf(
+            withMember(nested), withMember(other),
+            withMember("static final Alias ModEntry = new Alias(); static class Alias { final String ID = \"different\"; }"),
+            original.replace("package example;", "package example; import foreign.Carrier.Prism;"),
+            original.replace("package example;", "package example; import foreign.Carrier.ModEntry;"),
+            withMember("static class example { $nested }").replace("new Prism(", "new example.Prism("),
+            withMember("static class example { $other }").replace("ModEntry.ID", "example.ModEntry.ID"),
+            extended, extended.replace("extends", "implements")
+        )) {
+            Files.writeString(registry, contents)
+            val plan = developerPlan()
+            assertTrue(plan.java.errors.any { "ITEM proof owner" in it || "registration scope" in it }, plan.java.errors.toString())
+            assertTrue(plan.java.changes.none { "item-factory" in it.ruleId })
+            assertTrue(plan.recipeResultIdentity == null)
+            assertEquals(contents, Files.readString(registry))
+        }
+        for (safe in listOf(
+            withMember(nested).replace("new Prism(", "new example.Prism("),
+            withMember(other).replace("ModEntry.ID", "example.ModEntry.ID"),
+            withMember("static class Other { $nested $other }"),
+            withMember("static final int Prism = 1;"),
+            original.replace("package example;", "package example; import example.Prism; import example.ModEntry;"),
+            original.replace("package example;", "package example; import foreign.Carrier.Prism;")
+                .replace("new Prism(", "new example.Prism(")
+        )) {
+            Files.writeString(registry, safe)
+            val plan = developerPlan()
+            assertTrue(plan.java.errors.isEmpty(), plan.java.errors.toString())
+            requireNotNull(plan.recipeResultIdentity).checkStage(root)
+        }
+    }
+
+    @Test fun qualifiedItemOwnersAndBusSubscriptionCannotUseATypeOrValueAsPackage() {
+        val entry = entryWithRegistry().replace("if ($current == net.neoforged.api.distmarker.Dist.CLIENT) bus.addListener(this::setup);", "")
+        val main = init(entry)
+        Files.writeString(main.resolveSibling("Alias.java"), """
+            package example;
+            class Alias {
+                static Object unknown() { return new Alias(); }
+                final Table OrdinaryItems = new Table();
+                static class Table { final Sink ITEMS = new Sink(); }
+                static class Sink { void register(net.neoforged.bus.api.IEventBus bus) {} }
+            }
+        """.trimIndent())
+        val (registry, original) = itemRegistry()
+        for (changed in listOf(
+            entry.replace("package example;", "package example; import foreign.Carrier.OrdinaryItems;"),
+            entry.replace("OrdinaryItems.ITEMS", "Alias example = new Alias(); example.OrdinaryItems.ITEMS"),
+            entry.replace("OrdinaryItems.ITEMS", "if (!(Alias.unknown() instanceof Alias example)) throw new Error(); example.OrdinaryItems.ITEMS")
+        )) {
+            Files.writeString(main, changed)
+            val plan = developerPlan()
+            assertTrue(plan.java.errors.any { "ITEM proof owner" in it || "ITEM subscriber" in it }, plan.java.errors.toString())
+            assertTrue(plan.recipeResultIdentity == null)
+        }
+        Files.writeString(main, entry)
+        Files.writeString(registry, original.replace("new Prism(", "new example.Prism("))
+        Files.writeString(registry.resolveSibling("example.java"), """
+            package example;
+            import net.minecraft.world.item.Item;
+            class example {
+                static class Prism extends Item { public Prism(Properties p) { super(p.durability(13)); } }
+            }
+        """.trimIndent())
+        val plan = developerPlan()
+        assertTrue(plan.java.errors.any { "ITEM proof owner" in it }, plan.java.errors.toString())
+        assertTrue(plan.recipeResultIdentity == null)
+    }
+
     @Test fun itemRegistrationAmbiguityAndUnknownConstructorDoNotAdvance() {
         init(entryWithRegistry())
         val (registry, alias) = itemRegistry("static Object unknown() { return ITEMS; }")

@@ -48,13 +48,21 @@ final class NeoBackportStaticItemFactories {
         var itemsUnit = units.get(itemsPath);
         var entry = singleOwner(entryUnit);
         var declaration = singleOwner(itemsUnit);
+        // During static field initialization even an apparently ordinary type or
+        // constant may resolve to a member inherited from another registry owner.
+        check(!declaration.isInterface() && declaration.getExtendedTypes().isEmpty() &&
+            declaration.getImplementedTypes().isEmpty() && declaration.getTypeParameters().isEmpty() &&
+            itemsUnit.getImports().stream().noneMatch(i -> i.isStatic()),
+            "unproved inherited or imported ITEM registration scope");
         var name = qname(entry);
         var items = qname(declaration);
         check(entryUnit.getImports().stream().noneMatch(i->i.isStatic() || i.isAsterisk() || i.getName().getIdentifier().equals("net")) &&
             !shadowsValue(entryUnit,Set.of("net",declaration.getNameAsString())),
             "item registration receiver can be a non-native or unrelated value");
         var all = new TreeMap<String,List<ClassOrInterfaceDeclaration>>();
+        var topLevel = new HashSet<String>();
         for (var u : units.values()) for (var t : u.getTypes()) {
+            topLevel.add(qname(t));
             if (!t.isClassOrInterfaceDeclaration()) continue;
             all.computeIfAbsent(qname(t), k->new ArrayList<>()).add(t.asClassOrInterfaceDeclaration());
         }
@@ -65,6 +73,9 @@ final class NeoBackportStaticItemFactories {
         var constant = one(entry.getFields().stream().filter(f -> f.isStatic() && f.isFinal()).flatMap(f->f.getVariables().stream()).toList(),
             v -> v.getType().asString().equals("String") && isSelfField(modAnnotation.asSingleMemberAnnotationExpr().getMemberValue(),entry,v.getNameAsString()),
             "a same-owner mod-id literal");
+        var id=modAnnotation.asSingleMemberAnnotationExpr().getMemberValue();
+        if (id.isFieldAccessExpr())
+            requireProjectOwner(entryUnit,id.asFieldAccessExpr().getScope().toString(),name,topLevel,true);
         String namespace=literal(constant.getInitializer().orElseThrow());
         check(namespace.matches("[a-z][a-z0-9_]{1,63}"),"not a loader namespace");
         var register = one(declaration.getFields().stream().filter(f->f.isStatic() && f.isFinal()).flatMap(f->f.getVariables().stream()).toList(),
@@ -74,6 +85,7 @@ final class NeoBackportStaticItemFactories {
         check(make.getNameAsString().equals("create") && make.getScope().map(x->bound(itemsUnit,x.toString(),REGISTER)).orElse(false) &&
             make.getArguments().size()==2 && isMember(itemsUnit,make.getArgument(0),REGISTRIES,"ITEM") &&
             isMember(itemsUnit,make.getArgument(1),name,constant.getNameAsString()), "register is not explicitly bound to this mod ITEM registry");
+        requireProjectOwner(itemsUnit,make.getArgument(1).asFieldAccessExpr().getScope().toString(),name,topLevel,true);
         String field=register.getNameAsString();
         var ctor=one(entry.getConstructors(),ConstructorDeclaration::isPublic,"one public injected mod constructor");
         check(entry.getConstructors().size()==1,"alternate mod construction path");
@@ -99,6 +111,11 @@ final class NeoBackportStaticItemFactories {
             .map(Expression::asMethodCallExpr).toList(), m->m.getNameAsString().equals("register") &&
                 m.getScope().map(x->isMember(entryUnit,x,items,field)).orElse(false) && m.getArguments().size()==1 &&
                 sameName(m.getArgument(0),bus.getNameAsString()),"one direct unguarded ITEM subscription");
+        var subscriber=busCall.getScope().orElseThrow().asFieldAccessExpr().getScope().toString();
+        requireProjectOwner(entryUnit,subscriber,items,topLevel,true);
+        String root=subscriber.split("\\.",2)[0];
+        check(!shadowsValue(entryUnit, Set.of(root)) && ctor.findAll(TypePatternExpr.class).stream()
+            .noneMatch(p -> p.getNameAsString().equals(root)), "ITEM subscriber can be a constructor-local value");
         // A top-level statement alone does not ensure subscription: on a normal
         // constructor return it must already have received the injected value.
         for (var statement : ctor.getBody().getStatements()) {
@@ -158,7 +175,9 @@ final class NeoBackportStaticItemFactories {
             }
             var obj=lam.getBody().asExpressionStmt().getExpression().asObjectCreationExpr();
             check(obj.getAnonymousClassBody().isEmpty() && obj.getScope().isEmpty() && !obj.getArguments().isEmpty(),"wrapped or dynamic item factory");
-            var exactFactory=fullyBoundType(obj.getType().getNameWithScope(),itemsUnit,all);
+            var spelling=obj.getType().getNameWithScope();
+            var exactFactory=fullyBoundType(spelling,itemsUnit,all);
+            requireProjectOwner(itemsUnit,spelling,exactFactory,topLevel,false);
             String propsOwner=null;
             Expression props=obj.getArgument(0);
             if(identified) {
@@ -479,6 +498,27 @@ final class NeoBackportStaticItemFactories {
         check(method.isStatic() && method.getBody().isPresent() && method.getType().asString().equals("Item.Properties"),
             "authored zero-argument properties supplier");
         return method;
+    }
+
+    // A top-level lookup alone is not Java name resolution. A member type
+    // can hide an import, and an explicit import can hide a package peer.
+    // A qualified name is only unambiguous if its package root stays a package.
+    // Values can shadow the receiver of a field read, not a constructor type.
+    private static void requireProjectOwner(CompilationUnit unit, String spelling, String expected,
+                                             Set<String> topLevel, boolean fieldRead) {
+        int dot=spelling.indexOf('.');
+        String first=dot<0 ? spelling : spelling.substring(0,dot);
+        var host=unit.getType(0);
+        boolean shadow=host.getMembers().stream().anyMatch(m ->
+            m instanceof TypeDeclaration<?> t && t.getNameAsString().equals(first) ||
+            fieldRead && m instanceof FieldDeclaration f && f.getVariables().stream().anyMatch(v -> v.getNameAsString().equals(first)));
+        shadow |= unit.getImports().stream().anyMatch(i -> i.getName().getIdentifier().equals(first) &&
+            (dot>=0 || !i.getNameAsString().equals(expected)));
+        if (dot>=0) {
+            var local=unit.getPackageDeclaration().map(p -> p.getNameAsString()+".").orElse("");
+            shadow |= topLevel.contains(local+first);
+        }
+        check(!shadow && bound(unit,spelling,expected), "shadowed ITEM proof owner: "+spelling);
     }
 
     private static String fullyBoundType(String source, CompilationUnit u, Map<String,List<ClassOrInterfaceDeclaration>> types) {
