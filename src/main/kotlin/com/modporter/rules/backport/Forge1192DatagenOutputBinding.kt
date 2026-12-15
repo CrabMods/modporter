@@ -98,6 +98,13 @@ internal object Forge1192DatagenOutputBinding {
         output: VariableDeclarator?, helper: VariableDeclarator?
     ): Boolean = output?.type?.isVarType == true && stableInputs(method, use, generator, output, arrayOf(helper))
 
+    // LanguageProvider takes just the output. Keep the helper proof mandatory
+    // for the model constructors rather than treating an absent helper as safe.
+    fun stableInferredLanguage(
+        method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?, output: VariableDeclarator?
+    ): Boolean = use.arguments.size == 1 && output?.type?.isVarType == true &&
+        stableInputs(method, use, generator, output, emptyArray())
+
     private fun stableInputs(
         method: MethodDeclaration, use: Node, generator: VariableDeclarator?, output: VariableDeclarator?,
         companions: Array<out VariableDeclarator?>

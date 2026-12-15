@@ -845,4 +845,155 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
         assertTrue("PackOutput" !in file.readText() && reader in file.readText())
     }
+
+    private fun nativeClientProvider(locale: Boolean): Pair<Path, String> {
+        defaultBuild()
+        val provider = if (locale) java("Labels", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraftforge.common.data.LanguageProvider;
+
+            public final class Labels extends LanguageProvider {
+                public Labels(PackOutput root) {
+                    super(root, "sample", "en_us");
+                }
+
+                @Override
+                protected void addTranslations() {
+                    add("label.sample.assembly", "Assembly");
+                }
+            }
+        """) else java("StateSheets", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.world.level.block.Blocks;
+            import net.minecraftforge.client.model.generators.BlockStateProvider;
+            import net.minecraftforge.common.data.ExistingFileHelper;
+
+            public final class StateSheets extends BlockStateProvider {
+                public StateSheets(PackOutput root, ExistingFileHelper helper) {
+                    super(root, "sample", helper);
+                }
+
+                @Override
+                protected void registerStatesAndModels() {
+                    simpleBlock(Blocks.BLACKSTONE);
+                }
+            }
+        """)
+        val code = if (locale) """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            import net.minecraftforge.data.event.GatherDataEvent;
+
+            public final class Register {
+                static void gather(GatherDataEvent request) {
+                    DataGenerator producer = request.getGenerator();
+                    PackOutput pack = producer.getPackOutput();
+                    producer.addProvider(request.includeClient(), new Labels(pack));
+                }
+            }
+        """ else """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            import net.minecraftforge.common.data.ExistingFileHelper;
+            import net.minecraftforge.data.event.GatherDataEvent;
+
+            public final class Register {
+                static void gather(GatherDataEvent request) {
+                    DataGenerator producer = request.getGenerator();
+                    PackOutput pack = producer.getPackOutput();
+                    ExistingFileHelper assets = request.getExistingFileHelper();
+                    producer.addProvider(request.includeClient(), new StateSheets(pack, assets));
+                }
+            }
+        """
+        return provider to code.trimIndent()
+    }
+
+    private fun inferredClient(declared: String) = declared.replace("import net.minecraft.data.PackOutput;", "")
+        .replace("PackOutput pack =", "var pack =")
+
+    private fun sameNativeClientOutput(locale: Boolean) {
+        val (provider, declared) = nativeClientProvider(locale)
+        val original = provider.readText()
+        val inferred = inferredClient(declared)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+        fun migrate(code: String): Map<Path, String> {
+            provider.writeText(original)
+            val file = java("Register", code)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            assertEquals(original.replace("PackOutput", "DataGenerator"), provider.readText())
+            val expected = inferred.replace("var pack = producer.getPackOutput();", "")
+                .replace("new Labels(pack)", "new Labels(producer)")
+                .replace("new StateSheets(pack, assets)", "new StateSheets(producer, assets)")
+            assertEquals(expected, file.readText())
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return Forge1192DatagenSourcePass.readSources(root)
+        }
+        assertEquals(migrate(declared), migrate(inferred))
+    }
+
+    @Test fun blockStateInferredRootMatchesTheExistingTypedConstructorAndGate() {
+        sameNativeClientOutput(false)
+    }
+
+    @Test fun languageInferredRootKeepsNamespaceLocaleAndAuthoredTranslations() {
+        sameNativeClientOutput(true)
+    }
+
+    private fun closedClientProvider(locale: Boolean) {
+        val (provider, declared) = nativeClientProvider(locale)
+        val inferred = inferredClient(declared)
+        val call = "        producer.addProvider("
+        val extra = "        java.util.function.Supplier<String> retained = pack::toString;"
+        inferredBlocked(inferred.replace(call, "$extra\n$call"))
+        inferredBlocked(inferred.replace(call, "        Object more = pack;\n$call"))
+        inferredBlocked(inferred.replace("producer.getPackOutput()", "request.getGenerator().getPackOutput()"))
+        inferredBlocked(inferred.replace("class Register {", "class Register extends Parent {"))
+        inferredBlocked(inferred.replace("var pack =", "var pack = /* keep */"))
+        held(Forge1192ModelProvidersDatagen,
+            inferred.replace(call, "        producer = request.getGenerator();\n$call"))
+        if (locale) {
+            provider.writeText(provider.readText().replace("    @Override", "    public void run(Runnable r) { r.run(); }\n    @Override"))
+            inferredBlocked(inferred)
+        } else {
+            held(Forge1192ModelProvidersDatagen,
+                inferred.replace(call, "        assets = request.getExistingFileHelper();\n$call"))
+            provider.writeText(provider.readText().replace("\"sample\"", "namespace()")
+                .replace("    @Override", "    private static String namespace() { return \"sample\"; }\n    @Override"))
+            inferredBlocked(inferred)
+        }
+    }
+
+    @Test fun blockStateInferredRootNeedsOneReaderAndAStableHelper() {
+        closedClientProvider(false)
+    }
+
+    @Test fun languageInferredRootCannotAbsorbAnotherReaderOrRunMethod() {
+        closedClientProvider(true)
+    }
+
+    private fun rejectReplacedProviderOwner(locale: Boolean) {
+        val (_, declared) = nativeClientProvider(locale)
+        val inferred = inferredClient(declared)
+        java("Peer", if (locale) "package net.minecraftforge.common.data; class LanguageProvider {}"
+            else "package net.minecraftforge.client.model.generators; class BlockStateProvider {}")
+        inferredBlocked(inferred)
+    }
+
+    @Test fun declaredSourceBlockStateProviderIsNotAnSdkAncestor() {
+        rejectReplacedProviderOwner(false)
+    }
+
+    @Test fun declaredSourceLanguageProviderIsNotAnSdkAncestor() {
+        rejectReplacedProviderOwner(true)
+    }
 }

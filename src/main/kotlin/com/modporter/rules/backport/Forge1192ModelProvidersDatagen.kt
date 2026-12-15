@@ -52,7 +52,7 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
     // Without a PackOutput import the residual provider pass cannot see this launcher.
     // Prove the direct getter and every occurrence of the inferred local before editing
     // either file. In particular a method-reference scope need not be a NameExpr.
-    private fun closedInferredItem(root: Path, provider: Unit, launcher: Unit,
+    private fun closedInferredModel(root: Path, provider: Unit, launcher: Unit,
         creation: ObjectCreationExpr, output: VariableDeclarator, argument: NameExpr): Boolean {
         val owner = launcher.owner
         if (launcher.pkg != provider.pkg || creation.type.nameWithScope != provider.name ||
@@ -64,7 +64,12 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
         val body = statement.parentNode.orElse(null) ?: return false
         if (call.typeArguments.isPresent || owner.methods.none { it.isStatic && it.body.orElse(null) === body &&
                 it.parameters.singleOrNull()?.isVarArgs == false }) return false
-        val sdk = setOf(generator, pack, event, helper, "net.minecraftforge.client.model.generators.ItemModelProvider")
+        val ancestor = nativeOwner(provider) ?: return false
+        val sdk = when (ancestor.value) {
+            "registerModels", "registerStatesAndModels" -> setOf(generator, pack, event, helper, ancestor.key)
+            "addTranslations" -> setOf(generator, pack, event, ancestor.key)
+            else -> return false
+        }
         val reserved = sdk.map { it.substringAfterLast('.') }.toSet()
         for (u in listOf(provider, launcher)) {
             if (u.name in reserved || u.ast.findAll(TypeDeclaration::class.java).size != 1 ||
@@ -189,7 +194,12 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                 for (creation in u.ast.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == p.name }) {
                     if (!resolves(u, p, creation)) return reject(file, "actual provider class owner")
                     val inferred = u.import(pack) == null
-                    if ((inferred && (hook != "registerModels" || audited || providers.size != 1 ||
+                    // Do not extend the synchronous run bridge or evaluate a custom
+                    // namespace expression when transferring an inferred root.
+                    if (inferred && ((language && p.owner.getMethodsByName("run").isNotEmpty()) ||
+                            (hook == "registerStatesAndModels" && !superCall.arguments[1].isStringLiteralExpr)))
+                        return reject(file, "direct native provider constructor")
+                    if ((inferred && (audited || providers.size != 1 ||
                             u.ast.findAll(VariableDeclarator::class.java).none { it.type.isVarType })) ||
                         u.import(generator) == null || u.import(event) == null || (!language && u.import(helper)==null) ||
                         creation.anonymousClassBody.isPresent) return reject(file, "actual launcher owners")
@@ -222,11 +232,13 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                         (!language && helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()"))
                         return reject(file, "owned Forge launcher locals")
                     val helpers = if (language) emptyArray() else arrayOf(helperDecl)
-                    val stable = if (inferred)
-                        Forge1192DatagenOutputBinding.stableInferredModel(contained, creation, generatorDecl, output, helperDecl)
-                    else Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, *helpers)
+                    val stable = when {
+                        !inferred -> Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, *helpers)
+                        language -> Forge1192DatagenOutputBinding.stableInferredLanguage(contained, creation, generatorDecl, output)
+                        else -> Forge1192DatagenOutputBinding.stableInferredModel(contained, creation, generatorDecl, output, helperDecl)
+                    }
                     if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-native-model-provider", file, creation)
-                    if (inferred && !closedInferredItem(root, p, u, creation, requireNotNull(output), argUse))
+                    if (inferred && !closedInferredModel(root, p, u, creation, requireNotNull(output), argUse))
                         return reject(file, "closed native owners and one direct inferred PackOutput use")
                     if (named && !Forge1192ItemModelNames.closed(root, content, p.ast, u.ast, superCall.arguments[1], register))
                         return refuseKey(p, "Keep the provider name, class hierarchy, registration count and cache key closed; a dynamic name changes read timing")
