@@ -3119,7 +3119,7 @@ class Forge1192DatagenOutputBindingTest {
             "        if (request.includeClient()) {\n$declarations\n    $registration\n        }")
     }
 
-    private fun scopedClientMoves(language: Boolean) {
+    private fun scopedClientMoves(language: Boolean, condition: String = "request.includeClient()") {
         val (writer, declared) = if (language) nativeClientProvider(true) else chimes() to soundLauncher
         val provider = writer.readText()
         val pass = if (language) Forge1192ModelProvidersDatagen else Forge1192SoundDefinitionsDatagen
@@ -3140,7 +3140,7 @@ class Forge1192DatagenOutputBindingTest {
                 .replace("new Labels(pack)", "new Labels(producer)")
                 .replace("new Chimes(pack, assets)", "new Chimes(producer, assets)")
             assertEquals(mapOf(writer to provider.replace("PackOutput", "DataGenerator"), file to expected), after)
-            val gate = expected.indexOf("if (request.includeClient())")
+            val gate = expected.indexOf("if ($condition)")
             val getter = expected.indexOf("request.getGenerator()")
             val register = expected.indexOf("producer.addProvider(true, new ")
             assertTrue(gate in 0 until getter && getter < register)
@@ -3148,7 +3148,7 @@ class Forge1192DatagenOutputBindingTest {
             assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
             return after
         }
-        val typed = scopedClient(declared)
+        val typed = scopedClient(declared).replace("if (request.includeClient())", "if ($condition)")
         val inferred = inferredClient(typed)
         val result = move(typed)
         assertEquals(result, move(inferred))
@@ -10360,5 +10360,87 @@ class Forge1192DatagenOutputBindingTest {
             .replace("static Object inspect", "static LookupSource copy(Object value) { return new LookupSource(); }\n" +
                 "    static Object inspect")
         observeOnWriter(text, null)
+    }
+
+    @Test fun groupedClientGateKeepsTheOriginalTranslationOrder() {
+        scopedClientMoves(true, "((request.includeClient()))")
+    }
+
+    @Test fun translationRunsInsideTheUnchangedClientTruthComparison() {
+        scopedClientMoves(true, "request.includeClient() == true")
+    }
+
+    @Test fun translationRetainsAReversedNegativeComparison() {
+        scopedClientMoves(true, "(false) != request.includeClient()")
+    }
+
+    @Test fun aGroupedClientComparisonStillPrecedesEverySoundGetter() {
+        scopedClientMoves(false, "((request.includeClient()) == (true))")
+    }
+
+    @Test fun aLeftHandClientConstantDoesNotMoveASoundConstructor() {
+        scopedClientMoves(false, "true == (request.includeClient())")
+    }
+
+    @Test fun aClientSoundDecisionAndItsCommentAreNotNormalized() {
+        scopedClientMoves(false, "request.includeClient() /* only on clients */ != false")
+    }
+
+    private fun holdClientPredicate(language: Boolean, change: (String) -> String) {
+        val original = if (language) nativeClientProvider(true).second else {
+            chimes()
+            soundLauncher
+        }
+        val pass = if (language) Forge1192ModelProvidersDatagen else Forge1192SoundDefinitionsDatagen
+        val block = scopedClient(original)
+        val variant = change(block)
+        check(variant != block)
+        for (text in listOf(variant, inferredClient(variant))) inferredBlocked(text, pass)
+    }
+
+    @Test fun aClientSelectorOnTheWrongEdgeKeepsTheWholeTranslation() {
+        holdClientPredicate(true) { it.replace("request.includeClient()", "false == request.includeClient()") }
+    }
+
+    @Test fun aComparisonIsNotProofOfACompoundSoundCondition() {
+        holdClientPredicate(false) {
+            it.replace("request.includeClient()", "request.includeClient() == true && request.includeServer()")
+        }
+    }
+
+    @Test fun aBooleanComparisonCannotSelectAServerArmForLocalizedResources() {
+        holdClientPredicate(true) { it.replace("request.includeClient()", "true == request.includeServer()") }
+    }
+
+    @Test fun aNonLiteralComparisonDoesNotProveSoundSelection() {
+        holdClientPredicate(false) { it.replace("request.includeClient()", "request.includeClient() == Boolean.TRUE") }
+    }
+
+    @Test fun aTranslationComparisonCannotHideAnElseBody() {
+        holdClientPredicate(true) {
+            it.replace("request.includeClient()", "request.includeClient() != false")
+                .replace("        }\n", "        } else { request.toString(); }\n")
+        }
+    }
+
+    @Test fun anExtraPackReferenceKeepsTheEntireComparedSoundArm() {
+        holdClientPredicate(false) {
+            it.replace("request.includeClient()", "true == request.includeClient()")
+                .replace("producer.addProvider", "pack.toString();\n            producer.addProvider")
+        }
+    }
+
+    @Test fun aComparedClientConditionDoesNotCertifyTheRegistrationFlag() {
+        holdClientPredicate(true) {
+            it.replace("request.includeClient()", "request.includeClient() == true")
+                .replace("addProvider(true,", "addProvider(false,")
+        }
+    }
+
+    @Test fun soundComparisonDoesNotAuthorizeADifferentHelper() {
+        holdClientPredicate(false) {
+            it.replace("request.includeClient()", "request.includeClient() != false")
+                .replace("Chimes(pack, assets)", "Chimes(pack, request.getExistingFileHelper())")
+        }
     }
 }

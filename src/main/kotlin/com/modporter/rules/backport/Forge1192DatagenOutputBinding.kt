@@ -224,9 +224,9 @@ internal object Forge1192DatagenOutputBinding {
         return ClientDecision(line, gate)
     }
 
-    // Recognize only the positive edge of a whole server arm. Never simplify
+    // Recognize only the positive edge of a whole include arm. Never simplify
     // the actual predicate: grouping, comments and evaluation stay in place.
-    private fun positiveServerSubject(condition: Expression): Expression? {
+    private fun positiveIncludeSubject(condition: Expression): Expression? {
         fun inner(expression: Expression): Expression {
             var value = expression
             while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
@@ -255,8 +255,16 @@ internal object Forge1192DatagenOutputBinding {
         val body = method.body.orElse(null) ?: return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         val branch = arm.parentNode.orElse(null) as? IfStmt ?: return false
-        val operand = if (wholeServer) {
-            positiveServerSubject(branch.condition) ?: return false
+        // Only a complete local prefix followed by this one registration
+        // can opt in on the client side. A saved flag, outer acquisition or
+        // shared writer block keeps its own selector contract. Each planner
+        // must still authenticate the writer, getter roots and consumed reads.
+        val singleClient = selector == "includeClient" && body.statements.singleOrNull() === branch &&
+            arm is BlockStmt && arm.statements.size in 3..4 &&
+            arm.statements.dropLast(1).all { (it as? ExpressionStmt)?.expression is VariableDeclarationExpr } &&
+            (arm.statements.last() as? ExpressionStmt)?.expression === call
+        val operand = if (wholeServer || singleClient) {
+            positiveIncludeSubject(branch.condition) ?: return false
         } else branch.condition
         val gate = operand as? MethodCallExpr
             ?: (if (allowSaved) savedIncludeCondition(body, branch, operand)?.gate else null)
@@ -756,7 +764,7 @@ internal object Forge1192DatagenOutputBinding {
         // sample. Do not admit an outer getter, a second use or an else.
         // Match the actual operand node; the original decision still has
         // to own the one primitive sample and its sole reference.
-        val saved = positiveServerSubject(branch.condition) is NameExpr
+        val saved = positiveIncludeSubject(branch.condition) is NameExpr
         if (body.statements.size != (if (saved) 2 else 1)) return null
         val arm = branch.thenStmt as? BlockStmt ?: return null
         val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
