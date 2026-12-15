@@ -354,6 +354,26 @@ internal object Forge1192DatagenOutputBinding {
                 closedJavaTree = true) == null
     }
 
+    // The helper depends on the event, not on the output. Identify each
+    // original getter by its receiver. Never move a declaration or a read
+    // across another getter, the client's saved decision or its true arm.
+    private fun clientInputs(
+        locals: List<VariableDeclarator>, event: String
+    ): Triple<VariableDeclarator, VariableDeclarator, VariableDeclarator?>? {
+        if (locals.size !in 2..3) return null
+        fun getter(receiver: String, member: String) = locals.singleOrNull { local ->
+            val call = local.initializer.orElse(null) as? MethodCallExpr ?: return@singleOrNull false
+            (call.scope.orElse(null) as? NameExpr)?.nameAsString == receiver &&
+                call.nameAsString == member && call.arguments.isEmpty() && !call.typeArguments.isPresent &&
+                call.toString() == "$receiver.$member()"
+        }
+        val generator = getter(event, "getGenerator") ?: return null
+        val output = getter(generator.nameAsString, "getPackOutput") ?: return null
+        if (locals.indexOfFirst { it === generator } >= locals.indexOfFirst { it === output }) return null
+        val helper = if (locals.size == 3) getter(event, "getExistingFileHelper") ?: return null else null
+        return Triple(generator, output, helper)
+    }
+
     // A client flag already saved by the author is a value, not an if arm.
     // Keep the initializer exactly where it was and preserve eager constructor
     // calls even when the value is false. Admit only direct, complete groups.
@@ -394,12 +414,8 @@ internal object Forge1192DatagenOutputBinding {
             (init.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
             init.nameAsString != "includeClient" || init.arguments.isNotEmpty() || init.typeArguments.isPresent)
             return false
-        val inputs = declarations.filterNot { it === capture }
-        val (generator, output) = inputs
-        val helper = inputs.getOrNull(2)
-        if (generator.initializer.orElse(null)?.toString() != "$event.getGenerator()" ||
-            output.initializer.orElse(null)?.toString() != "${generator.nameAsString}.getPackOutput()" ||
-            (helper != null && helper.initializer.orElse(null)?.toString() != "$event.getExistingFileHelper()")) return false
+        val (generator, output, helper) = clientInputs(declarations.filterNot { it === capture }, event)
+            ?: return false
 
         val calls = body.statements.takeLast(size).map {
             val call = (it as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
@@ -443,14 +459,12 @@ internal object Forge1192DatagenOutputBinding {
         root: Path, owner: String, method: MethodDeclaration, group: Pair<BlockStmt, Int>, selected: MethodCallExpr,
         locals: List<VariableDeclarator>, projection: ((String) -> CompilationUnit?)?
     ): Boolean {
-        val (generator, output, helper) = locals
         val event = method.parameters.single().nameAsString
+        val (generator, output, assets) = clientInputs(locals, event) ?: return false
+        val helper = assets ?: return false
         val (arm, count) = group
         val scoped = arm.statements.size != count
-        if ((!scoped && !output.type.isVarType) ||
-            generator.initializer.orElse(null)?.toString() != "$event.getGenerator()" ||
-            output.initializer.orElse(null)?.toString() != "${generator.nameAsString}.getPackOutput()" ||
-            helper.initializer.orElse(null)?.toString() != "$event.getExistingFileHelper()") return false
+        if (!scoped && !output.type.isVarType) return false
         val calls = arm.statements.takeLast(count).map { node ->
             val call = (node as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
             if (call.nameAsString != "addProvider" || call.typeArguments.isPresent || call.arguments.size != 2 ||

@@ -5358,4 +5358,68 @@ class Forge1192DatagenOutputBindingTest {
             checkTypedGetter(withReference(peerGeneratorGroup, source), false)
         }
     }
+
+    private fun earlyHelper(code: String, first: Boolean): String {
+        val assets = code.lines().single { it.endsWith(" = request.getExistingFileHelper();") }
+        val generator = code.lines().single { it.endsWith(" = request.getGenerator();") }
+        val moved = code.replace("$assets\n", "")
+            .replace(generator, if (first) "$assets\n$generator" else "$generator\n$assets")
+        require(moved != code)
+        return moved
+    }
+
+    @Test fun anOuterHelperMayStayBetweenGeneratorAndOutputAcrossBothPasses() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = earlyHelper(outerClientChoice(clientPairSource(first), first), false)
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun aHelperBeforeTheGeneratorMayStillBelongToTheTrueArmOnly() {
+        for (first in listOf(false, true)) immutableBranch(listOf(6, 0, 0)) {
+            earlyHelper(savedBranch(dualModels(true, true, first)), true)
+        }
+    }
+
+    @Test fun anEarlyHelperKeepsBothEagerConstructorsAfterTheSavedDecision() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = earlyHelper(savedPair(first), true)
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun aScopedHandoffPreservesTheIntermediateHelperAndTheDirectGate() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = earlyHelper(scopedClientPair(first), false)
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun eagerModelWritersKeepTheSampleAndTheHelperBeforeTheOutput() {
+        for (first in listOf(false, true)) immutableBranch(listOf(6, 0, 0)) {
+            val order = listOf(labelCall, stateCall, itemCall)
+            earlyHelper(betweenClientReads(savedItemProject(order, first), false), first)
+        }
+    }
+
+    @Test fun anEarlyHelperCannotJustifyAcquiringAnotherGenerator() {
+        val source = earlyHelper(savedPair(false), true)
+            .replace("producer.getPackOutput()", "request.getGenerator().getPackOutput()")
+        pairedHold(inferredClient(finalInputs(source)))
+    }
+
+    @Test fun anIndirectHelperIsNotTheEventGetterInTheConditionalArm() {
+        val source = earlyHelper(scopedClientPair(true), true)
+            .replace("request.getExistingFileHelper()", "java.util.Objects.requireNonNull(request.getExistingFileHelper())")
+        pairedHold(inferredClient(finalInputs(source)))
+    }
+
+    @Test fun aRetainedReferenceStillOwnsTheOutputAfterAnEarlierHelper() {
+        val source = earlyHelper(savedPair(true), false)
+        val retained = withReference(source, "java.util.function.Supplier<?> witness = pack::toString;")
+        pairedHold(inferredClient(finalInputs(retained)))
+    }
 }
