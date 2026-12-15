@@ -9613,4 +9613,106 @@ class Forge1192DatagenOutputBindingTest {
             "GatherDataEvent::getLookupProvider", "java.util.function.Supplier<?>"),
             "retained lookup method reference")
     }
+
+    private fun oneFinalTagArm(
+        source: String, entity: Boolean, keep: Set<String> = setOf("gen", "files"), saved: Boolean = false
+    ): Map<Path, String> {
+        val prior = moveWholeServerArm(source, entity)
+        if (entity) java("AmbientTags", ambientWriter) else fluidWriter()
+        fun decorate(text: String): String {
+            val marked = finalTagInputs(text, keep)
+            return if (saved) marked.replace("if (event.includeServer()) {",
+                "final var enabled = event.includeServer();\n        if (enabled) {") else marked
+        }
+        val launcher = if (entity) ambientLauncher(source) else source
+        val file = java("Register", decorate(wholeServerArm(launcher)))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount }, dry.toString())
+        assertEquals(0, dry.totalErrors)
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val expected = decorate(prior.getValue(file))
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(prior + (file to expected), after)
+        assertEquals(1, expected.lines().count { "event.includeServer()" in it })
+        assertEquals(1, expected.lines().count { "gen.addProvider(true, new " in it })
+        assertTrue(expected.indexOf("if (") < expected.indexOf("event.getGenerator()"))
+        assertTrue(expected.indexOf("event.getGenerator()") < expected.indexOf("event.getExistingFileHelper()"))
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return after
+    }
+
+    @Test fun aSingleEntityWriterKeepsBothFinalSurvivors() {
+        assertEquals(oneFinalTagArm(typedFluid, true), oneFinalTagArm(inferredPair, true))
+    }
+
+    @Test fun aSingleFluidWriterKeepsBothFinalSurvivors() {
+        assertEquals(oneFinalTagArm(typedFluid, false), oneFinalTagArm(inferredPair, false))
+    }
+
+    @Test fun anInferredSingleTagWriterCanKeepItsSampledServerDecision() {
+        oneFinalTagArm(inferRemaining(inferredPair), false, saved = true)
+    }
+
+    @Test fun theFinalRegistrationReceiverAloneCanSurvive() {
+        oneFinalTagArm(shortFluid, true, setOf("gen"))
+    }
+
+    @Test fun theFinalExistingFileHelperAloneCanSurvive() {
+        oneFinalTagArm(shortFluid, false, setOf("files"))
+    }
+
+    @Test fun anInferredFinalHelperCanRemainOnTheEntityBranch() {
+        oneFinalTagArm(inferRemaining(inferredPair), true, setOf("files"), saved = true)
+    }
+
+    @Test fun anInferredFinalReceiverCanRemainOnTheFluidBranch() {
+        oneFinalTagArm(inferRemaining(inferredPair), false, setOf("gen"))
+    }
+
+    @Test fun finalSurvivorsDoNotAuthorizeAFinalPackOutput() {
+        rejectWholeArm { listOf(finalTagInputs(it, setOf("gen", "output"))) }
+    }
+
+    @Test fun finalSurvivorsDoNotAuthorizeAFinalLookup() {
+        rejectWholeArm { listOf(finalTagInputs(it, setOf("files", "lookup"))) }
+    }
+
+    @Test fun aFinalReceiverDoesNotPermitAResidualLookupRead() {
+        rejectWholeArm { source ->
+            listOf(finalTagInputs(source, setOf("gen")).replace("gen.addProvider(true,",
+                "java.util.function.Supplier<?> reader = lookup::join;\n            gen.addProvider(true,"))
+        }
+    }
+
+    @Test fun aFinalHelperDoesNotAuthorizeAnElseOrASecondConditionRead() {
+        rejectWholeArm { source ->
+            val input = finalTagInputs(source, setOf("files"))
+            listOf(input.replace("        }\n    }", "        } else { event.toString(); }\n    }"),
+                input.replace("gen.addProvider(true,", "gen.addProvider(event.includeServer(),"))
+        }
+    }
+
+    @Test fun aSingleTagWriterCannotRetireAnnotatedOrCombinedFinalInputs() {
+        rejectWholeArm { source ->
+            val input = finalTagInputs(source, setOf("gen", "files"))
+            listOf(input.replace("final DataGenerator", "@Deprecated final DataGenerator"),
+                input.replace("event.getExistingFileHelper();", "event.getExistingFileHelper(), copy = files;"))
+        }
+    }
+
+    @Test fun keepingTheFinalHelperStillRequiresItsEventOwner() {
+        rejectWholeArm { source ->
+            listOf(finalTagInputs(source, setOf("files")).replace("event.getExistingFileHelper();", "null;"))
+        }
+    }
+
+    @Test fun aSingleFinalTagInputStillRequiresTheServerArm() {
+        rejectWholeArm { source ->
+            listOf(finalTagInputs(source, setOf("gen")).replace("event.includeServer()", "event.includeClient()"))
+        }
+    }
 }

@@ -678,26 +678,39 @@ internal object Forge1192DatagenOutputBinding {
         projection = projection, includeTests = true)
 
     fun wholeTagArm(method: MethodDeclaration, creation: ObjectCreationExpr, pair: Boolean): BlockStmt? =
-        wholeServerArm(method, creation, 4, registrations = if (pair) 2 else 1, allowFinal = pair)
+        wholeServerArm(method, creation, 4, registrations = if (pair) 2 else 1, singleTag = !pair)
 
     fun wholeSingleOutputArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? =
-        wholeServerArm(method, creation, 2, registrations = 1, allowFinal = true)
+        wholeServerArm(method, creation, 2, registrations = 1, singleTag = false)
 
     // The separate tag writer census still requires a proven pair.
     fun serverInput(local: VariableDeclarationExpr, pairedTagArm: Boolean): Boolean =
         checkedServerInput(local, allowFinal = pairedTagArm)
 
-    // Only inputs on one closed edge (a loot writer or a tag pair) may
-    // opt in. A final modifier never proves the branch or the API.
+    // Only inputs on one closed edge may opt in. A final modifier never
+    // proves the branch or the API.
     private fun checkedServerInput(local: VariableDeclarationExpr, allowFinal: Boolean): Boolean =
         local.variables.size == 1 && local.annotations.isEmpty() &&
             (local.modifiers.isEmpty() || allowFinal && plainFinalInput(local) &&
                 local.findAll(AnnotationExpr::class.java).isEmpty())
 
+    // On a single tag writer only the registration receiver and file
+    // helper survive. The provider pass still proves their declarations,
+    // event origin and uses. Keep the two retired slots out of this opt-in.
+    private fun retainedTagInput(
+        registration: MethodCallExpr, creation: ObjectCreationExpr, declaration: VariableDeclarationExpr
+    ): Boolean {
+        val input = declaration.variables.singleOrNull()?.nameAsString ?: return false
+        val generator = registration.scope.orElse(null) as? NameExpr ?: return false
+        if (creation.arguments.size != 3) return false
+        val (output, lookup, helper) = creation.arguments.map { (it as? NameExpr)?.nameAsString ?: return false }
+        return input != output && input != lookup && (input == generator.nameAsString || input == helper)
+    }
+
     // Select actual AST nodes, never unwrap or hoist code. Tag writers
     // still require both companion declarations in addition to the root.
     private fun wholeServerArm(
-        method: MethodDeclaration, creation: ObjectCreationExpr, inputs: Int, registrations: Int, allowFinal: Boolean
+        method: MethodDeclaration, creation: ObjectCreationExpr, inputs: Int, registrations: Int, singleTag: Boolean
     ): BlockStmt? {
         val body = method.body.orElse(null) ?: return null
         val branch = body.statements.lastOrNull() as? IfStmt ?: return null
@@ -721,6 +734,7 @@ internal object Forge1192DatagenOutputBinding {
         if (!selected) return null
         for (statement in statements.take(inputs)) {
             val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
+            val allowFinal = !singleTag || declaration.modifiers.isEmpty() || retainedTagInput(call, creation, declaration)
             if (!checkedServerInput(declaration, allowFinal)) return null
         }
         return arm
