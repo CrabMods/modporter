@@ -334,8 +334,7 @@ internal class ForgeRegistryFieldRenames private constructor(
                     if (deferred.none { it === value }) return null
                 } else {
                     val slot = value.parentNode.orElse(null) as? MethodCallExpr ?: return null
-                    if (slot.nameAsString != "getValue" ||
-                        !directRegistryLookup(unit, owner, owners, slot, value, onDemand = true)) return null
+                    if (!directRegistryLookup(unit, owner, owners, slot, value, onDemand = true)) return null
                 }
                 uses += token
                 continue
@@ -389,6 +388,7 @@ internal class ForgeRegistryFieldRenames private constructor(
     ): Boolean {
         if (call.scope.orElse(null) !== receiver || call.typeArguments.isPresent) return false
         if (call.nameAsString == "getCodec") {
+            if (onDemand) return false
             // Retain the original static initializer, including its evaluation point.
             val slot = call.parentNode.orElse(null) as? VariableDeclarator ?: return false
             val field = slot.parentNode.orElse(null) as? FieldDeclaration ?: return false
@@ -402,6 +402,10 @@ internal class ForgeRegistryFieldRenames private constructor(
         val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
         if (returned.expression.orElse(null) !== call || body.statements.singleOrNull() !== returned ||
             method.parentNode.orElse(null) !== owner) return false
+        // A star supplies no individual import token. Prove every member as a
+        // standalone static reader, including the zero-argument live views.
+        if (onDemand && (!method.isStatic || method.receiverParameter.isPresent ||
+            method.typeParameters.isNotEmpty() || method.thrownExceptions.isNotEmpty())) return false
 
         if (call.arguments.isEmpty()) {
             return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString, null)
@@ -410,9 +414,8 @@ internal class ForgeRegistryFieldRenames private constructor(
         val parameter = method.parameters.singleOrNull() ?: return false
         val type = parameter.type as? ClassOrInterfaceType ?: return false
         if (parameter.isVarArgs || parameter.nameAsString != argument.nameAsString || type.scope.isPresent) return false
-        if (onDemand && (!method.isStatic || method.receiverParameter.isPresent ||
-            method.typeParameters.isNotEmpty() || method.thrownExceptions.isNotEmpty() ||
-            !registryResult(unit, owner, owners, method.type, call.nameAsString, receiver.nameAsString, type))) return false
+        if (onDemand && !registryResult(unit, owner, owners, method.type, call.nameAsString,
+                receiver.nameAsString, type)) return false
         if (call.nameAsString == "getHolder") {
             return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString, type)
         }
@@ -539,9 +542,10 @@ internal class ForgeRegistryFieldRenames private constructor(
             val wrapped = type.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
             return stock(type, wrapper) && value(wrapped)
         }
-        // Registry metadata belongs to IForgeRegistry itself, not to any value.
-        // Keep the native nullable default and the emptiness query unchanged.
-        if (operation == "isEmpty") {
+        // Keep the presence queries distinct. For lookups the caller also
+        // proves the exact argument class (key and value are not interchangeable).
+        if (operation == "isEmpty" ||
+            input != null && (operation == "containsKey" || operation == "containsValue")) {
             val result = resultType as? PrimitiveType ?: return false
             return result.annotations.isEmpty() && result.type == PrimitiveType.Primitive.BOOLEAN
         }
@@ -549,12 +553,16 @@ internal class ForgeRegistryFieldRenames private constructor(
         if (deferredField) return operation == "create" && input == null &&
             wrapsValue(result, "net.minecraftforge.registries.DeferredRegister")
         if (operation == "getValue") return input != null && value(result)
-        if (operation == "getRegistryName" || operation == "getDefaultKey") {
+        if (operation == "getRegistryName" || operation == "getDefaultKey" ||
+            input != null && operation == "getKey") {
             return result.typeArguments.isEmpty && stock(result, "net.minecraft.resources.ResourceLocation")
         }
         val item = result.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
         return when (operation) {
             "getCodec" -> stock(result, "com.mojang.serialization.Codec") && value(item)
+            // Do not rederive an override's key from getKey's nullable/defaulted result.
+            "getResourceKey" -> input != null && stock(result, "java.util.Optional") &&
+                wrapsValue(item, "net.minecraft.resources.ResourceKey")
             "getRegistryKey" -> stock(result, "net.minecraft.resources.ResourceKey") &&
                 wrapsValue(item, "net.minecraft.core.Registry")
             // Name, typed key and value use different native lookup paths.

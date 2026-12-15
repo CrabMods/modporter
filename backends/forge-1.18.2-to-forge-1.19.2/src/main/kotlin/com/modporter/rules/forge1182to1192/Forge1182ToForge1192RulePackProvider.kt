@@ -178,6 +178,9 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         // The legacy pass owns only these two names; never let it bypass the explicitly
         // selected attributed profile's nonmatches, refusals or invalid evidence.
         val typed = selectedKeyOrJeiContracts(context)
+        val ordinaryRecipeCalls = ForgeRecipeConditionCalls.select(
+            context, options.portOutput, claimed = privateRecipeCondition != null || typed.isNotEmpty()
+        )
         // The active-identity graph owns all ENTITIES references or refuses the cohort.
         // Analyze and Apply must never offer the same token to the lexical fallback.
         val namedContract = typed.filterIsInstance<ForgeNamedResourceContracts>().singleOrNull()
@@ -361,6 +364,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 context.source.resourcePackFormat == 8 && context.source.dataPackFormat == 9 &&
                 context.target.resourcePackFormat == 9 && context.target.dataPackFormat == 10
         ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource().forOutput(options.portOutput), legacyMissingMappings, legacyRegistryAliases,
+            ordinaryRecipeCalls,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)

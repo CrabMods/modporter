@@ -1156,4 +1156,169 @@ class ForgeRegistryStaticReferencesTest {
             }
         }
     }
+
+    private val importedQueries = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.*;
+        import java.util.Collection;
+        import java.util.Map;
+        import java.util.Optional;
+        import java.util.Set;
+        import net.minecraft.core.Holder;
+        import net.minecraft.core.Registry;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class RegistryQueries {
+            public static ResourceLocation entityRegistryName() {
+                return ENTITIES.getRegistryName();
+            }
+            public static ResourceKey<Registry<BlockEntityType<?>>> blockRegistryKey() {
+                return BLOCK_ENTITIES.getRegistryKey();
+            }
+            public static boolean hasEntityName(ResourceLocation key) {
+                return ENTITIES.containsKey(key);
+            }
+            public static boolean hasMachine(BlockEntityType<?> value) {
+                return BLOCK_ENTITIES.containsValue(value);
+            }
+            public static boolean noMachines() {
+                return BLOCK_ENTITIES.isEmpty();
+            }
+            public static EntityType<?> byName(ResourceLocation key) {
+                return ENTITIES.getValue(key);
+            }
+            public static ResourceLocation location(EntityType<?> value) {
+                return ENTITIES.getKey(value);
+            }
+            public static Optional<ResourceKey<BlockEntityType<?>>> key(BlockEntityType<?> value) {
+                return BLOCK_ENTITIES.getResourceKey(value);
+            }
+            public static Optional<Holder<EntityType<?>>> holder(ResourceKey<EntityType<?>> key) {
+                return ENTITIES.getHolder(key);
+            }
+            public static Optional<Holder<EntityType<?>>> holder(ResourceLocation key) {
+                return ENTITIES.getHolder(key);
+            }
+            public static Optional<Holder<BlockEntityType<?>>> machine(BlockEntityType<?> value) {
+                return BLOCK_ENTITIES.getHolder(value);
+            }
+            public static Set<ResourceLocation> names() {
+                return BLOCK_ENTITIES.getKeys();
+            }
+            public static Collection<EntityType<?>> entities() {
+                return ENTITIES.getValues();
+            }
+            public static Set<Map.Entry<ResourceKey<BlockEntityType<?>>, BlockEntityType<?>>> machines() {
+                return BLOCK_ENTITIES.getEntries();
+            }
+            public static ResourceLocation fallback() {
+                return ENTITIES.getDefaultKey();
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun queriesRoute(source: String) {
+        val after = source.replace("BLOCK_ENTITIES.", "BLOCK_ENTITY_TYPES.")
+            .replace("ENTITIES.", "ENTITY_TYPES.")
+        route("RegistryQueries", source, after, (17..59 step 3).toList(), listOf(
+            "ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "BLOCK_ENTITIES", "BLOCK_ENTITIES",
+            "ENTITIES", "ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "ENTITIES",
+            "BLOCK_ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "BLOCK_ENTITIES", "ENTITIES"
+        ))
+    }
+
+    private fun holdQueries(source: String) {
+        val file = write(source, "orchard/RegistryQueries")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val preview = pass.analyze(project)
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(listOf("src/main/java/orchard/RegistryQueries.java: unproved on-demand Forge registry receiver group"),
+            preview.skipped)
+        assertEquals(source, Files.readString(file))
+        assertEquals(preview, pass.apply(project))
+        assertEquals(source, Files.readString(file))
+    }
+
+    @Test fun nativeQueriesRetainTheirIndividualOverloadsAndResultSemantics() =
+        queriesRoute(importedQueries)
+
+    @Test fun onlyReceiverTokensChangeAcrossCommentsTabsAndCrlf() {
+        queriesRoute(importedQueries.replace("ForgeRegistries.*;", "ForgeRegistries.*; // ENTITIES, BLOCK_ENTITIES")
+            .replace("return ENTITIES.", "\treturn /* native */ ENTITIES.")
+            .replace("getHolder(key)", "getHolder( /* original */ key)")
+            .replace("\n", "\r\n"))
+    }
+
+    @Test fun aSnapshotOrRemappedKeyIsNotADirectRegistryQuery() {
+        holdQueries(importedQueries.replace("return ENTITIES.getValues();",
+            "return java.util.List.copyOf(ENTITIES.getValues());"))
+        holdQueries(importedQueries.replace("return ENTITIES.getKey(value);",
+            "return ENTITIES.getResourceKey(value).map(ResourceKey::location).orElse(null);"))
+        holdQueries(importedQueries.replace("BLOCK_ENTITIES.containsValue(value)",
+            "BLOCK_ENTITIES.containsValue(java.util.Objects.requireNonNull(value))"))
+    }
+
+    @Test fun queryResultAndInputShapesAreBothRequired() {
+        for ((before, after) in listOf(
+            "boolean hasEntityName" to "Boolean hasEntityName",
+            "boolean hasMachine" to "Object hasMachine",
+            "ResourceLocation location(" to "Object location(",
+            "Optional<ResourceKey<BlockEntityType<?>>> key" to "Optional<?> key",
+            "Optional<Holder<EntityType<?>>>" to "Optional<Holder<BlockEntityType<?>>>",
+            "ResourceKey<EntityType<?>> key" to "ResourceKey<?> key",
+            "ResourceLocation key" to "String key",
+            "hasMachine(BlockEntityType<?> value)" to "hasMachine(EntityType<?> value)",
+            "Set<ResourceLocation> names" to "Collection<ResourceLocation> names",
+            "Map.Entry<ResourceKey<BlockEntityType<?>>" to "Map.Entry<ResourceKey<EntityType<?>>"
+        )) {
+            assertTrue(before in importedQueries)
+            holdQueries(importedQueries.replace(before, after))
+        }
+    }
+
+    @Test fun noInferredReceiverOrTypeParameterForAnOnDemandRead() {
+        holdQueries(importedQueries.replace("static boolean noMachines()", "boolean noMachines()"))
+        holdQueries(importedQueries.replace("static boolean noMachines()", "static <T> boolean noMachines()"))
+        holdQueries(importedQueries.replace("fallback() {", "fallback() throws Exception {"))
+        holdQueries(importedQueries.replace("entityRegistryName()", "entityRegistryName(Object argument)"))
+        holdQueries(importedQueries.replace("getDefaultKey()", "getKey()"))
+        holdQueries(importedQueries.replace("ENTITIES.getRegistryName()", "ENTITIES.<Object>getRegistryName()"))
+    }
+
+    @Test fun allOnDemandQueryOwnersAndDestinationsStayUnambiguous() {
+        for (type in listOf("java.util.Map", "java.util.Optional", "net.minecraft.core.Holder",
+            "net.minecraft.resources.ResourceKey", "net.minecraft.world.entity.EntityType")) {
+            holdQueries(importedQueries.replace("import $type;", "import other.${type.substringAfterLast('.')};"))
+        }
+        holdQueries(importedQueries.replace("class RegistryQueries", "class RegistryQueries extends Parent"))
+        holdQueries(importedQueries.replace("fallback()", "ENTITY_TYPES()"))
+        holdQueries(importedQueries.replace("import java.util.Map;",
+            "import java.util.Map; import static other.Types.BLOCK_ENTITY_TYPES;"))
+    }
+
+    @Test fun aGeneratedHolderSourceHoldsEvenTheOtherRegistry() {
+        val generated = project.resolve("src/generated/java/net/minecraft/core/Holder.java")
+        Files.createDirectories(generated.parent)
+        val declaration = "package net.minecraft.core; public interface Holder<T> {}"
+        Files.writeString(generated, declaration)
+        holdQueries(importedQueries)
+        assertEquals(declaration, Files.readString(generated))
+    }
+
+    @Test fun widenedQueriesAreNotSelectedByNarrowerRoutes() {
+        val file = write(importedQueries, "orchard/RegistryQueries")
+        for (pass in listOf(engine(), ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")),
+            ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)))) {
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(0, preview.errorCount)
+            assertEquals(importedQueries, Files.readString(file))
+        }
+    }
 }
