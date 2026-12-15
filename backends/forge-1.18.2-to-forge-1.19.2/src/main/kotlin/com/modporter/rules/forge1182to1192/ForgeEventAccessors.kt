@@ -316,6 +316,7 @@ internal class ForgeEventAccessors private constructor(
                     val immediate = leaving || notification
                     val subscriber = input || immediate
                     val memberNames = mutableSetOf<String>()
+                    val guardedListeners = mutableSetOf<String>()
                     val direct = imports[api.old]?.singleOrNull()?.takeIf { it.nameAsString == api.source }
                     val viaOuter = input && direct == null
                     val imp = if (viaOuter) {
@@ -395,6 +396,7 @@ internal class ForgeEventAccessors private constructor(
                                         if (flags == null || flags.nameAsString != "receiveCanceled" ||
                                             !flags.value.isBooleanLiteralExpr || flags.value.toString() != "true")
                                             throw Refusal("unverified canceled-event delivery for ${api.old}; subscriber unchanged")
+                                        guardedListeners += method.nameAsString.javaLookupKey()
                                     } else {
                                         // Mouse scrolling is explicitly cancelable in both versions.
                                         ensure(annotation.isMarkerAnnotationExpr)
@@ -493,6 +495,10 @@ internal class ForgeEventAccessors private constructor(
                                 skipped += "${project.relativize(file)}: $why; no event edit"
                                 continue
                             }
+                            // A flag on the annotation cannot authorize another Consumer.
+                            // Wait until the decoded owner census above has visited every unit.
+                            if (guardedListeners.any { it in callbackUses })
+                                throw Refusal("additional callback use is not proved safe for ${api.old}; subscribers unchanged")
                             if (leaving && receivers.createsDeparture) {
                                 skipped += "${project.relativize(file)}: authored departure event construction; no event edit"
                                 continue
@@ -540,7 +546,7 @@ internal class ForgeEventAccessors private constructor(
 // argument cannot forward the live event; other single arguments are unknown.
 @JvmSynthetic
 internal fun sourceOwnersWithCallbackUses(
-    project: Path, root: Path, providerNames: DataProviderNameRisk,
+    project: Path, root: Path, providerNames: DataProviderNameRisk?,
     uses: MutableSet<String>, collect: ((CompilationUnit) -> Unit)? = null,
 ): Set<String>? = inspectSourceOwners(project, root, providerNames) { unit ->
     collect?.invoke(unit)

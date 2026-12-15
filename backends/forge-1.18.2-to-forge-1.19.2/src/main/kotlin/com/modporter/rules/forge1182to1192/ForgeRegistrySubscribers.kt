@@ -80,8 +80,10 @@ internal class ForgeRegistrySubscribers : Pass {
             files.filter { it.fileName.toString().endsWith(".java") && Files.isRegularFile(it, NOFOLLOW_LINKS) }
                 .sorted().toList()
         }
+        val callbackUses = mutableSetOf<String>()
         val observerOwners = lazy {
-            sourceDeclaredOwners(project, java)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+            sourceOwnersWithCallbackUses(project, java, null, callbackUses)
+                ?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
         val authoredOwner by lazy {
             sourceFiles.any { file ->
@@ -97,7 +99,7 @@ internal class ForgeRegistrySubscribers : Pass {
             val text = Files.readString(file)
             if (old !in text || "RegistryEvent.Register" !in text) continue
             try {
-                val (edits, receipts) = plan(text, file, parser, observerOwners)
+                val (edits, receipts) = plan(text, file, parser, observerOwners, callbackUses)
                 if (edits.isNotEmpty() && (authoredOwner || observerOwners.value?.contains(old) == true))
                     throw Refusal("authored source declares the historical Forge registry event owner")
                 if (edits.isNotEmpty() && observerOwners.value?.contains(next) == true)
@@ -179,7 +181,7 @@ internal class ForgeRegistrySubscribers : Pass {
     }
 
     private fun plan(
-        text: String, file: Path, parser: JavaParser, observerOwners: Lazy<Set<String>?>
+        text: String, file: Path, parser: JavaParser, observerOwners: Lazy<Set<String>?>, callbackUses: Set<String>
     ): Pair<List<Edit>, List<Change>> {
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(text))
         val parsed = parser.parse(text)
@@ -252,6 +254,10 @@ internal class ForgeRegistrySubscribers : Pass {
                 if (sourceOwnsQualifiedType(owners, qualified) || !unambiguousRoot(unit, text, owners, "net", true))
                     throw Refusal("unproved registry subscription payload or generated selector")
             }
+            // A separate addGenericListener still needs a GenericEvent parameter.
+            // The generated key test inside the method cannot repair its caller.
+            if (method.nameAsString.javaLookupKey() in callbackUses)
+                throw Refusal("additional callback use is not proved safe for RegistryEvent.Register; subscribers unchanged")
             val opening = body.begin.orElseThrow()
             val at = offset(opening) + 1
             requireShape(text.getOrNull(at - 1) == '{')

@@ -87,14 +87,18 @@ internal class NativeMissingMappings : Pass {
         val changes = mutableListOf<Change>()
         val skipped = mutableListOf<String>()
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1))
-        val owners = lazy { sourceDeclaredOwners(project, java)?.mapTo(mutableSetOf()) { it.javaLookupKey() } }
+        val callbackUses = mutableSetOf<String>()
+        val owners = lazy {
+            sourceOwnersWithCallbackUses(project, java, null, callbackUses)
+                ?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+        }
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val source = Files.readString(file)
                 if (old !in source || "RegistryEvent.MissingMappings" !in source) continue
                 try {
-                    val (edits, receipts) = plan(source, file, parser, ordinaryOwners = owners)
+                    val (edits, receipts) = plan(source, file, parser, ordinaryOwners = owners, callbackUses = callbackUses)
                     if (apply && edits.isNotEmpty()) {
                         val updated = edits.sortedByDescending(Edit::start).fold(source) { text, edit ->
                             text.replaceRange(edit.start, edit.end, edit.replacement)
@@ -174,7 +178,8 @@ internal class NativeMissingMappings : Pass {
     }
 
     private fun plan(source: String, path: Path, parser: JavaParser,
-                     typedSites: Map<Int, String>? = null, ordinaryOwners: Lazy<Set<String>?>? = null): Pair<List<Edit>, List<Change>> {
+                     typedSites: Map<Int, String>? = null, ordinaryOwners: Lazy<Set<String>?>? = null,
+                     callbackUses: Set<String>? = null): Pair<List<Edit>, List<Change>> {
         val consumed = mutableSetOf<Int>()
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(source))
         val parsed = parser.parse(source)
@@ -264,6 +269,10 @@ internal class NativeMissingMappings : Pass {
                 }
                 requireDelivery(method, unit, source,
                     ordinaryOwners?.value ?: throw Refusal("missing-mappings subscription owner census unavailable"), qualified)
+                // A generic listener reference cannot follow a change to a plain Event.
+                // Leave the whole original subscriber group, not just its external caller.
+                if (callbackUses == null || method.nameAsString.javaLookupKey() in callbackUses)
+                    throw Refusal("additional callback use is not proved safe for RegistryEvent.MissingMappings; subscribers unchanged")
                 edits += edit(iterable, "${receiver.nameAsString}.getAllMappings(ForgeRegistries.Keys.$key)")
             } else {
                 val pos = offset(iterable.begin.orElseThrow())
