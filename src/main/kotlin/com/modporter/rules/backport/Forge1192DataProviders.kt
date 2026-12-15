@@ -2,9 +2,13 @@ package com.modporter.rules.backport
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PlannedChangesAwarePass
@@ -26,6 +30,42 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
     private const val category = "net.minecraft.data.recipes.RecipeCategory"
     private const val builder = "net.minecraft.data.recipes.ShapedRecipeBuilder"
 
+    // Other writers may legitimately keep a lookup future for a later consumer.
+    // Removing the final PackOutput import is not proof that the Forge 1.20.1
+    // event getter disappeared. Inspect the final Java, not prior change counts.
+    private val lookupOwners = setOf("net.minecraftforge.data.event.GatherDataEvent",
+        "net.minecraft.core.HolderLookup", "java.util.concurrent.CompletableFuture")
+
+    private fun retainedLookup(parser: JavaParser, source: String): Boolean {
+        if ("getLookupProvider" !in source || "GatherDataEvent" !in source) return false
+        val parsed = parser.parse(source)
+        if (!parsed.isSuccessful) return false
+        val unit = parsed.result.orElse(null) ?: return false
+        if (unit.imports.any { it.isStatic || it.isAsterisk } || lookupOwners.any { owner ->
+                unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString != owner
+            }) return false
+        val type = unit.types.singleOrNull()?.takeIf { it.isClassOrInterfaceDeclaration }?.asClassOrInterfaceDeclaration()
+            ?: return false
+        if (type.isInterface || type.extendedTypes.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 || unit.findAll(TypeParameter::class.java).isNotEmpty()) return false
+        for (method in type.methods) {
+            if (!method.isStatic) continue
+            val event = method.parameters.singleOrNull()?.takeIf { !it.isVarArgs && it.type.asString() == "GatherDataEvent" }
+                ?: continue
+            val body = method.body.orElse(null) ?: continue
+            for (statement in body.statements) {
+                val expr = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                val local = expr.variables.singleOrNull() ?: continue
+                if (local.type.asString() != "CompletableFuture<HolderLookup.Provider>") continue
+                val call = local.initializer.orElse(null) as? MethodCallExpr ?: continue
+                val receiver = call.scope.orElse(null) as? NameExpr ?: continue
+                if (receiver.nameAsString == event.nameAsString && call.nameAsString == "getLookupProvider" &&
+                    call.arguments.isEmpty() && !call.typeArguments.isPresent) return true
+            }
+        }
+        return false
+    }
+
     override fun analyze(projectDir: Path) = run(projectDir, false)
     override fun apply(projectDir: Path) = run(projectDir, true)
     override fun analyze(projectDir: Path, precedingResults: List<PassResult>) =
@@ -39,12 +79,20 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
         val launchers = linkedSetOf<Pair<String, String>>()
         fun reject(path: Path, why: String) =
             PassResult(name, emptyList(), errors = listOf("Unproved native datagen source ($why): $path"))
+        fun noPackOutput(sources: Map<Path, String>): PassResult {
+            val retained = sources.entries.firstOrNull { retainedLookup(parser, it.value) }?.key
+            if (retained != null && Forge1192DatagenOutputBinding.defaultLauncher(projectDir) &&
+                Forge1192NativeOwnerCensus.conflict(projectDir, lookupOwners, closedJavaTree = true) == null)
+                return reject(retained, "GatherDataEvent.getLookupProvider() is unavailable on Forge 1.19.2; retained lookup future")
+            return PassResult(name, emptyList())
+        }
         val raw = Forge1192DatagenSourcePass.readSources(projectDir)
-        if (raw.values.none { "import $pack;" in it }) return PassResult(name, emptyList())
+        if (raw.values.none { "import $pack;" in it }) return noPackOutput(raw)
         if (!write && Forge1192CategorizedDatagen.consumedPair(projectDir, raw, prior))
             return PassResult(name, emptyList())
         val sources = Forge1192DatagenSourcePass.project(projectDir, raw, prior)
             ?: return reject(java, "stale or overlapping native datagen plans")
+        if (sources.values.none { "import $pack;" in it }) return noPackOutput(sources)
         // Special recipes have no source RecipeCategory argument. The native result
         // still writes the MISC property; never route other builders through this edge.
         if (raw == sources) {

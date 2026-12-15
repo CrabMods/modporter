@@ -1786,25 +1786,27 @@ class Forge1192DatagenOutputBindingTest {
             "Object peer = ((Register) new Register()).getPackOutput();\n        producer.toString();"), false)
     }
 
-    private fun tagsAndMetadata(reads: List<String>, rejectGetter: String? = null) {
-        val tags = java("WaterTags", """
-            package sample;
-            import net.minecraft.data.PackOutput;
-            import net.minecraft.data.tags.FluidTagsProvider;
-            import net.minecraft.core.HolderLookup;
-            import java.util.concurrent.CompletableFuture;
-            import net.minecraftforge.common.data.ExistingFileHelper;
-            import net.minecraft.tags.FluidTags;
-            import net.minecraft.world.level.material.Fluids;
-            public final class WaterTags extends FluidTagsProvider {
-                public WaterTags(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup, ExistingFileHelper helper) {
-                    super(output, lookup, "sample", helper);
-                }
-                @Override protected void addTags(HolderLookup.Provider unused) {
-                    this.tag(FluidTags.WATER).add(Fluids.WATER);
-                }
+    private fun fluidWriter() = java("WaterTags", """
+        package sample;
+        import net.minecraft.data.PackOutput;
+        import net.minecraft.data.tags.FluidTagsProvider;
+        import net.minecraft.core.HolderLookup;
+        import java.util.concurrent.CompletableFuture;
+        import net.minecraftforge.common.data.ExistingFileHelper;
+        import net.minecraft.tags.FluidTags;
+        import net.minecraft.world.level.material.Fluids;
+        public final class WaterTags extends FluidTagsProvider {
+            public WaterTags(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup, ExistingFileHelper helper) {
+                super(output, lookup, "sample", helper);
             }
-        """)
+            @Override protected void addTags(HolderLookup.Provider unused) {
+                this.tag(FluidTags.WATER).add(Fluids.WATER);
+            }
+        }
+    """)
+
+    private fun tagsAndMetadata(reads: List<String>, rejectGetter: String? = null) {
+        val tags = fluidWriter()
         val handlers = guardAll(guarded())
             .replace("import net.minecraft.data.DataGenerator;",
                 "import net.minecraft.data.DataGenerator;\nimport net.minecraft.core.HolderLookup;\n" +
@@ -1883,5 +1885,649 @@ class Forge1192DatagenOutputBindingTest {
             assertTrue(owner.errors.single().endsWith("(unmigrated getPackOutput method reference): $file"))
         assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
         assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    private val typedFluid = """
+        package sample;
+        import net.minecraft.data.DataGenerator;
+        import net.minecraft.core.HolderLookup;
+        import java.util.concurrent.CompletableFuture;
+        import net.minecraft.data.PackOutput;
+        import net.minecraftforge.common.data.ExistingFileHelper;
+        import net.minecraftforge.data.event.GatherDataEvent;
+        public final class Register {
+            static void gather(GatherDataEvent event) {
+                DataGenerator gen = event.getGenerator();
+                PackOutput output = gen.getPackOutput();
+                ExistingFileHelper files = event.getExistingFileHelper();
+                CompletableFuture<HolderLookup.Provider> lookup = event.getLookupProvider();
+                gen.addProvider(event.includeServer(), new WaterTags(output, lookup, files));
+            }
+        }
+    """.trimIndent()
+    private val shortFluid = typedFluid.replace("import net.minecraft.data.PackOutput;", "")
+        .replace("PackOutput output =", "var output =")
+
+    private fun moveFluid(source: String): Map<Path, String> {
+        defaultBuild()
+        val writer = fluidWriter()
+        val registrationFile = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(RuleOutcome("forge1192-builtin-tags", false, 2, 0, 0, 0),
+            dry.passResults.first().ruleOutcomes().single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        val tags = after.getValue(writer)
+        assertTrue("super(output, \"sample\", helper);" in tags && "protected void addTags()" in tags)
+        assertTrue("this.tag(FluidTags.WATER).add(Fluids.WATER);" in tags)
+        val launch = after.getValue(registrationFile)
+        assertTrue("getPackOutput" !in launch && "getLookupProvider" !in launch)
+        assertTrue("gen.addProvider(event.includeServer(), new WaterTags(gen, files));" in launch)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return after
+    }
+
+    @Test fun inferredFluidTagsMatchTheTypedRegistrationByteForByte() {
+        assertEquals(moveFluid(typedFluid), moveFluid(shortFluid))
+    }
+
+    @Test fun retainedFluidLookupCannotBeDeletedOrHidden() {
+        defaultBuild()
+        fluidWriter()
+        val anchor = "        gen.addProvider("
+        for (read in listOf("java.util.function.Supplier<?> later = lookup::join;", "Object later = lookup;",
+            "Object second = event.getLookupProvider();", "Object extra = CompletableFuture.completedFuture(0);",
+            "java.util.function.Supplier<?> other = event::getLookupProvider;"))
+            inferredBlocked(shortFluid.replace(anchor, "        $read\n$anchor"), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun inferredFluidCaptureRejectsAnotherGetterOrAnEscapingRoot() {
+        defaultBuild()
+        fluidWriter()
+        val anchor = "        gen.addProvider("
+        for (use in listOf("Object later = output;", "java.util.function.Supplier<?> captured = output::toString;",
+            "java.util.function.Supplier<?> second = gen::getPackOutput;", "Object other = gen.getPackOutput();",
+            "gen = event.getGenerator();", "lookup = event.getLookupProvider();"))
+            inferredBlocked(shortFluid.replace(anchor, "        $use\n$anchor"), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun inferredFluidWriterMustRemainClosedWithItsOriginalNamespace() {
+        defaultBuild()
+        val writer = fluidWriter()
+        val original = writer.readText()
+        val callback = "    @Override"
+        for (variant in listOf(
+            original.replace("public final class WaterTags", "public class WaterTags"),
+            original.replace(callback, "    public void run(Runnable task) { task.run(); }\n$callback"),
+            original.replace("\"sample\"", "namespace()")
+                .replace(callback, "    private static String namespace() { return \"sample\"; }\n$callback"),
+            original.replace(callback, "    private final Object pending = CompletableFuture.completedFuture(0);\n$callback"),
+            original.replace("this.tag(", "unused.toString(); this.tag(")
+        )) {
+            writer.writeText(variant)
+            inferredBlocked(shortFluid, Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun inferredFluidRootDoesNotGuessOwnersOrCompanionTypes() {
+        defaultBuild()
+        fluidWriter()
+        val pass = Forge1192BuiltinTagsDatagen
+        for (variant in listOf(
+            shortFluid.replace("DataGenerator gen =", "var gen ="),
+            shortFluid.replace("ExistingFileHelper files =", "var files ="),
+            shortFluid.replace("CompletableFuture<HolderLookup.Provider> lookup =", "var lookup ="),
+            shortFluid.replace("var output =", "var output = /* keep */"),
+            shortFluid.replace("class Register {", "class Register extends Peer {")
+        )) inferredBlocked(variant, pass)
+        root.resolve("build.gradle").writeText("sourceSets.main.java.srcDir 'build/generated'\n")
+        inferredBlocked(shortFluid, pass)
+    }
+
+    @Test fun theInferredTagWriterDoesNotAssumeAnImportedSdkTypeIsStock() {
+        defaultBuild()
+        fluidWriter()
+        val replacement = root.resolve("src/main/java/net/minecraft/data/tags/FluidTagsProvider.java")
+        replacement.parent.createDirectories()
+        replacement.writeText("package net.minecraft.data.tags; public class FluidTagsProvider {}")
+        inferredBlocked(shortFluid, Forge1192BuiltinTagsDatagen)
+    }
+
+    private val measuredEvent = """
+        package sample;
+        import net.minecraftforge.data.event.GatherDataEvent;
+        import net.minecraft.data.DataGenerator;
+        import net.minecraftforge.fml.ModContainer;
+        import net.minecraftforge.common.data.ExistingFileHelper;
+        public final class MeasuredEvent extends GatherDataEvent {
+            private int reads;
+            public MeasuredEvent(ModContainer owner, DataGenerator generator, DataGeneratorConfig config, ExistingFileHelper files) {
+                super(owner, generator, config, files);
+            }
+            @Override public java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider() {
+                reads++;
+                return super.getLookupProvider();
+            }
+            public int registerAndCount() {
+                Register.gather(this);
+                return reads;
+            }
+        }
+    """.trimIndent()
+
+    private fun observedLookup(source: String, event: String) {
+        defaultBuild()
+        fluidWriter()
+        java("MeasuredEvent", event)
+        val file = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192BuiltinTagsDatagen
+        val dry = pass.analyze(root)
+        assertEquals(dry, pass.apply(root))
+        assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty())
+        val reason = dry.errors.single()
+        assertTrue("preserve event lookup dispatch" in reason && "getLookupProvider()" in reason &&
+            reason.endsWith(": $file"), reason)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun retiringTheLookupCannotDiscardAPublicEventOverride() {
+        for (source in listOf(typedFluid, shortFluid)) observedLookup(source, measuredEvent)
+    }
+
+    @Test fun aOneArgumentEventOverloadIsNotTheLookupGetter() {
+        val overload = measuredEvent.replace(
+            "    @Override public java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider() {\n        reads++;\n        return super.getLookupProvider();\n    }",
+            "    public int getLookupProvider(int start) {\n        reads++;\n        return reads + start;\n    }")
+        val event = java("MeasuredEvent", overload)
+        assertEquals(moveFluid(typedFluid), moveFluid(shortFluid))
+        assertEquals(overload, event.readText())
+    }
+
+    @Test fun inheritedEventDispatchIsCheckedBeyondTheImmediateParent() {
+        val derived = measuredEvent.replace("extends GatherDataEvent", "extends Forwarder") + "\n" + """
+            class Forwarder extends GatherDataEvent {
+                Forwarder(ModContainer owner, DataGenerator generator, DataGeneratorConfig config, ExistingFileHelper files) {
+                    super(owner, generator, config, files);
+                }
+            }
+        """.trimIndent()
+        observedLookup(shortFluid, derived)
+    }
+
+    @Test fun anonymousEventOverridesAreObservableToo() {
+        observedLookup(typedFluid, """
+            package sample;
+            import net.minecraftforge.data.event.GatherDataEvent;
+            public final class MeasuredEvent {
+                private int reads;
+                void register(net.minecraftforge.fml.ModContainer owner, net.minecraft.data.DataGenerator generator,
+                        GatherDataEvent.DataGeneratorConfig config, net.minecraftforge.common.data.ExistingFileHelper files) {
+                    Register.gather(new GatherDataEvent(owner, generator, config, files) {
+                        @Override public java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider() {
+                            reads++;
+                            return super.getLookupProvider();
+                        }
+                    });
+                }
+            }
+        """.trimIndent())
+    }
+
+    @Test fun unrelatedZeroArgumentGettersDoNotBlockStaticFluidTags() {
+        val observer = java("MeasuredEvent", """
+            package sample;
+            class Source { Object getLookupProvider() { return "local"; } }
+            public final class MeasuredEvent extends Source {
+                @Override Object getLookupProvider() { return super.getLookupProvider(); }
+            }
+        """)
+        val original = observer.readText()
+        assertEquals(moveFluid(typedFluid), moveFluid(shortFluid))
+        assertEquals(original, observer.readText())
+    }
+
+    private fun retainedFuture(receiver: String, blocked: Boolean) {
+        defaultBuild()
+        fluidWriter()
+        val peer = java("LookupSource", """
+            package sample;
+            public final class LookupSource {
+                public LookupSource getLookupProvider() { return this; }
+                public String join() { return "local"; }
+            }
+        """)
+        val local = "var peer = new LookupSource().getLookupProvider();"
+        val reader = "java.util.function.Supplier<?> later = $receiver::join;"
+        val file = java("Register", typedFluid.replace("gen.addProvider(", "$local\n        $reader\n        gen.addProvider("))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val stages = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(stages, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(listOf(0, if (blocked) 1 else 0), dry.passResults.map { it.errorCount })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(stages).run(root).passResults)
+        assertEquals(before.getValue(peer), peer.readText())
+        val launch = file.readText()
+        assertTrue("PackOutput" !in launch && local in launch && reader in launch)
+        assertTrue("gen.addProvider(event.includeServer(), new WaterTags(gen, files));" in launch)
+        assertEquals(blocked, "lookup = event.getLookupProvider();" in launch)
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        val check = Forge1192DataProviders.analyze(root)
+        assertEquals(dry.passResults.last().errors, check.errors)
+        if (blocked) {
+            val reason = check.errors.single()
+            assertTrue("GatherDataEvent.getLookupProvider() is unavailable" in reason &&
+                reason.endsWith("): $file"), reason)
+        }
+        assertEquals(check, Forge1192DataProviders.apply(root))
+        assertEquals(after, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun theTerminalProviderCheckReportsAnAuthoredLookupReader() {
+        retainedFuture("lookup", true)
+    }
+
+    @Test fun theTerminalProviderCheckLeavesAnUnrelatedLookupGetterAlone() {
+        retainedFuture("peer", false)
+    }
+
+    @Test fun retainedLookupIsVisibleAfterAnotherWriterRetiresTheLastOutput() {
+        defaultBuild()
+        val reader = "java.util.function.Supplier<?> later = lookup::join;"
+        val file = extraReader(reader)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(siblings, dryRun = true).run(root)
+        assertEquals(listOf(2, 2, 2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(listOf(0, 0, 0, 1), dry.passResults.map { it.errorCount })
+        assertTrue("GatherDataEvent.getLookupProvider() is unavailable" in dry.passResults.last().errors.single())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
+        assertTrue("PackOutput" !in file.readText() && reader in file.readText() &&
+            "lookup = event.getLookupProvider();" in file.readText())
+    }
+
+    private val typedResidual = """
+        package sample;
+        import net.minecraft.core.HolderLookup;
+        import java.util.concurrent.CompletableFuture;
+        import net.minecraftforge.data.event.GatherDataEvent;
+        public final class Launcher {
+            static void inspect(GatherDataEvent data) {
+                CompletableFuture<HolderLookup.Provider> retained = data.getLookupProvider();
+            }
+        }
+    """.trimIndent()
+
+    @Test fun theRetainedReceiverIsAnActualEventNotJustAGetterName() {
+        defaultBuild()
+        val pass = Forge1192DataProviders
+        val file = java("Launcher", typedResidual)
+        assertEquals(1, pass.analyze(root).errorCount)
+        for (variant in listOf(
+            typedResidual.replace("data.getLookupProvider()", "peer.getLookupProvider()")
+                .replace("static void inspect", "static LookupSource peer;\n    static void inspect"),
+            typedResidual.replace("import net.minecraftforge.data.event.GatherDataEvent;", "import sample.peer.GatherDataEvent;"),
+            typedResidual.replace("static void inspect", "static <GatherDataEvent> void inspect"),
+            typedResidual.replace("getLookupProvider()", "getLookupProvider(1)")
+        )) {
+            file.writeText(variant)
+            val dry = pass.analyze(root)
+            assertTrue(dry.changes.isEmpty() && dry.errors.isEmpty())
+            assertEquals(dry, pass.apply(root))
+            assertEquals(variant, file.readText())
+        }
+    }
+
+    @Test fun aProjectEventOwnerDoesNotReceiveTheStockLookupDiagnostic() {
+        defaultBuild()
+        java("Launcher", typedResidual)
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {}")
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192DataProviders
+        val dry = pass.analyze(root)
+        assertTrue(dry.changes.isEmpty() && dry.errors.isEmpty())
+        assertEquals(dry, pass.apply(root))
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    private val inferredPair = shortFluid
+        .replace("import net.minecraft.core.HolderLookup;", "")
+        .replace("import java.util.concurrent.CompletableFuture;", "")
+        .replace("CompletableFuture<HolderLookup.Provider> lookup =", "var lookup =")
+
+    private fun inferRemaining(source: String) = source
+        .replace("import net.minecraft.data.DataGenerator;", "")
+        .replace("import net.minecraftforge.common.data.ExistingFileHelper;", "")
+        .replace("DataGenerator gen =", "var gen =")
+        .replace("ExistingFileHelper files =", "var files =")
+
+    @Test fun inferredLookupAndOutputMatchTheExplicitLookupExactly() {
+        assertEquals(moveFluid(shortFluid), moveFluid(inferredPair))
+    }
+
+    @Test fun inferredLauncherRetainsBothExistingAccessorsInPlace() {
+        val explicit = moveFluid(inferredPair)
+        val caller = root.resolve("src/main/java/sample/Register.java")
+        val wanted = inferRemaining(explicit.getValue(caller))
+        assertTrue("var gen = event.getGenerator();" in wanted &&
+            "var files = event.getExistingFileHelper();" in wanted)
+        assertEquals(explicit + (caller to wanted), moveFluid(inferRemaining(inferredPair)))
+    }
+
+    @Test fun inferredFutureCannotHaveASecondReaderOrAnEscapingReference() {
+        defaultBuild()
+        fluidWriter()
+        val anchor = "        gen.addProvider("
+        for (source in listOf(inferredPair, inferRemaining(inferredPair))) {
+            for (read in listOf("java.util.function.Supplier<?> later = lookup::join;",
+                "Object copy = lookup;", "Object second = event.getLookupProvider();",
+                "java.util.function.Supplier<?> later = event::getLookupProvider;")) {
+                inferredBlocked(source.replace(anchor, "        $read\n$anchor"), Forge1192BuiltinTagsDatagen)
+            }
+        }
+    }
+
+    @Test fun inferredFutureDoesNotEraseVirtualLookupEffects() {
+        for (source in listOf(inferredPair, inferRemaining(inferredPair))) observedLookup(source, measuredEvent)
+    }
+
+    @Test fun inferredPairDoesNotGuessMixedImportsOrHelperProvenance() {
+        defaultBuild()
+        fluidWriter()
+        for (variant in listOf(
+            "import net.minecraft.core.HolderLookup;",
+            "import java.util.concurrent.CompletableFuture;",
+            "import another.HolderLookup;"
+        )) inferredBlocked(inferredPair.replace("package sample;", "package sample;\n$variant"), Forge1192BuiltinTagsDatagen)
+        for (mixed in listOf(
+            inferredPair.replace("import net.minecraft.data.DataGenerator;", "").replace("DataGenerator gen =", "var gen ="),
+            inferredPair.replace("import net.minecraftforge.common.data.ExistingFileHelper;", "")
+                .replace("ExistingFileHelper files =", "var files ="),
+            inferRemaining(inferredPair).replace("event.getExistingFileHelper()", "other.getExistingFileHelper()"),
+            inferRemaining(inferredPair).replace("event.getGenerator()", "other.getGenerator()")
+        )) inferredBlocked(mixed, Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun inferredLookupNeedsADirectUnmodifiedLocalAndAnInferredOutput() {
+        defaultBuild()
+        fluidWriter()
+        for (variant in listOf(
+            inferredPair.replace("var lookup =", "var lookup = /* retain */"),
+            inferredPair.replace("event.getLookupProvider()", "select(event.getLookupProvider())"),
+            inferredPair.replace("var lookup =", "final var lookup ="),
+            inferredPair.replace("var output =", "PackOutput output =")
+                .replace("package sample;", "package sample;\nimport net.minecraft.data.PackOutput;")
+        )) inferredBlocked(variant, Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun allInferredStillRejectsOtherOutputReadsOrReassignments() {
+        defaultBuild()
+        fluidWriter()
+        val anchor = "        gen.addProvider("
+        for (use in listOf("Object extra = gen.getPackOutput();",
+            "java.util.function.Supplier<?> after = gen::getPackOutput;",
+            "Object other = output;", "gen = event.getGenerator();", "files = event.getExistingFileHelper();")) {
+            inferredBlocked(inferRemaining(inferredPair).replace(anchor, "        $use\n$anchor"),
+                Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun inferredPairsNeedTheOriginalLayoutAndARealEventType() {
+        defaultBuild()
+        fluidWriter()
+        val pass = Forge1192BuiltinTagsDatagen
+        val custom = root.resolve("build.gradle")
+        val normal = custom.readText()
+        custom.writeText("sourceSets.main.java.srcDir 'build/generated'\n")
+        inferredBlocked(inferredPair, pass)
+        custom.writeText(normal)
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {}")
+        inferredBlocked(inferRemaining(inferredPair), pass)
+    }
+
+    private val ambientWriter = """
+        package sample;
+        import net.minecraft.data.PackOutput;
+        import net.minecraft.data.tags.EntityTypeTagsProvider;
+        import net.minecraft.core.HolderLookup;
+        import java.util.concurrent.CompletableFuture;
+        import net.minecraftforge.common.data.ExistingFileHelper;
+        import net.minecraft.tags.EntityTypeTags;
+        import net.minecraft.world.entity.EntityType;
+        public final class AmbientTags extends EntityTypeTagsProvider {
+            public AmbientTags(PackOutput folder, CompletableFuture<HolderLookup.Provider> registries, ExistingFileHelper helper) {
+                super(folder, registries, "sample", helper);
+            }
+            @Override protected void addTags(HolderLookup.Provider unused) {
+                this.tag(EntityTypeTags.BEEHIVE_INHABITORS).add(EntityType.BEE);
+                this.tag(EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS).add(EntityType.RABBIT);
+            }
+        }
+    """.trimIndent()
+
+    private fun ambientLauncher(source: String) = source.replace("new WaterTags(", "new AmbientTags(")
+
+    private fun moveAmbient(source: String, writer: String = ambientWriter): Map<Path, String> {
+        defaultBuild()
+        val target = java("AmbientTags", writer)
+        val caller = java("Register", ambientLauncher(source))
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        val tags = after.getValue(target)
+        assertTrue("super(folder, \"sample\", helper);" in tags && "protected void addTags()" in tags)
+        assertEquals(writer.substringAfter("HolderLookup.Provider unused) {"), tags.substringAfter("void addTags() {"))
+        val launch = after.getValue(caller)
+        assertTrue("gen.addProvider(event.includeServer(), new AmbientTags(gen, files));" in launch)
+        assertTrue("getPackOutput" !in launch && "getLookupProvider" !in launch)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return after
+    }
+
+    @Test fun staticEntityEntriesUseTheSameNativeConstructorForEitherInferredRoot() {
+        val typed = moveAmbient(typedFluid)
+        assertEquals(typed, moveAmbient(shortFluid))
+        assertEquals(typed, moveAmbient(inferredPair))
+    }
+
+    @Test fun inferredEntityEntriesKeepTheSurvivingEventReadsAndOrder() {
+        val typed = moveAmbient(typedFluid)
+        val file = root.resolve("src/main/java/sample/Register.java")
+        assertEquals(typed + (file to inferRemaining(typed.getValue(file))), moveAmbient(inferRemaining(inferredPair)))
+    }
+
+    private fun rejectAmbient(writer: String, reason: String, source: String = typedFluid) {
+        defaultBuild()
+        val target = java("AmbientTags", writer)
+        java("Register", ambientLauncher(source))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192BuiltinTagsDatagen
+        val dry = pass.analyze(root)
+        assertEquals(dry, pass.apply(root))
+        assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty())
+        val message = dry.errors.single()
+        assertTrue(reason in message && message.endsWith(": $target"), message)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun targetMissingEntityConstantsKeepTheWholeWriterAndLauncher() {
+        for (id in listOf("BLOCK_DISPLAY", "CAMEL", "INTERACTION", "ITEM_DISPLAY", "SNIFFER", "TEXT_DISPLAY")) {
+            val source = ambientWriter.replace("EntityType.RABBIT", "EntityType.$id")
+            rejectAmbient(source, "EntityType.$id")
+            rejectAmbient(source, "EntityType.$id", inferredPair)
+        }
+    }
+
+    @Test fun qualifiedMissingFieldWithoutAnImportIsAlsoHeld() {
+        rejectAmbient(ambientWriter.replace("import net.minecraft.world.entity.EntityType;", "")
+            .replace("EntityType.BEE", "net.minecraft.world.entity.EntityType.BEE")
+            .replace("EntityType.RABBIT", "net.minecraft.world.entity.EntityType.CAMEL"), "EntityType.CAMEL")
+    }
+
+    @Test fun sameNamedEntryOnAProjectClassIsNotAMissingSdkConstant() {
+        val peer = java("EntityType", """
+            package sample;
+            public final class EntityType {
+                public static final net.minecraft.world.entity.EntityType<?> BEE = net.minecraft.world.entity.EntityType.BEE;
+                public static final net.minecraft.world.entity.EntityType<?> CAMEL = net.minecraft.world.entity.EntityType.RABBIT;
+            }
+        """)
+        val original = peer.readText()
+        val writer = ambientWriter.replace("import net.minecraft.world.entity.EntityType;", "")
+            .replace("EntityType.RABBIT", "EntityType.CAMEL")
+        val after = moveAmbient(typedFluid, writer)
+        assertEquals(original, after.getValue(peer))
+        assertTrue("EntityType.CAMEL" in after.getValue(root.resolve("src/main/java/sample/AmbientTags.java")))
+        java("AmbientTags", writer)
+        inferredBlocked(ambientLauncher(inferredPair), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun inferredEntityCallbacksStillRequireAnOldTagConsumer() {
+        for (id in listOf("FALL_DAMAGE_IMMUNE", "DISMOUNTS_UNDERWATER")) {
+            val source = ambientWriter.replace("POWDER_SNOW_WALKABLE_MOBS", id)
+            rejectAmbient(source, "EntityTypeTags.$id")
+            rejectAmbient(source, "EntityTypeTags.$id", shortFluid)
+        }
+    }
+
+    @Test fun entityInferenceRejectsHelperCallsAndUnresolvedRegistryValues() {
+        defaultBuild()
+        for (writer in listOf(
+            ambientWriter.replace("EntityType.BEE", "pick()"),
+            ambientWriter.replace("EntityTypeTags.BEEHIVE_INHABITORS", "resolve()"),
+            ambientWriter.replace("this.tag(", "super.tag("),
+            ambientWriter.replace("public final class", "public class"),
+            ambientWriter.replace("    @Override", "    private int reads;\n    @Override"),
+            ambientWriter.replace("import net.minecraft.tags.EntityTypeTags;", "import another.EntityTypeTags;")
+        )) {
+            java("AmbientTags", writer)
+            inferredBlocked(ambientLauncher(shortFluid), Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun entityInferenceDoesNotDropASecondLookupConsumer() {
+        defaultBuild()
+        java("AmbientTags", ambientWriter)
+        inferredBlocked(ambientLauncher(inferredPair).replace("gen.addProvider(",
+            "java.util.function.Supplier<?> retained = lookup::join;\n        gen.addProvider("), Forge1192BuiltinTagsDatagen)
+    }
+
+    private val localEntries = """
+        package sample;
+        public final class LocalNames {
+            public static final net.minecraft.tags.TagKey<net.minecraft.world.entity.EntityType<?>> FALL_DAMAGE_IMMUNE =
+                net.minecraft.tags.EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS;
+            public static final net.minecraft.world.entity.EntityType<?> CAMEL = net.minecraft.world.entity.EntityType.RABBIT;
+        }
+    """.trimIndent()
+
+    private fun importedWriter(tag: String, entity: String) = ambientWriter.replace(
+        "package sample;", "package sample;\nimport static $tag.FALL_DAMAGE_IMMUNE;\nimport static $entity.CAMEL;"
+    ).replace("this.tag(EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS).add(EntityType.RABBIT);",
+        "this.tag(FALL_DAMAGE_IMMUNE).add(CAMEL);")
+
+    @Test fun theStaticTagImportUsesTheDeclaredOwnerNotTheAliasName() {
+        java("LocalNames", localEntries)
+        rejectAmbient(importedWriter("net.minecraft.tags.EntityTypeTags", "sample.LocalNames"),
+            "EntityTypeTags.FALL_DAMAGE_IMMUNE")
+    }
+
+    @Test fun theStaticEntityImportUsesTheDeclaredOwnerNotTheAliasName() {
+        java("LocalNames", localEntries)
+        rejectAmbient(importedWriter("sample.LocalNames", "net.minecraft.world.entity.EntityType"), "EntityType.CAMEL")
+    }
+
+    @Test fun identicalSimpleNamesOnProjectImportsStillUseLocalValues() {
+        val peer = java("LocalNames", localEntries)
+        val after = moveAmbient(typedFluid, importedWriter("sample.LocalNames", "sample.LocalNames"))
+        assertEquals(localEntries, after.getValue(peer))
+        val writer = after.getValue(root.resolve("src/main/java/sample/AmbientTags.java"))
+        assertTrue("this.tag(FALL_DAMAGE_IMMUNE).add(CAMEL);" in writer)
+        assertTrue("import static sample.LocalNames.FALL_DAMAGE_IMMUNE;" in writer &&
+            "import static sample.LocalNames.CAMEL;" in writer)
+    }
+
+    @Test fun anUnusedMissingImportCannotSilentlyPassEvenWhenTheBodyIsSupported() {
+        val writer = ambientWriter.replace("package sample;",
+            "package sample;\nimport static net.minecraft.world.entity.EntityType.CAMEL;")
+        rejectAmbient(writer, "EntityType.CAMEL")
+    }
+
+    private fun demandWriter(vararg imports: String) = ambientWriter.replace(
+        "package sample;", "package sample;" + imports.joinToString("") { "\nimport static $it;" }
+    ).replace("this.tag(EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS).add(EntityType.RABBIT);",
+        "this.tag(FALL_DAMAGE_IMMUNE).add(CAMEL);")
+
+    @Test fun wildcardTagStillNeedsAResolvableTargetArgument() {
+        java("LocalNames", localEntries)
+        rejectAmbient(demandWriter("net.minecraft.tags.EntityTypeTags.*", "sample.LocalNames.CAMEL"),
+            "prove the target value FALL_DAMAGE_IMMUNE under static net.minecraft.tags.EntityTypeTags.*")
+    }
+
+    @Test fun wildcardEntityStillNeedsAResolvableTargetArgument() {
+        java("LocalNames", localEntries)
+        rejectAmbient(demandWriter("sample.LocalNames.FALL_DAMAGE_IMMUNE", "net.minecraft.world.entity.EntityType.*"),
+            "prove the target value CAMEL under static net.minecraft.world.entity.EntityType.*")
+    }
+
+    @Test fun localWildcardValuesAreNotStockEntries() {
+        val peer = java("LocalNames", localEntries)
+        val after = moveAmbient(typedFluid, demandWriter("sample.LocalNames.*"))
+        assertEquals(localEntries, after.getValue(peer))
+    }
+
+    @Test fun singleProjectFieldsTakePriorityOverBothNativeWildcards() {
+        val peer = java("LocalNames", localEntries)
+        val after = moveAmbient(typedFluid, demandWriter("net.minecraft.tags.EntityTypeTags.*",
+            "net.minecraft.world.entity.EntityType.*", "sample.LocalNames.FALL_DAMAGE_IMMUNE", "sample.LocalNames.CAMEL"))
+        assertEquals(localEntries, after.getValue(peer))
+        val writer = after.getValue(root.resolve("src/main/java/sample/AmbientTags.java"))
+        assertTrue("this.tag(FALL_DAMAGE_IMMUNE).add(CAMEL);" in writer)
+        assertTrue("import static sample.LocalNames.FALL_DAMAGE_IMMUNE;" in writer &&
+            "import static sample.LocalNames.CAMEL;" in writer)
+    }
+
+    @Test fun aSingleImportedMethodIsNotProofOfAnImportedValue() {
+        java("LocalNames", localEntries)
+        java("Functions", """
+            package sample;
+            public final class Functions { public static void CAMEL() {} }
+        """)
+        rejectAmbient(demandWriter("sample.LocalNames.FALL_DAMAGE_IMMUNE",
+            "net.minecraft.world.entity.EntityType.*", "sample.Functions.CAMEL"),
+            "prove the target value CAMEL")
+    }
+
+    @Test fun actualFieldsAndPrecedingLocalsOutrankOnDemandImports() {
+        java("LocalNames", localEntries)
+        val writer = demandWriter("sample.LocalNames.FALL_DAMAGE_IMMUNE", "net.minecraft.world.entity.EntityType.*")
+        moveAmbient(typedFluid, writer.replace("    @Override",
+            "    private static final EntityType<?> CAMEL = EntityType.RABBIT;\n    @Override"))
+        moveAmbient(typedFluid, writer.replace("        this.tag(FALL_DAMAGE_IMMUNE)",
+            "        var CAMEL = EntityType.RABBIT;\n        this.tag(FALL_DAMAGE_IMMUNE)"))
+    }
+
+    @Test fun unusedWildcardsAndQualifiedAliasesDoNotTriggerARefusal() {
+        java("LocalNames", localEntries)
+        moveAmbient(typedFluid, ambientWriter.replace("package sample;",
+            "package sample;\nimport static net.minecraft.world.entity.EntityType.*;")
+            .replace("EntityType.RABBIT", "LocalNames.CAMEL"))
     }
 }

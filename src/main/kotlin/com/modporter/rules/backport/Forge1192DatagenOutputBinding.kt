@@ -219,6 +219,14 @@ internal object Forge1192DatagenOutputBinding {
         output: VariableDeclarator?, helper: VariableDeclarator?
     ): Boolean = output?.type?.isVarType == true && stableInputs(method, use, generator, output, arrayOf(helper))
 
+    // The tag constructor additionally captures a lookup future. Prove both
+    // companion declarations instead of reusing the helper-only contract.
+    fun stableInferredTags(
+        method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
+        output: VariableDeclarator?, lookup: VariableDeclarator?, helper: VariableDeclarator?
+    ): Boolean = use.arguments.size == 3 && output?.type?.isVarType == true &&
+        stableInputs(method, use, generator, output, arrayOf(lookup, helper))
+
     // LanguageProvider takes just the output. Keep the helper proof mandatory
     // for the model constructors rather than treating an absent helper as safe.
     fun stableInferredLanguage(

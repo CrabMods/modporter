@@ -27,7 +27,12 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
     private const val pack = "net.minecraft.data.PackOutput"
     private const val generator = "net.minecraft.data.DataGenerator"
     private const val event = "net.minecraftforge.data.event.GatherDataEvent"
-    private val owners = setOf("net.minecraft.data.tags.EntityTypeTagsProvider", "net.minecraft.data.tags.FluidTagsProvider")
+    private const val entityWriter = "net.minecraft.data.tags.EntityTypeTagsProvider"
+    private const val fluidWriter = "net.minecraft.data.tags.FluidTagsProvider"
+    private const val entityType = "net.minecraft.world.entity.EntityType"
+    private val owners = setOf(entityWriter, fluidWriter)
+    // Static EntityType fields present in 1.20.1 and absent from 1.19.2.
+    private val unavailableEntities = setOf("BLOCK_DISPLAY", "CAMEL", "INTERACTION", "ITEM_DISPLAY", "SNIFFER", "TEXT_DISPLAY")
     private const val vanillaEntityTagOwner = "net.minecraft.tags.EntityTypeTags"
     // This pair is new engine behavior, not just resource JSON. Forge 43.5 has no corresponding native tag constants.
     private val unsupportedVanillaEntityTags = setOf("FALL_DAMAGE_IMMUNE", "DISMOUNTS_UNDERWATER")
@@ -48,11 +53,20 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
     private data class Edit(val first: Int, val last: Int, val after: String)
     private data class Binding(val unit: Unit, val output: VariableDeclarator, val lookup: VariableDeclarator, val argument: NameExpr, val lookupArgument: NameExpr, val generator: NameExpr)
 
-    private fun missingEntityTypeTagBehavior(main: Path, files: Set<Path>, u: Unit): List<String> {
+    private fun missingEntityFields(
+        main: Path, files: Set<Path>, u: Unit, owner: String, unavailable: Set<String>
+    ): List<String> {
         if (u.owner.extendedTypes.singleOrNull()?.asString() != "EntityTypeTagsProvider" ||
-            u.import("net.minecraft.data.tags.EntityTypeTagsProvider") == null || u.owner.implementedTypes.isNotEmpty() ||
-            main.resolve("net/minecraft/tags/EntityTypeTags.java") in files) return emptyList()
-        val named = "EntityTypeTags"
+            u.import(entityWriter) == null || main.resolve(owner.replace('.', '/') + ".java") in files)
+            return emptyList()
+        // Single static import resolution is required even if a local later
+        // shadows the name or the member itself is never read.
+        val imported = u.ast.imports.filter {
+            it.isStatic && !it.isAsterisk && it.name.identifier in unavailable &&
+                it.nameAsString == "$owner.${it.name.identifier}"
+        }.map { it.name.identifier }.distinct().sorted()
+        if (imported.isNotEmpty() || u.owner.implementedTypes.isNotEmpty()) return imported
+        val named = owner.substringAfterLast('.')
         val ambiguous = setOf(named, "net")
         // Do not diagnose an author alias or a value-qualified access as the native constants.
         if (u.ast.findAll(VariableDeclarator::class.java).any { it.nameAsString in ambiguous } ||
@@ -62,10 +76,60 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             u.ast.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).any { it.nameAsString in ambiguous })
             return emptyList()
         return u.ast.findAll(FieldAccessExpr::class.java).filter { field ->
-            field.nameAsString in unsupportedVanillaEntityTags &&
-                (field.scope.toString() == vanillaEntityTagOwner ||
-                    (field.scope.toString() == named && u.import(vanillaEntityTagOwner) != null))
+            field.nameAsString in unavailable &&
+                (field.scope.toString() == owner ||
+                    (field.scope.toString() == named && u.import(owner) != null))
         }.map { it.nameAsString }.distinct().sorted()
+    }
+
+    // Dropping a type import must not strand a value-qualified use such
+    // as CompletableFuture.completedFuture(...). The caller separately
+    // verifies the exact number of type nodes in both units.
+    private fun onlyRemovedTypes(u: Unit, names: Set<String>): Boolean =
+        u.ast.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).none {
+            it.identifier in names && it.parentNode.orElse(null) !is ClassOrInterfaceType
+        } && u.ast.findAll(com.github.javaparser.ast.expr.AnnotationExpr::class.java).none {
+            it.nameAsString.substringBefore('.') in names
+        }
+
+    // Only direct tag/key and entity fields on the static registry. Do not
+    // infer a callback that builds entries conditionally or via a custom tag().
+    private fun plainEntityEntries(p: Unit): Boolean {
+        if (p.import(vanillaEntityTagOwner) == null || p.import(entityType) == null ||
+            p.owner.members.size != 2) return false
+        val callback = p.owner.getMethodsByName("addTags").singleOrNull() ?: return false
+        val entries = callback.body.orElse(null)?.statements ?: return false
+        fun field(node: Node, owner: String, unavailable: Set<String>): Boolean {
+            val access = node as? FieldAccessExpr ?: return false
+            return (access.scope as? NameExpr)?.nameAsString == owner.substringAfterLast('.') &&
+                access.nameAsString !in unavailable
+        }
+        return entries.isNotEmpty() && entries.all { statement ->
+            val add = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: return@all false
+            val tag = add.scope.orElse(null) as? MethodCallExpr ?: return@all false
+            val receiver = tag.scope.orElse(null)
+            add.nameAsString == "add" && !add.typeArguments.isPresent && add.arguments.isNotEmpty() &&
+                add.arguments.all { field(it, entityType, unavailableEntities) } &&
+                tag.nameAsString == "tag" && !tag.typeArguments.isPresent &&
+                (receiver == null || receiver.isThisExpr && !receiver.asThisExpr().typeName.isPresent) &&
+                tag.arguments.singleOrNull()?.let { field(it, vanillaEntityTagOwner, unsupportedVanillaEntityTags) } == true
+        }
+    }
+
+    // With no PackOutput import the residual checker cannot inspect this
+    // launcher. Require the original static callback, not a custom
+    // scheduler, cache key, namespace expression or open writer hierarchy.
+    private fun inferredStaticWriter(p: Unit, call: ExplicitConstructorInvocationStmt): Boolean {
+        val type = p.owner
+        val callback = type.getMethodsByName("addTags").singleOrNull() ?: return false
+        val domain = call.arguments.getOrNull(2) ?: return false
+        val parent = type.extendedTypes.singleOrNull()?.asString()
+        if (parent != "FluidTagsProvider" && (parent != "EntityTypeTagsProvider" || !plainEntityEntries(p))) return false
+        return type.isFinal &&
+            type.constructors.single().parameters.none { it.isVarArgs } &&
+            type.getMethodsByName("run").isEmpty() && type.getMethodsByName("getName").isEmpty() &&
+            (callback.isProtected || callback.isPublic) && !callback.parameters.single().isVarArgs &&
+            domain.isStringLiteralExpr && domain.asStringLiteralExpr().value.matches(Regex("[a-z0-9_.-]+"))
     }
 
     override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
@@ -130,13 +194,77 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             return p.pkg in wildcard && wildcard.all { it in sourcePackages } &&
                 content.keys.count { it.fileName.toString() == "${p.name}.java" } == 1
         }
+        // A wildcard alone says nothing about a value. An unqualified
+        // argument may instead name a local, a field, or a single static
+        // import. That import can also denote just a method or nested type.
+        fun importedField(p: Unit, owner: String, name: String): Boolean {
+            val path = main.resolve(owner.replace('.', '/') + ".java")
+            val source = content[path] ?: return false
+            val peer = parse(path, source) ?: return false
+            val samePackage = p.pkg == peer.pkg
+            if (owner != peer.fqn || !samePackage && !peer.owner.isPublic) return false
+            return peer.owner.fields.any { field ->
+                (peer.owner.isInterface || field.isStatic && (field.isPublic || samePackage && !field.isPrivate)) &&
+                    field.variables.any { it.nameAsString == name }
+            }
+        }
+
+        fun unprovedDemand(p: Unit, owner: String, unavailable: Set<String>): String? {
+            if (p.import(entityWriter) == null || p.owner.extendedTypes.singleOrNull()?.asString() != "EntityTypeTagsProvider" ||
+                main.resolve(owner.replace('.', '/') + ".java") in content ||
+                p.owner.implementedTypes.isNotEmpty() || p.ast.imports.none {
+                    it.isStatic && it.isAsterisk && it.nameAsString == owner
+                }) return null
+            val callback = p.owner.getMethodsByName("addTags").singleOrNull() ?: return null
+            val body = callback.body.orElse(null) ?: return null
+            val local = callback.parameters.mapTo(mutableSetOf()) { it.nameAsString }
+            p.owner.fields.forEach { field -> field.variables.mapTo(local) { it.nameAsString } }
+            // Follow the invocation chain of each top-level statement only,
+            // never names inside a different scope or a delayed callback.
+            for (statement in body.statements) {
+                val top = (statement as? ExpressionStmt)?.expression ?: continue
+                if (top.isVariableDeclarationExpr) {
+                    top.asVariableDeclarationExpr().variables.mapTo(local) { it.nameAsString }
+                    continue
+                }
+                var call = top as? MethodCallExpr ?: continue
+                while (true) {
+                    for (argument in call.arguments) {
+                        val name = (argument as? NameExpr)?.nameAsString ?: continue
+                        if (name !in unavailable || name in local || p.ast.imports.any {
+                                it.isStatic && !it.isAsterisk && it.name.identifier == name &&
+                                    importedField(p, it.nameAsString.substringBeforeLast('.'), name)
+                            }) continue
+                        val conflict = Forge1192NativeOwnerCensus.conflict(root, setOf(owner, entityWriter))
+                        if (conflict != null) return "prove native static owners: $conflict"
+                        return "prove the target value $name under static $owner.*"
+                    }
+                    call = call.scope.orElse(null) as? MethodCallExpr ?: break
+                }
+            }
+            return null
+        }
+
         val bindings = mutableListOf<Binding>()
         for (p in providers) {
-            val missingBehavior = missingEntityTypeTagBehavior(main,content.keys,p)
-            if (missingBehavior.isNotEmpty()) return reject(p.path,
-                "Forge 1.19.2 has no native consumer for " +
+            val missingBehavior = missingEntityFields(main, content.keys, p, vanillaEntityTagOwner, unsupportedVanillaEntityTags)
+            if (missingBehavior.isNotEmpty()) {
+                val conflict = Forge1192NativeOwnerCensus.conflict(root, setOf(vanillaEntityTagOwner, entityWriter))
+                if (conflict != null) return reject(p.path, "prove native entity tag owners: $conflict")
+                return reject(p.path, "Forge 1.19.2 has no native consumer for " +
                     missingBehavior.joinToString(", ") { "EntityTypeTags.$it" } +
                     "; emitting the tag alone would change gameplay")
+            }
+            val missingEntries = missingEntityFields(main, content.keys, p, entityType, unavailableEntities)
+            if (missingEntries.isNotEmpty()) {
+                val conflict = Forge1192NativeOwnerCensus.conflict(root, setOf(entityType, entityWriter))
+                if (conflict != null) return reject(p.path, "prove native entity owners: $conflict")
+                return reject(p.path, "Forge 1.19.2 has no native entity field " +
+                    missingEntries.joinToString(", ") { "EntityType.$it" } + "; retain the tag entries")
+            }
+            val unproved = unprovedDemand(p, vanillaEntityTagOwner, unsupportedVanillaEntityTags)
+                ?: unprovedDemand(p, entityType, unavailableEntities)
+            if (unproved != null) return reject(p.path, unproved)
             if(p.ast.findAll(ObjectCreationExpr::class.java).any { it.type.nameAsString==p.name } ||
                 p.ast.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any {
                     it.identifier=="new" && it.scope.toString().substringAfterLast('.')==p.name
@@ -174,7 +302,14 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                     }) return reject(file, "unknown constructor reference")
                 for (creation in u.ast.findAll(ObjectCreationExpr::class.java).filter { it.type.nameAsString == p.name }) {
                     if (!resolves(u, p, creation)) return reject(file, "actual provider class owner")
-                    if (listOf(pack,generator,event,holder,future,helper).any { u.import(it)==null } ||
+                    val inferred = u.import(pack) == null
+                    // The provider slot proves the lookup shape. Only infer it
+                    // alongside an inferred output, never with partial type imports.
+                    val inferredLookup = inferred && u.ast.imports.none { it.nameAsString == holder || it.nameAsString == future }
+                    val inferredPeers = inferredLookup && u.ast.imports.none { it.nameAsString == generator || it.nameAsString == helper }
+                    if (u.import(event) == null ||
+                        (!inferredPeers && (u.import(generator) == null || u.import(helper) == null)) ||
+                        (!inferredLookup && (u.import(holder) == null || u.import(future) == null)) ||
                         creation.anonymousClassBody.isPresent) return reject(file, "actual launcher owners")
                     val contained = creation.findAncestor(com.github.javaparser.ast.body.MethodDeclaration::class.java).orElse(null)
                         ?: return reject(file, "one event handler")
@@ -196,23 +331,51 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                     val body = contained.body.orElse(null) ?: return reject(file, "event handler body")
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
-                    val generatorDecl = local.singleOrNull { it.nameAsString == gen.nameAsString && it.type.asString() == "DataGenerator" }
-                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString && it.type.asString() == "PackOutput" }
-                    val lookup=local.singleOrNull { it.nameAsString==lookupUse.nameAsString && it.type.asString()=="CompletableFuture<HolderLookup.Provider>" }
-                    val helperVariable=local.singleOrNull { it.nameAsString==helperUse.nameAsString && it.type.asString()=="ExistingFileHelper" }
+                    val generatorDecl = Forge1192DatagenOutputBinding.launcherLocal(u.ast, local, gen, generator, inferredPeers)
+                    val output = local.singleOrNull { it.nameAsString == argUse.nameAsString &&
+                        (if (inferred) it.type.isVarType else it.type.asString() == "PackOutput") }
+                    val lookup = local.singleOrNull { it.nameAsString == lookupUse.nameAsString &&
+                        (if (inferredLookup) it.type.isVarType else it.type.asString() == "CompletableFuture<HolderLookup.Provider>") }
+                    val helperVariable = Forge1192DatagenOutputBinding.launcherLocal(u.ast, local, helperUse, helper, inferredPeers)
                     val e=eventParameter.nameAsString
                     if (generatorDecl?.initializer?.orElse(null)?.toString()!="$e.getGenerator()" ||
                         output?.initializer?.orElse(null)?.toString()!="${gen.nameAsString}.getPackOutput()" ||
                         lookup?.initializer?.orElse(null)?.toString()!="$e.getLookupProvider()" ||
                         helperVariable?.initializer?.orElse(null)?.toString()!="$e.getExistingFileHelper()")
                         return reject(file,"exact Forge lookup and file helper provenance")
-                    if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, lookup, helperVariable))
+                    val stable = if (inferred)
+                        Forge1192DatagenOutputBinding.stableInferredTags(contained, creation, generatorDecl, output, lookup, helperVariable)
+                    else Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, lookup, helperVariable)
+                    if (!stable)
                         return Forge1192DatagenOutputBinding.refuse(name, "forge1192-builtin-tags", file, creation)
-                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, importedGenerator = true))
+                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, importedGenerator = !inferredPeers))
                         return reject(file, "unmigrated getPackOutput method reference")
                     if (Forge1192DatagenOutputBinding.extraOutputInvocation(
                             contained, requireNotNull(generatorDecl), requireNotNull(output)))
                         return reject(file, "unmigrated getPackOutput invocation")
+                    if (inferred) {
+                        val writerOwners = if (p.owner.extendedTypes.singleOrNull()?.asString() == "EntityTypeTagsProvider")
+                            setOf(entityWriter, vanillaEntityTagOwner, entityType) else setOf(fluidWriter)
+                        val sdk = setOf(pack, generator, event, holder, future, helper) + writerOwners
+                        if (providers.size != 1 || !inferredStaticWriter(p, superCall) ||
+                            !onlyRemovedTypes(p, setOf("HolderLookup", "CompletableFuture", "PackOutput")) ||
+                            !onlyRemovedTypes(u, setOf("HolderLookup", "CompletableFuture")) ||
+                            !Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) ||
+                            !Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse)))
+                            return reject(file, if (entityWriter in writerOwners)
+                                "closed static entity tag writer and one direct inferred output"
+                            else "closed static fluid writer and one direct inferred output")
+                        // A future may also occur in lookup::join, where JavaParser
+                        // sees a type expression. Match the two exact name nodes.
+                        val names = u.ast.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+                        val lookupName = requireNotNull(lookup).name
+                        val uses = names.filter { it.identifier == lookupUse.nameAsString }
+                        if (uses.size != 2 || uses.any { it !== lookupName && it !== lookupUse.name } ||
+                            names.count { it.identifier == "getLookupProvider" } != 1 ||
+                            u.ast.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java).any {
+                                it.identifier == "getLookupProvider" || it.identifier == "getPackOutput"
+                            }) return reject(file, "one direct inferred lookup")
+                    }
                     localBindings += Binding(u,requireNotNull(output),requireNotNull(lookup),argUse,lookupUse,gen)
                 }
             }
@@ -250,19 +413,45 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
             val localLookups=grouped.groupBy { it.lookup }
             if(localLookups.size==1) {
                 val (lookup,uses)=localLookups.entries.single()
+                val typeUses = if (lookup.type.isVarType) 0 else 1
                 if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, lookup.nameAsString, uses.size) &&
-                    u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString=="HolderLookup" }==1 &&
-                    u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString=="CompletableFuture" }==1) {
+                    u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "HolderLookup" } == typeUses &&
+                    u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "CompletableFuture" } == typeUses) {
+                    // Even an otherwise unused future is obtained through a
+                    // virtual call. A local event subtype can observe the read.
+                    val dispatch = Forge1192NativeOwnerCensus.conflict(root, setOf(event),
+                        virtualRoots = setOf("GatherDataEvent"), virtualMembers = setOf("getLookupProvider"))
+                    if (dispatch != null) return reject(u.path, "preserve event lookup dispatch: $dispatch")
                     val declaration=lookup.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                         ?: return reject(u.path,"exact standalone lookup binding")
-                    if(!edit(u,declaration,"",declaration.toString()) ||
-                        !edit(u,u.import(holder)!!,"","import $holder;") || !edit(u,u.import(future)!!,"","import $future;"))
-                        return reject(u.path,"exact otherwise-unused lookup edits")
-                }
+                    if (uses.any { it.output.type.isVarType }) {
+                        val receiver = (lookup.initializer.orElse(null) as? MethodCallExpr)?.scope?.orElse(null) as? NameExpr
+                            ?: return reject(u.path, "direct lookup receiver")
+                        val type = if (lookup.type.isVarType) "var" else "CompletableFuture<HolderLookup.Provider>"
+                        val expected = "$type ${lookup.nameAsString} = $receiver.getLookupProvider();"
+                        if (declaration.toString() != expected) return reject(u.path, "exact inferred lookup declaration")
+                    }
+                    if (!edit(u, declaration, "", declaration.toString()))
+                        return reject(u.path, "exact otherwise-unused lookup edits")
+                    if (!lookup.type.isVarType) {
+                        for (owner in listOf(holder, future)) {
+                            val name = u.import(owner) ?: return reject(u.path, "exact lookup import")
+                            if (!edit(u, name, "", "import $owner;"))
+                                return reject(u.path, "exact otherwise-unused lookup edits")
+                        }
+                    }
+                } else if (uses.any { it.output.type.isVarType }) return reject(u.path, "closed inferred lookup imports")
             }
             val localOutputs = grouped.groupBy { it.output }
             if (localOutputs.size == 1) {
                 val (out, uses) = localOutputs.entries.single()
+                if (out.type.isVarType) {
+                    val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
+                        ?: return reject(u.path, "standalone inferred output")
+                    val expected = "var ${out.nameAsString} = ${uses.single().generator.nameAsString}.getPackOutput();"
+                    if (!edit(u, declaration, "", expected)) return reject(u.path, "exact inferred output declaration")
+                    continue
+                }
                 if (Forge1192DatagenOutputBinding.onlyPlainReads(u.ast, out.nameAsString, uses.size) &&
                     u.ast.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } == 1) {
                     val declaration = out.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
