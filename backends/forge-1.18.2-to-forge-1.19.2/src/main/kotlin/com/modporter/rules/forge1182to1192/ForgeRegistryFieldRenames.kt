@@ -228,16 +228,16 @@ internal class ForgeRegistryFieldRenames private constructor(
     }
 
     /**
-     * Keep the original IForgeRegistry.getValue(ResourceLocation) call, including a
-     * possible null result. Only rename its statically imported receiver. A single
-     * direct return binds the unchanged key to the method parameter without aliases.
+     * Retain the original IForgeRegistry operation: getValue may return null, while
+     * containsKey checks names and aliases. Never derive one operation from the other.
+     * Only rename the imported receiver of a direct lookup on the unchanged parameter.
      */
     private fun directRegistryLookup(
         unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
         call: MethodCallExpr, receiver: NameExpr,
     ): Boolean {
-        if (call.scope.orElse(null) !== receiver || call.nameAsString != "getValue" || call.typeArguments.isPresent)
-            return false
+        if (call.scope.orElse(null) !== receiver || call.typeArguments.isPresent) return false
+        if (call.nameAsString != "getValue" && call.nameAsString != "containsKey") return false
         val key = call.arguments.singleOrNull() as? NameExpr ?: return false
         val returned = call.parentNode.orElse(null) as? ReturnStmt ?: return false
         val body = returned.parentNode.orElse(null) as? BlockStmt ?: return false
