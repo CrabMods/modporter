@@ -143,9 +143,21 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val formats = ((stmt[index+1] as? ExpressionStmt)?.expression)?.let {
                 if (it.isVariableDeclarationExpr) it.asVariableDeclarationExpr().variables.singleOrNull() else null
             } ?: return reject("pack format declaration")
-            if (formats.type.asString().replace(" ", "") != "Map<PackType,Integer>" ||
-                formats.initializer.orElse(null)?.toString() != "Map.of(PackType.SERVER_DATA, SharedConstants.getCurrentVersion().getPackVersion(PackType.SERVER_DATA))")
+            val inferredFormats = formats.type.isVarType
+            val factory = "Map.of(PackType.SERVER_DATA, SharedConstants.getCurrentVersion().getPackVersion(PackType.SERVER_DATA))"
+            if ((!inferredFormats && formats.type.asString().replace(" ", "") != "Map<PackType,Integer>") ||
+                formats.initializer.orElse(null)?.toString() != factory)
                 return reject("preserve exact independent client and server versions")
+            // This one JDK factory infers the same PackType/Integer pair. The
+            // receiver and both constants must still be bound below; never
+            // infer a format from an arbitrary map producer or a client key.
+            if (inferredFormats) {
+                val original = stmt[index + 1].tokenRange.orElseThrow().toString()
+                val expected = "var ${formats.nameAsString} = $factory;"
+                if ((original != expected && original != "final $expected") ||
+                    "\\u" in source || source.any(Character::isIdentifierIgnorable))
+                    return reject("plain inferred metadata format map")
+            }
             val add = (stmt[index+2] as? ExpressionStmt)?.expression as? MethodCallExpr ?: return reject("one metadata section add")
             if (add.nameAsString != "add" || add.scope.orElse(null)?.toString() != meta.nameAsString ||
                add.arguments.size != 2 || add.arguments[0].toString() != "PackMetadataSection.TYPE") return reject("one Forge pack section")
@@ -177,11 +189,11 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // Keep plain calls for it and for an inferred provider; the exact
             // server guard below still determines when construction happens.
             val mixedFactory = inferredGenerator && !inferred
-            if ((inferredProvider || mixedFactory || registrationBlock != null) && guard != null &&
+            if ((inferredProvider || mixedFactory || inferredFormats || registrationBlock != null) && guard != null &&
                 (section.scope.isPresent || section.typeArguments.isPresent ||
                     add.typeArguments.isPresent || desc.typeArguments.isPresent))
                 return reject("plain guarded metadata writer")
-            val inferredCall = inferredRegistration && guard == null
+            val inferredCall = (inferredRegistration || inferredFormats) && guard == null
             val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                 val scope = it.scope.orElse(null)
                 val eventSelector = if (inferredCall)
@@ -214,7 +226,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             }
             val indent = lines[from - 1].takeWhile(Char::isWhitespace)
             val call = "${gen.nameAsString}.addProvider($flag, ${meta.nameAsString});"
-            val isolated = (guard == null && !inferredRegistration) ||
+            val isolated = (guard == null && !inferredCall) ||
                 rewritten.drop(index).withIndex().all { (offset, part) ->
                     val span = part.range.orElseThrow()
                     span.begin.line == from + offset && span.end.line == span.begin.line &&
@@ -270,8 +282,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 return reject("unmigrated getPackOutput invocation")
             // Direct registrations can retain the author's name by moving only
             // the generated member. Require the same native owner proof first.
-            if (guard == null && (inferredRegistration || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
-                return reject(if (inferredRegistration) "direct inferred metadata owners" else "direct metadata capture owners")
+            if (guard == null && (inferredCall || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
+                return reject(if (inferredCall) "direct inferred metadata owners" else "direct metadata capture owners")
             // A name before a dot can be a value even with a matching type
             // import. A static field access can still read a volatile receiver;
             // Map.of can instead call a project object or a nested factory.
@@ -318,7 +330,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // resolved as values first, including captured pattern variables.
             // java occurs only in type positions, not as an expression here.
             if (mayHideReceiver("net", "com")) return reject("metadata package receiver binding")
-            val prefix = if (guard == null && !inferredRegistration && gen.nameAsString !in generatedBindings)
+            val prefix = if (guard == null && !inferredCall && gen.nameAsString !in generatedBindings)
                 directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
             else ""
             val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString(), prefix).prependIndent(indent)

@@ -7509,4 +7509,83 @@ class Forge1192DatagenOutputBindingTest {
         assertTrue("\tPackMetadataGenerator meta" in input)
         writerSignature(input, "")
     }
+
+    private fun inferVersionMap(text: String, qualifier: String = ""): String {
+        val changed = text.replace("Map<PackType, Integer> formats =", "${qualifier}var formats =")
+        assertTrue(changed != text && "var formats = Map.of(" in changed)
+        return changed
+    }
+
+    private fun compareVersionMaps(typed: String, qualifier: String = "") {
+        fun migrate(input: String): String {
+            val file = java("Register", input)
+            val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+            val preview = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, preview.totalErrors, preview.toString())
+            assertEquals(listOf(1, 0), preview.passResults.map { it.changeCount })
+            assertEquals(input, file.readText())
+            assertEquals(preview.passResults, Pipeline(passes).run(root).passResults)
+            val result = file.readText()
+            val server = result.indexOf("getPackVersion(com.mojang.bridge.game.PackType.DATA)")
+            val description = result.indexOf("packDescription = Component.")
+            val client = result.indexOf("getPackVersion(com.mojang.bridge.game.PackType.RESOURCE)")
+            assertTrue(server >= 0 && server < description && description < client)
+            assertTrue("formats =" !in result && "PackMetadataGenerator" !in result)
+            val idle = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, idle.totalChanges)
+            assertEquals(0, idle.totalErrors)
+            return result
+        }
+        assertEquals(migrate(typed), migrate(inferVersionMap(typed, qualifier)))
+    }
+
+    @Test fun theVersionMapMayBeInferredWithoutMovingTheSelector() {
+        compareVersionMaps(argumentMetadata())
+    }
+
+    @Test fun aFinalInferredVersionMapStillConstructsBeforeAFalseFlag() {
+        compareVersionMaps(directArgument("false"), "final ")
+    }
+
+    @Test fun aBracedServerGateRetainsAnEarlierInferredVersionRead() {
+        compareVersionMaps(bracketRegistration(guarded()))
+    }
+
+    @Test fun anInferredVersionMapInsideAnEntireGuardStaysInsideIt() {
+        compareVersionMaps(guardAll(guarded()).replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun theLocalVersionMapCanFollowThreeOtherInferredDeclarations() {
+        compareVersionMaps(bracketRegistration(inferredMetadata(inferPackWriter(mixedServer(false)))))
+    }
+
+    @Test fun anInferredVersionMapCannotDiscardAProjectFactoryRead() {
+        blocked(inferVersionMap(guardedFormatLookup(argumentMetadata())))
+    }
+
+    @Test fun theInferredMapCannotChooseItsKeyOrVersionDynamically() {
+        val input = inferVersionMap(argumentMetadata())
+        blocked(input.replace("Map.of(PackType.SERVER_DATA,", "Map.of(event.includeClient() ? PackType.CLIENT_RESOURCES : PackType.SERVER_DATA,"))
+        blocked(input.replace("getPackVersion(PackType.SERVER_DATA)", "getPackVersion(PackType.CLIENT_RESOURCES)"))
+    }
+
+    @Test fun anInferredVersionMapDoesNotRelaxTheWriterBoundaries() {
+        val call = "gen.addProvider(event.includeServer(), meta);"
+        val input = inferVersionMap(argumentMetadata()).replace(call,
+            "$call } static final String TITLE = \"Stratus\"; static String label() { return TITLE;")
+        assertTrue("return TITLE;" in input)
+        heldDirectBoundary(input)
+    }
+
+    @Test fun anInferredMapCannotHideAnAdditionalOutputRead() {
+        val input = inferVersionMap(argumentMetadata())
+        blocked(input.replace("PackMetadataGenerator meta =", "Object retained = output;\n        PackMetadataGenerator meta ="))
+    }
+
+    @Test fun inferredVersionsStillRequireTheSingleNativeFactoryAndOrdinaryBindings() {
+        val input = inferVersionMap(argumentMetadata())
+        blocked(input.replace("Map.of(", "java.util.Map.of("))
+        blocked(input.replace("var formats =", "@Deprecated var formats ="))
+        blocked(input.replace("import java.util.Map;", "import java.util.*;"))
+    }
 }
