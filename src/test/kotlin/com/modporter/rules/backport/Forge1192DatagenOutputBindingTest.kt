@@ -1259,4 +1259,156 @@ class Forge1192DatagenOutputBindingTest {
         java("Peer", "package net.minecraftforge.common.data; class ExistingFileHelper {}")
         inferredBlocked(inferred)
     }
+
+    private fun withReference(source: String, declaration: String): String {
+        val call = "        producer.addProvider("
+        require(call in source)
+        return source.replaceFirst(call, "        $declaration\n$call")
+    }
+
+    private fun getterHeld(source: String, pass: Pass = Forge1192ModelProvidersDatagen) {
+        val file = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = pass.analyze(root)
+        assertEquals(dry, pass.apply(root))
+        assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty() && dry.refusals.isEmpty())
+        assertTrue(dry.errors.single().endsWith("(unmigrated getPackOutput method reference): $file"))
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    private val boundGetter = "java.util.function.Supplier<?> later = producer::getPackOutput;"
+    private val unboundGetter = "java.util.function.Function<DataGenerator, ?> later = DataGenerator::getPackOutput;"
+
+    @Test fun typedAndInferredOutputsKeepTheOriginalBoundGetter() {
+        val (_, source) = nativeClientProvider(true)
+        for (text in listOf(source, inferredClient(source), inferInputs(inferredClient(source), true, false))) {
+            val capture = withReference(text, boundGetter)
+            getterHeld(capture)
+            getterHeld(capture.replace("producer", "originalGenerator"))
+            getterHeld(capture.replace("producer::", "(producer)::"))
+        }
+    }
+
+    @Test fun importedGeneratorGetterKeepsTheWholeProviderGraph() {
+        for (inferred in listOf(false, true))
+            getterHeld(withReference(sharedLauncher(true, inferred), unboundGetter))
+    }
+
+    @Test fun delayedGeneratorReadHoldsTheSoundRegistrationToo() {
+        chimes()
+        for (text in listOf(soundLauncher, inferredClient(soundLauncher)))
+            for (getter in listOf(boundGetter, unboundGetter))
+                getterHeld(withReference(text, getter), Forge1192SoundDefinitionsDatagen)
+    }
+
+    private fun moveWithUnrelatedGetter(sound: Boolean) {
+        val (writer, source) = if (sound) chimes() to soundLauncher else nativeClientProvider(true)
+        val pass = if (sound) Forge1192SoundDefinitionsDatagen else Forge1192ModelProvidersDatagen
+        val mirror = java("RootMirror", "package sample; class RootMirror { Object getPackOutput() { return this; } }")
+        val code = source.replace("    static void gather(", """
+            |    static java.util.function.Supplier<?> reader(RootMirror producer) { return producer::getPackOutput; }
+            |    static void gather(
+        """.trimMargin())
+        val extra = listOf("RootMirror mirror = new RootMirror();", boundGetter.replace("producer::", "mirror::"),
+            unboundGetter.replace("DataGenerator", "RootMirror").replace("later", "unbound"),
+            "java.util.function.Supplier<?> other = producer::toString;").joinToString("\n        ")
+        val original = writer.readText()
+        for (text in listOf(code, inferredClient(code))) {
+            writer.writeText(original)
+            val input = withReference(text, extra)
+            val file = java("Register", input)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val passes = listOf(pass, Forge1192DataProviders)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            assertEquals(inferredClient(input).replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)"), file.readText())
+            assertEquals(original.replace("PackOutput", "DataGenerator"), writer.readText())
+            assertEquals(before.getValue(mirror), mirror.readText())
+        }
+    }
+
+    @Test fun modelGetterChecksUseTheActualMethodAndReceiver() {
+        moveWithUnrelatedGetter(false)
+    }
+
+    @Test fun soundGetterChecksUseTheActualMethodAndReceiver() {
+        moveWithUnrelatedGetter(true)
+    }
+
+    @Test fun anUnimportedSamePackageTypeIsNotTheGeneratorOwner() {
+        val (writer, source) = nativeClientProvider(true)
+        val local = java("DataGenerator", "package sample; class DataGenerator { Object getPackOutput() { return this; } }")
+        val input = withReference(inferInputs(inferredClient(source), true, false), unboundGetter)
+        val file = java("Register", input)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192ModelProvidersDatagen
+        val dry = pass.analyze(root)
+        assertEquals(2, dry.changeCount)
+        assertEquals(0, dry.errorCount)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry, pass.apply(root))
+        assertEquals(input.replace("var pack = producer.getPackOutput();", "")
+            .replace("Labels(pack)", "Labels(producer)"), file.readText())
+        assertEquals(before.getValue(writer).replace("PackOutput", "DataGenerator"), writer.readText())
+        assertEquals(before.getValue(local), local.readText())
+    }
+
+    private val nativeGenerator = "net.minecraft.data.DataGenerator"
+    private val qualifiedGetter = unboundGetter.replace("DataGenerator", nativeGenerator)
+    private val castGetter = boundGetter.replace("producer::", "((DataGenerator) producer)::")
+
+    @Test fun aQualifiedGeneratorDoesNotRequireAnImport() {
+        val (_, source) = nativeClientProvider(true)
+        val inferred = inferredClient(source)
+        for (text in listOf(source, inferred, inferInputs(inferred, true, false)))
+            getterHeld(withReference(text, qualifiedGetter))
+    }
+
+    @Test fun explicitGeneratorCastsSelectTheOldGetter() {
+        val (_, source) = nativeClientProvider(true)
+        val inferred = inferredClient(source)
+        for (text in listOf(source, inferred)) {
+            getterHeld(withReference(text, castGetter))
+            getterHeld(withReference(text, castGetter.replace("producer)::", "(producer))::")))
+        }
+        getterHeld(withReference(inferInputs(inferred, true, false), castGetter.replace("DataGenerator", nativeGenerator)))
+    }
+
+    @Test fun soundLaunchersAlsoHoldQualifiedAndCastGetters() {
+        chimes()
+        val inferred = inferredClient(soundLauncher)
+        for (text in listOf(soundLauncher, inferred, inferInputs(inferred, true, true))) {
+            getterHeld(withReference(text, qualifiedGetter), Forge1192SoundDefinitionsDatagen)
+            getterHeld(withReference(text, castGetter.replace("DataGenerator", nativeGenerator)),
+                Forge1192SoundDefinitionsDatagen)
+        }
+    }
+
+    @Test fun qualifiedAndCastNamesakesAreNotNativeGetters() {
+        val (writer, source) = nativeClientProvider(true)
+        val local = java("DataGenerator", "package sample; class DataGenerator { Object getPackOutput() { return this; } }")
+        val extra = listOf("sample.DataGenerator mirror = new sample.DataGenerator();",
+            unboundGetter.replace("DataGenerator", "sample.DataGenerator"),
+            castGetter.replace("DataGenerator", "sample.DataGenerator").replace("producer", "mirror")
+                .replace("later", "bound"),
+            castGetter.replace("getPackOutput", "toString").replace("later", "another")
+        ).joinToString("\n        ")
+        val input = withReference(inferredClient(source), extra)
+        val file = java("Register", input)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192ModelProvidersDatagen
+        val dry = pass.analyze(root)
+        assertEquals(2, dry.changeCount)
+        assertEquals(0, dry.errorCount)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry, pass.apply(root))
+        assertEquals(input.replace("var pack = producer.getPackOutput();", "")
+            .replace("Labels(pack)", "Labels(producer)"), file.readText())
+        assertEquals(before.getValue(writer).replace("PackOutput", "DataGenerator"), writer.readText())
+        assertEquals(before.getValue(local), local.readText())
+    }
 }

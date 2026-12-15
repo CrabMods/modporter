@@ -141,6 +141,31 @@ internal object Forge1192DatagenOutputBinding {
             Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
     }
 
+    // A method-reference identifier is not a SimpleName. It can survive
+    // removal of the last PackOutput declaration. Only consider the same
+    // gathering method, not a namesake local in another handler.
+    fun referencesOutputGetter(method: MethodDeclaration, generator: NameExpr, importedGenerator: Boolean): Boolean {
+        fun nativeOwner(name: String?) = name == "net.minecraft.data.DataGenerator" ||
+            (importedGenerator && name == "DataGenerator")
+
+        return method.findAll(MethodReferenceExpr::class.java).any { ref ->
+            if (ref.identifier != "getPackOutput" ||
+                ref.findAncestor(MethodDeclaration::class.java).orElse(null) !== method) return@any false
+            var receiver: Expression = ref.scope
+            while (receiver.isEnclosedExpr) receiver = receiver.asEnclosedExpr().inner
+            // A cast selects the receiver type, even if its operand would
+            // have a different member. Never peel a cast to an unrelated type.
+            if (receiver.isCastExpr)
+                return@any nativeOwner((receiver.asCastExpr().type as? ClassOrInterfaceType)?.nameWithScope)
+            val name = when (val scope = receiver) {
+                is NameExpr -> scope.nameAsString
+                is TypeExpr -> (scope.type as? ClassOrInterfaceType)?.nameWithScope
+                else -> null
+            }
+            name == generator.nameAsString || nativeOwner(name)
+        }
+    }
+
     // Count exact nodes, not spellings: a receiver in a method reference
     // is a read even when the parser represents it as a type.
     fun onlyInferredReads(unit: CompilationUnit, output: VariableDeclarator, arguments: List<NameExpr>): Boolean {
