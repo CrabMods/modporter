@@ -8919,4 +8919,103 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun aSavedDecisionCannotBeSharedWithASecondReadOutsideTheTagArm() {
         holdTagArm { sampledServer(it, "var").replace("if (active)", "boolean second = active;\n        if (active)") }
     }
+
+    private fun copiedLookup(
+        declaration: String, expression: String, result: String = "Object"
+    ): String {
+        val line = "LookupSource peer = new LookupSource();"
+        return returnLookup(expression, result).replace(line, "$line\n        $declaration")
+    }
+
+    @Test fun aTypedEventCopyStillExposesTheLookupInvocation() {
+        observeOnWriter(copiedLookup("final GatherDataEvent mirror = source;", "mirror.getLookupProvider()"),
+            "retained lookup invocation")
+    }
+
+    @Test fun anInferredEventCopyKeepsItsOriginalMethodReference() {
+        observeOnWriter(copiedLookup("var mirror = source;", "mirror::getLookupProvider",
+            "java.util.function.Supplier<?>"), "retained lookup method reference")
+    }
+
+    @Test fun aChainOfCopiesCanBeCapturedWithoutRunningTheLambda() {
+        val copies = "var first = (source); final GatherDataEvent mirror = first;"
+        observeOnWriter(copiedLookup(copies, "() -> mirror.getLookupProvider()", "java.util.function.Supplier<?>"),
+            "retained lookup invocation")
+    }
+
+    @Test fun aLocalFutureFromACopyKeepsTheMorePreciseDiagnostic() {
+        val copies = "final var mirror = source; var saved = mirror.getLookupProvider();"
+        observeOnWriter(copiedLookup(copies, "saved"), "retained lookup future")
+    }
+
+    @Test fun aPeerCopyCannotTurnAProjectGetterIntoAnEventGetter() {
+        observeOnWriter(copiedLookup("var mirror = peer;", "mirror.getLookupProvider()"), null)
+        observeOnWriter(copiedLookup("LookupSource mirror = peer;", "mirror::getLookupProvider",
+            "java.util.function.Supplier<?>"), null)
+    }
+
+    @Test fun theNameOfALaterEventCopyCanAlreadyReferToAField() {
+        val source = copiedLookup("var kept = mirror.getLookupProvider(); var mirror = source;", "kept")
+            .replace("static Object inspect", "static LookupSource mirror = new LookupSource();\n    static Object inspect")
+        observeOnWriter(source, null)
+    }
+
+    @Test fun anInnerReceiverCanShadowAnEventCopy() {
+        val expression = "new Object() { final LookupSource mirror = new LookupSource();" +
+            " java.util.function.Supplier<?> observe() { return mirror::getLookupProvider; } }"
+        observeOnWriter(copiedLookup("var mirror = source;", expression), null)
+    }
+
+    @Test fun anAnonymousConstructorArgumentCanStillUseAnOuterEventCopy() {
+        val expression = "new java.util.concurrent.atomic.AtomicReference<Object>(mirror.getLookupProvider())" +
+            " { private final LookupSource mirror = new LookupSource(); }"
+        observeOnWriter(copiedLookup("var mirror = source;", expression), "retained lookup invocation")
+    }
+
+    @Test fun theCopyMustReferToTheActualImportedEvent() {
+        defaultBuild()
+        lookupPeer()
+        val source = copiedLookup("var mirror = source;", "mirror.getLookupProvider()")
+        observerWithoutStockClaim(source.replace("net.minecraftforge.data.event", "sample.events"))
+        observerWithoutStockClaim(source.replace("static Object inspect", "static <GatherDataEvent> Object inspect"))
+    }
+
+    @Test fun anEventCopyIsNotACertificateForAnotherSourceRoot() {
+        defaultBuild()
+        lookupPeer()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'build/generated'\n")
+        observerWithoutStockClaim(copiedLookup("var mirror = source;", "mirror.getLookupProvider()"))
+    }
+
+    @Test fun aProjectDefinitionOfTheExactEventOwnerTakesNoStockDiagnostic() {
+        defaultBuild()
+        lookupPeer()
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(copiedLookup("var mirror = source;", "mirror.getLookupProvider()"))
+    }
+
+    @Test fun anAliasIsScopedToItsOwnHandler() {
+        val source = copiedLookup("var mirror = peer;", "mirror.getLookupProvider()")
+            .replace("static Object inspect",
+                "static Object other(GatherDataEvent source) { var mirror = source; return mirror; }\n    static Object inspect")
+        observeOnWriter(source, null)
+    }
+
+    @Test fun aLexicallyNestedEventCopyRetainsItsSourceReceiverType() {
+        val observation = copiedLookup("var first = source;", "null")
+            .replace("return null;", "if (first != null) { var second = first;" +
+                " return (second).getLookupProvider(); } return null;")
+        observeOnWriter(observation, "retained lookup invocation")
+    }
+
+    @Test fun aSiblingBlockMayUseTheSameLocalNameForAProjectGetter() {
+        val observation = copiedLookup("if (source != null) { var copy = source; copy.toString(); }",
+            "peer.getLookupProvider()")
+            .replace("return peer.getLookupProvider();", "{ var copy = peer; return copy.getLookupProvider(); }")
+        observeOnWriter(observation, null)
+    }
 }

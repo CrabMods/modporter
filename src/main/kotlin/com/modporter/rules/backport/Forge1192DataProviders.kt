@@ -13,6 +13,7 @@ import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
@@ -44,6 +45,30 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
     private val lookupOwners = setOf(gather,
         "net.minecraft.core.HolderLookup", "java.util.concurrent.CompletableFuture")
 
+    private fun plainName(value: Expression?): String? {
+        var node = value ?: return null
+        while (node.isEnclosedExpr) node = node.asEnclosedExpr().inner
+        return (node as? NameExpr)?.nameAsString
+    }
+
+    // Only direct event copies in preceding statements of enclosing
+    // blocks are visible. A later declaration could hide a field, and
+    // another branch can legitimately use a project getter of its own.
+    private fun copiesEvent(path: List<Pair<BlockStmt, Node>>, event: String, receiver: String): Boolean {
+        val names = mutableSetOf(event)
+        for ((block, use) in path.asReversed()) {
+            for (statement in block.statements) {
+                if (statement === use) break
+                val expr = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                val local = expr.variables.singleOrNull() ?: continue
+                if (!local.type.isVarType && local.typeAsString != "GatherDataEvent") continue
+                val source = plainName(local.initializer.orElse(null)) ?: continue
+                if (source in names) names.add(local.nameAsString)
+            }
+        }
+        return receiver in names
+    }
+
     private fun retainedLookup(parser: JavaParser, source: String): String? {
         if ("getLookupProvider" !in source || "GatherDataEvent" !in source) return null
         val parsed = parser.parse(source)
@@ -63,41 +88,42 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
             val event = method.parameters.singleOrNull()?.takeIf { !it.isVarArgs && it.type.asString() == "GatherDataEvent" }
                 ?: continue
             val body = method.body.orElse(null) ?: continue
-            // A lambda captures the same parameter. A method or field in an
+            // A lambda captures the same parameter or local. A method or field in an
             // anonymous body may bind an unrelated member with that spelling.
             // Constructor arguments still belong to the enclosing method.
-            fun belongsToHandler(expression: Expression): Boolean {
+            fun eventReceiver(expression: Expression, receiver: String): Boolean {
+                val path = mutableListOf<Pair<BlockStmt, Node>>()
                 var child: Node = expression
                 while (child !== body) {
                     val parent = child.parentNode.orElse(null) ?: return false
                     if (parent is MethodDeclaration || parent is TypeDeclaration<*> ||
                         (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === child } == true))
                         return false
+                    if (parent is BlockStmt) path.add(parent to child)
                     child = parent
                 }
-                return true
+                return receiver == event.nameAsString || copiesEvent(path, event.nameAsString, receiver)
             }
             for (use in body.findAll(Expression::class.java)) {
                 val receiver = when (use) {
                     is MethodCallExpr -> {
                         if (use.nameAsString != "getLookupProvider" || use.arguments.isNotEmpty() ||
                             use.typeArguments.isPresent) continue
-                        (use.scope.orElse(null) as? NameExpr)?.nameAsString
+                        plainName(use.scope.orElse(null))
                     }
                     is MethodReferenceExpr -> {
                         if (use.identifier != "getLookupProvider" || use.typeArguments.isPresent) continue
                         // JavaParser may represent a bare receiver as a TypeExpr.
                         when (val scope = use.scope) {
-                            is NameExpr -> scope.nameAsString
                             is TypeExpr -> (scope.type as? ClassOrInterfaceType)?.takeIf {
                                 !it.scope.isPresent && !it.typeArguments.isPresent && it.annotations.isEmpty()
                             }?.nameAsString
-                            else -> null
+                            else -> plainName(scope)
                         }
                     }
                     else -> continue
                 }
-                if (receiver != event.nameAsString || !belongsToHandler(use)) continue
+                if (receiver == null || !eventReceiver(use, receiver)) continue
                 val local = use.parentNode.orElse(null) as? VariableDeclarator
                 val expr = local?.parentNode?.orElse(null) as? VariableDeclarationExpr
                 val statement = expr?.parentNode?.orElse(null) as? ExpressionStmt
