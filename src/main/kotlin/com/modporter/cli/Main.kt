@@ -12,7 +12,7 @@ import com.modporter.AppInfo
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.registry.PipelineOptions
-import com.modporter.registry.PipelineRegistry
+import com.modporter.registry.LegacyRoutes as PipelineRegistry
 import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
 import java.nio.file.Path

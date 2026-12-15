@@ -46,6 +46,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.source-ref }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Java toolchains
@@ -95,25 +96,31 @@ jobs:
       - name: Check Forge 1.12.2 production rule scope
         run: python -B scripts/verify_forge1122_rule_scope.py
 
-      - name: Test public build and publication tools
-        run: python -B -m unittest discover -s scripts/tests -p "test_*.py"
-
-      - name: Run canonical build and package fat JAR
+      - name: Test affected components and assemble requested packages
         shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
-          $toolchainPaths = @(
-            $env:JAVA_HOME_17_X64
-            $env:JAVA_HOME_21_X64
-          ) -join ","
-          $toolchainOption = "-Dorg.gradle.java.installations.paths=$toolchainPaths"
-          $env:GRADLE_OPTS = "$($env:GRADLE_OPTS) $toolchainOption".Trim()
           $env:MODPORTER_BENCHMARK_JAVA21_HOME = $env:JAVA_HOME_21_X64
-          ./mod-build.ps1 build shadowJar --no-daemon --console=plain `
-            '-Dorg.gradle.jvmargs=-Xmx4g' `
-            '-Pkotlin.compiler.execution.strategy=in-process'
+          $toolchainPaths = @($env:JAVA_HOME_17_X64, $env:JAVA_HOME_21_X64) -join ","
+          $env:GRADLE_OPTS = "$($env:GRADLE_OPTS) -Dorg.gradle.java.installations.paths=$toolchainPaths".Trim()
+          if ($env:BASE_SHA) {
+            $base = git merge-base $env:BASE_SHA HEAD
+            if ($LASTEXITCODE -ne 0 -or !$base) { throw "Missing PR merge base" }
+            python -B scripts/check_components.py --base $base --head HEAD --run
+          } else {
+            $base = gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName'
+            if ($LASTEXITCODE -ne 0 -or !$base -or (git rev-parse "$base^{commit}") -eq (git rev-parse HEAD)) {
+              $base = "all"
+            }
+            python -B scripts/check_components.py --base $base --head HEAD --package --run
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Component checks failed" }
 
       - name: Create artifact checksum
+        if: github.event_name != 'pull_request'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -130,6 +137,7 @@ jobs:
             Set-Content "build/libs/SHA256SUMS" -Encoding ascii
 
       - name: Upload package
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: modporter-package-${{ matrix.id }}
@@ -140,12 +148,23 @@ jobs:
           retention-days: 14
           overwrite: true
 
+      - name: Upload component distribution
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: modporter-components-${{ matrix.id }}
+          path: build/distributions/modporter-*-components.zip
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
       - name: Upload test reports
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
           name: modporter-test-reports-${{ matrix.id }}
           path: |
+            backends/*/build/test-results/**
             build/test-results/**
             build/reports/tests/**
             build/reports/jacoco/**

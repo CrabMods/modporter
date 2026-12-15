@@ -32,31 +32,5 @@ object PipelineRegistry {
      * Auto-detect which pipeline to use based on project contents.
      * Scans Java files for framework-specific patterns.
      */
-    fun detect(buildDir: Path): PipelineDefinition? {
-        val projectDir = com.modporter.core.pipeline.GradleModLayout.modModule(buildDir)
-        val javaFiles = if (Files.exists(projectDir.resolve("src/main/java"))) {
-            Files.walk(projectDir.resolve("src/main/java")).use { files ->
-                files.filter { it.toString().endsWith(".java") }.toList()
-            }
-        } else {
-            emptyList()
-        }
-
-        if (javaFiles.isEmpty()) return null
-
-        val executableContent = javaFiles.joinToString("\n") { file ->
-            com.modporter.platforms.SourceMask.mask(file.toFile().readText())
-        }
-
-        // Score each pipeline by how many detection patterns match
-        return pipelines.values
-            .map { def ->
-                val score = def.detectionPatterns.count { pattern -> executableContent.contains(pattern) }
-                def to score
-            }
-            .filter { it.second > 0 }
-            .maxByOrNull { it.second }
-            ?.first
-    }
-
+    fun detect(buildDir: Path): PipelineDefinition? = LegacyRoutes.detect(buildDir)?.let { get(it.id) }
 }

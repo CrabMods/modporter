@@ -96,6 +96,28 @@ def verify_original_input(manifest_path):
     return dict(manifest=file_record(manifest_path), **manifest)
 
 
+def component_inputs(workspace):
+    """Bind component declarations, shared code and packaged resources, excluding build outputs."""
+    import components
+    manifests = list(workspace.glob("backends/*/component.json"))
+    if not manifests:
+        return {}
+    catalog = components.load(workspace)
+    paths = set(manifests)
+    modules = [workspace / "engine"]
+    for directory, spec in catalog.modules.values():
+        module = workspace / directory
+        modules.append(module)
+        paths.update(module / name for name in spec.get("resources", {}))
+    modules.extend(workspace / "shared" / name for name in catalog.libraries)
+    for module in modules:
+        paths.update(module.glob("build.gradle*"))
+        for part in ("src/main", "src/test"):
+            paths.update(path for path in (module / part).rglob("*") if path.is_file())
+    require(all(p.is_file() and not p.is_symlink() for p in paths), "Missing or linked component input")
+    return {path.relative_to(workspace).as_posix(): sha(path) for path in sorted(paths)}
+
+
 def frozen_code(workspace):
     roots = {}
     for name in ("src", "scripts", "gradle"):
@@ -116,6 +138,9 @@ def frozen_code(workspace):
         private = dict(root=str(private_root), install=file_record(install_path), managed=managed)
     names = ["build.gradle.kts", "settings.gradle.kts", "gradle.properties", "mod-build.ps1",
              "mod-build.cmd", "gradlew", "gradlew.bat"]
+    entries = component_inputs(workspace)
+    if entries:
+        roots["components"] = dict(files=len(entries), sha256=sha_bytes(json.dumps(entries, sort_keys=True).encode()))
     return dict(buildProfile="private" if private else "public", trees=roots,
                 privateFramework=private, files={name: sha(workspace / name) for name in names})
 
@@ -777,17 +802,35 @@ def main():
             require(archive.read(item) == target.read_bytes(), f"Source changed after run: {name}")
             bound_source.add(name)
     actual_source = {p.relative_to(workspace).as_posix() for p in (workspace / "src").rglob("*") if p.is_file()}
+    actual_source.update(component_inputs(workspace))
     require(actual_source <= bound_source, "New source files were added after the frozen run")
     compiled_entries, compiled_tree_sha = tree_manifest(args.compiled_main)
     require("com/modporter/cli/MainKt.class" in compiled_entries,
             "Compiled main output lacks the ModPorter entry point")
+    root_entry_count = len(compiled_entries)
+    component_classes = {}
+    if (workspace / "engine/build.gradle.kts").is_file():
+        import components
+        registry = components.load(workspace)
+        modules = [workspace / "engine"]
+        # The 1.21.1 producer and its shared libraries are compared before any
+        # relocated backend classes, whose bytecode differs by construction.
+        for directory, spec in registry.modules.values():
+            if any(edge["to"] == "neoforge@1.21.1" for edge in spec["routes"]) and not spec.get("isolated"):
+                modules.append(workspace / directory)
+                modules.extend(workspace / "shared" / lib for lib in spec.get("shared", []))
+        for module in set(modules):
+            classes, component_sha = tree_manifest(module / "build/classes/kotlin/main")
+            component_classes[module.relative_to(workspace).as_posix()] = dict(sha256=component_sha, entryCount=len(classes))
+            require(compiled_entries.keys().isdisjoint(classes), "Duplicate main class across component modules")
+            compiled_entries.update(classes)
     candidate_entry_count = bind_candidate_payload(args.candidate, compiled_entries)
     result = dict(schemaVersion=1, passed=True, cases=expected, totals=totals,
                   runId=options["runId"], telemetry=dict(path=str(args.telemetry), sha256=sha(args.telemetry)),
                   buildLog=dict(path=str(args.build_log), sha256=sha(args.build_log)),
                   sourceSnapshot=dict(path=str(args.source_snapshot), sha256=sha(args.source_snapshot)),
                   compiledMain=dict(path=str(args.compiled_main), sha256=compiled_tree_sha,
-                                    entryCount=len(compiled_entries),
+                                    entryCount=root_entry_count, components=component_classes,
                                     role="actual main classes used by strictRealModBenchmark"),
                   candidateInventory=dict(
                       path=str(args.candidate),

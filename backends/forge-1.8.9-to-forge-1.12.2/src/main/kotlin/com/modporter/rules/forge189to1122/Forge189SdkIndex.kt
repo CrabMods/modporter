@@ -54,6 +54,13 @@ internal class Forge189SdkIndex private constructor(
         val isVarargs get() = flags and AccessFlag.VARARGS != 0
     }
 
+    // Includes inherited declarations, non-public fields and enum constants. The index
+    // is built from the same paired SDK and selected library classes as the solver.
+    private val fieldNames by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        fields.values.flatMapTo(HashSet()) { members -> members.map { it.name } }
+    }
+    fun hasFieldName(name: String) = name in fieldNames
+
     fun has(name: String) = name in classes
     fun packages(): Set<String> = classes.keys.mapTo(HashSet()) { it.substringBeforeLast('.', "") }
     fun declaredMethods(owner: String): List<Member> = methods[owner].orEmpty()

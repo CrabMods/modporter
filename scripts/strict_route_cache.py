@@ -6,7 +6,7 @@ import os
 import json
 from pathlib import Path
 
-from strict_case_cache import (LANES, SOURCE_SCRATCH, check_artifact, digest, file_sha,
+from strict_case_cache import (reuse_key, LANES, SOURCE_SCRATCH, check_artifact, digest, file_sha,
                                fingerprint, lookup, read, remember, tree_sha)
 
 
@@ -110,7 +110,7 @@ def relocated_receipt(scope, current, cache):
             historical = previous["trees"]["candidateProject"]
             if (historical == current["trees"]["candidateProject"] or
                     previous != {**current, "trees": {**current["trees"], "candidateProject": historical}}
-                    or digest(previous) != path.stem):
+                    or reuse_key(previous) != path.stem):
                 continue
             prior_dir = Path(entry["accepted"]["path"]).parent
             prior = read(prior_dir / "strict-cache-scope.json")
@@ -136,7 +136,11 @@ def relocated_receipt(scope, current, cache):
 
 
 def lookup_receipt(current, cache, scope=None):
-    result = lookup(current, cache / (digest(current) + ".json"))
+    result = lookup(current, cache / (reuse_key(current) + ".json"))
+    if result is None and "candidateContents" in current:
+        # Older records are usable only with the exact original bytes.
+        legacy = {k: v for k, v in current.items() if k != "candidateContents"}
+        result = lookup(legacy, cache / (digest(legacy) + ".json"))
     if result is None and scope is not None:
         result = relocated_receipt(scope, current, cache)
     profile = current["profile"]
@@ -146,7 +150,7 @@ def lookup_receipt(current, cache, scope=None):
     # Retain access to receipts sealed before the resolution flag was normalized.
     for offline in (False, True):
         historical = {**current, "profile": {**profile, "offline": offline}}
-        result = lookup(historical, cache / (digest(historical) + ".json"))
+        result = lookup(historical, cache / (reuse_key(historical) + ".json"))
         if result is not None:
             return result
     return None
@@ -206,12 +210,12 @@ def retain(scope, before, receipt, cache):
     project = scope["trees"].get("candidateProject")
     if (scope["mode"] != "native" or scope["profile"].get("gate") != "strict" or not project or
             before["trees"]["candidateProject"] == tree_sha(project, SOURCE_SCRATCH, normalize_provenance=True)):
-        return remember(scope, receipt, cache / (digest(before) + ".json"), before)
+        return remember(scope, receipt, cache / (reuse_key(before) + ".json"), before)
     current = packaged_fingerprint(scope, before, fingerprint(scope), receipt)
-    target = cache / (digest(current) + ".json")
+    target = cache / (reuse_key(current) + ".json")
     if current == before:
         raise ValueError("Candidate project changed during the post-build check")
-    lock_id = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+    lock_id = reuse_key(current)
     with (cache / (lock_id + ".lock")).open("a+b") as lease:
         if os.name == "nt":
             import msvcrt

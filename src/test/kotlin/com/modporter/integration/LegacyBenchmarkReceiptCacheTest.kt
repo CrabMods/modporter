@@ -13,6 +13,17 @@ class LegacyBenchmarkReceiptCacheTest {
     @TempDir lateinit var temp: Path
 
     @Test
+    fun unrelatedUnitTestsDoNotInvalidateTheRuntimeHarness() {
+        Files.writeString(temp.resolve("RealModBenchmarkTest.kt"), "launch")
+        val helper = Files.writeString(temp.resolve("LegacyDimensionVisits.kt"), "first")
+        val before = LegacyBenchmarkReceiptCache.harnessHashes(temp)
+        Files.writeString(temp.resolve("BuildSystemTest.kt"), "unrelated")
+        assertEquals(before, LegacyBenchmarkReceiptCache.harnessHashes(temp))
+        Files.writeString(helper, "changed")
+        kotlin.test.assertNotEquals(before, LegacyBenchmarkReceiptCache.harnessHashes(temp))
+    }
+
+    @Test
     fun `the world timeout advances once per complete distinct native observation`() {
         val progress = LegacyDimensionVisits.Progress()
         val log = temp.resolve("client.log")

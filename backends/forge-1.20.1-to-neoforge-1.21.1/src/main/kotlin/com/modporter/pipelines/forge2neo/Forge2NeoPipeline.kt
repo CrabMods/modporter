@@ -17,7 +17,7 @@ object Forge2NeoPipeline {
         targetFramework = "${route.target.loader}-${route.target.minecraft}",
         mappingsPrefix = requireNotNull(pack.mappingsPrefix),
         passFactory = { mappings, options ->
-            RulePacks.create(pack.id,
+            com.modporter.rules.legacy.Forge1201ToNeo1211RulePackProvider().create(
                 MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target)),
                 options, mappings)
         },

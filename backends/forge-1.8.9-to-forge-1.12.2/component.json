@@ -1,0 +1,70 @@
+{
+  "module": "backend-forge-189",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 3,
+  "routes": [
+    {
+      "id": "forge-1.8.9-to-forge-1.12.2",
+      "from": "forge@1.8.9",
+      "to": "forge@1.12.2",
+      "rulePacks": [
+        "forge189-forge1122"
+      ],
+      "validationProfile": "forge-1.12.2-strict10",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental and --sdk-lock with named 1.8.9 and 1.12.2 Forge development SDKs."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge189-forge1122",
+      "revision": 2,
+      "requiresSdkPair": true,
+      "from": "forge@1.8.9",
+      "to": "forge@1.12.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.minecraft.util.BlockPos",
+        "net.minecraft.world.biome.BiomeGenBase",
+        "net.minecraftforge.common.IExtendedEntityProperties"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.8.9",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "11.15.1.2318-1.8.9",
+      "gradleVersion": "2.14",
+      "buildPlugin": "net.minecraftforge.gradle.forge",
+      "buildPluginVersion": "2.1-SNAPSHOT",
+      "minecraftRange": "[1.8.9]"
+    },
+    {
+      "platform": "forge@1.12.2",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "14.23.5.2860",
+      "gradleVersion": "4.9",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "3.0.197",
+      "minecraftRange": "[1.12.2]",
+      "resourcePackFormat": 3,
+      "gradleDistributionSha256": "e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28"
+    }
+  ],
+  "providers": {
+    "forge189-forge1122": "com.modporter.rules.forge189to1122.Forge189ToForge1122RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.8.9-to-forge-1.12.2": {
+      "adapter": "forge1122"
+    }
+  },
+  "pythonTests": [
+    "test_forge1122_world.py",
+    "test_strict_artifacts.py"
+  ]
+}

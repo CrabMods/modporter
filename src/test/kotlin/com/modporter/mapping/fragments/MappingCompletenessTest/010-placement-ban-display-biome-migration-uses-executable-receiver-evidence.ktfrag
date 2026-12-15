@@ -436,7 +436,7 @@
         val javaModIdReferenceExpression = functionBody("javaModIdReferenceExpression")
         val javaTypeReferenceExpression = functionBody("javaTypeReferenceExpression")
         val detectModIdsFromText = functionBody("detectModIdsFromText")
-        val javaTypeBlocks = functionBody("javaTypeBlocks")
+        val javaTypeBlocks = functionBody("collectJavaTypeBlocks")
         val javaStaticFinalStringConstant = functionBody("javaStaticFinalStringConstant")
         val forbidden = listOf(
             "main class raw annotation scan" to (detectModMainClass to Regex("""@Mod[\s\S]{0,120}containsMatchIn\(text\)""")),

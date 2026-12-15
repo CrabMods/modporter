@@ -43,6 +43,7 @@ import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForStmt
@@ -90,7 +91,21 @@ internal class Forge189TypedEngine(
         val atEntries: Set<String>
     )
 
+    // JavaParser repeatedly asks for the index of the same child when resolving
+    // names. Delegate the first lookup to preserve structural equality, including
+    // duplicate statements. Memoization is restricted to the read-only planning phase.
+    internal class PlanningStatements(original: NodeList<Statement>) : NodeList<Statement>(original) {
+        private var positions: java.util.IdentityHashMap<Statement, Int>? = null
+        fun start() { positions = java.util.IdentityHashMap() }
+        fun finish() { positions = null }
+        override fun indexOf(element: Statement): Int {
+            val cache = positions ?: return super.indexOf(element)
+            return cache.getOrPut(element) { super.indexOf(element) }
+        }
+    }
+
     private class Unit(val file: Path, val cu: CompilationUnit) {
+        val blocks = mutableListOf<PlanningStatements>()
         val typePlans = mutableListOf<Pair<ClassOrInterfaceType, String>>()
         val exprPlans = mutableListOf<Plan>()
         val declPlans = mutableListOf<() -> kotlin.Unit>()
@@ -157,8 +172,15 @@ internal class Forge189TypedEngine(
                 it.operator == BinaryExpr.Operator.SIGNED_RIGHT_SHIFT || it.operator == BinaryExpr.Operator.UNSIGNED_RIGHT_SHIFT
             }
             val hasInterface = cu.findAll(ClassOrInterfaceDeclaration::class.java).any { it.isInterface }
+            val unit = Unit(file, cu)
+            for (block in cu.findAll(BlockStmt::class.java)) {
+                if (block.statements.size < 32) continue
+                val indexed = PlanningStatements(block.statements)
+                block.setStatements(indexed)
+                unit.blocks.add(indexed)
+            }
             if (!rightShift && !hasInterface) LexicalPreservingPrinter.setup(cu)
-            units += Unit(file, cu)
+            units += unit
         }
 
         compat = compatPackage()
@@ -166,7 +188,15 @@ internal class Forge189TypedEngine(
         resolveAncestry()
         planSdkReturnClashes()
         planRenamedOverrides()
-        units.forEach { analyze(it) }
+        for (unit in units) {
+            unit.blocks.forEach { it.start() }
+            try {
+                analyze(unit)
+            } finally {
+                unit.blocks.forEach { it.finish() }
+                localBindings.clear()
+            }
+        }
         planMissingImplementations()
         planGuiFactories()
         widenAtOverriddenMethods()
@@ -512,9 +542,9 @@ internal class Forge189TypedEngine(
         val scope = parent is FieldAccessExpr && parent.scope === expr ||
             parent is MethodCallExpr && parent.scope.orElse(null) === expr ||
             parent is MethodReferenceExpr && parent.scope === expr
-        if (scope && runCatching { expr.resolve() }.isFailure) {
+        if (scope) {
             val moved = movedNestedSdkType(unit, expr)
-            if (moved != null) {
+            if (moved != null && runCatching { expr.resolve() }.isFailure) {
                 val targetName = canonical(moved)
                 unit.exprPlans += Plan(expr, depth(expr)) {
                     val replacement = if (targetName in unit.simpleUsable) targetName.substringAfterLast('.') else targetName
@@ -1428,7 +1458,46 @@ internal class Forge189TypedEngine(
 
     // ---- fields & writes ------------------------------------------------------------------------------------
 
+    // A field plan always requires a declaration in source. Avoid asking the full
+    // type solver about a name that no indexed class declares. For bare names, also
+    // eliminate proven parameters and earlier direct block locals. Stop at nested
+    // type boundaries: a field of an inner class can hide an enclosing local.
+    internal class LocalBindings {
+        private val localBlocks = java.util.IdentityHashMap<BlockStmt, Map<String, Int>>()
+        fun clear() = localBlocks.clear()
+
+        fun contains(ref: NameExpr, name: String = ref.nameAsString): Boolean {
+            var child: Node = ref
+            while (true) {
+                val parent = child.parentNode.orElse(null) ?: return false
+                when (parent) {
+                    is TypeDeclaration<*>, is ObjectCreationExpr, is com.github.javaparser.ast.body.EnumConstantDeclaration -> return false
+                    is MethodDeclaration -> return child === parent.body.orElse(null) && parent.parameters.any { it.nameAsString == name }
+                    is ConstructorDeclaration -> return child === parent.body && parent.parameters.any { it.nameAsString == name }
+                    is LambdaExpr -> if (child === parent.body && parent.parameters.any { it.nameAsString == name }) return true
+                    is BlockStmt -> {
+                        val locals = localBlocks.getOrPut(parent) {
+                            buildMap {
+                                for (stmt in parent.statements) {
+                                    if (!stmt.isExpressionStmt) continue
+                                    val decl = stmt.asExpressionStmt().expression as? VariableDeclarationExpr ?: continue
+                                    val lastLine = stmt.end.orElse(null)?.line ?: continue
+                                    for (variable in decl.variables) put(variable.nameAsString, lastLine)
+                                }
+                            }
+                        }
+                        val line = locals[name]
+                        if (line != null && line < (child.begin.orElse(null)?.line ?: 0)) return true
+                    }
+                }
+                child = parent
+            }
+        }
+    }
+    private val localBindings = LocalBindings()
+
     private fun planField(unit: Unit, expr: Expression, name: String, scope: Expression?) {
+        if (!source.hasFieldName(name) || (expr is NameExpr && localBindings.contains(expr, name))) return
         val value = runCatching {
             when (expr) {
                 is FieldAccessExpr -> expr.resolve()

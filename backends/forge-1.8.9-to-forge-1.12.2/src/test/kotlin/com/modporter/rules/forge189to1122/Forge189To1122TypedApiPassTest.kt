@@ -14,6 +14,39 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class Forge189To1122TypedApiPassTest {
+    @Test
+    fun planningIndexHonorsEqualStatementsAndDiscardsCachedPositionsBeforeWrites() {
+        val block = com.github.javaparser.StaticJavaParser.parseBlock("{ work(); other(); work(); }")
+        val statements = Forge189TypedEngine.PlanningStatements(block.statements)
+        block.setStatements(statements)
+        val duplicate = statements[2]
+        statements.start()
+        assertTrue(statements.indexOf(duplicate) == 0)
+        assertTrue(statements.indexOf(duplicate) == 0)
+        statements.finish()
+        statements.removeAt(0)
+        assertTrue(statements.indexOf(duplicate) == 1)
+    }
+
+    @Test
+    fun onlyBodyReferencesCanBeShadowedByParameters() {
+        val type = com.github.javaparser.StaticJavaParser.parse("""
+            class Example {
+                @Marker(VALUE) Example(int VALUE) { use(VALUE); }
+                @Marker(VALUE) void f(int VALUE) {
+                    use(VALUE);
+                    class Nested { void g() { use(VALUE); } }
+                    Runnable task = () -> use(VALUE);
+                }
+            }
+        """.trimIndent())
+        val bindings = Forge189TypedEngine.LocalBindings()
+        val refs = type.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)
+            .filter { it.nameAsString == "VALUE" }.sortedBy { it.range.get().begin }
+        org.junit.jupiter.api.Assertions.assertEquals(
+            listOf(false, true, false, true, false, true), refs.map { bindings.contains(it) })
+    }
+
     private fun sdkRoot(): Path? = System.getenv("MODPORTER_FORGE1122_SDK")
         ?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
 

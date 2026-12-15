@@ -10,22 +10,27 @@ no language-model service participates in the registered execution path.
 ```text
 src/                                     CLI, route registry, planner, executor and provider API
 backends/
-  forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; root Gradle source set)
+  forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; Gradle subproject :backend-forge-1201)
   neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
-  forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; root Gradle source set, requires --sdk-lock)
-  forge-1.8.9-to-forge-1.12.2/           forge@1.8.9 -> forge@1.12.2 (EXPERIMENTAL; root Gradle source set, requires --sdk-lock)
+  forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; Gradle subproject :backend-forge-1710, requires --sdk-lock)
+  forge-1.8.9-to-forge-1.12.2/           forge@1.8.9 -> forge@1.12.2 (EXPERIMENTAL; Gradle subproject :backend-forge-189, requires --sdk-lock)
 ```
 <!-- modporter:auto:arch-layout:end -->
 
-Backend directory names match the route IDs in `routes/migrations.json`.
-Each name identifies both the source and target. The host's
-`core/pipeline` runs the ordered passes that the selected backend supplies.
+Each directory has one `component.json` and may provide several routes. The
+component owns its code, resources, tests, version and smoke prerequisites.
+Gradle discovers directories at configuration time. The `:engine` module owns
+the public interfaces, planning, execution and generated catalogs. The root
+application compiles the CLI. It loads rule providers at runtime. Common
+templates live in `:shared-compat`, used by the two modern routes.
+
+The following JSON paths refer to generated resources inside the application.
 
 | Data | Responsibility |
 | --- | --- |
-| `src/main/resources/platforms/profiles.json` | Java, loader, mapping mode, build and resource settings |
-| `src/main/resources/routes/migrations.json` | Directed source/target edges, status, aliases, validation profile |
-| `src/main/resources/rules/packs.json` | Rule-pack revision, exact applicability, SDK lock requirement, mapping namespace |
+| `platforms/profiles.json` | Java, loader, mapping mode, build and resource settings |
+| `routes/migrations.json` | Directed source/target edges, status, aliases, validation profile |
+| `rules/packs.json` | Rule-pack revision, exact applicability, SDK lock requirement, mapping namespace |
 | `backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/` | Existing accepted mapping data, scoped to the Forge 1.20.1 -> NeoForge 1.21.1 route |
 | Local `--port-catalog` | Exact generated dependency artifacts, provenance and receipt hashes |
 | Local `--sdk-lock` | Pinned source and target Forge development SDK and library checksums for SDK-locked routes |
@@ -101,33 +106,44 @@ acceptance still checks unresolved contracts and the resulting artifact.
 
 ## Adding a migration route
 
-1. Define any new endpoint profiles in `platforms/profiles.json`.
-2. Register a directed edge in `routes/migrations.json` and its exact
-   source/target rule-pack descriptors in `rules/packs.json`. Give the edge a
-   validation profile and a status that reflects its acceptance.
-3. Put the route's implementation under `backends/<route-id>/`. Implement
-   `RulePackProvider` for each new pack and list its public no-argument
-   implementation in `META-INF/services/com.modporter.rules.RulePackProvider`.
-   The provider ID matches the descriptor ID. The engine uses the route's
-   pack order and each provider's passes through the shared pipeline.
-4. If a provider needs isolated parser dependencies, include its Gradle
-   module in `settings.gradle.kts` and bundle its shaded artifact as a
-   runtime dependency of the app. Check provider loading in the assembled
-   app and validate the new route against its exact artifacts.
+1. Add a directory under `backends/` and declare a unique `backend-*` module,
+   API level, component version, profiles, routes, packs and provider classes
+   in `component.json`. Identical profiles may be shared. Conflicting definitions
+   stop the build. Declare shared library names under `shared` and any extra
+   packaged files under `resources` as source-to-destination paths.
+2. Implement the `RulePackProvider` in `src/main/kotlin` and put JUnit tests
+   under `src/test/kotlin`. The convention in `gradle/backend.gradle` supplies
+   the toolchain, parser, tests and service entry. A backend using a different
+   parser declares `isolated` and supplies its own relocated Shadow configuration.
+3. For an executable route set `smoke.<route-id>.adapter` to `component` and
+   `runner` to a relative Python file in the component. The runner receives
+   `--jar`, `--route`, `--work` and `--result`. For each declared `requires`
+   predecessor it receives the converted project via `--source`. The result
+   contains `passed`, the exact producer hash in `producer`, a `report` file, a
+   `project` directory and a `built` list of JARs, all relative to the work
+   directory. The built-in adapters cover the original pinned fixtures.
+4. Run `python -B scripts/check_components.py --run`. Route-specific Python
+   tests can be listed under `pythonTests` and existing external Gradle suites
+   under `testTasks`. A new route requires its own validation evidence before
+   claiming support. Refresh the generated docs with
+   `python -B scripts/update_release_readme.py`.
+
+For a local component distribution run `./mod-build.ps1 gradle :componentZip`.
+It produces the existing all-in-one JAR and a ZIP under `build/distributions/`.
+Use `modporter.cmd routes` on Windows or `./modporter routes` on Unix after
+extracting the archive. Use Java 17 or newer. The lock records the producer
+hash, API level, component versions, route owners and per-file hashes. Only
+assemble the set verified together. The ZIP and JAR use the same catalogs.
 
 ## Frontend isolation and semantic source facts
 
 The Forge backend's `api-surfaces.json` lists source files relative to its
 backend directory.
 
-All registered routes use the same `RulePackProvider` lookup. The root Gradle
-project includes the `forge-1.20.1-to-neoforge-1.21.1`,
-`forge-1.7.10-to-forge-1.8.9` and `forge-1.8.9-to-forge-1.12.2` backends in its main source set, so they use
-JavaParser 3.26.4 and supply the legacy APIs. The `neoforge-1.21.1-to-neoforge-26.1.2`
-backend compiles in its own Gradle module (`:backend-neoforge-2612`) and shades
-JavaParser 3.28.2, Javassist and Guava into private packages. The fat JAR merges
-the provider records. The 26.1.2 route also recognizes selected generated
-1.21.1 helpers by matching the exact originals from the first route.
+Each Forge module uses JavaParser 3.26.4. The 26.1.2 backend relocates
+JavaParser 3.28.2, Javassist and Guava into private packages. The fat JAR
+merges service records. The 26.1.2 route checks the exact canonical helpers
+from the shared templates before transporting generated source.
 
 The NeoForge classpath producer runs before build/source changes. It resolves
 the actual source Gradle classpath, including builtBy producers, with the source

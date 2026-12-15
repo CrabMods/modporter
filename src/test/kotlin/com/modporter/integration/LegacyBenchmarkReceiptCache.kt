@@ -191,6 +191,17 @@ internal class LegacyBenchmarkReceiptCache private constructor(
             }
         }
 
+        fun harnessHashes(harness: Path): Map<Path, String> {
+            val files = Files.walk(harness).use { paths ->
+                paths.filter { it.toString().endsWith(".kt") }
+                    .filter { it.fileName.toString() == "RealModBenchmarkTest.kt" ||
+                        !it.fileName.toString().endsWith("Test.kt") }
+                    .sorted().toList()
+            }
+            require(harness.resolve("RealModBenchmarkTest.kt") in files)
+            return files.associateWith { hash(it) }
+        }
+
         fun hash(path: Path): String {
             require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Missing or linked cache input: $path" }
             val digest = MessageDigest.getInstance("SHA-256")

@@ -34,6 +34,16 @@ def jar_contents(path):
     return fingerprint(entries)
 
 
+def runtime_payload(path):
+    """Signed archives keep their exact byte identity. Refuse ambiguous entries."""
+    with zipfile.ZipFile(path) as archive:
+        if any(name.upper().startswith("META-INF/") and
+               (name.upper().endswith((".SF", ".RSA", ".DSA", ".EC")) or
+                name.upper().startswith("META-INF/SIG-")) for name in archive.namelist()):
+            return sha256(path)
+    return jar_contents(path)
+
+
 def runtime_key(route, case, candidate, dependencies, *, environment, scenario):
     """The producer belongs in the conversion record, never in the native cache key."""
     if not route or not case or not environment or not scenario:
@@ -41,8 +51,8 @@ def runtime_key(route, case, candidate, dependencies, *, environment, scenario):
     return fingerprint({
         "format": "modporter.native-payload.v1",
         "route": route, "case": case,
-        "candidate": jar_contents(candidate),
-        "dependencies": [(Path(p).name, jar_contents(p)) for p in dependencies],
+        "candidate": runtime_payload(candidate),
+        "dependencies": [(Path(p).name, runtime_payload(p)) for p in dependencies],
         "environment": environment, "scenario": scenario,
     })
 

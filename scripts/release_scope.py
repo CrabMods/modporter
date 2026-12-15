@@ -6,6 +6,10 @@ from pathlib import Path
 import re
 import subprocess
 import zipfile
+try:
+    from . import components
+except ImportError:
+    import components
 
 ROUTES = "src/main/resources/routes/migrations.json"
 PACKS = "src/main/resources/rules/packs.json"
@@ -30,12 +34,13 @@ def key(edge):
     return edge["from"], edge["to"]
 
 
-def select(base, head, reviewed=None):
+def select(base, head, reviewed=None, *, catalog=None, previous=None):
     """Unknown shared production changes invalidate all active routes."""
     for commit in (base, head):
         check(re.fullmatch(r"[0-9a-f]{40}", commit), "Require an exact commit")
     def data(rev, name, field="id"):
-        values = json.loads(git("show", f"{rev}:{name}"))
+        source = catalog if rev == head else previous
+        values = source.registry()[name] if source else json.loads(git("show", f"{rev}:{name}"))
         rows = {r[field]: r for r in values}
         check(len(rows) == len(values), f"Duplicate {field} in {name}")
         return rows
@@ -46,18 +51,26 @@ def select(base, head, reviewed=None):
     profiles, old_profiles = data(head, PROFILES, "platform"), data(base, PROFILES, "platform")
     paths = set(git("diff", "--no-renames", "--name-only", base, head, "--",
                     "backends", "src/main", "build.gradle.kts", "settings.gradle.kts",
-                    "gradle", "gradle.properties", "buildSrc", "config").splitlines())
+                    "gradle", "gradle.properties", "buildSrc", "config", "engine", "shared", "scripts/components.py").splitlines())
     selected = {name for name, edge in live.items()
                 if edge != prior.get(name)
                 or any(packs[p] != old_packs.get(p) for p in edge["rulePacks"])
                 or any(profiles[p] != old_profiles.get(p) for p in key(edge))}
     shared = paths - {ROUTES, PACKS, PROFILES}
     for path in sorted(shared):
-        if path.startswith("backends/"):
+        if path.startswith(("backends/", "shared/")):
             bits = path.split("/")
-            if "/src/test/" in path or "/validation/" in path or path.endswith(".md"):
+            owners = catalog.routes_for(path) if catalog else set()
+            if previous:
+                owners |= previous.routes_for(path)
+            packaged = any(c and path in c.assets.values() for c in (catalog, previous))
+            if not packaged and ("/src/test/" in path or "/validation/" in path or
+                                 (path.endswith(".md") and "/src/main/" not in path)):
                 continue
-            if bits[1] in edges:
+            if owners:
+                selected.update(owners & live.keys())
+                continue
+            if not catalog and bits[1] in edges:
                 if bits[1] in live:
                     selected.add(bits[1])
                 continue
@@ -78,7 +91,12 @@ def release_scope(base_tag, head):
     notes = Path("docs/releases/impact.json")
     review = json.loads(notes.read_bytes()) if notes.is_file() else {}
     reviewed = review.get("files", {}) if review.get("baseCommit") == base else {}
-    affected = select(base, head, reviewed)
+    catalog = components.at(git, head)
+    affected = select(base, head, reviewed, catalog=catalog, previous=components.at(git, base))
+    if catalog:
+        ids = [r for r, edge in catalog.routes.items() if list(key(edge)) in affected]
+        smoke = [list(key(catalog.routes[r])) for r in catalog.closure(ids)]
+        return {"base": base, "head": head, "affected": affected, "smoke": smoke}
     # The NeoForge smoke consumes the generated 1.21.1 source from the preceding hop.
     smoke = list(affected)
     if list(NEXT) in smoke and list(MODERN) not in smoke:
@@ -98,7 +116,10 @@ def verify_receipt(proof, scope, digest):
         check(proof["legacyForgeSdk"] == "net.minecraftforge:forge:1.20.1-47.1.33", "Wrong SDK")
     for row in actual:
         pair = key(row)
-        check(pair in {MODERN, NEXT, LEGACY, FORGE1122}, "Unrecognized route")
+        if pair not in {MODERN, NEXT, LEGACY, FORGE1122}:
+            root = Path(__file__).resolve().parents[1]
+            check(pair in components.load(root).custom_runners(root) and row["producer"] == digest,
+                  "Unrecognized route or wrong component producer")
         def sha(value):
             return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
         check(sha(row["reportSha256"]) and row["built"]

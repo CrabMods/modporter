@@ -1,7 +1,6 @@
 package com.modporter.rules
 
 import com.modporter.core.pipeline.Pass
-import com.modporter.mapping.MappingDatabase
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
 import java.util.ServiceLoader
@@ -30,7 +29,7 @@ object RulePacks {
 
     fun descriptor(id: String) = descriptors[id] ?: error("Unknown rule pack: $id")
 
-    fun create(id: String, context: MigrationContext, options: PipelineOptions, mappings: MappingDatabase? = null): List<Pass> {
+    fun create(id: String, context: MigrationContext, options: PipelineOptions): List<Pass> {
         val pack = descriptor(id)
         require(pack.from == context.source.platform && pack.to == context.target.platform) {
             "Rule pack $id applies only to ${pack.from} -> ${pack.to}"
@@ -39,11 +38,6 @@ object RulePacks {
         require(providers.size == 1) {
             "Expected exactly one bundled implementation for rule pack $id; found ${providers.size}"
         }
-        val provider = providers.single()
-        return if (mappings != null && provider is MappedRulePackProvider) {
-            provider.create(context, options, mappings)
-        } else {
-            provider.create(context, options)
-        }
+        return providers.single().create(context, options)
     }
 }

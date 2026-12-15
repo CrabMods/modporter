@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import zipfile
+from strict_artifacts import runtime_payload
 
 import verify_dimension_gate as dimensions
 from verify_neo2612_acceptance import inherited_excluded_build_tasks, module_directory, verify_lane, verify_records
@@ -71,6 +73,13 @@ def digest(value):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def reuse_key(inputs):
+    """Retain both raw hashes for provenance. Only compare ordinary native JAR payloads."""
+    if inputs.get("mode") == "native" and "candidateContents" in inputs:
+        return digest(dict(inputs, files=dict(inputs["files"], candidate=inputs["candidateContents"])))
+    return digest(inputs)
+
+
 def fingerprint(scope):
     mode = scope["mode"]
     if (mode not in {"full", "native"} or scope["target"] != "neoforge@26.1.2"
@@ -99,6 +108,12 @@ def fingerprint(scope):
     result["files"] = {
         role: file_sha(file) for role, file in files.items() if role != "producer" or mode == "full"
     }
+    if mode == "native" and not scope["profile"].get("byteSensitive", False):
+        candidate = Path(files["candidate"])
+        if candidate.suffix.lower() == ".jar" and zipfile.is_zipfile(candidate):
+            result["candidateContents"] = runtime_payload(candidate)
+            if file_sha(candidate) != result["files"]["candidate"]:
+                raise ValueError("Candidate changed during payload verification")
     result["trees"] = {
         role: tree_sha(root, excluded.get(role, ()), normalize_provenance=role == "candidateProject" and mode == "native")
         for role, root in trees.items()
@@ -262,13 +277,21 @@ def check_runtime_pins(scope, lane):
 def lookup(current, cache):
     try:
         entry = read(cache)
-        if entry["schema"] != SCHEMA or entry["fingerprint"] != digest(current):
+        if entry["schema"] != SCHEMA or entry["fingerprint"] != reuse_key(current):
             return None
         check_artifact(entry["accepted"])
         accepted = read(entry["accepted"]["path"])
-        validate_acceptance(current, accepted)
+        original = entry["components"]
+        if reuse_key(original) != reuse_key(current):
+            return None
+        if original["files"].get("candidate") != current["files"].get("candidate"):
+            tested = accepted["candidate"] if "candidate" in accepted else accepted["testMod"]["jar"]
+            check_artifact(tested)
+            if runtime_payload(tested["path"]) != current["candidateContents"]:
+                return None
+        validate_acceptance(original, accepted)
         return entry["accepted"]
-    except (AssertionError, KeyError, OSError, ValueError, TypeError):
+    except (AssertionError, KeyError, OSError, ValueError, TypeError, zipfile.BadZipFile):
         return None
 
 
@@ -278,7 +301,7 @@ def remember(scope, receipt, cache, before):
         raise ValueError("The strict scope changed during the run")
     accepted = read(receipt)
     validate_acceptance(current, accepted)
-    entry = {"schema": SCHEMA, "fingerprint": digest(current), "components": current, "accepted": artifact(receipt)}
+    entry = {"schema": SCHEMA, "fingerprint": reuse_key(current), "components": current, "accepted": artifact(receipt)}
     cache = Path(cache)
     cache.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache.parent, delete=False) as stream:

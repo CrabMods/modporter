@@ -5083,7 +5083,11 @@ internal fun StructuralRefactorPass.detectModIdsFromText(text: String): Set<Stri
     return candidates
 }
 
-internal fun StructuralRefactorPass.javaTypeBlocks(text: String, executableCode: String): List<JavaTypeBlock> {
+internal fun StructuralRefactorPass.javaTypeBlocks(text: String, executableCode: String): List<JavaTypeBlock> =
+    sourceAnalysis?.typeBlocks(text, executableCode) { collectJavaTypeBlocks(text, executableCode) }
+        ?: collectJavaTypeBlocks(text, executableCode)
+
+internal fun StructuralRefactorPass.collectJavaTypeBlocks(text: String, executableCode: String): List<JavaTypeBlock> {
     val identifier = """[A-Za-z_$][\w$]*"""
     val declaration = Regex(
         """(?m)(?:^|(?<=[;{}]))[ \t]*(?:(?:@(?:$identifier\.)*$identifier(?:\s*\([^;\r\n]*\))?|public|protected|private|abstract|final|static|sealed|non-sealed)\s+)*(class|interface|enum|record)\s+($identifier)\b"""

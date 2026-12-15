@@ -1,6 +1,8 @@
 """Fail-closed smoke for the exact JAR shipped by the release workflow."""
 
 import argparse
+import sys
+import components
 import json
 import os
 from pathlib import Path
@@ -29,6 +31,11 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def component_runners():
+    root = Path(__file__).resolve().parents[1]
+    return components.load(root).custom_runners(root)
+
+
 def verify_release_route_coverage(jar):
     with zipfile.ZipFile(jar) as archive:
         routes = json.loads(archive.read("routes/migrations.json"))
@@ -49,6 +56,7 @@ def verify_release_route_coverage(jar):
     forge1122_enabled = forge1122.ROUTE in enabled
     if forge1122_enabled:
         expected.add(forge1122.ROUTE)
+    expected.update(component_runners())
     unexpected = sorted(enabled - expected)
     if unexpected:
         raise RuntimeError("No standalone coverage for " + ", ".join(" -> ".join(pair) for pair in unexpected))
@@ -143,6 +151,8 @@ def main():
         enabled.add(legacy.ROUTE)
     if forge1122_enabled:
         enabled.add(forge1122.ROUTE)
+    runners = component_runners()
+    enabled.update(runners)
     selected = {tuple(p) for p in scope["smoke"]} if scope else enabled
     require(selected <= enabled, "Release scope names an unavailable route")
     legacy_enabled = legacy.ROUTE in selected
@@ -176,6 +186,7 @@ def main():
     user_option=f"-Duser.home={isolated_java_home}"
     env["JAVA_TOOL_OPTIONS"]=f'"{user_option}"'
     results=[]
+    projects = {}
     legacy_sdk = None
     if any((start, end) in selected for start, end, *_ in ROUTES):
         probe=Path(__file__).resolve().with_name("StandaloneLegacySdkProbe.java")
@@ -209,6 +220,7 @@ def main():
             require(binaries, f"No candidate JAR after building {end}")
             results.append({"from":start,"to":end,"reportSha256":sha256(report),
                             "built":[{"name":f.name,"sha256":sha256(f)} for f in sorted(binaries)]})
+            projects[start, end] = out
             source=out
         legacy_sdk = graph["platformIdentity"]["resolvedLoaderCoordinate"]
     if legacy_enabled or forge1122_enabled:
@@ -224,6 +236,37 @@ def main():
         inputs_root = args.inputs_dir or (work / "forge1122-inputs")
         results.append(forge1122.run_forge1122(work / "forge1122", work / "forge189-sdk-export",
                                                inputs_root, Path(jar), java8, hosts["17"], env))
+    if runners:
+        catalog = components.load(Path(__file__).resolve().parents[1])
+        for pair, (route_id, runner) in runners.items():
+            if pair not in selected:
+                continue
+            base = work / runner.parent.name / components.relative(route_id)
+            base.mkdir(parents=True, exist_ok=False)
+            receipt = base / "result.json"
+            args_for_runner = [sys.executable, "-B", runner, "--jar", jar, "--route", route_id,
+                               "--work", base, "--result", receipt]
+            for prior in catalog.smoke[route_id].get("requires", []):
+                edge = catalog.routes[prior]
+                project = projects.get((edge["from"], edge["to"]))
+                require(project and project.is_dir(), f"Missing converted prerequisite {prior}")
+                args_for_runner.extend(["--source", project])
+            run(args_for_runner, cwd=consumer, env=env, log=base / "runner.log")
+            proof = json.loads(receipt.read_bytes())
+            def artifact(name):
+                path = (base / components.relative(name)).resolve(strict=True)
+                require(path.is_relative_to(base.resolve()), "Component output escaped its workspace")
+                return path
+            report = artifact(proof["report"])
+            binaries = [artifact(name) for name in proof["built"]]
+            projects[pair] = artifact(proof["project"])
+            require(proof["passed"] is True and proof["producer"] == original_sha
+                    and projects[pair].is_dir() and report.stat().st_size and binaries
+                    and all(p.suffix == ".jar" and zipfile.is_zipfile(p) for p in binaries),
+                    f"Incomplete component smoke for {route_id}")
+            results.append({"from":pair[0], "to":pair[1], "producer":original_sha,
+                            "reportSha256":sha256(report),
+                            "built":[{"name":p.name, "sha256":sha256(p)} for p in binaries]})
     require(sha256(Path(jar))==original_sha and sha256(published)==original_sha,
             "Release JAR bytes changed during the smoke")
     args.receipt.parent.mkdir(parents=True, exist_ok=True)

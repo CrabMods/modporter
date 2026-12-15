@@ -59,6 +59,8 @@ FORBIDDEN_DOC_PATTERNS = [
 
 
 def _copy_fixture_repo(dest: Path) -> Path:
+    from components import load
+    registry = load(REPO_ROOT).registry()
     for rel in (
         "README.md",
         "docs/ARCHITECTURE.md",
@@ -75,7 +77,14 @@ def _copy_fixture_repo(dest: Path) -> Path:
         src = REPO_ROOT / rel
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, target)
+        if rel == "settings.gradle.kts":
+            # Exercise the historical on-disk registry reader with equivalent module bindings.
+            target.write_text("".join(f'project(":{name}").projectDir = file("{directory}")\n'
+                                      for name, (directory, _) in load(REPO_ROOT).modules.items()), encoding="utf8")
+        elif rel in registry:
+            target.write_text(json.dumps(registry[rel]), encoding="utf-8")
+        else:
+            shutil.copyfile(src, target)
     for strict_file in (REPO_ROOT / "docs").glob("strict-*.json"):
         shutil.copyfile(strict_file, dest / "docs" / strict_file.name)
     return dest

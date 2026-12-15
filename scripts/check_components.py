@@ -1,0 +1,146 @@
+"""Compute the same impact plan locally and in CI. Default to uncommitted edits."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import components
+from release_scope import git
+
+
+def plan(changes, catalog, previous=None):
+    modules, routes, tasks, scripts, evidence = set(), set(), set(), set(), set()
+    full = tools = package = False
+    reasons = {}
+    for path in sorted(changes):
+        owners = catalog.routes_for(path)
+        packaged = path in catalog.assets.values()
+        if previous:
+            owners.update(previous.routes_for(path))
+            packaged |= path in previous.assets.values()
+        if owners:
+            current = owners & catalog.smoke.keys()
+            reasons[path] = sorted(owners)
+            if not current:
+                package = True
+                continue
+            if "/validation/" in path and not packaged:
+                evidence.update(current)
+                tools = True
+                continue
+            if "/src/test/" not in path:
+                routes.update(current)
+            for name, (directory, spec) in catalog.modules.items():
+                if catalog.routes_for(directory + "/") & current:
+                    modules.add(name)
+                    tasks.add(f":{name}:test")
+                    if "/src/test/" not in path:
+                        tasks.update(spec.get("testTasks", []))
+                        scripts.update(spec.get("pythonTests", []))
+            if path.startswith("shared/"):
+                tasks.add(":shared-" + path.split("/")[1] + ":test")
+            if path.endswith(("/component.json", "/build.gradle.kts")):
+                package = True
+                scripts.add("test_components.py")
+        elif path.startswith("scripts/tests/test_") and path.endswith(".py"):
+            scripts.add(Path(path).name)
+        elif path.startswith("scripts/"):
+            tools = True
+            if path == "scripts/components.py":
+                full = True
+            elif path.startswith(("scripts/verify_", "scripts/strict_", "scripts/reuse_")):
+                evidence.update(catalog.smoke)
+            elif path.startswith(("scripts/modporter_build", "scripts/run_gradle")):
+                full = True
+            elif "release" in path or "distribution" in path:
+                package = True
+        elif path.startswith("src/test/"):
+            if path.endswith(".kt") and path.startswith("src/test/kotlin/") and path.endswith("Test.kt") and (
+                    Path(path).is_file() and re.search(r"(?m)^class " + re.escape(Path(path).stem) + r"\b",
+                                                     Path(path).read_text(encoding="utf-8"))):
+                # Only narrow a pure test-file diff. Helpers and fixtures invalidate the suite.
+                tasks.add(":testKitTest" if Path(path).stem in {"CompilationVerificationTest",
+                          "LegacyPlantResolverTaskDependencyTest"} else ":test")
+            else:
+                tasks.update({":test", ":testKitTest"})
+        elif path.startswith(("docs/", "examples/", "skills/")) or path.endswith(".md"):
+            scripts.add("test_update_release_readme.py")
+        else:
+            full = True
+            reasons[path] = ["shared or unknown input"]
+    if full:
+        tasks = {"build"}
+        package = tools = True
+        routes.update(catalog.smoke)
+        modules.update(catalog.modules)
+    if package:
+        tasks.update({":shadowJar", ":componentZip"})
+    if not tools and any(not Path("scripts/tests", s).is_file() for s in scripts):
+        tools = True
+    check = []
+    if not full and len(tasks) == 1 and next(iter(tasks)).endswith((":test", ":testKitTest")) and changes and all(
+            "/src/test/kotlin/" in "/" + p and p.endswith("Test.kt") and Path(p).is_file()
+            and re.search(r"(?m)^class " + re.escape(Path(p).stem) + r"\b", Path(p).read_text(encoding="utf8"))
+            for p in changes):
+        check = sorted("*." + Path(p).stem for p in changes)
+    return dict(full=full, tasks=sorted(tasks), tests=check, modules=sorted(modules),
+                routes=sorted(routes), smoke=catalog.closure(sorted(routes)), revalidate=sorted(evidence),
+                python=["test_*.py"] if tools else sorted(scripts), reasons=reasons)
+
+
+def compute(base=None, head=None):
+    catalog = components.load()
+    if base == "all":
+        return plan(["*"], catalog)
+    rev = git("rev-parse", "--verify", (base or "HEAD") + "^{commit}")
+    diff = ["diff", "--no-renames", "--name-only", "-z", rev]
+    if head:
+        diff.append(git("rev-parse", "--verify", head + "^{commit}"))
+    paths = set(git(*diff).split("\0")) - {""}
+    if not head:
+        paths.update(set(git("ls-files", "-z", "--others", "--exclude-standard").split("\0")) - {""})
+    return plan(paths, catalog, components.at(git, rev))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", help="Commit, tag or 'all'. Defaults to HEAD including untracked files.")
+    parser.add_argument("--head", help="Use a committed diff (requires that checkout).")
+    parser.add_argument("--run", action="store_true")
+    parser.add_argument("--package", action="store_true")
+    parser.add_argument("--cases", type=Path, default=os.environ.get("MODPORTER_CASE_MANIFEST"), help="Trusted local case graph for the affected routes")
+    parser.add_argument("--cache", type=Path, default=os.environ.get("MODPORTER_CASE_CACHE"))
+    args = parser.parse_args()
+    if args.head:
+        components.require(git("rev-parse", args.head+"^{commit}") == git("rev-parse", "HEAD"), "Check out --head first")
+    selected = compute(args.base, args.head)
+    if args.package:
+        selected["tasks"] = sorted(set(selected["tasks"]) | {":shadowJar", ":componentZip"})
+    print(json.dumps(selected, indent=2), flush=True)
+    if not args.run:
+        return
+    for pattern in selected["python"]:
+        subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", pattern], check=True)
+    if selected["tasks"]:
+        cmd = ["build"] if selected["full"] else ["gradle"]
+        for task in selected["tasks"]:
+            if task == "build":
+                continue
+            cmd.append(task)
+            if task.endswith((":test", ":testKitTest")):
+                for test in selected["tests"]:
+                    cmd.extend(["--tests", test])
+        subprocess.run([sys.executable, "-B", "scripts/run_gradle.py", *cmd, "--build-cache", "--console=plain"], check=True)
+    if args.cases and (selected["routes"] or selected["revalidate"]):
+        components.require(args.cache is not None, "--cache required for cases")
+        cmd = [sys.executable, "-B", "scripts/case_graph.py", str(args.cases), "--cache", str(args.cache)]
+        for route in components.load().closure(sorted(set(selected["routes"] + selected["revalidate"]))):
+            cmd.extend(["--route", route])
+        subprocess.run(cmd, check=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -3,7 +3,7 @@ package com.modporter.platforms
 import java.util.Properties
 
 /** Read the declared Forge SDK without evaluating Gradle or plugin code. */
-internal object LegacyForgeGradleEvidence {
+object LegacyForgeGradleEvidence {
     private val legacyPlugin = Regex("""\bapply\s+plugin\s*:\s*["'](?:forge|net\.minecraftforge\.gradle\.forge)["']""")
     private val legacyClasspath = Regex("""\bclasspath\s*(?:\(\s*)?["']net\.minecraftforge\.gradle:ForgeGradle:[12]\.[^"'\r\n]+["']""")
     private val targetBlock = Regex("""(?m)^[ \t]*minecraft[ \t]*\{""")

@@ -19,11 +19,11 @@ class UnqualifiedVanillaCraftingResultTest {
         }
 
     @Test fun unqualifiedCraftingUsesTheKnownVanillaResultShape() {
-        verify(Files.createTempDirectory("modporter-unqualified-crafting-"))
+        withLinkSandbox("modporter-unqualified-crafting-", ::verify)
     }
 
     @Test fun symbolicDirectoriesDoNotGainAccessFromTheNewRule() {
-        verifySymbolicDirectories(Files.createTempDirectory("modporter-crafting-links-"))
+        withLinkSandbox("modporter-crafting-links-", ::verifySymbolicDirectories)
     }
 
     internal fun verifySymbolicDirectories(sandbox: Path) {

@@ -20,11 +20,24 @@ repositories {
 val testKitRuntimeOnly by configurations.creating
 val javaParserVersion = "3.26.4"
 
+subprojects.filter { it.name.startsWith("shared-") }.forEach {
+    it.apply(from = rootProject.file("gradle/shared.gradle"))
+}
+val backends = subprojects.filter { it.name.startsWith("backend-") }
+val isolated = backends.filter { (groovy.json.JsonSlurper().parse(it.file("component.json")) as Map<*, *>)["isolated"] == true }
+backends.forEach { it.apply(from = rootProject.file("gradle/backend.gradle")) }
+
 dependencies {
-    runtimeOnly(project(path = ":backend-neoforge-2612", configuration = "shadow"))
-    // Java AST parsing
-    implementation("com.github.javaparser:javaparser-core:$javaParserVersion")
-    implementation("com.github.javaparser:javaparser-symbol-solver-core:$javaParserVersion")
+    implementation(project(":engine"))
+    for (backend in backends) {
+        if (backend in isolated) runtimeOnly(project(path = backend.path, configuration = "shadow"))
+        else {
+            runtimeOnly(project(backend.path))
+            testImplementation(project(backend.path))
+        }
+    }
+    testImplementation("com.github.javaparser:javaparser-core:$javaParserVersion")
+    testImplementation("com.github.javaparser:javaparser-symbol-solver-core:$javaParserVersion")
 
     // CLI framework
     implementation("com.github.ajalt.clikt:clikt:4.2.2")
@@ -45,6 +58,7 @@ dependencies {
     testImplementation("com.google.code.gson:gson:2.10.1")
     testImplementation("io.kotest:kotest-assertions-core:5.8.0")
     testImplementation("net.java.dev.jna:jna:5.13.0")
+    testImplementation("com.google.jimfs:jimfs:1.3.0")
     testCompileOnly(gradleTestKit())
     testKitRuntimeOnly(gradleTestKit())
 }
@@ -272,37 +286,22 @@ tasks.register<Test>("privateRealModBenchmark") {
     }
 }
 
-val forge1710ToForge189 = layout.projectDirectory.dir("backends/forge-1.7.10-to-forge-1.8.9")
-val forge189ToForge1122 = layout.projectDirectory.dir("backends/forge-1.8.9-to-forge-1.12.2")
-val forge1201ToNeo1211 = layout.projectDirectory.dir("backends/forge-1.20.1-to-neoforge-1.21.1")
-
 kotlin {
     jvmToolchain(17)
-    sourceSets.named("main") {
-        kotlin.srcDir(forge1710ToForge189.dir("src/main/kotlin"))
-        kotlin.srcDir(forge189ToForge1122.dir("src/main/kotlin"))
-        kotlin.srcDir(forge1201ToNeo1211.dir("src/main/kotlin"))
-    }
-    sourceSets.named("test") {
-        kotlin.srcDir(forge1710ToForge189.dir("src/test/kotlin"))
-        kotlin.srcDir(forge189ToForge1122.dir("src/test/kotlin"))
-    }
+    sourceSets.named("main") { kotlin.include("com/modporter/cli/**") }
 }
 
-sourceSets.named("main") {
-    resources.srcDir(forge1710ToForge189.dir("src/main/resources"))
-    resources.srcDir(forge189ToForge1122.dir("src/main/resources"))
-    resources.srcDir(forge1201ToNeo1211.dir("src/main/resources"))
+// The established integration suite still exercises internal transformations.
+tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileTestKotlin") {
+    // Gradle can expose a project through a JAR or through its classes directory.
+    val friends = listOf(project(":backend-forge-1201"), project(":engine"))
+    friendPaths.from(friends.map { it.layout.buildDirectory.dir("classes/kotlin/main") })
+    friendPaths.from(configurations.testCompileClasspath.get().filter { file ->
+        friends.any { file.toPath().startsWith(it.layout.buildDirectory.get().asFile.toPath()) }
+    })
 }
-sourceSets.named("test") {
-    resources.srcDir(forge1710ToForge189.dir("src/test/resources"))
-    resources.srcDir(forge189ToForge1122.dir("src/test/resources"))
-}
-
+sourceSets.named("main") { resources.include("modporter-version.properties") }
 tasks.processResources {
-    filesMatching("rules/com.modporter.rules.RulePackProvider") {
-        path = "META-INF/services/com.modporter.rules.RulePackProvider"
-    }
     val wrapperResourceName = "gradle-wrapper.payload"
     inputs.property("legacyResolverWrapperResourceName", wrapperResourceName)
     from("gradle/wrapper") {
@@ -315,9 +314,7 @@ tasks.processResources {
     filesMatching("modporter-version.properties") {
         expand("version" to project.version.toString())
     }
-    from("LICENSE") { into("META-INF/modporter") }
-    from("NOTICE") { into("META-INF/modporter") }
-    from("third_party") { into("META-INF/modporter/third-party") }
+
 }
 
 tasks.withType<Jar>().configureEach {
@@ -335,6 +332,28 @@ tasks.withType<Jar>().configureEach {
 tasks.shadowJar {
     archiveClassifier.set("all")
     mergeServiceFiles()
+}
+
+// The all-in-one JAR remains the default. This ZIP contains the same resolved
+// runtime as separate, versioned component JARs and a content lock.
+val componentZip by tasks.registering(Exec::class) {
+    val main = tasks.jar.flatMap { it.archiveFile }
+    val runtime = configurations.runtimeClasspath.get()
+    val producer = tasks.shadowJar.flatMap { it.archiveFile }
+    val out = layout.buildDirectory.file("distributions/modporter-$version-components.zip")
+    dependsOn(tasks.jar, tasks.shadowJar, runtime)
+    inputs.file(producer)
+    inputs.file(main)
+    inputs.files(runtime)
+    inputs.files("scripts/component_distribution.py", "scripts/components.py", "LICENSE", "NOTICE")
+    inputs.files(fileTree("backends") { include("*/component.json") })
+    inputs.property("version", project.version.toString())
+    outputs.file(out)
+    doFirst {
+        commandLine(listOf("python", "-B", "scripts/component_distribution.py",
+            "--version", project.version.toString(), "--out", out.get().asFile.absolutePath,
+            "--producer", producer.get().asFile.absolutePath, "--main", main.get().asFile.absolutePath) + runtime.files.map { it.absolutePath })
+    }
 }
 
 tasks.test {

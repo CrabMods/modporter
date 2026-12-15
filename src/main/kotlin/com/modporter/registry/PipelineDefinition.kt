@@ -1,7 +1,5 @@
 package com.modporter.registry
 
-import com.modporter.core.pipeline.Pass
-import com.modporter.mapping.MappingDatabase
 import com.modporter.dependencies.PortCandidateCatalog
 import java.nio.file.Path
 
@@ -16,19 +14,4 @@ data class PipelineOptions(
     val toolCreditUrl: String = "https://github.com/CrabMods/modporter",
     val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY,
     val sdkPair: SdkPair? = null
-)
-
-/**
- * Describes a migration pipeline: source framework, target framework,
- * mapping files, and the passes to execute.
- */
-data class PipelineDefinition(
-    val id: String,
-    val displayName: String,
-    val sourceFramework: String,
-    val targetFramework: String,
-    val mappingsPrefix: String,
-    val passFactory: (MappingDatabase, PipelineOptions) -> List<Pass>,
-    val validationPatterns: List<String> = emptyList(),
-    val detectionPatterns: List<String> = emptyList()
 )

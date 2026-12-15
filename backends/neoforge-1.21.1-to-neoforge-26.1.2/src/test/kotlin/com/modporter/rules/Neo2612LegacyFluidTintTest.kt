@@ -8,7 +8,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinter
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.*
-import com.modporter.core.transforms.build.BuildSystemPass
+import com.modporter.compat.LegacyTemplates
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
@@ -105,7 +105,7 @@ class Neo2612LegacyFluidTintTest {
 
     @Test fun `canonical fluid renderer keeps tile coordinates dimensions every alpha and RGB tint in compiled output`() {
         val source = project("trace")
-        val file = put(source, "src/main/java/${pkg.replace('.', '/')}/RenderUtils.java", BuildSystemPass.legacyRenderUtilsShim(pkg))
+        val file = put(source, "src/main/java/${pkg.replace('.', '/')}/RenderUtils.java", LegacyTemplates.legacyRenderUtilsShim(pkg))
         put(source, "src/main/java/example/Probe.java", """
             package example;
             public class Probe {
@@ -151,7 +151,7 @@ class Neo2612LegacyFluidTintTest {
         val stubs = api()
         for (altered in listOf(false, true)) {
             val source = project("integrated-$altered")
-            val original = BuildSystemPass.legacyRenderUtilsShim(pkg)
+            val original = LegacyTemplates.legacyRenderUtilsShim(pkg)
             val file = put(source, "src/main/java/${pkg.replace('.', '/')}/RenderUtils.java", if (altered) original.replace("alpha = 1.0F", "alpha = 0.5F") else original)
             put(source, "src/main/java/example/Caller.java", """
                 package example;

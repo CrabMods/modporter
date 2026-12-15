@@ -1,0 +1,14 @@
+package com.modporter.rules
+
+import com.modporter.core.pipeline.Pass
+import com.modporter.mapping.MappingDatabase
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
+
+/** Compatibility for callers that provide their own mappings to a mapping-backed pack. */
+internal interface MappedRulePackProvider : RulePackProvider {
+    override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> =
+        create(context, options, mappings = null)
+
+    fun create(context: MigrationContext, options: PipelineOptions, mappings: MappingDatabase?): List<Pass>
+}

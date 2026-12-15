@@ -864,20 +864,13 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
 
         fun resolve(source: JavaSourceUnit, raw: String): String? {
             if (raw.contains('.')) return raw
-            if (source.unit.findAll(TypeDeclaration::class.java).any {
-                    it.nameAsString == raw
-                }
-            ) return null
-            val explicit = source.unit.imports.filter {
-                !it.isStatic && !it.isAsterisk && it.name.identifier == raw
-            }
-            if (explicit.isNotEmpty()) return explicit.singleOrNull()?.nameAsString
+            if (raw in source.localNames) return null
+            val explicit = source.explicitImports[raw]
+            if (explicit != null) return explicit.singleOrNull()?.nameAsString
             val samePackage = if (source.packageName.isBlank()) raw
             else "${source.packageName}.$raw"
             if (samePackage in declaredTypes) return samePackage
-            val wildcardCandidates = source.unit.imports.filter {
-                !it.isStatic && it.isAsterisk
-            }.map { "${it.nameAsString}.$raw" }
+            val wildcardCandidates = source.wildcardImports.map { "${it.nameAsString}.$raw" }
             val knownCandidates = knownPlatformTypes[raw].orEmpty()
                 .filter(wildcardCandidates::contains)
             return knownCandidates.singleOrNull() ?: wildcardCandidates.singleOrNull()
@@ -1024,6 +1017,16 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
         val masked: String,
         val unit: CompilationUnit
     ) {
+        // These compilation units are immutable throughout the inventory prepass.
+        val localNames by lazy(LazyThreadSafetyMode.NONE) {
+            unit.findAll(TypeDeclaration::class.java).mapTo(HashSet()) { it.nameAsString }
+        }
+        val explicitImports by lazy(LazyThreadSafetyMode.NONE) {
+            unit.imports.filter { !it.isStatic && !it.isAsterisk }.groupBy { it.name.identifier }
+        }
+        val wildcardImports by lazy(LazyThreadSafetyMode.NONE) {
+            unit.imports.filter { !it.isStatic && it.isAsterisk }
+        }
         val packageName: String =
             unit.packageDeclaration.map { it.nameAsString }.orElse("")
     }

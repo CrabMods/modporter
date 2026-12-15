@@ -7,7 +7,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.IfStmt
-import com.modporter.core.transforms.build.BuildSystemPass
+import com.modporter.compat.LegacyTemplates
 import java.nio.file.Path
 
 /** The canonical 1.21.1 generated MMLib fluid renderer carries its shader tint on each 26.1.2 sprite draw. */
@@ -19,7 +19,7 @@ internal object Neo2612LegacyFluidTint {
         require(pkg == "com.modporter.generated.${Neo2612Datagen().modId(project)}.compat") {
             "Legacy fluid renderer needs the owning mod's generated compatibility package: $pkg"
         }
-        val expected = StaticJavaParser.parse(BuildSystemPass.legacyRenderUtilsShim(pkg))
+        val expected = StaticJavaParser.parse(LegacyTemplates.legacyRenderUtilsShim(pkg))
         require(unit.toString().replace("\r\n", "\n") == expected.toString().replace("\r\n", "\n")) {
             "Legacy fluid tint transport needs the unchanged canonical BuildSystemPass.legacyRenderUtilsShim source: $pkg.RenderUtils"
         }

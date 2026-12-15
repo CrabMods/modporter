@@ -3,6 +3,34 @@
 ModPorter can be driven as an engineering benchmark instead of a one-off conversion script.
 The benchmark manifest is `src/test/resources/benchmarks/real-mods.tsv`.
 
+## Incremental checks
+
+Run `python -B scripts/check_components.py` to inspect the plan before running
+it with `--run`. The default compares local changes, including untracked files,
+with HEAD. For committed work specify `--base <commit> --head HEAD`. Use
+`--base all` for a complete build. The planner selects all owners of changed
+shared code. It distinguishes test, verification and production inputs.
+Use `--package` to include the two distribution checks.
+
+For pinned local workloads add `--cases <trusted-file> --cache <private-dir>`.
+The case file runs local commands with the current user's privileges. Keep
+it outside downloaded sources. Supply a JSON array with one object per case.
+Each object declares `route`, `id`, `environment` and ordered `stages`.
+Each stage has a unique `id`, a `kind` of `convert`, `build` or `native`,
+an ordered `inputs` object, and two argument arrays named `command` and
+`verify`. Paths are relative to the case file. Reference a prior output as
+`@stage/path` and interpolate inputs with `{label}`. Commands write only to
+their new `{out}` directory. Copy a project before running a build that writes
+into it. The current verifier must check the original evidence on every hit.
+
+Include every effective tool, SDK and resolved dependency in the inputs or
+bind their checked hashes in the environment. Preserve dependency order.
+A native stage also needs `runtime` and `scenario`. Only list ordinary JAR
+input labels under `payloads` when the consumer accepts repackaging. Signed
+JARs use raw bytes. Changing one stage triggers a new downstream run only
+when an input to that run changes. Store original test receipts and artifacts
+together. These checks supplement the independent cold release gate.
+
 ## Release scope and evidence reuse
 
 Compare the candidate with the previous published tag. This policy applies to

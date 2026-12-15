@@ -1,0 +1,53 @@
+// Convention for every discovered backend, including shaded implementations.
+apply plugin: 'org.jetbrains.kotlin.jvm'
+apply plugin: 'org.jetbrains.kotlin.plugin.serialization'
+
+def spec = new groovy.json.JsonSlurper().parse(file('component.json'))
+group = rootProject.group
+version = spec.version
+repositories { mavenCentral() }
+kotlin.jvmToolchain(17)
+dependencies {
+    (spec.shared ?: []).each { lib ->
+        if (spec.isolated) {
+            compileOnly project(":shared-$lib")
+            testImplementation project(":shared-$lib")
+        } else {
+            implementation project(":shared-$lib")
+        }
+    }
+    compileOnly project(':engine')
+    testImplementation project(':engine')
+    testImplementation 'org.jetbrains.kotlin:kotlin-test-junit5:1.9.22'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.1'
+    testRuntimeOnly 'ch.qos.logback:logback-classic:1.4.14'
+    if (!spec.isolated) {
+        implementation 'com.github.javaparser:javaparser-core:3.26.4'
+        implementation 'com.github.javaparser:javaparser-symbol-solver-core:3.26.4'
+        implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.3'
+    }
+}
+def generated = layout.buildDirectory.dir('generated/component')
+def metadata = tasks.register('componentResources', Exec) {
+    workingDir rootProject.projectDir
+    inputs.file project.file('component.json')
+    inputs.file rootProject.file('scripts/components.py')
+    (spec.resources ?: [:]).each { src, dest -> inputs.file project.file(src) }
+    outputs.dir generated
+    commandLine 'python', '-B', 'scripts/components.py', '--module', project.name, '--output', generated.get().asFile
+}
+tasks.named('processResources') {
+    dependsOn metadata
+    from(generated)
+}
+tasks.withType(Jar).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+tasks.withType(Test).configureEach {
+    dependsOn ':modporterTestingEnsure'
+    useJUnitPlatform()
+    maxHeapSize = '2g'
+    if (!spec.isolated) workingDir rootProject.projectDir
+    testLogging { events 'passed', 'skipped', 'failed' }
+}

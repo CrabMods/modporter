@@ -1,0 +1,81 @@
+{
+  "module": "backend-neoforge-2612",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 1,
+  "routes": [
+    {
+      "id": "neoforge-1.21.1-to-neoforge-26.1.2",
+      "from": "neoforge@1.21.1",
+      "to": "neoforge@26.1.2",
+      "rulePacks": [
+        "neoforge1211-neoforge2612"
+      ],
+      "validationProfile": "neoforge-26.1.2",
+      "status": "EXPERIMENTAL",
+      "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+    }
+  ],
+  "packs": [
+    {
+      "id": "neoforge1211-neoforge2612",
+      "revision": 1,
+      "from": "neoforge@1.21.1",
+      "to": "neoforge@26.1.2"
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "neoforge@1.21.1",
+      "javaRelease": 21,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "21.1.230",
+      "gradleVersion": "8.14.4",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.140",
+      "minecraftRange": "[1.21.1,1.22)",
+      "loaderRange": "[21.1,)",
+      "dataPackFormat": 48,
+      "resourcePackFormat": 34
+    },
+    {
+      "platform": "neoforge@26.1.2",
+      "javaRelease": 25,
+      "mappingMode": "unobfuscated",
+      "loaderVersion": "26.1.2.126",
+      "gradleVersion": "9.2.1",
+      "buildPlugin": "net.neoforged.moddev",
+      "buildPluginVersion": "2.0.148",
+      "minecraftRange": "[26.1.2]",
+      "loaderRange": "[26.1.2.126,)",
+      "dataPackFormat": 101,
+      "dataPackMinor": 1,
+      "resourcePackFormat": 84,
+      "resourcePackMinor": 0,
+      "gradleDistributionSha256": "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
+    }
+  ],
+  "providers": {
+    "neoforge1211-neoforge2612": "com.modporter.rules.neoforge1211to2612.Neo2612RulePackProvider"
+  },
+  "smoke": {
+    "neoforge-1.21.1-to-neoforge-26.1.2": {
+      "adapter": "modern",
+      "requires": [
+        "forge-1.20.1-to-neoforge-1.21.1"
+      ]
+    }
+  },
+  "resources": {
+    "validation/scripts/runtime_process_inventory.ps1": "rules/neoforge1211to2612/public-runtime/runtime_process_inventory.ps1"
+  },
+  "isolated": true,
+  "pythonTests": [
+    "test_neo2612_acceptance.py",
+    "test_neo2612_direct_data.py",
+    "test_strict_case_cache.py"
+  ],
+  "shared": [
+    "compat"
+  ]
+}

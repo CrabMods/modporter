@@ -313,6 +313,19 @@ jobs:
           github-token: ${{ github.token }}
           path: dist
 
+      - name: Download matching Ubuntu components
+        uses: actions/download-artifact@v8
+        with:
+          name: modporter-components-ubuntu
+          run-id: ${{ inputs.accepted-ci-run }}
+          github-token: ${{ github.token }}
+          path: component-dist
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - name: Download independent verification receipts
         uses: actions/download-artifact@v8
         with:
@@ -383,6 +396,13 @@ jobs:
           python -B scripts/release_scope.py --scope $env:MODPORTER_RELEASE_SCOPE --tag $env:MODPORTER_RELEASE_TAG --jar $jarPath --receipts standalone-receipts
           if ($LASTEXITCODE -ne 0) { throw "Independent verification failed" }
 
+          $zipName = "modporter-$version-components.zip"
+          $zip = Join-Path "component-dist" $zipName
+          python -B scripts/component_distribution.py --out $zip --producer $jarPath --version $version
+          if ($LASTEXITCODE -ne 0) { throw "Component verification failed" }
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$zipHash  $zipName" | Set-Content "$zip.sha256" -Encoding ascii
+          "zip_path=$zip" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
           "notes_path=$notesPath" >> $env:GITHUB_OUTPUT
           "jar_path=$jarPath" >> $env:GITHUB_OUTPUT
@@ -414,18 +434,20 @@ jobs:
         shell: pwsh
         env:
           RELEASE_JAR: ${{ steps.release.outputs.jar_path }}
+          RELEASE_ZIP: ${{ steps.release.outputs.zip_path }}
           RELEASE_CHECKSUMS: ${{ steps.release.outputs.checksum_path }}
           RELEASE_NOTES: ${{ steps.release.outputs.notes_path }}
           BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
           $tag = $env:MODPORTER_RELEASE_TAG
-          $expected = @((Split-Path -Leaf $env:RELEASE_JAR), (Split-Path -Leaf $env:RELEASE_CHECKSUMS))
+          $package = @($env:RELEASE_JAR, $env:RELEASE_CHECKSUMS, $env:RELEASE_ZIP, "$env:RELEASE_ZIP.sha256")
+          $expected = @($package | ForEach-Object { Split-Path -Leaf $_ })
           $draftJson = gh release view $tag --json isDraft,assets 2>$null
           if ($LASTEXITCODE -eq 0) {
             $draft = $draftJson | ConvertFrom-Json
             if (!$draft.isDraft) { throw 'Expected the verified release draft' }
-            gh release upload $tag $env:RELEASE_JAR $env:RELEASE_CHECKSUMS --clobber
+            gh release upload $tag @package --clobber
             if ($LASTEXITCODE -ne 0) { throw 'Could not upload the verified release assets' }
             if ('managed-port-commits.zip' -cin @($draft.assets.name)) {
               gh release delete-asset $tag managed-port-commits.zip --yes
@@ -439,7 +461,7 @@ jobs:
               --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
             if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified draft' }
           } elseif ([string]::IsNullOrWhiteSpace($env:BUNDLE_SHA)) {
-            gh release create $tag $env:RELEASE_JAR $env:RELEASE_CHECKSUMS `
+            gh release create $tag @package `
               --verify-tag --prerelease --title "ModPorter $tag Developer Preview" --notes-file $env:RELEASE_NOTES
             if ($LASTEXITCODE -ne 0) { throw 'Could not create and publish the verified prerelease' }
             $assets = gh release view $tag --json assets --jq '.assets[].name'

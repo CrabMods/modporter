@@ -3086,8 +3086,10 @@ class RealModBenchmarkTest {
             val treeHash = LegacyBenchmarkReceiptCache.Companion::treeHash
             val scratch = setOf(".git", ".gradle", ".modporter", "build", "__pycache__")
             val classpathHashes = mutableMapOf<Path, String>()
-            val immutableRoots = (listOf(input, repo.resolve("src/test"), repo.resolve("src/main"),
-                repo.resolve("backends/forge-1.20.1-to-neoforge-1.21.1")) + listOfNotNull(world)).associateWith {
+            // Bind the actual harness and runtime inputs, not the producer source or unrelated tests.
+            val harness = repo.resolve("src/test/kotlin/com/modporter/integration")
+            val harnessHashes = LegacyBenchmarkReceiptCache.harnessHashes(harness)
+            val immutableRoots = (listOf(input, repo.resolve("src/test/resources")) + listOfNotNull(world)).associateWith {
                 treeHash(it, if (it == world) emptySet() else scratch)
             }
             val keyParts = mutableListOf(
@@ -3097,6 +3099,7 @@ class RealModBenchmarkTest {
                 System.getProperty("os.name"), System.getProperty("os.arch"), System.getenv("COMPUTERNAME").orEmpty(),
                 treeHash(output, scratch)
             )
+            keyParts += harnessHashes.map { (file, digest) -> "${harness.relativize(file)}=$digest" }
             keyParts += immutableRoots.values
             keyParts += hash(LegacyDimensionVisits.verifier(repo))
             keyParts += hash(repo.resolve("scripts/verify_world_content.py"))
@@ -3146,6 +3149,7 @@ class RealModBenchmarkTest {
                 ?: repo.resolve("build/strict-case-cache/legacy")
             val immutableFiles = classpathHashes.filterKeys { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
             LegacyBenchmarkReceiptCache.open(cacheRoot, LegacyBenchmarkReceiptCache.digest(keyParts), requestedRuns) {
+                LegacyBenchmarkReceiptCache.harnessHashes(harness) == harnessHashes &&
                 immutableFiles.all { (path, expected) -> hash(path) == expected } &&
                     immutableRoots.all { (root, expected) -> treeHash(root, if (root == world) emptySet() else scratch) == expected }
             }

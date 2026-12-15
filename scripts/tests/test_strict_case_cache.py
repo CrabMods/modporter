@@ -226,6 +226,29 @@ class StrictCaseCacheTests(unittest.TestCase):
         Path(self.scope["files"]["candidate"]).write_bytes(b"new candidate")
         self.assertIsNone(lookup(fingerprint(self.scope), native))
 
+    def test_native_archive_metadata_can_change_but_verified_bytes_stay_bound(self):
+        import zipfile
+        self.scope["mode"] = "native"
+        old = Path(self.scope["files"]["candidate"])
+        original = self.root / "original.jar"
+        original.write_bytes(old.read_bytes())
+        self.scope["files"]["candidate"] = str(original)
+        self.record()
+        candidate = self.root / "new.jar"
+        with zipfile.ZipFile(old) as source, zipfile.ZipFile(candidate, "w") as out:
+            for name in reversed(source.namelist()):
+                out.writestr(name, source.read(name))
+            out.comment = b"repack"
+        self.scope["files"]["candidate"] = str(candidate)
+        self.assertNotEqual(candidate.read_bytes(), original.read_bytes())
+        self.assertEqual(lookup(fingerprint(self.scope), self.entry), artifact(self.receipt))
+        self.scope["profile"]["byteSensitive"] = True
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+        self.scope["profile"].pop("byteSensitive")
+        with zipfile.ZipFile(candidate, "a") as out:
+            out.writestr("META-INF/services/example", b"new")
+        self.assertIsNone(lookup(fingerprint(self.scope), self.entry))
+
     def test_client_without_dimension_evidence_cannot_reuse_even_for_a_mod_without_dimensions(self):
         self.record()
         self.accepted["lanes"]["client"].pop("dimensionVisits")

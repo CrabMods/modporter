@@ -330,6 +330,8 @@ class Neo2612ApiTypesPass(
         val unitRoots = linkedMapOf<Path, Path>()
         val mainRoot = project.resolve("src/main/java").toAbsolutePath().normalize()
         val migrated = migratedNames()
+        val methodsByName = delta.methods.filterNot { it.overrides }.groupBy { it.name }
+        val fieldsByName = delta.fields.groupBy { it.name }
         val declaredBy = linkedMapOf<String, Path>()
         for (root in roots) for (file in Neo2612SourceSets.javaFiles(root)) {
             // One solver binds every source set: a type declared by two of them has no single owner.
@@ -340,7 +342,10 @@ class Neo2612ApiTypesPass(
             val before = file.readText()
             // Secondary source sets (tests, test mods) take the same textual gate as needsSymbols per file:
             // a file naming no migrated API stays untouched and is left to the target compiler.
-            if (root != mainRoot && migrated.none { it.containsMatchIn(SourceMask.mask(before)) }) continue
+            if (root != mainRoot) {
+                val executable = SourceMask.mask(before)
+                if (migrated.none { it.containsMatchIn(executable) }) continue
+            }
             try {
                 val result = parser.parse(before)
                 require(result.isSuccessful) { "Cannot bind source syntax: ${result.problems}" }
@@ -831,6 +836,11 @@ class Neo2612ApiTypesPass(
                     val libraryClaims = library.claims(project, unit)
                     val tagAppenderBase = legacyTagAppenders.sourceBase(unit)
                     val datagenOwner = linkedDatagen.owner(unit)
+                    // This loop only schedules edits. Discard the index before applying them.
+                    val maskedSource by lazy(LazyThreadSafetyMode.NONE) { SourceMask.mask(before) }
+                    val typesByName by lazy(LazyThreadSafetyMode.NONE) {
+                        unit.findAll(ClassOrInterfaceType::class.java).groupBy { it.nameAsString }
+                    }
                     for (specification in delta.types) {
                         if (specification.outsideMixins && mixinUnit) continue
                         if (specification.from == Neo2612EntityRendering.HUMANOID_MODEL && entityRendering.ownsNativePoseModel(unit)) continue
@@ -840,12 +850,12 @@ class Neo2612ApiTypesPass(
                         val simple = specification.from.substringAfterLast('.')
                         val relevant = unit.imports.any { it.nameAsString == specification.from || it.nameAsString == specification.from.substringBeforeLast('.') || it.nameAsString.startsWith(specification.from + ".") ||
                             (it.isAsterisk && !it.isStatic && it.nameAsString == specification.from.substringBeforeLast('.')) } ||
-                            SourceMask.mask(before).contains(specification.from) ||
-                            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple }
+                            maskedSource.contains(specification.from) ||
+                            typesByName.containsKey(simple)
                         if (!relevant) continue
                         val rule = modIdTarget(specification, project, datagenOwner)
                         if (datagenOwner != null && Neo2612LinkedDatagenTypes.retargets(specification.from, specification.to) &&
-                            unit.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple }) linkedDatagen.requireShipped(datagenOwner, rule.to)
+                            typesByName.containsKey(simple)) linkedDatagen.requireShipped(datagenOwner, rule.to)
                         val newSimple = rule.to.substringAfterLast('.')
                         val unitCollision = unit.imports.any { !it.isStatic && it.nameAsString.substringAfterLast('.') == newSimple && it.nameAsString !in setOf(rule.to, rule.from) } ||
                             unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == newSimple } ||
@@ -864,7 +874,7 @@ class Neo2612ApiTypesPass(
                             val existing = scope.solveType(newSimple)
                             return existing.isSolved && existing.correspondingDeclaration.qualifiedName != rule.to
                         }
-                        unit.findAll(ClassOrInterfaceType::class.java).filter { it.nameAsString == simple }.forEach typeLoop@{ node ->
+                        typesByName[simple].orEmpty().forEach typeLoop@{ node ->
                             if (node === tagAppenderBase || libraryClaims.any { it === node } || geckoPoses?.ownsType(node) == true) return@typeLoop
                             val referenceScope = (node.parentNode.orElse(null) as? com.github.javaparser.ast.expr.TypeExpr)?.let { expression ->
                                 (expression.parentNode.orElse(null) as? com.github.javaparser.ast.expr.MethodReferenceExpr)?.takeIf { it.scope === expression }
@@ -1088,7 +1098,7 @@ class Neo2612ApiTypesPass(
                     for (call in unit.findAll(MethodCallExpr::class.java)) {
                         if (scopedHelmet?.consumed?.any { it === call } == true) continue
                         if (call in inputPlan.calls) continue
-                        val possible = delta.methods.filter { !it.overrides && it.name == call.nameAsString &&
+                        val possible = methodsByName[call.nameAsString].orEmpty().filter {
                             if (it.variadic) call.arguments.size >= it.parameters.size - 1 else it.parameters.size == call.arguments.size }
                         if (possible.isEmpty()) continue
                         // The item contracts replace this call as a whole (a cooking recipe's getIngredients().get(0)).
@@ -1175,10 +1185,10 @@ class Neo2612ApiTypesPass(
                     // static overload of that name has one argument-preserving target (RenderType::entityTranslucent).
                     for (reference in unit.findAll(com.github.javaparser.ast.expr.MethodReferenceExpr::class.java)) {
                         val scope = reference.scope as? com.github.javaparser.ast.expr.TypeExpr ?: continue
-                        if (delta.methods.none { !it.overrides && it.name == reference.identifier && it.targetScope != null }) continue
+                        if (methodsByName[reference.identifier].orEmpty().none { it.targetScope != null }) continue
                         val owner = runCatching { Neo2612Resolution.referenceScope(scope, types()) }.getOrNull()
                             ?.takeIf { it.isReferenceType }?.asReferenceType() ?: continue
-                        val matching = delta.methods.filter { !it.overrides && it.owner == owner.qualifiedName && it.name == reference.identifier }
+                        val matching = methodsByName[reference.identifier].orEmpty().filter { it.owner == owner.qualifiedName }
                         if (matching.none { it.targetScope != null }) continue
                         val overloads = owner.typeDeclaration.orElseThrow().allMethods.filter { it.name == reference.identifier && it.declaration.isStatic }
                             .map { method -> (0 until method.noParams).map { method.declaration.getParam(it).type.describe() } }
@@ -1194,7 +1204,7 @@ class Neo2612ApiTypesPass(
                         reprintExpressions += replacement
                     }
                     for (field in unit.findAll(FieldAccessExpr::class.java)) {
-                        val candidates = delta.fields.filter { it.name == field.nameAsString }
+                        val candidates = fieldsByName[field.nameAsString].orEmpty()
                         if (candidates.isEmpty()) continue
                         val resolved = Neo2612Resolution.field(field, types())
                         if (!resolved.isField) continue
@@ -1232,7 +1242,7 @@ class Neo2612ApiTypesPass(
                     // A renamed static field read through a static import has no qualified access to rename.
                     val staticReadImports = mutableSetOf<String>()
                     for (name in unit.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)) {
-                        val candidates = delta.fields.filter { it.name == name.nameAsString }
+                        val candidates = fieldsByName[name.nameAsString].orEmpty()
                         if (candidates.isEmpty()) continue
                         val resolved = runCatching { name.resolve() }.getOrNull() ?: continue
                         if (!resolved.isField) continue

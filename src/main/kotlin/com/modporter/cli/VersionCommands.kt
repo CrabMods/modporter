@@ -8,7 +8,7 @@ import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.ProjectInspector
-import com.modporter.registry.PipelineRegistry
+import com.modporter.registry.LegacyRoutes as PipelineRegistry
 import com.modporter.routes.*
 import java.nio.file.Path
 

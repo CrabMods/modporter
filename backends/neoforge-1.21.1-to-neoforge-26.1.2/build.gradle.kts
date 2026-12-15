@@ -6,16 +6,14 @@ plugins {
 }
 
 group = rootProject.group
-version = rootProject.version
+
 repositories { mavenCentral() }
 
 val javaParserVersion = "3.28.2"
 dependencies {
-    compileOnly(project(":"))
     implementation("com.github.javaparser:javaparser-core:$javaParserVersion")
     implementation("com.github.javaparser:javaparser-symbol-solver-core:$javaParserVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.2")
-    testImplementation(project(":"))
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.1")
 }
@@ -27,9 +25,6 @@ tasks.test {
     testLogging { events("passed", "skipped", "failed") }
 }
 tasks.processResources {
-    from("validation/scripts/runtime_process_inventory.ps1") {
-        into("rules/neoforge1211to2612/public-runtime")
-    }
     from("src/main/java/com/modporter/rules/neoforge1211to2612/snbt/LegacySnbtGrammar.java") {
         into("rules/neoforge1211to2612")
         rename { "$it.template" }

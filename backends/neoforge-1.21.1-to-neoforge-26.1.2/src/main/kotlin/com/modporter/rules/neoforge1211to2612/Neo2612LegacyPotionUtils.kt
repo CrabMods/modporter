@@ -4,7 +4,7 @@ import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
-import com.modporter.core.transforms.build.BuildSystemPass
+import com.modporter.compat.LegacyTemplates
 import java.nio.file.Path
 
 /** Carry the previous route's potion bridge forward, including its legacy tag and registry-name semantics. */
@@ -16,7 +16,7 @@ internal object Neo2612LegacyPotionUtils {
         require(pkg == "com.modporter.generated.${Neo2612Datagen().modId(project)}.compat") {
             "Legacy potion bridge is outside the owning mod's compatibility package: $pkg"
         }
-        val canonical = requireNotNull(BuildSystemPass::class.java.getResourceAsStream("/compat/LegacyPotionUtils.java.template"))
+        val canonical = requireNotNull(LegacyTemplates::class.java.getResourceAsStream("/compat/LegacyPotionUtils.java.template"))
             .bufferedReader().use { it.readText() }.replace("@PACKAGE@", pkg)
         require(unit.toString() == StaticJavaParser.parse(canonical).toString()) {
             "Legacy potion migration requires the canonical 1.21.1 helper: $pkg.LegacyPotionUtils"

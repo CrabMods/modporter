@@ -11,7 +11,7 @@ class LegacyNestedLootTableReferencesTest {
     private val rule = "res-loot-table-unqualified-entry-name-to-value"
 
     @Test fun editsOnlyNativeEntrySlotsAndPreservesAllOtherBytes() {
-        verify(Files.createTempDirectory("modporter-bare-loot-entry-"))
+        withLinkSandbox("modporter-bare-loot-entry-", ::verify)
     }
 
     internal fun verify(project: Path) {
@@ -139,7 +139,7 @@ class LegacyNestedLootTableReferencesTest {
     }
 
     @Test fun doesNotTraverseLinkedDataOrResourceDirectories() {
-        verifyLinkedRoots(Files.createTempDirectory("modporter-bare-loot-links-"))
+        withLinkSandbox("modporter-bare-loot-links-", ::verifyLinkedRoots)
     }
 
     internal fun verifyLinkedRoots(sandbox: Path) {

@@ -5,6 +5,11 @@ import java.nio.file.Path
 /** Shared lexical facts over exact source strings, scoped to one structural pass. */
 internal class StructuralSourceAnalysis {
     val executableSource = recentSources<String>()
+    private val blocks = object : LinkedHashMap<Pair<String, String>, List<JavaTypeBlock>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, List<JavaTypeBlock>>) = size > 8
+    }
+    fun typeBlocks(text: String, code: String, collect: () -> List<JavaTypeBlock>) =
+        blocks.getOrPut(text to code, collect)
     val explicitMethodRanges = recentSources<List<JavaMethodRange>>()
     val inclusiveMethodRanges = recentSources<List<JavaMethodRange>>()
 

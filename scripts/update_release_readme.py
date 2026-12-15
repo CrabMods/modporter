@@ -1,9 +1,7 @@
 """Synchronize living repository docs from release, route, profile, pack, and catalog metadata.
 
 Single source of truth shared with https://crabmods.com/tools/modporter:
-- src/main/resources/routes/migrations.json
-- src/main/resources/platforms/profiles.json
-- src/main/resources/rules/packs.json
+- backends/*/component.json (routes, profiles, rule packs and Gradle modules)
 - src/test/resources/benchmarks/real-mods.tsv
 - settings.gradle.kts
 - docs/tested-mods.json
@@ -59,6 +57,7 @@ class SyncContext:
     strict_by_route: dict[tuple[str, str], dict]
     backend_modules: dict[str, str]
     benchmark_targets: list[dict]
+    route_directories: dict[str, str] | None = None
 
     @property
     def version(self) -> str:
@@ -240,11 +239,25 @@ def load_benchmark_targets(root: Path) -> list[dict]:
 
 
 def load_context(root: Path, tag: str) -> SyncContext:
-    routes = json.loads((root / "src/main/resources/routes/migrations.json").read_text(encoding="utf-8-sig"))
-    profile_list = json.loads((root / "src/main/resources/platforms/profiles.json").read_text(encoding="utf-8-sig"))
+    owners = {}
+    if any(root.glob("backends/*/component.json")):
+        try:
+            from .components import load
+        except ImportError:
+            from components import load
+        declarations = load(root)
+        owners = declarations.owners
+        routes = list(declarations.routes.values())
+        profile_list = list(declarations.profiles.values())
+        packs_list = list(declarations.packs.values())
+        modules = {folder: ":" + name for name, (folder, _) in declarations.modules.items()}
+    else:
+        routes = json.loads((root / "src/main/resources/routes/migrations.json").read_text(encoding="utf-8-sig"))
+        profile_list = json.loads((root / "src/main/resources/platforms/profiles.json").read_text(encoding="utf-8-sig"))
+        packs_file = root / "src/main/resources/rules/packs.json"
+        packs_list = json.loads(packs_file.read_bytes()) if packs_file.is_file() else []
+        modules = load_backend_modules(root)
     profiles = {entry["platform"]: entry for entry in profile_list}
-    packs_file = root / "src/main/resources/rules/packs.json"
-    packs_list = json.loads(packs_file.read_text(encoding="utf-8-sig")) if packs_file.is_file() else []
     packs = {entry["id"]: entry for entry in packs_list}
     catalog = json.loads((root / "docs/tested-mods.json").read_text(encoding="utf-8-sig"))
     strict_by_route = load_strict_receipts(root / "docs")
@@ -256,7 +269,8 @@ def load_context(root: Path, tag: str) -> SyncContext:
         packs=packs,
         catalog=catalog,
         strict_by_route=strict_by_route,
-        backend_modules=load_backend_modules(root),
+        backend_modules=modules,
+        route_directories=owners,
         benchmark_targets=load_benchmark_targets(root),
     )
 
@@ -638,12 +652,12 @@ def render_benchmarks_section(ctx: SyncContext) -> str:
 def render_arch_layout(ctx: SyncContext) -> str:
     entries = [("src/", "CLI, route registry, planner, executor and provider API")]
     for route in ctx.routes:
-        rel = f"backends/{route['id']}"
+        rel = (ctx.route_directories or {}).get(route["id"], f"backends/{route['id']}")
         module = ctx.backend_modules.get(rel)
         assembly = f"Gradle subproject {module}" if module else "root Gradle source set"
         extra = ", requires --sdk-lock" if route_requires_sdk_lock(route, ctx.packs) else ""
         desc = f"{route['from']} -> {route['to']} ({route.get('status', 'AVAILABLE')}; {assembly}{extra})"
-        entries.append((f"  {route['id']}/", desc))
+        entries.append((f"  {rel.removeprefix('backends/')}/", desc))
 
     width = max(len(label) for label, _ in entries) + 4
     lines = ["```text", f"{entries[0][0].ljust(width)}{entries[0][1]}", "backends/"]
