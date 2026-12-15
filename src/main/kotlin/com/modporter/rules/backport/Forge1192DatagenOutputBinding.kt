@@ -126,9 +126,10 @@ internal object Forge1192DatagenOutputBinding {
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = false)
 
     fun closedInferredTagLauncher(
-        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>,
+        pair: Boolean
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = true,
-        includeTests = true)
+        includeTests = true, tagPair = pair)
 
     // A primitive decision preceding the output read stays in its original
     // slot on either side of getGenerator(). It is the actual argument, not
@@ -676,8 +677,8 @@ internal object Forge1192DatagenOutputBinding {
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = false,
         projection = projection, includeTests = true)
 
-    fun wholeTagArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? =
-        wholeServerArm(method, creation, 4)
+    fun wholeTagArm(method: MethodDeclaration, creation: ObjectCreationExpr, pair: Boolean): BlockStmt? =
+        wholeServerArm(method, creation, 4, registrations = if (pair) 2 else 1)
 
     fun wholeSingleOutputArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? =
         wholeServerArm(method, creation, 2)
@@ -685,7 +686,7 @@ internal object Forge1192DatagenOutputBinding {
     // Select actual AST nodes, never unwrap or hoist code. Tag writers
     // still require both companion declarations in addition to the root.
     private fun wholeServerArm(
-        method: MethodDeclaration, creation: ObjectCreationExpr, inputs: Int
+        method: MethodDeclaration, creation: ObjectCreationExpr, inputs: Int, registrations: Int = 1
     ): BlockStmt? {
         val body = method.body.orElse(null) ?: return null
         val branch = body.statements.lastOrNull() as? IfStmt ?: return null
@@ -696,8 +697,17 @@ internal object Forge1192DatagenOutputBinding {
         val arm = branch.thenStmt as? BlockStmt ?: return null
         val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
         val statements = arm.statements
-        if (statements.size != inputs + 1 || (statements.last() as? ExpressionStmt)?.expression !== call ||
-            !exactIncludeArm(method, arm, call, "includeServer", allowSaved = saved)) return null
+        if (statements.size != inputs + registrations) return null
+        // Select the actual calls, not two structurally equal expressions.
+        // Each constructor must be eager on this same edge, with no re-sample.
+        var selected = false
+        for (statement in statements.drop(inputs)) {
+            val registration = (statement as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
+            if (registration.nameAsString != "addProvider" || registration.arguments.size != 2 ||
+                !exactIncludeArm(method, arm, registration, "includeServer", allowSaved = saved)) return null
+            if (registration === call) selected = true
+        }
+        if (!selected) return null
         for (statement in statements.take(inputs)) {
             val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
             if (declaration.variables.size != 1 || declaration.annotations.isNotEmpty() ||
@@ -707,15 +717,16 @@ internal object Forge1192DatagenOutputBinding {
     }
 
     fun closedTypedTagArm(
-        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>,
+        pair: Boolean
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk,
-        allowServerGate = true, typedArm = true)
+        allowServerGate = true, typedArm = true, tagPair = pair)
 
     private fun closedInferredLauncher(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
         sdk: Set<String>, allowServerGate: Boolean, typedArm: Boolean = false,
         projection: ((String) -> CompilationUnit?)? = null, clientBlock: BlockStmt? = null,
-        capturedBody: BlockStmt? = null, includeTests: Boolean = false
+        capturedBody: BlockStmt? = null, includeTests: Boolean = false, tagPair: Boolean = false
     ): Boolean {
         val writer = provider.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
         val owner = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
@@ -739,7 +750,7 @@ internal object Forge1192DatagenOutputBinding {
                     method.body.orElse(null) === body -> !typedArm
                     !allowServerGate -> !typedArm &&
                         guardedClientArm(root, sdk, writer, method, statement, call, projection)
-                    wholeTagArm(method, creation) === body -> true
+                    wholeTagArm(method, creation, tagPair) === body -> true
                     else -> !typedArm && exactIncludeArm(method, registrationArm(statement), call, "includeServer")
                 }
             }) return false
@@ -1134,9 +1145,9 @@ internal object Forge1192DatagenOutputBinding {
 
     fun stableTagArm(
         method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
-        output: VariableDeclarator?, lookup: VariableDeclarator?, helper: VariableDeclarator?
+        output: VariableDeclarator?, lookup: VariableDeclarator?, helper: VariableDeclarator?, pair: Boolean
     ): Boolean = use.arguments.size == 3 && (output?.typeAsString == "PackOutput" || output?.type?.isVarType == true) &&
-        stableInputs(method, use, generator, output, arrayOf(lookup, helper), wholeTagArm(method, use))
+        stableInputs(method, use, generator, output, arrayOf(lookup, helper), wholeTagArm(method, use, pair))
 
     private fun stableInputs(
         method: MethodDeclaration, use: Node, generator: VariableDeclarator?, output: VariableDeclarator?,

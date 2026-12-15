@@ -8800,4 +8800,123 @@ class Forge1192DatagenOutputBindingTest {
         root.resolve("build.gradle").writeText("sourceSets.main.java.srcDir 'build/generated'\n")
         inferredBlocked(wholeLoot(inferredClient(lootLauncher)), Forge1192LootModifierDatagen)
     }
+
+    private fun oneTagPairGate(source: String, saved: String? = null): String {
+        val lines = source.lines()
+        val start = lines.indexOfFirst { it.endsWith("gather(GatherDataEvent event) {") } + 1
+        val rows = lines.subList(start, start + 6)
+        require(rows.takeLast(2).all { "gen.addProvider(event.includeServer(), new " in it })
+        val inside = rows.map { "    " + it.replace("event.includeServer()", "true") }
+        val body = (lines.take(start) + "        if (event.includeServer()) {" +
+            inside + "        }" + lines.drop(start + 6)).joinToString("\n")
+        return if (saved == null) body else sampledServer(body, saved)
+    }
+
+    private fun guardedTagPair(source: String, waterFirst: Boolean, saved: String? = null): Map<Path, String> {
+        // Use the established eager constructor mapping for the leaf contents;
+        // the original one-sample guard must surround both registrations.
+        val control = applyBoth(source, waterFirst)
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        val file = java("Register", oneTagPairGate(twoTagRegistrations(source, waterFirst), saved))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(4, 0), dry.passResults.map { it.changeCount }, dry.toString())
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val expected = oneTagPairGate(control.getValue(file), saved)
+        assertEquals(1, expected.lines().count { "event.includeServer()" in it })
+        assertEquals(2, expected.lines().count { "gen.addProvider(true, new " in it })
+        assertTrue(expected.indexOf("if (") < expected.indexOf("event.getGenerator()"))
+        assertTrue(expected.indexOf("event.getExistingFileHelper()") < expected.indexOf("gen.addProvider("))
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(control + (file to expected), after)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return after
+    }
+
+    @Test fun aSingleServerConditionCanOwnTwoExplicitTagWriters() {
+        val typed = guardedTagPair(typedFluid, false)
+        assertEquals(typed, guardedTagPair(shortFluid, false))
+        assertEquals(typed, guardedTagPair(inferredPair, false))
+    }
+
+    @Test fun theFirstRegistrationInAnEntityFluidPairMayBeWater() {
+        assertEquals(guardedTagPair(typedFluid, true), guardedTagPair(inferredPair, true))
+    }
+
+    @Test fun theTypedAndInferredWritersCanShareASavedBoolean() {
+        assertEquals(guardedTagPair(typedFluid, true, "boolean"), guardedTagPair(inferredPair, true, "boolean"))
+    }
+
+    @Test fun aSharedTagArmCanInferAllFourInputsWithoutHoistingAGetter() {
+        val direct = guardedTagPair(inferredPair, false, "final var")
+        val caller = root.resolve("src/main/java/sample/Register.java")
+        assertEquals(direct + (caller to inferRemaining(direct.getValue(caller))),
+            guardedTagPair(inferRemaining(inferredPair), false, "final var"))
+    }
+
+    private fun holdTagArm(change: (String) -> String) {
+        defaultBuild()
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        for (input in listOf(typedFluid, inferredPair)) {
+            val source = oneTagPairGate(twoTagRegistrations(input))
+            val variant = change(source)
+            check(variant != source)
+            inferredBlocked(variant, Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun oneRegistrationCannotResampleTheDecisionInASharedTagArm() {
+        holdTagArm { it.replace("true, new WaterTags", "event.includeServer(), new WaterTags") }
+        holdTagArm { it.replace("true, new AmbientTags", "false, new AmbientTags") }
+    }
+
+    @Test fun neitherTagWriterCanBeUnderAnElseOrAlternatePredicate() {
+        holdTagArm { it.replace("        }\n    }", "        } else { event.toString(); }\n    }") }
+        holdTagArm { it.replace("event.includeServer()", "event.includeClient()") }
+    }
+
+    @Test fun theSecondTagWriterCannotResolveADifferentHelper() {
+        val call = "gen.addProvider(true, new WaterTags("
+        holdTagArm { it.replace(call, "var peer = event.getExistingFileHelper();\n            $call")
+            .replace("WaterTags(output, lookup, files)", "WaterTags(output, lookup, peer)") }
+    }
+
+    @Test fun aSharedTagPairKeepsAnyOtherOutputOrFutureRead() {
+        val call = "gen.addProvider(true, new AmbientTags("
+        for (read in listOf("lookup::join", "output::toString")) {
+            holdTagArm { it.replace(call, "java.util.function.Supplier<?> saved = $read;\n            $call") }
+        }
+    }
+
+    @Test fun aGuardedPairHasNoPlaceForAnAdditionalRegistration() {
+        holdTagArm { source ->
+            val line = source.lines().single { "new WaterTags(" in it }
+            source.replace(line, "$line\n$line")
+        }
+    }
+
+    @Test fun anObservableLookupOverrideAlsoProtectsBothWritersInTheArm() {
+        java("AmbientTags", ambientWriter)
+        for (source in listOf(typedFluid, inferredPair))
+            observedLookup(oneTagPairGate(twoTagRegistrations(source)), measuredEvent)
+    }
+
+    @Test fun aSharedTagArmStillRequiresAnOwnedStaticWriterBody() {
+        defaultBuild()
+        val file = fluidWriter()
+        file.writeText(file.readText().replace("Fluids.WATER", "net.minecraft.world.level.material.Fluids.WATER"))
+        java("AmbientTags", ambientWriter)
+        for (source in listOf(typedFluid, inferredPair))
+            inferredBlocked(oneTagPairGate(twoTagRegistrations(source)), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun aSavedDecisionCannotBeSharedWithASecondReadOutsideTheTagArm() {
+        holdTagArm { sampledServer(it, "var").replace("if (active)", "boolean second = active;\n        if (active)") }
+    }
 }
