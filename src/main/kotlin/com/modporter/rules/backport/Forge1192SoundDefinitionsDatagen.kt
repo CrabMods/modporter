@@ -47,13 +47,19 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
         val raw = Forge1192DatagenSourcePass.readSources(projectDir)
         val plans = precedingResults.filter { it.passName == Forge1192ModelProvidersDatagen.name }
         if (plans.all { it.changes.isEmpty() } || raw.values.none { provider in it && pack in it })
-            return stage(projectDir, raw) {}
-        val projected = Forge1192DatagenSourcePass.project(projectDir, raw, plans)
+            return stage(projectDir, raw, precedingResults) {}
+        val projected = Forge1192DatagenSourcePass.project(projectDir, raw, plans, precedingResults)
             ?: return PassResult(name, emptyList(), errors = listOf("Stale or overlapping model plans before sound definitions"))
-        return stage(projectDir, projected) {}
+        return stage(projectDir, projected, precedingResults) {}
     }
 
-    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult =
+        stage(root, content, emptyList(), publish)
+
+    internal fun stage(
+        root: Path, content: Map<Path, String>, prior: List<PassResult>,
+        publish: (Map<Path, String>) -> kotlin.Unit
+    ): PassResult {
         val main = root.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val units = linkedMapOf<Path, Unit>()
@@ -160,9 +166,10 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
                             it.nameAsString in setOf("includeClient", "includeServer")
                     } == true || (flag is NameExpr && providers.size == 1 &&
                         (Forge1192DatagenOutputBinding.capturedClientFlag(
-                            root, p.ast, u.ast, creation, flag, setOf(p.name)) ||
+                            root, p.ast, u.ast, creation, flag, setOf(p.name), plans = prior) ||
                             Forge1192DatagenOutputBinding.capturedClientFlag(
-                                root, p.ast, u.ast, creation, flag, setOf(p.name), handoff = true, projection = projection)))
+                                root, p.ast, u.ast, creation, flag, setOf(p.name), handoff = true,
+                                projection = projection, plans = prior)))
                     if (!guard || register.nameAsString != "addProvider" || register.arguments.size != 2 ||
                         register.arguments[1] !== creation || (register.parentNode.orElse(null) !is ExpressionStmt))
                         return reject(file, "preserve native include gate")
@@ -197,12 +204,12 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
                     if (arm != null) {
                         if (providers.size != 1 || !superCall.arguments[1].isStringLiteralExpr ||
                             !Forge1192DatagenOutputBinding.closedClientArm(
-                                root, p.ast, u.ast, creation, requireNotNull(output), arm, projection))
+                                root, p.ast, u.ast, creation, requireNotNull(output), arm, projection, prior))
                             return reject(file, "closed client sound registration and local output")
                     } else if (inferred) {
                         val sdk = setOf(generator, pack, event, helper, provider)
                         val closed = Forge1192DatagenOutputBinding.closedInferredSoundLauncher(
-                            root, p.ast, u.ast, creation, sdk, projection)
+                            root, p.ast, u.ast, creation, sdk, projection, prior)
                         if (!closed || !Forge1192DatagenOutputBinding.onlyInferredReads(
                                 u.ast, requireNotNull(output), listOf(argUse)))
                             return reject(file, "closed native owners and one direct inferred sound output")
@@ -221,7 +228,7 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
         // Also check the original root when a sibling owns the last read.
         // Never publish just one side of a shared client registration.
         val dispatch = Forge1192DatagenOutputBinding.outputConflict(root, providers.singleOrNull()?.name,
-            bindings.singleOrNull()?.unit?.ast)
+            bindings.singleOrNull()?.unit?.ast, prior)
         if (dispatch != null) return reject(bindings.first().unit.path, "preserve generator dispatch: $dispatch")
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_, output, argument, gen) in grouped) {

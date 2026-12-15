@@ -27,7 +27,33 @@ internal object Forge1192GradlePins : PlannedChangesAwarePass {
     override fun apply(projectDir: Path) = run(projectDir, true)
     override fun analyze(projectDir: Path, precedingResults: List<PassResult>) = run(projectDir, false, precedingResults)
 
-    private fun run(dir: Path, write: Boolean, prior: List<PassResult> = emptyList()): PassResult {
+    // Analyze still sees the legacy buildscript. Only replay our own complete,
+    // successful plan against this project; never parse a caller-supplied afterimage.
+    internal fun projectedBuild(root: Path, prior: List<PassResult>): String? {
+        val approved = prior.singleOrNull { it.passName == name } ?: return null
+        if (approved.errorCount != 0 || approved.skipped.isNotEmpty() || approved.fallbacks.isNotEmpty() ||
+            approved.hiddenRuleChanges.isNotEmpty()) return null
+        val build = root.resolve("build.gradle")
+        val prefix = approved.changes.singleOrNull {
+            it.ruleId == "forge1192-gradle-legacy-classpath"
+        } ?: return null
+        if (prefix.file != build || prefix.after.isNotEmpty()) return null
+        val files = setOf(build, root.resolve("settings.gradle"), root.resolve("settings.gradle.kts"),
+            root.resolve("gradle/wrapper/gradle-wrapper.properties"))
+        if (prior.any { other -> other !== approved && other.changes.any { it.file in files } }) return null
+        val replay = mutableMapOf<Path, String>()
+        val checked = run(root, write = false, outputs = replay)
+        if (checked.errorCount != 0 || checked.changes != approved.changes) return null
+        return replay[build]
+    }
+
+    internal fun projectedJavaRoots(root: Path, prior: List<PassResult>): Boolean =
+        projectedBuild(root, prior)?.let { Forge1192GroovyLayout.standardJavaRoots(it) } == true
+
+    private fun run(
+        dir: Path, write: Boolean, prior: List<PassResult> = emptyList(),
+        outputs: MutableMap<Path, String> = mutableMapOf()
+    ): PassResult {
         fun fail(msg: String) = PassResult(name, emptyList(), errors = listOf(msg))
         val build = dir.resolve("build.gradle")
         val props = dir.resolve("gradle.properties")
@@ -37,7 +63,6 @@ internal object Forge1192GradlePins : PlannedChangesAwarePass {
             return fail("Audited literal Groovy build and wrapper are required")
         }
         val changes = mutableListOf<Change>()
-        val outputs = mutableMapOf<Path, String>()
         fun plan(file: Path, content: String, edits: List<Triple<IntRange, String, String>>) {
             val out = StringBuilder(content)
             edits.sortedByDescending { it.first.first }.forEach { (span, replacement, id) ->

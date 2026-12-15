@@ -10443,4 +10443,270 @@ class Forge1192DatagenOutputBindingTest {
                 .replace("Chimes(pack, assets)", "Chimes(pack, request.getExistingFileHelper())")
         }
     }
+
+    private fun legacyClientBuild(extra: String = "", crlf: Boolean = false): Path {
+        defaultBuild()
+        val build = root.resolve("build.gradle")
+        val prefix = """
+            buildscript {
+                repositories {
+                    maven { url = 'https://maven.minecraftforge.net' }
+                    mavenCentral()
+                }
+                dependencies {
+                    classpath group: 'net.minecraftforge.gradle', name: 'ForgeGradle', version: '5.1.+', changing: true
+                }
+            }
+        """.trimIndent() + "\n\n"
+        val source = prefix + build.readText() + extra
+        build.writeText(if (crlf) source.replace("\n", "\r\n") else source)
+        root.resolve("gradle.properties").writeText("minecraft_version=1.20.1\nforge_version=47.3.0\n" +
+            "mapping_channel=official\nmapping_version=1.20.1\n")
+        val wrapper = root.resolve("gradle/wrapper/gradle-wrapper.properties")
+        wrapper.parent.createDirectories()
+        wrapper.writeText("distributionUrl=https\\://services.gradle.org/distributions/gradle-8.1.1-bin.zip\n")
+        return build
+    }
+
+    private fun compareClientBuild(modelEdits: Int, soundEdits: Int, crlf: Boolean = false) {
+        val build = legacyClientBuild(crlf = crlf)
+        val inputs = listOf(build, root.resolve("gradle.properties"),
+            root.resolve("gradle/wrapper/gradle-wrapper.properties")).associateWith { it.readText() }
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192GradlePins, Forge1192ModelProvidersDatagen,
+            Forge1192SoundDefinitionsDatagen, Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(listOf(modelEdits, soundEdits, 0, 0), dry.passResults.drop(1).map { it.changeCount })
+        assertEquals(1, dry.passResults.first().changes.count { it.ruleId == "forge1192-gradle-legacy-classpath" })
+        assertEquals(inputs, inputs.keys.associateWith { it.readText() })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        val projected = Forge1192DatagenSourcePass.project(root, before, dry.passResults)
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        assertTrue(!build.readText().contains("buildscript"))
+        assertEquals(projected, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun clientModelSeesTheProvenGradlePlanWithoutWritingIt() {
+        model()
+        java("Register", launcher)
+        compareClientBuild(2, 0)
+    }
+
+    @Test fun scopedInferredLanguageCanUseTheProvenBuildAfterimage() {
+        java("Register", inferredClient(scopedClient(nativeClientProvider(true).second)))
+        compareClientBuild(2, 0, crlf = true)
+    }
+
+    @Test fun scopedSoundChecksTheSameBuildEvenWhenModelHasNoChanges() {
+        chimes()
+        java("Register", scopedClient(soundLauncher))
+        compareClientBuild(0, 2)
+    }
+
+    @Test fun inferredSoundChecksTheSamePlanForItsOwnLauncher() {
+        chimes()
+        java("Register", inferredClient(soundLauncher))
+        compareClientBuild(0, 2, crlf = true)
+    }
+
+    @Test fun scopedPairCanReplayTheModelStageWithItsOriginalBuildPlan() {
+        pairedProject(inferredClient(scopedClientPair(true)))
+        compareClientBuild(2, 2)
+    }
+
+    @Test fun savedGateHandoffCanRecheckTheSameGradleAfterimage() {
+        pairedProject(savedPair(false))
+        compareClientBuild(2, 2)
+    }
+
+    @Test fun theBuildProjectionDoesNotChangeOrdinaryUnplannedStages() {
+        model()
+        val launch = java("Register", launcher)
+        val build = legacyClientBuild()
+        val pass = Forge1192ModelProvidersDatagen
+        val held = pass.analyze(root)
+        assertTrue(held.errors.single().contains("unproved Java source roots"))
+        assertEquals(held, pass.analyze(root, emptyList()))
+        assertEquals(held, pass.apply(root))
+        assertEquals(launcher, launch.readText())
+        assertTrue(build.readText().startsWith("buildscript"))
+    }
+
+    private fun approvedClientBuild(): com.modporter.core.pipeline.PassResult {
+        model()
+        java("Register", launcher)
+        legacyClientBuild()
+        val plan = Forge1192GradlePins.analyze(root)
+        assertTrue(Forge1192GradlePins.projectedJavaRoots(root, listOf(plan)))
+        assertEquals(2, Forge1192ModelProvidersDatagen.analyze(root, listOf(plan)).changeCount)
+        return plan
+    }
+
+    @Test fun duplicateOrForeignBuildPlansCannotCertifyTheLayout() {
+        val plan = approvedClientBuild()
+        val pass = Forge1192ModelProvidersDatagen
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan, plan)))
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan.copy(passName = "another pass"))))
+        val foreign = plan.copy(changes = plan.changes.map { it.copy(file = root.resolve("other").resolve(it.file.fileName)) })
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(foreign)))
+    }
+
+    @Test fun partialOrFailedBuildPlansDoNotEnterAnotherPass() {
+        val plan = approvedClientBuild()
+        val pass = Forge1192ModelProvidersDatagen
+        val partial = plan.copy(changes = plan.changes.filter { it.ruleId == "forge1192-gradle-legacy-classpath" })
+        for (candidate in listOf(partial, plan.copy(skipped = listOf("unknown")),
+            plan.copy(errors = listOf("not proved")), plan.copy(hiddenRuleChanges = mapOf("other" to 1))))
+            assertEquals(pass.analyze(root), pass.analyze(root, listOf(candidate)))
+    }
+
+    @Test fun exactChangeOrderAndNoOtherBuildWriterAreRequired() {
+        val plan = approvedClientBuild()
+        val pass = Forge1192ModelProvidersDatagen
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan.copy(changes = plan.changes.reversed()))))
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan, plan.copy(passName = "other"))))
+    }
+
+    @Test fun staleWrapperInvalidatesEvenAnUnchangedBuildHeader() {
+        val plan = approvedClientBuild()
+        root.resolve("gradle/wrapper/gradle-wrapper.properties").writeText("distributionUrl=unknown\n")
+        val pass = Forge1192ModelProvidersDatagen
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan)))
+    }
+
+    @Test fun exactLegacyEditsDoNotProveAdditionalJavaRoots() {
+        val plan = approvedClientBuild()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "\nsourceSets.main.java.srcDir 'extra/java'\n")
+        assertEquals(plan, Forge1192GradlePins.analyze(root))
+        val pass = Forge1192ModelProvidersDatagen
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan)))
+        assertTrue(pass.analyze(root).errors.single().contains("unproved Java source roots"))
+    }
+
+    @Test fun aKotlinBuildOrSecondModuleIsNotAssumedAwayByTheProjection() {
+        val plan = approvedClientBuild()
+        val pass = Forge1192ModelProvidersDatagen
+        root.resolve("settings.gradle").writeText("include 'other'\n")
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan)))
+        root.resolve("build.gradle.kts").writeText("plugins { java }\n")
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan)))
+    }
+
+    @Test fun theResidualReaderCannotReplayAClientWriterWithoutTheSameBuild() {
+        val plan = approvedClientBuild()
+        val native = Forge1192ModelProvidersDatagen.analyze(root, listOf(plan))
+        val raw = Forge1192DatagenSourcePass.readSources(root)
+        assertNull(Forge1192DatagenSourcePass.project(root, raw, listOf(native)))
+        assertNull(Forge1192DatagenSourcePass.project(root, raw, listOf(plan.copy(changes = emptyList()), native)))
+        assertEquals(raw, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun standardRootsAloneDoNotProveTheStricterProjectedClientLayout() {
+        java("Register", inferredClient(scopedClient(nativeClientProvider(true).second)))
+        legacyClientBuild(extra = "\nrepositories {\n    mavenCentral()\n}\n")
+        val plan = Forge1192GradlePins.analyze(root)
+        assertTrue(Forge1192GradlePins.projectedJavaRoots(root, listOf(plan)))
+        val pass = Forge1192ModelProvidersDatagen
+        val held = pass.analyze(root, listOf(plan))
+        assertTrue(held.errors.single().contains("closed client language registration"))
+        assertEquals(plan, Forge1192GradlePins.apply(root))
+        assertEquals(held, pass.apply(root))
+    }
+
+    @Test fun aProjectedBuildStillRequiresTheFullInferredJavaCensus() {
+        java("Register", inferredClient(scopedClient(nativeClientProvider(true).second)))
+        legacyClientBuild()
+        val plan = Forge1192GradlePins.analyze(root)
+        val pass = Forge1192ModelProvidersDatagen
+        assertEquals(2, pass.analyze(root, listOf(plan)).changeCount)
+        val peer = root.resolve("src/test/java/sample/Witness.java")
+        peer.parent.createDirectories()
+        peer.writeText("package sample; class Witness {}")
+        val held = pass.analyze(root, listOf(plan))
+        assertTrue(held.errors.single().contains("closed client language registration"))
+        assertEquals(plan, Forge1192GradlePins.apply(root))
+        assertEquals(held, pass.apply(root))
+    }
+
+    private fun checkLegacyLookup(receiver: String, reference: Boolean, withWriter: Boolean = true) {
+        val peer = lookupPeer()
+        val observer = java("Observer", receiverChoice(receiver, false, reference))
+        if (withWriter) {
+            model()
+            java("Register", guardedClient(itemLauncher, false))
+        }
+        val build = legacyClientBuild(crlf = reference)
+        val initial = build.readText()
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val phases = listOf(Forge1192GradlePins, Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+        val dry = Pipeline(phases, dryRun = true).run(root)
+        assertEquals(listOf(if (withWriter) 2 else 0, 0), dry.passResults.drop(1).map { it.changeCount })
+        assertEquals(listOf(0, 0, if (receiver == "source") 1 else 0), dry.passResults.map { it.errorCount })
+        val last = dry.passResults.last()
+        assertTrue(last.fallbacks.isEmpty() && last.skipped.isEmpty() && last.acceptedMatches.isEmpty())
+        if (receiver == "source") {
+            val reason = if (reference) "retained lookup method reference" else "retained lookup invocation"
+            assertTrue(last.errors.single().endsWith("; $reason): $observer"))
+        }
+        assertEquals(initial, build.readText())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(phases).run(root).passResults)
+        assertEquals(before.getValue(observer), observer.readText())
+        assertEquals(before.getValue(peer), peer.readText())
+        assertEquals(last.errors, Forge1192DataProviders.analyze(root).errors)
+    }
+
+    @Test fun theFinalEventReadUsesTheProjectedWriterLayout() {
+        checkLegacyLookup("source", false)
+    }
+
+    @Test fun theFinalBoundReferenceUsesTheProjectedWriterLayout() {
+        checkLegacyLookup("source", true)
+    }
+
+    @Test fun aPeerCallRemainsLocalAfterBothProjectionStages() {
+        checkLegacyLookup("peer", false)
+    }
+
+    @Test fun aPeerReferenceRemainsLocalAfterBothProjectionStages() {
+        checkLegacyLookup("peer", true)
+    }
+
+    @Test fun evenWithoutAWriterTheRetainedCallUsesTheApprovedBuild() {
+        checkLegacyLookup("source", false, withWriter = false)
+    }
+
+    @Test fun evenWithoutAWriterTheRetainedReferenceUsesTheApprovedBuild() {
+        checkLegacyLookup("source", true, withWriter = false)
+    }
+
+    @Test fun anIncompleteBuildCannotCertifyAnOtherwiseNativeObservation() {
+        lookupPeer()
+        java("Observer", receiverChoice("source", false, false))
+        legacyClientBuild()
+        val plan = Forge1192GradlePins.analyze(root)
+        val pass = Forge1192DataProviders
+        assertEquals(1, pass.analyze(root, listOf(plan)).errorCount)
+        assertEquals(0, pass.analyze(root).errorCount)
+        assertEquals(pass.analyze(root), pass.analyze(root, listOf(plan.copy(changes = plan.changes.drop(1)))))
+    }
+
+    @Test fun aProjectedGetterStillRequiresTheOriginalOwnerCensus() {
+        lookupPeer()
+        java("Observer", receiverChoice("source", false, true))
+        legacyClientBuild()
+        val plan = Forge1192GradlePins.analyze(root)
+        val pass = Forge1192DataProviders
+        assertEquals(1, pass.analyze(root, listOf(plan)).errorCount)
+        val owner = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        owner.parent.createDirectories()
+        owner.writeText("package net.minecraftforge.data.event; public final class GatherDataEvent {" +
+            " public boolean includeServer() { return true; } public Object getLookupProvider() { return this; } }")
+        assertEquals(0, pass.analyze(root, listOf(plan)).errorCount)
+        assertEquals(plan, Forge1192GradlePins.apply(root))
+        assertEquals(pass.analyze(root), pass.apply(root))
+    }
 }

@@ -47,7 +47,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             return stage(projectDir, raw) {}
         val phases = plans.map { earlier.getValue(it.passName) }
         val snapshot = if (phases == phases.sorted())
-            Forge1192DatagenSourcePass.project(projectDir, raw, plans) else null
+            Forge1192DatagenSourcePass.project(projectDir, raw, plans, precedingResults) else null
         if (snapshot == null)
             return PassResult(name, emptyList(), errors = listOf("Stale or overlapping native datagen plans before pack metadata"))
         return stage(projectDir, snapshot) {}

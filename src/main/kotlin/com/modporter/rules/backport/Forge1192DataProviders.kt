@@ -115,7 +115,9 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
             val retained = sources.entries.firstNotNullOfOrNull { (path, source) ->
                 retainedLookup(projectDir, parser, source)?.let { path to it }
             }
-            if (retained != null && Forge1192DatagenOutputBinding.defaultLauncher(projectDir) &&
+            // A projected writer may retire the last PackOutput. Inspect any
+            // remaining event getter under the same proven layout as the writer.
+            if (retained != null && Forge1192DatagenOutputBinding.defaultLauncher(projectDir, prior) &&
                 Forge1192NativeOwnerCensus.conflict(projectDir, lookupOwners, closedJavaTree = true) == null)
                 return reject(retained.first, "GatherDataEvent.getLookupProvider() is unavailable on Forge 1.19.2; ${retained.second}")
             return PassResult(name, emptyList())

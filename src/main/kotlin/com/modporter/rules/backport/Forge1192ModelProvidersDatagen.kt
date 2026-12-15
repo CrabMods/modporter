@@ -17,11 +17,12 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PlannedChangesAwarePass
 import com.modporter.core.pipeline.RuleRefusal
 import java.nio.file.Path
 
 /** Advance only the genuine direct Forge item-model, block-state and language constructor and registration pairs. */
-internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
+internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass, PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 native model provider ownership"
     override val order = 24
     private const val pack = "net.minecraft.data.PackOutput"
@@ -50,14 +51,15 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
         val typedClientPair: Boolean, val modelArm: BlockStmt?, val captured: NameExpr?
     )
 
-    private fun closedInferredModel(root: Path, provider: Unit, launcher: Unit, creation: ObjectCreationExpr): Boolean {
+    private fun closedInferredModel(root: Path, provider: Unit, launcher: Unit, creation: ObjectCreationExpr,
+        prior: List<PassResult>): Boolean {
         val ancestor = nativeOwner(provider) ?: return false
         val sdk = when (ancestor.value) {
             "registerModels", "registerStatesAndModels" -> setOf(generator, pack, event, helper, ancestor.key)
             "addTranslations" -> setOf(generator, pack, event, ancestor.key)
             else -> return false
         }
-        return Forge1192DatagenOutputBinding.closedInferredLauncher(root, provider.ast, launcher.ast, creation, sdk)
+        return Forge1192DatagenOutputBinding.closedInferredLauncher(root, provider.ast, launcher.ast, creation, sdk, prior)
     }
 
     // A final reader belongs to the next pass only when it is the first
@@ -72,9 +74,10 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             Forge1192DatagenOutputBinding.onlyInferredReads(binding.unit.ast, binding.output, inputs + use)
     }
 
-    private fun completesWithSound(root: Path, projected: Map<Path, String>, binding: Binding): Boolean {
+    private fun completesWithSound(root: Path, projected: Map<Path, String>, binding: Binding,
+        prior: List<PassResult>): Boolean {
         var post: Map<Path, String> = emptyMap()
-        val checked = Forge1192SoundDefinitionsDatagen.stage(root, projected) { post = it }
+        val checked = Forge1192SoundDefinitionsDatagen.stage(root, projected, prior) { post = it }
         val call = checked.changes.singleOrNull { it.file == binding.unit.path } ?: return false
         return checked.errorCount == 0 && checked.skipped.isEmpty() && checked.fallbacks.isEmpty() &&
             checked.changeCount == 2 && checked.changes.all { it.ruleId == "forge1192-sound-definitions-provider" } &&
@@ -82,7 +85,16 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             call.before == binding.output.nameAsString && call.after == binding.generator.nameAsString
     }
 
-    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult {
+    override fun analyze(projectDir: Path, precedingResults: List<PassResult>): PassResult =
+        stage(projectDir, Forge1192DatagenSourcePass.readSources(projectDir), precedingResults, null)
+
+    override fun stage(root: Path, content: Map<Path, String>, publish: (Map<Path, String>) -> kotlin.Unit): PassResult =
+        stage(root, content, emptyList(), publish)
+
+    internal fun stage(
+        root: Path, content: Map<Path, String>, prior: List<PassResult>,
+        publish: ((Map<Path, String>) -> kotlin.Unit)?
+    ): PassResult {
         val main = root.resolve("src/main/java")
         val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17))
         val units = linkedMapOf<Path, Unit>()
@@ -220,7 +232,7 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                     val flag = register.arguments.firstOrNull()
                     val handoff = flag is NameExpr && language && providers.size == 1 &&
                         Forge1192DatagenOutputBinding.capturedClientFlag(
-                            root, p.ast, u.ast, creation, flag, setOf(p.name), handoff = true)
+                            root, p.ast, u.ast, creation, flag, setOf(p.name), handoff = true, plans = prior)
                     val guard = handoff || flag is BooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                         it.scope.orElse(null)?.toString() == eventParameter.nameAsString && it.arguments.isEmpty() &&
                             it.nameAsString in setOf("includeClient", "includeServer")
@@ -229,7 +241,7 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                         // already proved by this planner may use a saved decision.
                         (roles != null || providers.size == 1) &&
                         Forge1192DatagenOutputBinding.capturedClientFlag(
-                            root, p.ast, u.ast, creation, flag, providers.map { it.name }.toSet()))
+                            root, p.ast, u.ast, creation, flag, providers.map { it.name }.toSet(), plans = prior))
                     if (!guard || register.nameAsString != "addProvider" || register.arguments.size != 2 ||
                         register.arguments[1] !== creation || (register.parentNode.orElse(null) !is ExpressionStmt))
                         return reject(file, "preserve native include gate")
@@ -277,14 +289,14 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                         val shape = modelArm != null || (providers.size == 1 &&
                             (group == null || (language && group.second == 2)))
                         if (!shape || !Forge1192DatagenOutputBinding.closedClientArm(
-                                root, p.ast, u.ast, creation, requireNotNull(output), arm))
+                                root, p.ast, u.ast, creation, requireNotNull(output), arm, plans = prior))
                             return reject(file, when (hook) {
                                 "addTranslations" -> "closed client language registration and local output"
                                 "registerStatesAndModels" -> "closed client block-state registration and local output"
                                 else -> "closed client item registration and local output"
                             })
                     } else if (inferred && ((group != null && modelArm == null && (!language || group.second != 2)) ||
-                            !closedInferredModel(root, p, u, creation)))
+                            !closedInferredModel(root, p, u, creation, prior)))
                         return reject(file, inferredProof)
                     if (named && !Forge1192ItemModelNames.closed(root, content, p.ast, u.ast, superCall.arguments[1], register))
                         return refuseKey(p, "Keep the provider name, class hierarchy, registration count and cache key closed; a dynamic name changes read timing")
@@ -329,7 +341,7 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
         // Also check the original root when a sibling owns the last read.
         // Never publish just one side of a shared client registration.
         val dispatch = Forge1192DatagenOutputBinding.outputConflict(root, providers.singleOrNull()?.name,
-            bindings.singleOrNull()?.takeUnless { it.output.type.isVarType }?.unit?.ast)
+            bindings.singleOrNull()?.takeUnless { it.output.type.isVarType }?.unit?.ast, prior)
         if (dispatch != null) return reject(bindings.first().unit.path, "preserve generator dispatch: $dispatch")
         for ((u, grouped) in bindings.groupBy { it.unit }) {
             for ((_, output, argument, gen) in grouped) {
@@ -383,11 +395,11 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             }
             output[file] = updated
         }
-        if (paired != null && !completesWithSound(root, content + output, paired))
+        if (paired != null && !completesWithSound(root, content + output, paired, prior))
             return reject(paired.unit.path, if (paired.argument.findAncestor(MethodCallExpr::class.java)
                 .orElse(null)?.arguments?.firstOrNull() is NameExpr) "complete native sound projection for a saved client decision"
                 else inferredProof)
-        publish(output)
+        publish?.invoke(output)
         return PassResult(name, changes, registeredRuleIds = if (audited)
             setOf(Forge1192ItemModelNames.ID, "forge1192-native-model-provider") else emptySet(),
             acceptedMatches = if (audited) List(itemModels.size) { Forge1192ItemModelNames.ID } else emptyList())

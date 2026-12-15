@@ -24,10 +24,26 @@ internal interface Forge1192DatagenSourcePass : Pass {
     companion object {
         fun readSources(root: Path): Map<Path, String> = Forge1192JavaSources.readSources(root)
 
+        private fun replay(
+            owner: Forge1192DatagenSourcePass, root: Path, current: Map<Path, String>,
+            buildPlans: List<PassResult>, publish: (Map<Path, String>) -> Unit
+        ): PassResult = when (owner) {
+            Forge1192ModelProvidersDatagen -> Forge1192ModelProvidersDatagen.stage(root, current, buildPlans, publish)
+            Forge1192SoundDefinitionsDatagen -> Forge1192SoundDefinitionsDatagen.stage(root, current, buildPlans, publish)
+            else -> owner.stage(root, current, publish)
+        }
+
         /** Recheck the exact spans against the in-memory snapshot, in pipeline order.
          *  Nothing is executed or persisted by this projection. A stale/ambiguous plan
          *  fails closed rather than hiding remaining PackOutput users. */
-        fun project(root: Path, sources: Map<Path, String>, prior: List<PassResult>): Map<Path, String>? {
+        fun project(root: Path, sources: Map<Path, String>, prior: List<PassResult>): Map<Path, String>? =
+            project(root, sources, prior, prior)
+
+        // A consumer can filter the set of Java stages it needs without losing
+        // the independently verified Gradle plan used to certify their source roots.
+        internal fun project(
+            root: Path, sources: Map<Path, String>, prior: List<PassResult>, buildPlans: List<PassResult>
+        ): Map<Path, String>? {
             if (prior.isEmpty()) return sources
             val owners = listOf(Forge1192ModelProvidersDatagen, Forge1192SoundDefinitionsDatagen,
                 Forge1192BuiltinTagsDatagen, Forge1192LootModifierDatagen, Forge1192PackMetadata,
@@ -40,7 +56,7 @@ internal interface Forge1192DatagenSourcePass : Pass {
                 if (!seen.add(owner.name)) return null
                 if (planned.errorCount != 0 || planned.changes.isEmpty()) continue
                 var captured: Map<Path, String>? = null
-                val checked = owner.stage(root, current) { captured = it }
+                val checked = replay(owner, root, current, buildPlans) { captured = it }
                 val post = captured ?: return null
                 if (checked.errorCount != 0 || checked.changes != planned.changes ||
                     post.keys != planned.changes.map { it.file }.toSet() || !current.keys.containsAll(post.keys)) return null
