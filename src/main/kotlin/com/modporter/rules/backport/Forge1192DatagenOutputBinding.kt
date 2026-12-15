@@ -346,13 +346,18 @@ internal object Forge1192DatagenOutputBinding {
         return "final $expected"
     }
 
-    private fun nativeOutputGetters(root: Path): Boolean {
+    private fun nativeOutputGetters(root: Path): Boolean = clientOutputConflict(root) == null
+
+    // A direct addProvider call evaluates its arguments before checking a
+    // nullable receiver. Losing the earlier getPackOutput dereference can
+    // therefore expose a selector, helper getter or constructor effect.
+    fun clientOutputConflict(root: Path): String? {
         return Forge1192NativeOwnerCensus.conflict(root, setOf("net.minecraft.data.DataGenerator"),
             virtualRoots = setOf("DataGenerator"), virtualMembers = setOf("getPackOutput"),
-            closedJavaTree = true) == null &&
-            Forge1192NativeOwnerCensus.conflict(root, setOf("net.minecraftforge.data.event.GatherDataEvent"),
+            closedJavaTree = true)
+            ?: Forge1192NativeOwnerCensus.conflict(root, setOf("net.minecraftforge.data.event.GatherDataEvent"),
                 virtualRoots = setOf("GatherDataEvent"), virtualMembers = setOf("getGenerator"),
-                closedJavaTree = true) == null
+                closedJavaTree = true)
     }
 
     // The helper depends on the event, not on the output. Identify each

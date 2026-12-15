@@ -5588,4 +5588,103 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(moveWholeServerArm(typedFluid, false), moveWholeServerArm(inferredPair, false))
         assertEquals(text, other.readText())
     }
+
+    private val measuredClientEvent = nullableGenerator.replace("public int registerAndCount()",
+        "@Override public boolean includeClient() { reads++; return true; }\n    public int registerAndCount()")
+
+    private fun clientSelectionHeld(source: String, pass: Pass, edge: String = "getGenerator()") {
+        val file = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = pass.analyze(root)
+        assertEquals(dry, pass.apply(root))
+        assertTrue(dry.changes.isEmpty() && dry.fallbacks.isEmpty(), dry.toString())
+        val error = dry.errors.single()
+        assertTrue("preserve generator dispatch" in error && edge in error && error.endsWith(": $file"), error)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun directLanguageSelectionMustNotObserveAFlagAfterAFailedGeneratorRead() {
+        val (_, source) = nativeClientProvider(true)
+        assertTrue("return null;" in measuredClientEvent && "includeClient() { reads++" in measuredClientEvent)
+        java("MeasuredEvent", measuredClientEvent)
+        for (code in listOf(source, inferredClient(source)))
+            clientSelectionHeld(code, Forge1192ModelProvidersDatagen)
+    }
+
+    @Test fun stateWritersMustKeepTheSameOrderingAsTheHelperRead() {
+        val (_, source) = nativeClientProvider(false)
+        java("MeasuredEvent", measuredClientEvent)
+        for (code in listOf(source, inferredClient(source)))
+            clientSelectionHeld(code, Forge1192ModelProvidersDatagen)
+    }
+
+    @Test fun aDirectSoundRegistrationCannotDelayTheGeneratorCheckEither() {
+        chimes()
+        java("MeasuredEvent", measuredClientEvent)
+        for (code in listOf(soundLauncher, inferredClient(soundLauncher)))
+            clientSelectionHeld(code, Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aTypedOuterOutputWasReadEvenOnTheFalseRegistrationEdge() {
+        val (_, source) = nativeClientProvider(true)
+        java("MeasuredEvent", measuredClientEvent.replace("reads++; return true;", "reads++; return false;"))
+        for (block in listOf(false, true))
+            clientSelectionHeld(guardedClient(source, block), Forge1192ModelProvidersDatagen)
+    }
+
+    @Test fun aSharedDirectClientRootIsRejectedBeforeEitherWriterChanges() {
+        java("MeasuredEvent", measuredClientEvent)
+        pairedHold(pairedLauncher)
+        pairedHold(inferredClient(pairedLauncher))
+    }
+
+    @Test fun anItemAndSoundWriterCannotExposeTheClientArgumentOnDifferentPasses() {
+        java("MeasuredEvent", measuredClientEvent)
+        for (inferred in listOf(false, true)) mixedHold(mixedLauncher(false, inferred))
+    }
+
+    @Test fun aPossibleOutputOverrideIsNotAssumedToBeAPlainClientGetter() {
+        val (_, source) = nativeClientProvider(true)
+        // This tests the parser's local dispatch graph, not SDK subclassability.
+        java("Catalog", """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            abstract class Catalog extends DataGenerator {
+                Catalog(java.nio.file.Path path, net.minecraft.WorldVersion version) {
+                    super(path, version, true);
+                }
+                @Override public abstract PackOutput getPackOutput();
+            }
+        """)
+        clientSelectionHeld(source, Forge1192ModelProvidersDatagen, "getPackOutput()")
+    }
+
+    @Test fun aOneArgumentGeneratorOverloadIsNotTheNativeGetter() {
+        val event = measuredClientEvent.replace("@Override public DataGenerator getGenerator()",
+            "public DataGenerator getGenerator(int selector)")
+        val file = java("MeasuredEvent", event)
+        assertEquals(pairedMove(pairedLauncher), pairedMove(inferredClient(pairedLauncher)))
+        assertEquals(event, file.readText())
+    }
+
+    @Test fun aProjectClientsUnrelatedGetterDoesNotChangeEitherWriter() {
+        val text = "package sample; class Other { Object getGenerator() { return null; } }"
+        val file = java("Other", text)
+        assertEquals(pairedMove(pairedLauncher), pairedMove(inferredClient(pairedLauncher)))
+        assertEquals(text, file.readText())
+    }
+
+    @Test fun anOverrideWithoutANativeWriterIsNotAClientMigration() {
+        java("MeasuredEvent", measuredClientEvent)
+        java("Register", "package sample; class Register { static void gather(MeasuredEvent event) {} }")
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        for (pass in listOf(Forge1192ModelProvidersDatagen, Forge1192SoundDefinitionsDatagen)) {
+            val dry = pass.analyze(root)
+            assertEquals(0, dry.errorCount)
+            assertEquals(0, dry.changeCount)
+            assertEquals(dry, pass.apply(root))
+        }
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
 }
