@@ -10,6 +10,7 @@ import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -44,7 +45,10 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             u.ast.findAll(ClassOrInterfaceDeclaration::class.java).none { it.nameAsString == fqn.substringAfterLast('.') }
     }
     private data class Edit(val first: Int, val last: Int, val after: String)
-    private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
+    private data class Binding(
+        val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr,
+        val typedClientPair: Boolean, val modelArm: BlockStmt?, val captured: NameExpr?
+    )
 
     private fun closedInferredModel(root: Path, provider: Unit, launcher: Unit, creation: ObjectCreationExpr): Boolean {
         val ancestor = nativeOwner(provider) ?: return false
@@ -145,6 +149,15 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
         val distinctWriters = providers.map { checkNotNull(nativeOwner(it)).key }.toSet().size == providers.size
         val inferredProof = if (providers.size == 1) "closed native owners and one direct inferred PackOutput use"
             else "closed native owners and one inferred root shared only by direct provider inputs"
+        // A registration count alone gives no evidence of the native roles.
+        val hooks = providers.map { checkNotNull(nativeOwner(it)).value }.toSet()
+        val roles = if (!distinctWriters) null else when (hooks) {
+            setOf("registerStatesAndModels", "addTranslations") -> "state and language"
+            setOf("registerModels", "addTranslations") -> "item and language"
+            setOf("registerStatesAndModels", "registerModels") -> "state and item"
+            setOf("registerStatesAndModels", "registerModels", "addTranslations") -> "state, item and language"
+            else -> null
+        }
         val bindings = mutableListOf<Binding>()
         for (p in providers) {
             val ctor = p.owner.constructors.singleOrNull() ?: return reject(p.path, "one constructor")
@@ -205,17 +218,28 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                     val register = creation.parentNode.orElse(null) as? MethodCallExpr ?: return reject(file, "registered directly")
                     val gen = register.scope.orElse(null) as? NameExpr ?: return reject(file, "actual DataGenerator receiver")
                     val flag = register.arguments.firstOrNull()
-                    val guard = flag is BooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
+                    val handoff = flag is NameExpr && language && providers.size == 1 &&
+                        Forge1192DatagenOutputBinding.capturedClientFlag(
+                            root, p.ast, u.ast, creation, flag, setOf(p.name), handoff = true)
+                    val guard = handoff || flag is BooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                         it.scope.orElse(null)?.toString() == eventParameter.nameAsString && it.arguments.isEmpty() &&
                             it.nameAsString in setOf("includeClient", "includeServer")
-                    } == true
+                    } == true || (flag is NameExpr && distinctWriters &&
+                        // Only one authenticated writer or a complete combination
+                        // already proved by this planner may use a saved decision.
+                        (roles != null || providers.size == 1) &&
+                        Forge1192DatagenOutputBinding.capturedClientFlag(
+                            root, p.ast, u.ast, creation, flag, providers.map { it.name }.toSet()))
                     if (!guard || register.nameAsString != "addProvider" || register.arguments.size != 2 ||
                         register.arguments[1] !== creation || (register.parentNode.orElse(null) !is ExpressionStmt))
                         return reject(file, "preserve native include gate")
                     if (creation.arguments.size != inputs.size) return reject(file,"exact native provider inputs")
                     val argUse = creation.arguments[0] as? NameExpr ?: return reject(file,"owned PackOutput variable")
                     val helperUse = if (language) null else (creation.arguments[1] as? NameExpr ?: return reject(file,"owned ExistingFileHelper variable"))
-                    val body = contained.body.orElse(null) ?: return reject(file, "event handler body")
+                    // Each supported model family must prove its own SDK
+                    // owner and hook before the shared scoped-arm check.
+                    val arm = Forge1192DatagenOutputBinding.wholeClientArm(contained, creation)
+                    val body = arm ?: contained.body.orElse(null) ?: return reject(file, "event handler body")
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
                     val generatorDecl = Forge1192DatagenOutputBinding.launcherLocal(u.ast, local, gen, generator, inferred)
@@ -230,6 +254,8 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                         return reject(file, "owned Forge launcher locals")
                     val helpers = if (language) emptyArray() else arrayOf(helperDecl)
                     val stable = when {
+                        arm != null -> Forge1192DatagenOutputBinding.stableClientArm(
+                            contained, creation, generatorDecl, output, helperDecl, arm)
                         !inferred -> Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, *helpers)
                         language -> Forge1192DatagenOutputBinding.stableInferredLanguage(contained, creation, generatorDecl, output)
                         else -> Forge1192DatagenOutputBinding.stableInferredModel(contained, creation, generatorDecl, output, helperDecl)
@@ -238,13 +264,33 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                     if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, u.import(generator) != null))
                         return reject(file, "unmigrated getPackOutput method reference")
                     if (!inferred && Forge1192DatagenOutputBinding.extraOutputInvocation(
-                            contained, requireNotNull(generatorDecl), requireNotNull(output)))
+                            contained, requireNotNull(generatorDecl), requireNotNull(output), body))
                         return reject(file, "unmigrated getPackOutput invocation")
-                    if (inferred && !closedInferredModel(root, p, u, creation))
+                    // Leave existing explicitly typed, method-local captures on
+                    // their original path. Never hoist a declaration out of an arm.
+                    val group = if (arm != null || inferred)
+                        Forge1192DatagenOutputBinding.clientGroup(register, arm) else null
+                    val modelArm = group?.takeIf { roles != null && it.second == providers.size }?.first
+                    if (arm != null) {
+                        // Language with a separate sound writer is still a
+                        // cross-pass transaction, never a stand-in for models.
+                        val shape = modelArm != null || (providers.size == 1 &&
+                            (group == null || (language && group.second == 2)))
+                        if (!shape || !Forge1192DatagenOutputBinding.closedClientArm(
+                                root, p.ast, u.ast, creation, requireNotNull(output), arm))
+                            return reject(file, when (hook) {
+                                "addTranslations" -> "closed client language registration and local output"
+                                "registerStatesAndModels" -> "closed client block-state registration and local output"
+                                else -> "closed client item registration and local output"
+                            })
+                    } else if (inferred && ((group != null && modelArm == null && (!language || group.second != 2)) ||
+                            !closedInferredModel(root, p, u, creation)))
                         return reject(file, inferredProof)
                     if (named && !Forge1192ItemModelNames.closed(root, content, p.ast, u.ast, superCall.arguments[1], register))
                         return refuseKey(p, "Keep the provider name, class hierarchy, registration count and cache key closed; a dynamic name changes read timing")
-                    localBindings += Binding(u, requireNotNull(output), argUse, gen)
+                    val typedPair = !inferred && (handoff || (group != null && modelArm == null))
+                    // Only capturedClientFlag admits a named guard above.
+                    localBindings += Binding(u, requireNotNull(output), argUse, gen, typedPair, modelArm, flag as? NameExpr)
                 }
             }
             if (localBindings.size != 1) return reject(p.path, "unique incoming provider construction")
@@ -255,8 +301,20 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
                 else "Transfer the genuine model writer to native DataGenerator with the same ExistingFileHelper",
                 "PackOutput", "DataGenerator", Confidence.HIGH, "forge1192-native-model-provider")
         }
+        // The actual constructors must be all the proved reads of the very
+        // same declaration. Separate handlers may use identical spellings.
+        val model = bindings.firstOrNull { it.modelArm != null }
+        if (model != null && (bindings.size != providers.size || bindings.any {
+                it.modelArm !== model.modelArm || it.unit !== model.unit || it.output !== model.output ||
+                    it.generator.nameAsString != model.generator.nameAsString
+            } || !Forge1192DatagenOutputBinding.onlyTagOutputReads(
+                model.unit.ast, model.output, bindings.map { it.argument })))
+            return reject(model.unit.path, "one scoped $roles output declaration")
+
         val shared = bindings.firstOrNull { it.output.type.isVarType }
-        val paired = shared?.let { rootBinding ->
+        // Only the language/sound handoff needs a cross-pass proof. In that
+        // case a declared output needs the same check as an inferred output.
+        val paired = bindings.singleOrNull()?.takeIf { it.typedClientPair } ?: shared?.let { rootBinding ->
             if (bindings.any { it.unit !== rootBinding.unit || it.output !== rootBinding.output ||
                     it.generator.nameAsString != rootBinding.generator.nameAsString })
                 return reject(rootBinding.unit.path, inferredProof)
@@ -279,7 +337,9 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             if (shared != null) {
                 val declaration = shared.output.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                     ?: return reject(u.path, "standalone inferred output")
-                val expected = "var ${shared.output.nameAsString} = ${shared.generator.nameAsString}.getPackOutput();"
+                val expected = Forge1192DatagenOutputBinding.inferredClientDeclaration(
+                    shared.output, shared.generator, shared.argument, shared.captured)
+                    ?: return reject(u.path, "exact inferred output declaration")
                 if (!edit(u, declaration, "", expected, flexibleWhitespace = true))
                     return reject(u.path, "exact inferred output declaration")
                 continue
@@ -319,7 +379,9 @@ internal object Forge1192ModelProvidersDatagen : Forge1192DatagenSourcePass {
             output[file] = updated
         }
         if (paired != null && !completesWithSound(root, content + output, paired))
-            return reject(paired.unit.path, inferredProof)
+            return reject(paired.unit.path, if (paired.argument.findAncestor(MethodCallExpr::class.java)
+                .orElse(null)?.arguments?.firstOrNull() is NameExpr) "complete native sound projection for a saved client decision"
+                else inferredProof)
         publish(output)
         return PassResult(name, changes, registeredRuleIds = if (audited)
             setOf(Forge1192ItemModelNames.ID, "forge1192-native-model-provider") else emptySet(),

@@ -2,12 +2,19 @@ package com.modporter.rules.backport
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -33,37 +40,81 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
     // Other writers may legitimately keep a lookup future for a later consumer.
     // Removing the final PackOutput import is not proof that the Forge 1.20.1
     // event getter disappeared. Inspect the final Java, not prior change counts.
-    private val lookupOwners = setOf("net.minecraftforge.data.event.GatherDataEvent",
+    private const val gather = "net.minecraftforge.data.event.GatherDataEvent"
+    private val lookupOwners = setOf(gather,
         "net.minecraft.core.HolderLookup", "java.util.concurrent.CompletableFuture")
 
-    private fun retainedLookup(parser: JavaParser, source: String): Boolean {
-        if ("getLookupProvider" !in source || "GatherDataEvent" !in source) return false
+    private fun retainedLookup(parser: JavaParser, source: String): String? {
+        if ("getLookupProvider" !in source || "GatherDataEvent" !in source) return null
         val parsed = parser.parse(source)
-        if (!parsed.isSuccessful) return false
-        val unit = parsed.result.orElse(null) ?: return false
-        if (unit.imports.any { it.isStatic || it.isAsterisk } || lookupOwners.any { owner ->
-                unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString != owner
-            }) return false
+        if (!parsed.isSuccessful) return null
+        val unit = parsed.result.orElse(null) ?: return null
+        fun imports(owner: String) =
+            unit.imports.singleOrNull { it.name.identifier == owner.substringAfterLast('.') }?.nameAsString == owner
+        if (unit.imports.any { it.isStatic || it.isAsterisk } || !imports(gather)) return null
+        val typedFuture = lookupOwners.all(::imports)
         val type = unit.types.singleOrNull()?.takeIf { it.isClassOrInterfaceDeclaration }?.asClassOrInterfaceDeclaration()
-            ?: return false
+            ?: return null
         if (type.isInterface || type.extendedTypes.isNotEmpty() || type.implementedTypes.isNotEmpty() ||
-            unit.findAll(TypeDeclaration::class.java).size != 1 || unit.findAll(TypeParameter::class.java).isNotEmpty()) return false
+            unit.findAll(TypeDeclaration::class.java).size != 1 || unit.findAll(TypeParameter::class.java).isNotEmpty()) return null
+        var residual: String? = null
         for (method in type.methods) {
             if (!method.isStatic) continue
             val event = method.parameters.singleOrNull()?.takeIf { !it.isVarArgs && it.type.asString() == "GatherDataEvent" }
                 ?: continue
             val body = method.body.orElse(null) ?: continue
-            for (statement in body.statements) {
-                val expr = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
-                val local = expr.variables.singleOrNull() ?: continue
-                if (local.type.asString() != "CompletableFuture<HolderLookup.Provider>") continue
-                val call = local.initializer.orElse(null) as? MethodCallExpr ?: continue
-                val receiver = call.scope.orElse(null) as? NameExpr ?: continue
-                if (receiver.nameAsString == event.nameAsString && call.nameAsString == "getLookupProvider" &&
-                    call.arguments.isEmpty() && !call.typeArguments.isPresent) return true
+            // A lambda captures the same parameter. A method or field in an
+            // anonymous body may bind an unrelated member with that spelling.
+            // Constructor arguments still belong to the enclosing method.
+            fun belongsToHandler(expression: Expression): Boolean {
+                var child: Node = expression
+                while (child !== body) {
+                    val parent = child.parentNode.orElse(null) ?: return false
+                    if (parent is MethodDeclaration || parent is TypeDeclaration<*> ||
+                        (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === child } == true))
+                        return false
+                    child = parent
+                }
+                return true
+            }
+            for (use in body.findAll(Expression::class.java)) {
+                val receiver = when (use) {
+                    is MethodCallExpr -> {
+                        if (use.nameAsString != "getLookupProvider" || use.arguments.isNotEmpty() ||
+                            use.typeArguments.isPresent) continue
+                        (use.scope.orElse(null) as? NameExpr)?.nameAsString
+                    }
+                    is MethodReferenceExpr -> {
+                        if (use.identifier != "getLookupProvider" || use.typeArguments.isPresent) continue
+                        // JavaParser may represent a bare receiver as a TypeExpr.
+                        when (val scope = use.scope) {
+                            is NameExpr -> scope.nameAsString
+                            is TypeExpr -> (scope.type as? ClassOrInterfaceType)?.takeIf {
+                                !it.scope.isPresent && !it.typeArguments.isPresent && it.annotations.isEmpty()
+                            }?.nameAsString
+                            else -> null
+                        }
+                    }
+                    else -> continue
+                }
+                if (receiver != event.nameAsString || !belongsToHandler(use)) continue
+                val local = use.parentNode.orElse(null) as? VariableDeclarator
+                val expr = local?.parentNode?.orElse(null) as? VariableDeclarationExpr
+                val statement = expr?.parentNode?.orElse(null) as? ExpressionStmt
+                if (local != null && local.initializer.orElse(null) === use && expr?.variables?.singleOrNull() === local &&
+                    statement?.parentNode?.orElse(null) === body) {
+                    if (use is MethodReferenceExpr) return "retained lookup method reference"
+                    if (local.type.isVarType ||
+                        (typedFuture && local.type.asString() == "CompletableFuture<HolderLookup.Provider>"))
+                        return "retained lookup future"
+                }
+                // Keep the prior direct-local reason if one is also present.
+                // A symbol used in a deferred expression need never run.
+                if (residual == null) residual = if (use is MethodReferenceExpr)
+                    "retained lookup method reference" else "retained lookup invocation"
             }
         }
-        return false
+        return residual
     }
 
     override fun analyze(projectDir: Path) = run(projectDir, false)
@@ -80,10 +131,12 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
         fun reject(path: Path, why: String) =
             PassResult(name, emptyList(), errors = listOf("Unproved native datagen source ($why): $path"))
         fun noPackOutput(sources: Map<Path, String>): PassResult {
-            val retained = sources.entries.firstOrNull { retainedLookup(parser, it.value) }?.key
+            val retained = sources.entries.firstNotNullOfOrNull { (path, source) ->
+                retainedLookup(parser, source)?.let { path to it }
+            }
             if (retained != null && Forge1192DatagenOutputBinding.defaultLauncher(projectDir) &&
                 Forge1192NativeOwnerCensus.conflict(projectDir, lookupOwners, closedJavaTree = true) == null)
-                return reject(retained, "GatherDataEvent.getLookupProvider() is unavailable on Forge 1.19.2; retained lookup future")
+                return reject(retained.first, "GatherDataEvent.getLookupProvider() is unavailable on Forge 1.19.2; ${retained.second}")
             return PassResult(name, emptyList())
         }
         val raw = Forge1192DatagenSourcePass.readSources(projectDir)
@@ -212,10 +265,13 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
         // A dry run sees the unmodified inputs; do not count prior model edits twice.
         val owner = Forge1192ModelProvidersDatagen
         val earlier = prior.singleOrNull { it.passName == owner.name }
-        if (earlier != null) return reject(java, "residual unproved model or launcher binding")
+        // Both the residual dry-run graph and an incomplete direct proof lack
+        // the same complete model certificate. Neither permits fallback edits.
+        val uncertified = "dedicated model provider has not certified this complete graph"
+        if (earlier != null) return reject(java, uncertified)
         val proof = owner.analyze(projectDir)
         if (proof.errorCount != 0 || proof.changes.map { it.file }.toSet() != pending.keys)
-            return reject(java, "dedicated model provider has not certified this complete graph")
+            return reject(java, uncertified)
         val result = if (write) owner.apply(projectDir) else proof
         return result.copy(passName = name)
     }

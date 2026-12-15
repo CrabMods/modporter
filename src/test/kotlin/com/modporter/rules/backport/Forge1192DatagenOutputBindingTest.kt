@@ -2615,4 +2615,2629 @@ class Forge1192DatagenOutputBindingTest {
             observedLookup(guardedTags(inferRemaining(inferredPair), block), measuredEvent)
         }
     }
+
+    private fun wholeServerArm(source: String): String {
+        val lines = guardedTags(source, true).lines()
+        val i = lines.indexOf("        if (event.includeServer()) {")
+        check(i >= 5 && lines[i - 5].endsWith("gather(GatherDataEvent event) {"))
+        val locals = lines.subList(i - 4, i).map { "    $it" }
+        return (lines.take(i - 4) + lines[i] + locals + lines.drop(i + 1)).joinToString("\n")
+    }
+
+    private fun moveWholeServerArm(source: String, entity: Boolean): Map<Path, String> {
+        val control = if (entity) moveAmbient(source) else moveFluid(source)
+        if (entity) java("AmbientTags", ambientWriter) else fluidWriter()
+        val handler = if (entity) ambientLauncher(source) else source
+        val file = java("Register", wholeServerArm(handler))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val stages = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(stages, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(stages).run(root).passResults)
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        val wanted = wholeServerArm(control.getValue(file))
+        assertEquals(control + (file to wanted), after)
+        val body = after.getValue(file).substringAfter("gather(GatherDataEvent event) {")
+        assertTrue(body.trimStart().startsWith("if (event.includeServer()) {"))
+        assertTrue(body.indexOf(".getGenerator()") < body.indexOf(".getExistingFileHelper()"))
+        assertTrue(body.indexOf(".getExistingFileHelper()") < body.indexOf(".addProvider(true, new "))
+        assertEquals(0, Pipeline(stages, dryRun = true).run(root).totalChanges)
+        return after
+    }
+
+    @Test fun conditionalTagLocalsCannotEscapeAboveTheServerGate() {
+        val typed = moveWholeServerArm(typedFluid, true)
+        for (source in listOf(shortFluid, inferredPair)) assertEquals(typed, moveWholeServerArm(source, true))
+    }
+
+    @Test fun conditionalFluidLocalsKeepTheInferredGeneratorAndHelperInside() {
+        val typed = moveWholeServerArm(typedFluid, false)
+        val file = root.resolve("src/main/java/sample/Register.java")
+        val expected = typed + (file to inferRemaining(typed.getValue(file)))
+        assertEquals(expected, moveWholeServerArm(inferRemaining(inferredPair), false))
+    }
+
+    private fun rejectWholeArm(transform: (String) -> List<String>) {
+        defaultBuild()
+        java("AmbientTags", ambientWriter)
+        for (source in listOf(typedFluid, shortFluid, inferredPair)) {
+            val before = wholeServerArm(ambientLauncher(source))
+            for (variant in transform(before)) {
+                assertTrue(variant != before)
+                inferredBlocked(variant, Forge1192BuiltinTagsDatagen)
+            }
+        }
+    }
+
+    @Test fun armLocalReadersAndAdditionalOperationsKeepEveryDeclaration() {
+        rejectWholeArm { source ->
+            listOf("Object retained = output;", "Object copy = lookup;",
+                "java.util.function.Supplier<?> fn = output::toString;", "files.toString();").map {
+                source.replace("gen.addProvider(", "$it\n            gen.addProvider(")
+            }
+        }
+    }
+
+    @Test fun armLocalDeclarationsNeedTheActualServerGateAndNoElse() {
+        rejectWholeArm { source ->
+            val end = "        }\n    }"
+            listOf(source.replace("event.includeServer()", "event.includeClient()"),
+                source.replace("event.includeServer()", "event.includeServer() && event != null"),
+                source.replace("gen.addProvider(true,", "gen.addProvider(false,"),
+                source.replace(end, "        } else {\n            event.toString();\n$end"))
+        }
+    }
+
+    @Test fun scopedLocalsStillProveTheirEventAndFinalRegistration() {
+        rejectWholeArm { source ->
+            listOf(source.replace("event.getExistingFileHelper()", "other.getExistingFileHelper()"),
+                source.replace("event.getLookupProvider()", "other.getLookupProvider()"),
+                source.replace("gen.addProvider(", "other.addProvider("),
+                source.replace("gen.addProvider(", "if (event != null) gen.addProvider("))
+        }
+    }
+
+    @Test fun guardedLookupsStillRespectAnObservableOverride() {
+        for (source in listOf(typedFluid, shortFluid, inferRemaining(inferredPair))) {
+            observedLookup(wholeServerArm(source), measuredEvent)
+        }
+    }
+
+    private fun twoTagRegistrations(source: String, waterFirst: Boolean = false): String {
+        val water = source.lines().single { it.trimStart().startsWith("gen.addProvider(") }
+        val ambient = ambientLauncher(water)
+        check(water != ambient)
+        return source.replace(water, if (waterFirst) "$water\n$ambient" else "$ambient\n$water")
+    }
+
+    private fun applyBoth(source: String, waterFirst: Boolean): Map<Path, String> {
+        defaultBuild()
+        val water = fluidWriter()
+        val ambient = java("AmbientTags", ambientWriter)
+        val caller = java("Register", twoTagRegistrations(source, waterFirst))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(4, 0), dry.passResults.map { it.changeCount })
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val after = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(before.keys, after.keys)
+        for (writer in listOf(water, ambient)) {
+            assertTrue("protected void addTags()" in after.getValue(writer))
+            assertEquals(before.getValue(writer).substringAfter("HolderLookup.Provider unused) {"),
+                after.getValue(writer).substringAfter("void addTags() {"))
+        }
+        val registrations = after.getValue(caller).lines().filter { "addProvider" in it }
+        val expected = before.getValue(caller).lines().filter { "addProvider" in it }
+            .map { it.replace("(output, lookup, files)", "(gen, files)") }
+        assertEquals(2, expected.size)
+        assertEquals(expected, registrations)
+        assertTrue(registrations.all { "gen.addProvider(event.includeServer(), new " in it })
+        assertTrue("getPackOutput" !in after.getValue(caller) && "getLookupProvider" !in after.getValue(caller))
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        return after
+    }
+
+    @Test fun oneOutputAndOneLookupCanFeedTwoClosedStaticRegistrations() {
+        val typed = applyBoth(typedFluid, false)
+        assertEquals(typed, applyBoth(shortFluid, false))
+        assertEquals(typed, applyBoth(inferredPair, false))
+    }
+
+    @Test fun encounterOrderIsNotDeclarationOrderAndNeitherGateIsCollapsed() {
+        val typed = applyBoth(typedFluid, true)
+        assertEquals(typed, applyBoth(inferredPair, true))
+        val file = root.resolve("src/main/java/sample/Register.java")
+        val expected = typed + (file to inferRemaining(typed.getValue(file)))
+        assertEquals(expected, applyBoth(inferRemaining(inferredPair), true))
+    }
+
+    private fun refuseBoth(variants: (String) -> List<String>) {
+        defaultBuild()
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        val source = twoTagRegistrations(inferredPair)
+        for (text in variants(source)) {
+            assertTrue(text != source)
+            inferredBlocked(text, Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun referencesOrEscapingReadsCannotRetireEitherInputOfThePair() {
+        refuseBoth { source ->
+            listOf("Object saved = output;", "Object future = lookup;",
+                "java.util.function.Supplier<?> observe = output::toString;",
+                "java.util.function.Supplier<?> join = lookup::join;").map { line ->
+                source.replace("    }\n}", "        $line\n    }\n}")
+            }
+        }
+    }
+
+    @Test fun separateRootsOrFuturesDoNotFormOneObservedPair() {
+        refuseBoth { source ->
+            val call = "        gen.addProvider(event.includeServer(), new WaterTags("
+            listOf(source.replace(call, "        var other = event.getLookupProvider();\n$call")
+                .replace("WaterTags(output, lookup,", "WaterTags(output, other,"),
+                source.replace(call, "        var second = gen.getPackOutput();\n$call")
+                    .replace("WaterTags(output,", "WaterTags(second,"),
+                source.replace(call, "        ExistingFileHelper peer = event.getExistingFileHelper();\n$call")
+                    .replace("WaterTags(output, lookup, files)", "WaterTags(output, lookup, peer)"))
+        }
+    }
+
+    @Test fun sharingAnOutputDoesNotAuthorizeAnAdditionalOperationOrAChangedGuard() {
+        refuseBoth { source ->
+            val call = "        gen.addProvider(event.includeServer(), new WaterTags("
+            listOf(source.replace(call, "        files.toString();\n$call"),
+                source.replace(call, "        if (event.includeServer()) " + call.trimStart()),
+                source.replace(call, call.replace("event.includeServer()", "event.includeClient()")))
+        }
+    }
+
+    @Test fun bothWriterBodiesMustProveStaticEntriesBeforeEitherMoves() {
+        defaultBuild()
+        val water = fluidWriter()
+        java("AmbientTags", ambientWriter)
+        val original = water.readText()
+        val pair = twoTagRegistrations(inferredPair)
+        java("CustomTags", """
+            package sample;
+            import net.minecraft.tags.FluidTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.level.material.Fluid;
+            final class CustomTags {
+                static final TagKey<Fluid> WATER = FluidTags.WATER;
+                static Fluid resolve(Fluid value) { return value; }
+            }
+        """)
+        for (change in listOf(original.replace("Fluids.WATER", "CustomTags.resolve(Fluids.WATER)"),
+            original.replace("FluidTags.WATER", "CustomTags.WATER"),
+            original.replace("Fluids.WATER", "net.minecraft.world.level.material.Fluids.WATER"))) {
+            water.writeText(change)
+            inferredBlocked(pair, Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun oneVirtualLookupOverrideHoldsTheEntireTagTransaction() {
+        java("AmbientTags", ambientWriter)
+        observedLookup(twoTagRegistrations(inferredPair), measuredEvent)
+    }
+
+    @Test fun identicallyNamedLocalsInDifferentHandlersAreNotTheSameCapture() {
+        defaultBuild()
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        java("Separate", inferredPair.replace("class Register", "class Separate"))
+        inferredBlocked(ambientLauncher(inferredPair), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun aSecondProviderForTheSameRegistryDoesNotJoinTheMixedPair() {
+        defaultBuild()
+        val water = fluidWriter()
+        java("OtherWater", water.readText().replace("WaterTags", "OtherWater"))
+        val sameOwner = twoTagRegistrations(inferredPair).replace("new AmbientTags(", "new OtherWater(")
+        inferredBlocked(sameOwner, Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun aNamesakeGetterIsNotAVirtualDispatchOfTheGenerator() {
+        val peer = java("Catalog", "package sample; class Catalog { Object getPackOutput() { return this; } }")
+        val moved = applyBoth(inferredPair, false)
+        assertEquals("package sample; class Catalog { Object getPackOutput() { return this; } }", moved.getValue(peer))
+        // Parser-level dispatch precondition only. Do not assume the local
+        // hierarchy is valid or bind a getter on an unknown receiver.
+        java("Catalog", """
+            package sample;
+            import net.minecraft.data.DataGenerator;
+            import net.minecraft.data.PackOutput;
+            abstract class Catalog extends DataGenerator {
+                protected Catalog(java.nio.file.Path path, net.minecraft.WorldVersion version) {
+                    super(path, version, true);
+                }
+                public int reads;
+                @Override public PackOutput getPackOutput() {
+                    reads++;
+                    return super.getPackOutput();
+                }
+            }
+        """)
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        inferredBlocked(twoTagRegistrations(inferredPair), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun oneCustomEventGeneratorMustNotDelayAnUnprovedGetter() {
+        defaultBuild()
+        fluidWriter()
+        java("AmbientTags", ambientWriter)
+        val derived = measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();")
+        assertTrue("DataGenerator getGenerator()" in derived && "getLookupProvider" !in derived)
+        java("MeasuredEvent", derived)
+        inferredBlocked(twoTagRegistrations(inferredPair), Forge1192BuiltinTagsDatagen)
+    }
+
+    private fun guardedClient(code: String, block: Boolean): String {
+        val line = code.lines().single { it.trimStart().startsWith("producer.addProvider(") }
+        val call = line.trimStart().replace("request.includeClient(), new ", "true, new ")
+        check(call.startsWith("producer.addProvider(true, new "))
+        val condition = "        if (request.includeClient())"
+        return code.replace(line, if (block) "$condition {\n            $call\n        }" else "$condition $call")
+    }
+
+    private fun sameGuardedClient(language: Boolean, block: Boolean) {
+        val (writer, declared) = if (language) nativeClientProvider(true) else chimes() to soundLauncher
+        val provider = writer.readText()
+        val pass = if (language) Forge1192ModelProvidersDatagen else Forge1192SoundDefinitionsDatagen
+        val passes = listOf(pass, Forge1192DataProviders)
+        val file = root.resolve("src/main/java/sample/Register.java")
+        fun move(source: String): Map<Path, String> {
+            writer.writeText(provider)
+            java("Register", source)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+            assertEquals(0, dry.totalSkipped)
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            val after = Forge1192DatagenSourcePass.readSources(root)
+            val expected = inferredClient(source)
+                .replace("var pack = producer.getPackOutput();", "")
+                .replace("new Labels(pack)", "new Labels(producer)")
+                .replace("new Chimes(pack, assets)", "new Chimes(producer, assets)")
+            assertEquals(mapOf(file to expected, writer to provider.replace("PackOutput", "DataGenerator")), after)
+            val gateAt = expected.indexOf("if (request.includeClient())")
+            assertTrue(expected.indexOf("request.getGenerator()") in 0 until gateAt)
+            if (!language) assertTrue(expected.indexOf("request.getExistingFileHelper()") in 0 until gateAt)
+            assertTrue(expected.indexOf("producer.addProvider(true, new ") > gateAt)
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return after
+        }
+        val typed = guardedClient(declared, block)
+        val original = move(typed)
+        val inferred = inferredClient(typed)
+        assertEquals(original, move(inferred))
+        val both = inferInputs(inferred, true, !language)
+        assertEquals(original + (file to inferInputs(original.getValue(file), true, !language)), move(both))
+    }
+
+    @Test fun aSingleTranslationRegistrationKeepsItsClientGuardAndLocale() {
+        sameGuardedClient(true, true)
+        sameGuardedClient(true, false)
+    }
+
+    @Test fun soundConstructionStaysConditionalAndItsHelperStaysUnconditional() {
+        sameGuardedClient(false, false)
+        sameGuardedClient(false, true)
+    }
+
+    private fun rejectGuardedClient(language: Boolean, variants: (String) -> List<String>) {
+        val (_, declared) = if (language) nativeClientProvider(true) else chimes() to soundLauncher
+        val pass = if (language) Forge1192ModelProvidersDatagen else Forge1192SoundDefinitionsDatagen
+        val source = guardedClient(inferredClient(declared), true)
+        for (case in variants(source)) {
+            assertTrue(case != source)
+            inferredBlocked(case, pass)
+        }
+    }
+
+    @Test fun anElseArmOrANonClientConditionHoldsTheTranslationGraph() {
+        rejectGuardedClient(true) { code ->
+            listOf(code.replace("\n        }\n", "\n        } else { producer.toString(); }\n"),
+                code.replace("if (request.includeClient())", "if (request.includeServer())"),
+                code.replace("request.includeClient()", "request.includeClient() && request.includeServer()"),
+                code.replace("addProvider(true,", "addProvider(false,"))
+        }
+    }
+
+    @Test fun aSeparateOperationIsNotJustAGuardForOneSoundRegistration() {
+        rejectGuardedClient(false) { code ->
+            listOf(code.replace("if (request", "assets.toString();\n        if (request"),
+                code.replace("            producer.addProvider", "            assets.toString();\n            producer.addProvider"),
+                code.replace("addProvider(true,", "addProvider(request.includeClient(),"))
+        }
+    }
+
+    @Test fun retainedClientOutputOrGeneratorReferencesHoldBothFiles() {
+        rejectGuardedClient(false) { code ->
+            listOf("pack::toString", "producer::getPackOutput").map { target ->
+                code.replace("if (request", "java.util.function.Supplier<?> value = $target;\n        if (request")
+            }
+        }
+    }
+
+    @Test fun aDifferentClientHelperCannotParticipateInTheProof() {
+        rejectGuardedClient(false) { code ->
+            val declared = code.replace("    static void gather",
+                "    static ExistingFileHelper choose(ExistingFileHelper original) { return original; }\n    static void gather")
+            listOf(declared.replace("request.getExistingFileHelper()", "choose(request.getExistingFileHelper())"),
+                declared.replace("Chimes(pack, assets)", "Chimes(pack, choose(assets))"))
+        }
+    }
+
+    @Test fun clientGuardDoesNotOptOtherModelFamiliesIntoANewRoute() {
+        val (writer, declared) = nativeClientProvider(false)
+        // The stock state hook is covered separately. A helper-taking
+        // constructor alone does not prove a custom second hook.
+        val original = writer.readText()
+        val extra = original.replace("    @Override", "    protected void registerModels() {}\n    @Override")
+        assertTrue(extra != original)
+        writer.writeText(extra)
+        inferredBlocked(guardedClient(inferredClient(declared), true))
+    }
+
+    @Test fun aCustomClientGeneratorIsNotKnownToHaveAStockGetter() {
+        val (_, declared) = nativeClientProvider(true)
+        val event = measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();")
+        java("MeasuredEvent", event)
+        inferredBlocked(guardedClient(inferredClient(declared), false))
+    }
+    private fun clientPairSource(soundFirst: Boolean = false): String {
+        val calls = if (soundFirst) listOf(soundCall, labelCall) else listOf(labelCall, soundCall)
+        val block = calls.joinToString("\n") { "    " + it.replace("request.includeClient(),", "true,") }
+        return soundLauncher.replace(soundCall, "        if (request.includeClient()) {\n$block\n        }")
+    }
+
+    @Test fun aGuardedLanguageAndSoundPairRetainsOneConditionAndBothOrders() {
+        for (soundFirst in listOf(false, true)) {
+            val typed = clientPairSource(soundFirst)
+            val result = pairedMove(typed)
+            assertEquals(result, pairedMove(inferredClient(typed)))
+            val text = result.getValue(root.resolve("src/main/java/sample/Register.java"))
+            val gate = "if (request.includeClient())"
+            assertEquals(text.indexOf(gate), text.lastIndexOf(gate))
+            assertTrue(text.indexOf("request.getExistingFileHelper()") in 0 until text.indexOf(gate))
+            assertTrue(text.indexOf("producer.addProvider(true,") > text.indexOf(gate))
+            assertEquals(soundFirst, text.indexOf("new Chimes(") < text.indexOf("new Labels("))
+        }
+    }
+
+    @Test fun aGuardedPairCanKeepExplicitOrInferredHelperAndGeneratorDeclarations() {
+        for (generator in listOf(false, true)) for (helper in listOf(false, true)) {
+            if (generator || helper)
+                pairedMove(inferInputs(inferredClient(clientPairSource(true)), generator, helper))
+        }
+    }
+
+    @Test fun onlyTheClosedClientPairMayShareTheBranch() {
+        val source = inferredClient(clientPairSource())
+        listOf(
+            source.replace("if (request.includeClient())", "if (request.includeServer())"),
+            source.replace("        }\n", "        } else { producer.toString(); }\n"),
+            source.replace("true, new Chimes", "false, new Chimes"),
+            source.replace("true, new Labels", "request.includeClient(), new Labels"),
+            source.replace("        }\n", "            assets.toString();\n        }\n"),
+            source.replace("        }\n", "            java.util.function.Supplier<?> saved = pack::toString;\n        }\n")
+        ).forEach { check(it != source); pairedHold(it) }
+    }
+
+    @Test fun anUnprovedSoundWriterKeepsBothGuardedWritersUnchanged() {
+        val source = inferredClient(clientPairSource())
+        pairedHold(source) { it.replace("final class Chimes", "class Chimes") }
+        pairedHold(source) { it.replace("super(output, \"sample\"", "super(output, \"sample\".trim()") }
+        pairedHold(source.replace("Chimes(pack, assets)", "Chimes(pack, request.getExistingFileHelper())"))
+    }
+
+    @Test fun theGuardedReadersCannotBelongToDifferentRoots() {
+        val source = inferredClient(clientPairSource())
+        pairedHold(source.replace("if (request", "DataGenerator other = request.getGenerator();\n        if (request")
+            .replace("producer.addProvider(true, new Chimes", "other.addProvider(true, new Chimes"))
+        pairedHold(source.replace("if (request", "var other = producer.getPackOutput();\n        if (request")
+            .replace("new Chimes(pack,", "new Chimes(other,"))
+    }
+
+    @Test fun theGuardDoesNotConcealAnOverriddenGeneratorGetter() {
+        val event = measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();")
+        java("MeasuredEvent", event)
+        pairedHold(inferredClient(clientPairSource(true)))
+    }
+
+    @Test fun projectedLanguageMustBeProvedFromTheActualCurrentSources() {
+        val source = inferredClient(clientPairSource()).replace("Labels(pack)", "Labels(producer)")
+        val file = pairedProject(source)
+        val language = file.resolveSibling("Labels.java")
+        val verified = language.readText().replace("PackOutput", "DataGenerator")
+        language.writeText(verified)
+        val sound = Forge1192SoundDefinitionsDatagen
+        val projected = sound.analyze(root)
+        assertEquals(0, projected.errorCount)
+        assertEquals(2, projected.changeCount)
+        for (broken in listOf(
+            verified.replace("net.minecraftforge.common.data.LanguageProvider", "custom.LanguageProvider"),
+            verified.replace("net.minecraft.data.DataGenerator", "custom.DataGenerator"),
+            verified.replace("super(root,", "super(null,"),
+            verified.replace("final class Labels", "class Labels")
+        )) {
+            check(broken != verified)
+            language.writeText(broken)
+            inferredBlocked(source, sound)
+        }
+        language.writeText(verified)
+        inferredBlocked(source.replace("package sample;", "package sample;\nimport other.Labels;"), sound)
+    }
+
+    @Test fun aGuardedSoundProjectionRequiresTheCompleteCurrentModelPlan() {
+        val source = inferredClient(clientPairSource(true))
+        val file = pairedProject(source)
+        val modelPlan = Forge1192ModelProvidersDatagen.analyze(root)
+        val sound = Forge1192SoundDefinitionsDatagen
+        assertEquals(2, modelPlan.changeCount)
+        assertEquals(2, sound.analyze(root, listOf(modelPlan)).changeCount)
+        for (plans in listOf(emptyList(), listOf(modelPlan, modelPlan),
+            listOf(modelPlan.copy(changes = modelPlan.changes.take(1))))) {
+            val rejected = sound.analyze(root, plans)
+            assertTrue(rejected.errorCount > 0 && rejected.changes.isEmpty())
+        }
+        file.writeText(source.replace("true, new Labels", "false, new Labels"))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val stale = sound.analyze(root, listOf(modelPlan))
+        assertTrue(stale.errorCount > 0 && stale.changes.isEmpty())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+    private fun scopedClient(source: String): String {
+        val first = source.indexOf("        DataGenerator producer = request.getGenerator();")
+        val call = source.lines().single { it.trimStart().startsWith("producer.addProvider(") }
+        val last = source.indexOf(call)
+        check(first > 0 && last > first)
+        val declarations = source.substring(first, last).trimEnd('\n').lines().joinToString("\n") { "    $it" }
+        val registration = call.replace("request.includeClient(), new ", "true, new ")
+        return source.replaceRange(first, last + call.length,
+            "        if (request.includeClient()) {\n$declarations\n    $registration\n        }")
+    }
+
+    private fun scopedClientMoves(language: Boolean) {
+        val (writer, declared) = if (language) nativeClientProvider(true) else chimes() to soundLauncher
+        val provider = writer.readText()
+        val pass = if (language) Forge1192ModelProvidersDatagen else Forge1192SoundDefinitionsDatagen
+        val passes = listOf(pass, Forge1192DataProviders)
+        fun move(source: String): Map<Path, String> {
+            writer.writeText(provider)
+            val file = java("Register", source)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(0, dry.totalSkipped)
+            assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            val after = Forge1192DatagenSourcePass.readSources(root)
+            val expected = inferredClient(source)
+                .replace("var pack = producer.getPackOutput();", "")
+                .replace("new Labels(pack)", "new Labels(producer)")
+                .replace("new Chimes(pack, assets)", "new Chimes(producer, assets)")
+            assertEquals(mapOf(writer to provider.replace("PackOutput", "DataGenerator"), file to expected), after)
+            val gate = expected.indexOf("if (request.includeClient())")
+            val getter = expected.indexOf("request.getGenerator()")
+            val register = expected.indexOf("producer.addProvider(true, new ")
+            assertTrue(gate in 0 until getter && getter < register)
+            if (!language) assertTrue(expected.indexOf("request.getExistingFileHelper()") in getter until register)
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return after
+        }
+        val typed = scopedClient(declared)
+        val inferred = inferredClient(typed)
+        val result = move(typed)
+        assertEquals(result, move(inferred))
+        val file = root.resolve("src/main/java/sample/Register.java")
+        assertEquals(result + (file to inferInputs(result.getValue(file), true, !language)),
+            move(inferInputs(inferred, true, !language)))
+    }
+
+    @Test fun aClientOnlyTranslationKeepsItsGeneratorAcquisitionInsideTheBranch() {
+        scopedClientMoves(true)
+    }
+
+    @Test fun aClientOnlySoundWriterDoesNotAcquireItsHelperOnTheFalseEdge() {
+        scopedClientMoves(false)
+    }
+
+    @Test fun anElseOrDifferentSelectorIsNotAClosedClientTransaction() {
+        val (_, declared) = nativeClientProvider(true)
+        val block = scopedClient(declared)
+        for (text in listOf(block, inferredClient(block))) {
+            inferredBlocked(text.replace("        }\n", "        } else { request.toString(); }\n"))
+            inferredBlocked(text.replace("request.includeClient()", "request.includeServer()"))
+            inferredBlocked(text.replace("request.includeClient()", "request.includeClient() && request.includeServer()"))
+            inferredBlocked(text.replace("addProvider(true,", "addProvider(false,"))
+        }
+    }
+
+    @Test fun retainedClientReferencesAndExtraOperationsHoldTheLocalSoundWriter() {
+        chimes()
+        val block = scopedClient(soundLauncher)
+        for (text in listOf(block, inferredClient(block))) for (extra in listOf(
+            "java.util.function.Supplier<?> saved = pack::toString;",
+            "java.util.function.Supplier<?> deferred = producer::getPackOutput;",
+            "assets.toString();"
+        )) {
+            inferredBlocked(text.replace("producer.addProvider", "$extra\n            producer.addProvider"),
+                Forge1192SoundDefinitionsDatagen)
+        }
+    }
+
+    @Test fun aClientBlockDoesNotBorrowGeneratorDeclarationsFromOutside() {
+        val (_, declared) = nativeClientProvider(true)
+        val block = scopedClient(declared)
+        val moved = block.replace("            DataGenerator producer = request.getGenerator();\n", "")
+            .replace("        if (request", "        DataGenerator producer = request.getGenerator();\n        if (request")
+        for (text in listOf(moved, inferredClient(moved))) inferredBlocked(text)
+    }
+
+    @Test fun aScopedSoundWriterStillNeedsTheLiteralNamespaceAndOriginalHelper() {
+        val writer = chimes()
+        val block = scopedClient(soundLauncher)
+        for (text in listOf(block, inferredClient(block)))
+            inferredBlocked(text.replace("Chimes(pack, assets)", "Chimes(pack, request.getExistingFileHelper())"),
+                Forge1192SoundDefinitionsDatagen)
+        writer.writeText(writer.readText().replace("super(output, \"sample\",", "super(output, \"sample\".trim(),"))
+        for (text in listOf(block, inferredClient(block)))
+            inferredBlocked(text, Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aConditionalGetterCannotBeAssumedToBeStockForACustomEventSubclass() {
+        val (_, declared) = nativeClientProvider(true)
+        val event = measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();")
+        java("MeasuredEvent", event)
+        val block = scopedClient(declared)
+        for (text in listOf(block, inferredClient(block))) inferredBlocked(text)
+    }
+
+    @Test fun unsupportedModelCallbacksDoNotAcquireScopedClientEligibility() {
+        val (writer, declared) = nativeClientProvider(false)
+        val original = writer.readText()
+        val extra = original.replace("    @Override", "    public void run(Runnable r) { r.run(); }\n    @Override")
+        assertTrue(extra != original)
+        writer.writeText(extra)
+        val block = scopedClient(declared)
+        for (text in listOf(block, inferredClient(block))) inferredBlocked(text)
+    }
+
+    private fun scopedClientPair(soundFirst: Boolean = false): String {
+        val source = clientPairSource(soundFirst)
+        val start = source.indexOf("        DataGenerator producer =")
+        val gate = "        if (request.includeClient()) {"
+        val end = source.indexOf(gate)
+        check(start > 0 && end > start)
+        val declarations = source.substring(start, end).trimEnd('\n').lines().joinToString("\n") { "    $it" }
+        return source.replaceRange(start, end + gate.length, "$gate\n$declarations")
+    }
+
+    @Test fun aWholeClientPairReadsTheSharedRootOnlyAfterItsSoleGate() {
+        for (soundFirst in listOf(false, true)) {
+            val typed = scopedClientPair(soundFirst)
+            val result = pairedMove(typed)
+            assertEquals(result, pairedMove(inferredClient(typed)))
+            val text = result.getValue(root.resolve("src/main/java/sample/Register.java"))
+            val gate = text.indexOf("request.includeClient()")
+            val getter = text.indexOf("request.getGenerator()")
+            val helper = text.indexOf("request.getExistingFileHelper()")
+            assertTrue(gate in 0 until getter && getter < helper && helper < text.indexOf("producer.addProvider("))
+            assertEquals(gate, text.lastIndexOf("request.includeClient()"))
+            assertEquals(soundFirst, text.indexOf("new Chimes(") < text.indexOf("new Labels("))
+            assertEquals(0, Pipeline(pairedPasses, dryRun = true).run(root).totalChanges)
+        }
+    }
+
+    @Test fun scopedClientPairsRetainTheOriginalGeneratorAndHelperDeclarationKinds() {
+        val source = inferredClient(scopedClientPair(true))
+        for (generator in listOf(false, true)) for (helper in listOf(false, true)) {
+            if (generator || helper) pairedMove(inferInputs(source, generator, helper))
+        }
+    }
+
+    @Test fun anOpenSoundWriterMustNotPublishAClosedScopedLanguageHalf() {
+        val typed = scopedClientPair()
+        for (source in listOf(typed, inferredClient(typed))) {
+            pairedHold(source) { it.replace("final class Chimes", "class Chimes") }
+            pairedHold(source) { it.replace("super(output, \"sample\"", "super(output, \"sample\".trim()") }
+        }
+    }
+
+    @Test fun scopedClientPairsKeepBothOriginalWritersOnAnyUnconsumedRead() {
+        val typed = scopedClientPair()
+        for (source in listOf(typed, inferredClient(typed))) {
+            for (read in listOf("Object saved = pack;", "java.util.function.Supplier<?> ref = pack::toString;",
+                "java.util.function.Supplier<?> ref = producer::getPackOutput;")) {
+                val extra = source.replace("        }\n", "            $read\n        }\n")
+                check(extra != source)
+                pairedHold(extra)
+            }
+        }
+    }
+
+    @Test fun bothScopedRegistrationsRequireTheirExactReceiverAndTheSameTrueArm() {
+        val typed = scopedClientPair(true)
+        for (source in listOf(typed, inferredClient(typed))) {
+            for (edited in listOf(
+                source.replace("true, new Labels", "false, new Labels"),
+                source.replace("true, new Chimes", "request.includeClient(), new Chimes"),
+                source.replace("producer.addProvider(true, new Labels", "request.getGenerator().addProvider(true, new Labels"),
+                source.replace("Chimes(pack, assets)", "Chimes(pack, request.getExistingFileHelper())"),
+                source.replace("        }\n", "        } else { request.toString(); }\n"),
+                source.replace("if (request.includeClient())", "if (request.includeServer())")
+            )) {
+                check(source != edited)
+                pairedHold(edited)
+            }
+        }
+    }
+
+    @Test fun aScopedPairRejectsASplitRootAndAConditionallyAcquiredCustomGenerator() {
+        val typed = scopedClientPair()
+        for (source in listOf(typed, inferredClient(typed))) {
+            val different = source.replace("ExistingFileHelper assets =",
+                "var second = producer.getPackOutput();\n            ExistingFileHelper assets =")
+                .replace("Chimes(pack, assets)", "Chimes(second, assets)")
+            pairedHold(different)
+        }
+        val event = measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();")
+        java("MeasuredEvent", event)
+        for (source in listOf(typed, inferredClient(typed))) pairedHold(source)
+    }
+
+    @Test fun aWholeClientArmNeedsTheActualLanguageProjectionEvenWhenSoundWasFirst() {
+        val typed = scopedClientPair(true)
+        val sound = Forge1192SoundDefinitionsDatagen
+        for (source in listOf(typed, inferredClient(typed))) {
+            val file = pairedProject(source)
+            val plan = Forge1192ModelProvidersDatagen.analyze(root)
+            assertEquals(2, plan.changeCount)
+            assertEquals(2, sound.analyze(root, listOf(plan)).changeCount)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            for (plans in listOf(emptyList(), listOf(plan, plan),
+                listOf(plan.copy(changes = plan.changes.take(1))),
+                listOf(plan.copy(changes = plan.changes.takeLast(1))))) {
+                val reject = sound.analyze(root, plans)
+                assertTrue(reject.errorCount > 0 && reject.changes.isEmpty(), reject.toString())
+            }
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            file.writeText(source.replace("true, new Labels", "false, new Labels"))
+            val stale = sound.analyze(root, listOf(plan))
+            assertTrue(stale.errorCount > 0 && stale.changes.isEmpty())
+        }
+    }
+
+    @Test fun aSameNamedSourceCannotCountAsAProjectedWriterOfTheScopedPair() {
+        val typed = scopedClientPair().replace("Labels(pack)", "Labels(producer)")
+        for (source in listOf(typed, inferredClient(typed))) {
+            val file = pairedProject(source)
+            val language = file.resolveSibling("Labels.java")
+            val verified = language.readText().replace("PackOutput", "DataGenerator")
+            language.writeText(verified)
+            val sound = Forge1192SoundDefinitionsDatagen
+            assertEquals(2, sound.analyze(root).changeCount)
+            for (other in listOf(
+                verified.replace("net.minecraftforge.common.data.LanguageProvider", "local.LanguageProvider"),
+                verified.replace("net.minecraft.data.DataGenerator", "local.DataGenerator"),
+                verified.replace("super(root,", "super(null,")
+            )) {
+                check(other != verified)
+                language.writeText(other)
+                inferredBlocked(source, sound)
+            }
+        }
+    }
+
+    private val itemLauncher = soundLauncher.replace("new Chimes(", "new NativeModel(")
+
+    private fun moveClientItem(declared: String) {
+        defaultBuild()
+        moveSingleClientModel(model(), declared, "NativeModel")
+    }
+
+    private fun moveSingleClientModel(writer: Path, declared: String, owner: String) {
+        val provider = writer.readText()
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+        fun move(code: String): Map<Path, String> {
+            writer.writeText(provider)
+            val file = java("Register", code)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(0, dry.totalSkipped)
+            assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            val expected = inferredClient(code)
+                .replace("var pack = producer.getPackOutput();", "")
+                .replace("new $owner(pack, assets)", "new $owner(producer, assets)")
+            val actual = Forge1192DatagenSourcePass.readSources(root)
+            assertEquals(mapOf(file to expected, writer to provider.replace("PackOutput", "DataGenerator")), actual)
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return actual
+        }
+        val result = move(declared)
+        val inferred = inferredClient(declared)
+        assertEquals(result, move(inferred))
+        val file = root.resolve("src/main/java/sample/Register.java")
+        val text = result.getValue(file)
+        val condition = text.indexOf("if (request.includeClient())")
+        val getter = text.indexOf("request.getGenerator()")
+        val helper = text.indexOf("request.getExistingFileHelper()")
+        val call = text.indexOf("producer.addProvider(true, new $owner(")
+        assertTrue(condition in 0 until call && getter in 0 until helper && helper < call)
+        assertEquals(declared.indexOf("request.getGenerator()") < declared.indexOf("if ("), getter < condition)
+        assertEquals(declared.indexOf("request.getExistingFileHelper()") < declared.indexOf("if ("), helper < condition)
+        assertEquals(result + (file to inferInputs(text, true, true)), move(inferInputs(inferred, true, true)))
+    }
+
+    @Test fun guardedItemConstructionKeepsTheGettersOutsideTheGate() {
+        moveClientItem(guardedClient(itemLauncher, false))
+        moveClientItem(guardedClient(itemLauncher, true))
+    }
+
+    @Test fun scopedItemConstructionDoesNotReadTheEventOnTheFalseArm() {
+        moveClientItem(scopedClient(itemLauncher))
+    }
+
+    @Test fun clientItemsCannotAcquireADynamicOrCustomCacheName() {
+        defaultBuild()
+        val writer = model()
+        val original = writer.readText()
+        val scoped = scopedClient(itemLauncher)
+        for (edit in listOf(
+            original.replace("\"sample\"", "\"sample\".trim()"),
+            original.replace("\"sample\"", "\"NOT_A_NAMESPACE\""),
+            original.replace("    @Override", "    @Override public String getName() { return \"custom\"; }\n    @Override")
+        )) {
+            assertTrue(original != edit)
+            writer.writeText(edit)
+            inferredBlocked(scoped)
+            inferredBlocked(inferredClient(scoped))
+            inferredBlocked(inferredClient(guardedClient(itemLauncher, false)))
+        }
+    }
+
+    @Test fun conditionalItemsDoNotAbsorbExtraReadersOrAPair() {
+        defaultBuild()
+        model()
+        val block = scopedClient(itemLauncher)
+        val call = "producer.addProvider(true, new NativeModel(pack, assets));"
+        for (prefix in listOf("java.util.function.Supplier<?> read = pack::toString;", call)) {
+            val edit = block.replace(call, "$prefix\n            $call")
+            assertTrue(edit != block)
+            inferredBlocked(edit)
+            inferredBlocked(inferredClient(edit))
+        }
+    }
+
+    @Test fun clientItemsNeedTheSameConditionAndActualHelper() {
+        defaultBuild()
+        model()
+        val block = scopedClient(itemLauncher)
+        for (edit in listOf(
+            block.replace("includeClient()", "includeServer()"),
+            block.replace("        }\n", "        } else { return; }\n"),
+            block.replace("addProvider(true,", "addProvider(false,"),
+            block.replace("NativeModel(pack, assets)", "NativeModel(pack, request.getExistingFileHelper())")
+        )) {
+            assertTrue(edit != block)
+            inferredBlocked(edit)
+            inferredBlocked(inferredClient(edit))
+        }
+    }
+
+    @Test fun aScopedClientItemNeedsTheActualNativeClassNotAProjectNamesake() {
+        defaultBuild()
+        model()
+        java("Peer", "package net.minecraftforge.client.model.generators; class ItemModelProvider {}")
+        val block = scopedClient(itemLauncher)
+        inferredBlocked(block)
+        inferredBlocked(inferredClient(block))
+        inferredBlocked(inferredClient(guardedClient(itemLauncher, true)))
+    }
+
+    @Test fun aCustomGeneratorAcquisitionIsNotCertifiedForGuardedItemModels() {
+        defaultBuild()
+        model()
+        val event = measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();")
+        java("MeasuredEvent", event)
+        val block = scopedClient(itemLauncher)
+        inferredBlocked(block)
+        inferredBlocked(inferredClient(block))
+        inferredBlocked(inferredClient(guardedClient(itemLauncher, false)))
+    }
+
+    @Test fun failedItemCertificationHasTheSameResidualReasonWithAndWithoutPriorResults() {
+        defaultBuild()
+        val writer = model()
+        writer.writeText(writer.readText().replace("\"sample\"", "\"sample\".trim()"))
+        java("Register", scopedClient(itemLauncher))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(2, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalChanges)
+        val residual = dry.passResults.last()
+        assertTrue(residual.errors.single().contains("dedicated model provider has not certified this complete graph"))
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        // Pipeline.summarizePass adds the pass's registered IDs. Compare raw
+        // proofs to raw proofs, then check both rendered summaries unchanged.
+        val pass = Forge1192DataProviders
+        val direct = pass.analyze(root)
+        assertEquals(direct, pass.analyze(root, dry.passResults.dropLast(1)))
+        assertTrue(direct.registeredRuleIds.isEmpty() && direct.changes.isEmpty())
+        assertEquals(direct, pass.apply(root))
+        assertEquals(direct.errors, residual.errors)
+        assertEquals(setOf("forge1192-datagen-provider"), pass.registeredRuleIds)
+        assertEquals(pass.registeredRuleIds, residual.registeredRuleIds)
+        assertTrue(residual.acceptedMatches.isEmpty() && residual.hiddenRuleChanges.isEmpty())
+        assertEquals(residual, Pipeline(listOf(pass), dryRun = true).run(root).passResults.single())
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    private fun lookupObserver(receiver: String, reference: Boolean): String {
+        val read = if (reference) "java.util.function.Supplier<?> selected = $receiver::getLookupProvider;"
+            else "var selected = $receiver.getLookupProvider();"
+        return """
+            package sample;
+            import net.minecraftforge.data.event.GatherDataEvent;
+            public final class Observer {
+                static Object inspect(GatherDataEvent source) {
+                    LookupSource peer = new LookupSource();
+                    $read
+                    return selected;
+                }
+            }
+        """.trimIndent()
+    }
+
+    private fun lookupPeer() = java("LookupSource", """
+        package sample;
+        public final class LookupSource {
+            public Object getLookupProvider() { return this; }
+        }
+    """)
+
+    private fun observeAfterRetirement(receiver: String, reference: Boolean, expected: String?) =
+        observeOnWriter(lookupObserver(receiver, reference), expected)
+
+    private fun observeOnWriter(observation: String, expected: String?) {
+        defaultBuild()
+        val writer = model()
+        val source = guardedClient(itemLauncher, false)
+        val launcher = java("Register", source)
+        val peer = lookupPeer()
+        val observer = java("Observer", observation)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val gate = Forge1192DataProviders
+        val passes = listOf(Forge1192ModelProvidersDatagen, gate)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(listOf(2, 0), dry.passResults.map { it.changeCount })
+        assertEquals(listOf(0, if (expected != null) 1 else 0), dry.passResults.map { it.errorCount })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        val last = dry.passResults.last()
+        assertEquals(gate.registeredRuleIds, last.registeredRuleIds)
+        assertTrue(last.acceptedMatches.isEmpty() && last.fallbacks.isEmpty())
+        if (expected != null) {
+            val reason = last.errors.single()
+            assertTrue("GatherDataEvent.getLookupProvider() is unavailable on Forge 1.19.2" in reason &&
+                reason.endsWith("; $expected): $observer"), reason)
+        }
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        val moved = inferredClient(source).replace("var pack = producer.getPackOutput();", "")
+            .replace("new NativeModel(pack, assets)", "new NativeModel(producer, assets)")
+        val after = mapOf(
+            launcher to moved, writer to before.getValue(writer).replace("PackOutput", "DataGenerator"),
+            peer to before.getValue(peer), observer to observation
+        )
+        assertEquals(after, Forge1192DatagenSourcePass.readSources(root))
+        val residual = gate.analyze(root)
+        assertEquals(last.errors, residual.errors)
+        assertEquals(residual, gate.apply(root))
+        assertEquals(after, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun anInferredEventReadSurvivesAnIndependentWriterAndIsReported() {
+        observeAfterRetirement("source", false, "retained lookup future")
+    }
+
+    @Test fun aBoundEventReferenceIsReportedWithoutClaimingItHasRun() {
+        observeAfterRetirement("source", true, "retained lookup method reference")
+    }
+
+    @Test fun aLocalGetterAndReferenceAreIndependentOfTheEventObserver() {
+        observeAfterRetirement("peer", false, null)
+        observeAfterRetirement("peer", true, null)
+    }
+
+    private fun observerWithoutStockClaim(source: String) {
+        val path = java("Observer", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val pass = Forge1192DataProviders
+        val dry = pass.analyze(root)
+        assertTrue(dry.errors.isEmpty() && dry.refusals.isEmpty() && dry.changes.isEmpty())
+        assertEquals(dry, pass.apply(root))
+        assertEquals(source, path.readText())
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
+
+    @Test fun anEventNameAloneCannotProveTheDeclaringOwnerOrTheArity() {
+        defaultBuild()
+        lookupPeer()
+        for (reference in listOf(false, true)) {
+            val text = lookupObserver("source", reference)
+            observerWithoutStockClaim(text.replace("net.minecraftforge.data.event", "local"))
+            observerWithoutStockClaim(text.replace("static Object inspect", "static <GatherDataEvent> Object inspect"))
+            observerWithoutStockClaim(text.replace("static Object inspect", "static LookupSource source;\n    static Object inspect")
+                .replace("GatherDataEvent source)", "GatherDataEvent data)"))
+        }
+        observerWithoutStockClaim(lookupObserver("source", false).replace("getLookupProvider()", "getLookupProvider(1)"))
+    }
+
+    @Test fun aProjectDeclarationCannotSupplyTheStockEventContract() {
+        defaultBuild()
+        lookupPeer()
+        val path = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        path.parent.createDirectories()
+        path.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        for (reference in listOf(false, true)) observerWithoutStockClaim(lookupObserver("source", reference))
+    }
+
+    @Test fun anUnprovedSourceRootDoesNotBecomeAStockEventDiagnostic() {
+        defaultBuild()
+        lookupPeer()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'build/generated'\n")
+        for (reference in listOf(false, true)) observerWithoutStockClaim(lookupObserver("source", reference))
+    }
+
+    private fun returnLookup(value: String, ret: String = "Object"): String =
+        """
+            package sample;
+            import net.minecraftforge.data.event.GatherDataEvent;
+            public final class Observer {
+                static $ret inspect(GatherDataEvent source) {
+                    LookupSource peer = new LookupSource();
+                    return $value;
+                }
+            }
+        """.trimIndent()
+
+    @Test fun aReturnedEventGetterIsReportedWithoutChangingTheExpression() {
+        observeOnWriter(returnLookup("source.getLookupProvider()"), "retained lookup invocation")
+    }
+
+    @Test fun aReturnedEventReferenceIsAReferenceNotAnAcquiredFuture() {
+        observeOnWriter(returnLookup("source::getLookupProvider", "java.util.function.Supplier<?>"),
+            "retained lookup method reference")
+    }
+
+    @Test fun aLambdaCapturesTheEventWithoutProvingThatItRuns() {
+        observeOnWriter(returnLookup("() -> source.getLookupProvider()", "java.util.function.Supplier<?>"),
+            "retained lookup invocation")
+    }
+
+    @Test fun aLocalResultAndALocalReferenceDoNotPointToTheEventParameter() {
+        observeOnWriter(returnLookup("peer.getLookupProvider()"), null)
+        observeOnWriter(returnLookup("peer::getLookupProvider", "java.util.function.Supplier<?>"), null)
+    }
+
+    @Test fun anAnonymousInitializerCanReadItsOwnFieldNamedLikeTheParameter() {
+        observeOnWriter(returnLookup("new Object() { private final LookupSource source = new LookupSource();" +
+            " final Object selected = source.getLookupProvider(); }"), null)
+    }
+
+    @Test fun anAnonymousMethodCanReferToItsOwnFieldNamedLikeTheParameter() {
+        observeOnWriter(returnLookup("new Object() { private final LookupSource source = new LookupSource();" +
+            " java.util.function.Supplier<?> read() { return source::getLookupProvider; } }"), null)
+    }
+
+    @Test fun anAnonymousConstructorArgumentStillUsesTheEnclosingParameter() {
+        val text = returnLookup("new java.util.concurrent.atomic.AtomicReference<Object>(source.getLookupProvider())" +
+            " { private final LookupSource source = new LookupSource(); }")
+        observeOnWriter(text, "retained lookup invocation")
+    }
+
+    @Test fun aDirectFutureDiagnosisStillWinsOverAnEarlierNestedInvocation() {
+        val text = returnLookup("captured").replace("return captured;",
+            "java.util.function.Supplier<?> later = () -> source.getLookupProvider();" +
+            " var captured = source.getLookupProvider(); return captured;")
+        observeOnWriter(text, "retained lookup future")
+    }
+
+    @Test fun guardedBlockStatesKeepTheHelperAndGeneratorOutsideTheCondition() {
+        for (block in listOf(false, true)) {
+            val (writer, declared) = nativeClientProvider(false)
+            // Includes the previously unsupported inferred registration block.
+            moveSingleClientModel(writer, guardedClient(declared, block), "StateSheets")
+        }
+    }
+
+    @Test fun scopedBlockStatesKeepBothGettersInsideTheOriginalClientArm() {
+        val (writer, declared) = nativeClientProvider(false)
+        moveSingleClientModel(writer, scopedClient(declared), "StateSheets")
+    }
+
+    @Test fun aStateNamespaceNeedsALiteralBeforeRetiringItsPackOutput() {
+        val (writer, declared) = nativeClientProvider(false)
+        val original = writer.readText()
+        val block = scopedClient(declared)
+        for (ns in listOf("\"sample\".trim()", "\"BAD_DOMAIN\"", "\"\"")) {
+            val changed = original.replace("\"sample\"", ns)
+            assertTrue(changed != original)
+            writer.writeText(changed)
+            inferredBlocked(block)
+            inferredBlocked(inferredClient(block))
+            inferredBlocked(inferredClient(guardedClient(declared, true)))
+        }
+    }
+
+    @Test fun blockStatesDoNotOwnAnExtraReaderOrASecondRegistration() {
+        val (_, declared) = nativeClientProvider(false)
+        val block = scopedClient(declared)
+        val call = "producer.addProvider(true, new StateSheets(pack, assets));"
+        for (first in listOf(call, "java.util.function.Supplier<?> exposed = pack::toString;")) {
+            val changed = block.replace(call, "$first\n            $call")
+            assertTrue(changed != block)
+            inferredBlocked(changed)
+            inferredBlocked(inferredClient(changed))
+        }
+    }
+
+    @Test fun aStateWriterMustKeepTheOriginalEventAndHelperBinding() {
+        val (_, declared) = nativeClientProvider(false)
+        val block = scopedClient(declared)
+        for (changed in listOf(
+            block.replace("includeClient()", "includeServer()"),
+            block.replace("        }\n", "        } else { return; }\n"),
+            block.replace("addProvider(true,", "addProvider(false,"),
+            block.replace("StateSheets(pack, assets)", "StateSheets(pack, request.getExistingFileHelper())")
+        )) {
+            assertTrue(block != changed)
+            inferredBlocked(changed)
+            inferredBlocked(inferredClient(changed))
+        }
+    }
+
+    @Test fun aProjectBlockStateProviderCannotBeProvedByItsHookAlone() {
+        val (_, declared) = nativeClientProvider(false)
+        java("Peer", "package net.minecraftforge.client.model.generators; class BlockStateProvider {}")
+        val block = scopedClient(declared)
+        inferredBlocked(block)
+        inferredBlocked(inferredClient(block))
+        inferredBlocked(inferredClient(guardedClient(declared, false)))
+    }
+
+    @Test fun stateRegistrationCannotDiscardAUserObservedGenerator() {
+        val (_, declared) = nativeClientProvider(false)
+        val event = measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();")
+        assertTrue("DataGenerator getGenerator()" in event && "getLookupProvider" !in event)
+        java("MeasuredEvent", event)
+        val block = scopedClient(declared)
+        inferredBlocked(block)
+        inferredBlocked(inferredClient(block))
+        inferredBlocked(inferredClient(guardedClient(declared, true)))
+    }
+
+    private fun scopedStateLabels(stateFirst: Boolean): String {
+        val (_, declared) = nativeClientProvider(false)
+        nativeClientProvider(true)
+        val scope = scopedClient(declared)
+        val calls = if (stateFirst) listOf(stateCall, labelCall) else listOf(labelCall, stateCall)
+        fun registered(call: String) = "    " + call.replace("request.includeClient(),", "true,")
+        check(registered(stateCall) in scope)
+        return scope.replace(registered(stateCall), calls.joinToString("\n") { registered(it) })
+    }
+
+    private fun moveStateLabels(stateFirst: Boolean, transform: (String) -> String): Map<Path, String> {
+        val source = transform(scopedStateLabels(stateFirst))
+        val file = java("Register", source)
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        assertEquals(3, before.size)
+        val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(listOf(4, 0, 0), dry.passResults.map { it.changeCount })
+        assertTrue(dry.passResults.first().changes.all { it.ruleId == "forge1192-native-model-provider" })
+        assertTrue(dry.passResults.all { it.fallbacks.isEmpty() && it.refusals.isEmpty() })
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+        val caller = inferredClient(source).replace("var pack = producer.getPackOutput();", "")
+            .replace("new StateSheets(pack, assets)", "new StateSheets(producer, assets)")
+            .replace("new Labels(pack)", "new Labels(producer)")
+        val expected = before.mapValues { (path, text) ->
+            if (path == file) caller else text.replace("PackOutput", "DataGenerator")
+        }
+        assertEquals(expected, Forge1192DatagenSourcePass.readSources(root))
+        val condition = caller.indexOf("request.includeClient()")
+        val generator = caller.indexOf("request.getGenerator()")
+        val helper = caller.indexOf("request.getExistingFileHelper()")
+        assertTrue(condition in 0 until generator && generator < helper && helper < caller.indexOf("producer.addProvider("))
+        assertEquals(condition, caller.lastIndexOf("request.includeClient()"))
+        assertEquals(stateFirst, caller.indexOf("new StateSheets(") < caller.indexOf("new Labels("))
+        val repeat = Pipeline(pairedPasses, dryRun = true).run(root)
+        assertEquals(0, repeat.totalChanges)
+        assertEquals(0, repeat.totalErrors)
+        return expected
+    }
+
+    @Test fun scopedStateAndLocaleMoveBothWritersInEitherOrderWithoutASoundHandoff() {
+        for (first in listOf(false, true)) {
+            assertEquals(moveStateLabels(first) { it }, moveStateLabels(first, ::inferredClient))
+        }
+    }
+
+    @Test fun scopedStateAndLocaleCanRetainInferredGeneratorAndHelperDeclarations() {
+        for (first in listOf(false, true)) for (generator in listOf(false, true)) {
+            moveStateLabels(first) { inferInputs(inferredClient(it), generator, true) }
+        }
+    }
+
+    @Test fun anOpenOrDynamicallyNamedStateWriterKeepsTheLocaleWriterUnchanged() {
+        val typed = scopedStateLabels(false)
+        val writer = root.resolve("src/main/java/sample/StateSheets.java")
+        val original = writer.readText()
+        for (edit in listOf(original.replace("public final class", "public class"),
+            original.replace("\"sample\"", "\"sample\".trim()"))) {
+            assertTrue(edit != original)
+            writer.writeText(edit)
+            inferredBlocked(typed)
+            inferredBlocked(inferredClient(typed))
+        }
+    }
+
+    @Test fun aStateAndLocaleGroupCannotPublishWithAnOpenOrCustomLocaleWriter() {
+        val typed = scopedStateLabels(true)
+        val writer = root.resolve("src/main/java/sample/Labels.java")
+        val original = writer.readText()
+        for (edit in listOf(original.replace("public final class", "public class"),
+            original.replace("\"en_us\"", "java.util.Locale.ROOT.toString()"))) {
+            assertTrue(edit != original)
+            writer.writeText(edit)
+            inferredBlocked(typed)
+            inferredBlocked(inferredClient(typed))
+        }
+    }
+
+    @Test fun anUnconsumedOutputInAScopedStateAndLocaleGraphHoldsBothWriters() {
+        val typed = scopedStateLabels(false)
+        for (extra in listOf("java.util.function.Supplier<?> kept = pack::toString;", "Object other = pack;")) {
+            val changed = typed.replace("        }\n", "            $extra\n        }\n")
+            assertTrue(typed != changed)
+            inferredBlocked(changed)
+            inferredBlocked(inferredClient(changed))
+        }
+    }
+
+    @Test fun scopedStateAndLocaleMustUseExactlyTheTwoOriginalInputsAndOneClientEdge() {
+        val typed = scopedStateLabels(false)
+        for (other in listOf(
+            typed.replace("Labels(pack)", "Labels(other)"),
+            typed.replace("pack, assets", "pack, request.getExistingFileHelper()"),
+            typed.replace("true, new Labels", "request.includeClient(), new Labels"),
+            typed.replace("        }\n", "        } else { return; }\n")
+        )) {
+            assertTrue(typed != other)
+            inferredBlocked(other)
+            inferredBlocked(inferredClient(other))
+        }
+    }
+
+    @Test fun equalLookingStateAndLocaleDeclarationsInDifferentLaunchersCannotBeJoined() {
+        val typed = scopedStateLabels(false)
+        fun alternate(old: String, alias: String, sdk: String) {
+            val text = root.resolve("src/main/java/sample/$old.java").readText()
+                .replace(old, alias).replace("import $sdk;", "")
+                .replace("extends " + sdk.substringAfterLast('.'), "extends $sdk")
+            check("extends $sdk" in text)
+            java(alias, text)
+        }
+        alternate("StateSheets", "AnotherState", "net.minecraftforge.client.model.generators.BlockStateProvider")
+        alternate("Labels", "AnotherLocale", "net.minecraftforge.common.data.LanguageProvider")
+        for (source in listOf(typed, inferredClient(typed))) {
+            java("OtherRegister", source.replace("class Register", "class OtherRegister")
+                .replace("new Labels(", "new AnotherLocale("))
+            inferredBlocked(source.replace("new StateSheets(", "new AnotherState("))
+            assertTrue(Forge1192ModelProvidersDatagen.analyze(root).errors.single()
+                .contains("one scoped state and language output declaration"))
+        }
+    }
+
+    private fun guardedModelPair(item: Boolean, scoped: Boolean, first: Boolean): String {
+        nativeClientProvider(true)
+        if (item) model() else nativeClientProvider(false)
+        val pair = if (scoped) scopedClientPair(first) else clientPairSource(first)
+        return pair.replace("new Chimes(", if (item) "new NativeModel(" else "new StateSheets(")
+    }
+
+    private fun checkGuardedPair(item: Boolean, scoped: Boolean) {
+        fun move(first: Boolean, inferred: Boolean): Map<Path, String> {
+            val declared = guardedModelPair(item, scoped, first)
+            val file = java("Register", if (inferred) inferredClient(declared) else declared)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            assertEquals(3, before.size)
+            val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(listOf(4, 0, 0), dry.passResults.map { it.changeCount })
+            assertTrue(dry.passResults.all { it.fallbacks.isEmpty() && it.refusals.isEmpty() && it.skipped.isEmpty() })
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+            val caller = inferredClient(declared).replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+            val expected = before.mapValues { (path, text) ->
+                if (path == file) caller else text.replace("PackOutput", "DataGenerator")
+            }
+            assertEquals(expected, Forge1192DatagenSourcePass.readSources(root))
+            val gate = caller.indexOf("request.includeClient()")
+            val generator = caller.indexOf("request.getGenerator()")
+            val helper = caller.indexOf("request.getExistingFileHelper()")
+            assertEquals(gate, caller.lastIndexOf("request.includeClient()"))
+            assertTrue(generator in 0 until helper && gate in 0 until caller.indexOf("producer.addProvider("))
+            assertEquals(scoped, generator > gate)
+            assertEquals(scoped, helper > gate)
+            assertEquals(first, caller.indexOf("(producer, assets)") < caller.indexOf("Labels(producer)"))
+            val repeat = Pipeline(pairedPasses, dryRun = true).run(root)
+            assertEquals(0, repeat.totalChanges)
+            assertEquals(0, repeat.totalErrors)
+            return expected
+        }
+        for (first in listOf(false, true)) assertEquals(move(first, false), move(first, true))
+    }
+
+    @Test fun outerStateAndLocaleKeepBothGettersBeforeTheClientBranch() {
+        checkGuardedPair(item = false, scoped = false)
+    }
+
+    @Test fun itemAndLocaleShareExactlyOneClientEdgeWithEitherDeclarationOwner() {
+        for (inside in listOf(false, true)) checkGuardedPair(item = true, scoped = inside)
+    }
+
+    @Test fun helperAndGeneratorMayRetainTheirOwnInferredDeclarationsForAClientModelPair() {
+        for (inside in listOf(false, true)) for (first in listOf(false, true)) {
+            val source = inferredClient(guardedModelPair(true, inside, first))
+            preservesEventInputs(inferInputs(source, first, true), Forge1192ModelProvidersDatagen, 2)
+        }
+    }
+
+    @Test fun aPairedItemNeedsOneDefaultCacheNameAndALiteralNamespace() {
+        val declared = guardedModelPair(true, true, false)
+        val writer = root.resolve("src/main/java/sample/NativeModel.java")
+        val original = writer.readText()
+        for (edit in listOf(original.replace("\"sample\"", "\"sample\".trim()"),
+            original.replace("\"sample\"", "\"BAD\""),
+            original.replace("    @Override", "    @Override public String getName() { return \"custom\"; }\n    @Override"))) {
+            assertTrue(original != edit)
+            writer.writeText(edit)
+            inferredBlocked(declared)
+            inferredBlocked(inferredClient(declared))
+        }
+    }
+
+    @Test fun anOuterPairRejectsAnExtraReadOrAnUnprovedOwnerWithoutPartialPublication() {
+        val source = inferredClient(guardedModelPair(false, false, false))
+        for (other in listOf(
+            source.replace("        }\n", "            java.util.function.Supplier<?> kept = pack::toString;\n        }\n"),
+            source.replace("true, new Labels", "request.includeClient(), new Labels"),
+            source.replace("request.includeClient()", "request.includeServer()"),
+            source.replace("        }\n", "        } else { return; }\n"),
+            source.replace("pack, assets", "pack, request.getExistingFileHelper()")
+        )) {
+            assertTrue(other != source)
+            inferredBlocked(other)
+        }
+        val writer = root.resolve("src/main/java/sample/StateSheets.java")
+        writer.writeText(writer.readText().replace("public final class", "public class"))
+        inferredBlocked(source)
+    }
+
+    @Test fun aSingleHelperWriterCannotClaimAnOuterPairWithAnUncertifiedOneArgumentClass() {
+        val source = inferredClient(guardedModelPair(true, false, true))
+        val label = root.resolve("src/main/java/sample/Labels.java")
+        val code = label.readText().replace("import net.minecraftforge.common.data.LanguageProvider;", "")
+            .replace("extends LanguageProvider", "extends net.minecraftforge.common.data.LanguageProvider")
+        check("extends net.minecraftforge.common.data.LanguageProvider" in code)
+        label.writeText(code)
+        inferredBlocked(source)
+    }
+
+    @Test fun outerPairIdentityDoesNotComeFromIdenticalLocalSpellingsInTwoHandlers() {
+        val source = inferredClient(guardedModelPair(false, false, true))
+        fun alias(old: String, name: String, owner: String) {
+            val original = root.resolve("src/main/java/sample/$old.java").readText()
+            val sdk = owner.substringAfterLast('.')
+            java(name, original.replace(old, name).replace("import $owner;", "").replace("extends $sdk", "extends $owner"))
+        }
+        alias("Labels", "OtherLabels", "net.minecraftforge.common.data.LanguageProvider")
+        alias("StateSheets", "OtherStates", "net.minecraftforge.client.model.generators.BlockStateProvider")
+        java("Another", source.replace("class Register", "class Another").replace("new Labels(", "new OtherLabels("))
+        inferredBlocked(source.replace("new StateSheets(", "new OtherStates("))
+        assertTrue(Forge1192ModelProvidersDatagen.analyze(root).errors.single()
+            .contains("one scoped state and language output declaration"))
+    }
+
+    private fun dualModels(scoped: Boolean, locale: Boolean, itemFirst: Boolean): String {
+        val (_, declared) = nativeClientProvider(false)
+        model()
+        if (locale) nativeClientProvider(true)
+        val ordered = mutableListOf(stateCall, itemCall)
+        if (locale) ordered.add(1, labelCall)
+        if (itemFirst) ordered.reverse()
+        fun registration(line: String) = "    " + line.replace("request.includeClient(),", "true,")
+        val calls = ordered.joinToString("\n") { registration(it) }
+        return if (scoped) scopedClient(declared).replace(registration(stateCall), calls)
+        else declared.replace(stateCall, "        if (request.includeClient()) {\n$calls\n        }")
+    }
+
+    private fun verifyDualModels(locale: Boolean, scoped: Boolean) {
+        val count = if (locale) 3 else 2
+        fun move(first: Boolean, infer: Boolean): Map<Path, String> {
+            val declared = dualModels(scoped, locale, first)
+            val file = java("Register", if (infer) inferredClient(declared) else declared)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            assertEquals(count + 1, before.size)
+            val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+            assertEquals(listOf(2 * count, 0, 0), dry.passResults.map { it.changeCount }, dry.toString())
+            assertEquals(0, dry.totalErrors)
+            assertTrue(dry.passResults.all { it.refusals.isEmpty() && it.skipped.isEmpty() && it.fallbacks.isEmpty() })
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+            val caller = inferredClient(declared).replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+            val expected = before.mapValues { (path, source) ->
+                if (path == file) caller else source.replace("PackOutput", "DataGenerator")
+            }
+            assertEquals(expected, Forge1192DatagenSourcePass.readSources(root))
+            val branch = caller.indexOf("request.includeClient()")
+            assertEquals(branch, caller.lastIndexOf("request.includeClient()"))
+            assertTrue(branch in 0 until caller.indexOf("producer.addProvider("))
+            assertEquals(scoped, caller.indexOf("request.getGenerator()") > branch)
+            assertEquals(scoped, caller.indexOf("request.getExistingFileHelper()") > branch)
+            assertEquals(first, caller.indexOf("new NativeModel(") < caller.indexOf("new StateSheets("))
+            val next = Pipeline(pairedPasses, dryRun = true).run(root)
+            assertEquals(0, next.totalChanges)
+            assertEquals(0, next.totalErrors)
+            return expected
+        }
+        for (first in listOf(true, false)) assertEquals(move(first, false), move(first, true))
+    }
+
+    @Test fun twoDistinctModelOwnersCanShareOneExistingHelper() {
+        for (scoped in listOf(false, true)) verifyDualModels(locale = false, scoped = scoped)
+    }
+
+    @Test fun bothModelOwnersAndTheLocaleWriterMoveInAClosedSet() {
+        for (scoped in listOf(false, true)) verifyDualModels(locale = true, scoped = scoped)
+    }
+
+    @Test fun threeGuardedWritersRetainTheOriginalInferredInputDeclarations() {
+        for (scoped in listOf(true, false)) {
+            val source = inferredClient(dualModels(scoped, true, true))
+            preservesEventInputs(inferInputs(source, true, true), Forge1192ModelProvidersDatagen, 3)
+        }
+    }
+
+    @Test fun oneUnprovenWriterHoldsAllThreeOriginalFilesAndTheLauncher() {
+        val source = dualModels(true, true, true)
+        val writer = root.resolve("src/main/java/sample/NativeModel.java")
+        val original = writer.readText()
+        for (edit in listOf(original.replace("public final class", "public class"),
+            original.replace("\"sample\"", "\"sample\".trim()"),
+            original.replace("registerModels()", "customModels()"))) {
+            check(edit != original)
+            writer.writeText(edit)
+            inferredBlocked(source)
+            inferredBlocked(inferredClient(source))
+        }
+    }
+
+    @Test fun theGroupCannotInferARepeatedRoleOrASecondHelperInvocation() {
+        for (inside in listOf(false, true)) {
+            val source = inferredClient(dualModels(inside, true, true))
+            for (other in listOf(
+                source.replace("NativeModel(pack, assets)", "StateSheets(pack, assets)"),
+                source.replace("StateSheets(pack, assets)", "StateSheets(pack, request.getExistingFileHelper())"),
+                source.replace("true, new Labels", "false, new Labels"),
+                source.replace("true, new NativeModel", "request.includeClient(), new NativeModel")
+            )) {
+                check(other != source)
+                inferredBlocked(other)
+            }
+        }
+    }
+
+    @Test fun anotherReadOrAnElseCannotJoinAnOtherwiseClosedGroup() {
+        for (inside in listOf(false, true)) {
+            val source = inferredClient(dualModels(inside, true, false))
+            for (tail in listOf("} else { return; }", "    java.util.function.Supplier<?> saved = pack::toString;\n        }")) {
+                val other = source.replace("        }\n", "        $tail\n")
+                check(other != source)
+                inferredBlocked(other)
+            }
+        }
+    }
+
+    @Test fun twoModelConstructorsNeedBothDeclaredNativeRoles() {
+        val source = dualModels(true, false, false)
+        val item = root.resolve("src/main/java/sample/NativeModel.java")
+        val alias = item.readText().replace("import net.minecraftforge.client.model.generators.ItemModelProvider;", "")
+            .replace("extends ItemModelProvider", "extends net.minecraftforge.client.model.generators.ItemModelProvider")
+        check("extends net.minecraftforge.client.model.generators.ItemModelProvider" in alias)
+        item.writeText(alias)
+        inferredBlocked(source)
+        inferredBlocked(inferredClient(source))
+    }
+
+    private fun capturedStateCall(pair: Boolean, late: Boolean): String {
+        val text = if (pair) sharedLauncher(false, false) else nativeClientProvider(false).second
+        val point = if (late) "producer.addProvider" else "DataGenerator producer"
+        val offset = text.indexOf("        $point")
+        val capture = (if (late) "var" else "final boolean") + " selected = request.includeClient();"
+        return text.substring(0, offset) + "        $capture\n" + text.substring(offset)
+            .replace("addProvider(request.includeClient(),", "addProvider(selected,")
+    }
+
+    private fun exactCapturedFlow(pair: Boolean, late: Boolean) =
+        exactCapturedWriter(Forge1192ModelProvidersDatagen, if (pair) 2 else 1) { capturedStateCall(pair, late) }
+
+    private fun exactCapturedWriter(pass: Pass, count: Int, project: () -> String) {
+        for (inferred in listOf(false, true)) {
+            val declared = project()
+            val source = if (inferred) inferredClient(declared) else declared
+            val caller = java("Register", source)
+            val original = Forge1192DatagenSourcePass.readSources(root)
+            val passes = listOf(pass, Forge1192DataProviders)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(2 * count, 0), dry.passResults.map { it.changeCount })
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(original, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            val launch = inferredClient(declared).replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+            assertEquals(original.mapValues { (p, code) ->
+                if (p == caller) launch else code.replace("PackOutput", "DataGenerator")
+            }, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        }
+    }
+
+    @Test fun earlyClientBooleanStaysBeforeTheGeneratorRead() = exactCapturedFlow(false, false)
+
+    @Test fun lateClientVarRemainsOneReadBeforeTwoEagerRegistrations() = exactCapturedFlow(true, true)
+
+    @Test fun thePositionAndNumberOfCapturedWritersAreIndependent() {
+        exactCapturedFlow(false, true)
+        exactCapturedFlow(true, false)
+        preservesEventInputs(inferInputs(inferredClient(capturedStateCall(true, false)), true, true),
+            Forge1192ModelProvidersDatagen, 2)
+    }
+
+    @Test fun aReassignedOrObservedFlagIsNotAnExclusiveCapture() {
+        val source = capturedStateCall(true, true)
+        for (extra in listOf("selected = false;", "boolean copy = selected;", "boolean copy = request.includeClient();")) {
+            val changed = source.replace("selected = request.includeClient();", "selected = request.includeClient(); $extra")
+            assertTrue(changed != source)
+            inferredBlocked(changed)
+            inferredBlocked(inferredClient(changed))
+        }
+    }
+
+    @Test fun onlyTheNativeEventDeterminesThisClientFlag() {
+        val source = capturedStateCall(true, true)
+        java("Selection", "package sample; final class Selection { static boolean includeClient() { return false; } }")
+        for (other in listOf("Selection.includeClient()", "request.includeServer()",
+                "request.includeClient() && request.includeServer()", "false", "!request.includeClient()")) {
+            val changed = source.replace("request.includeClient()", other)
+            inferredBlocked(changed)
+            inferredBlocked(inferredClient(changed))
+        }
+    }
+
+    @Test fun boxedFlagsOrSplitEligibilityDoNotShareTheCapture() {
+        val source = capturedStateCall(true, true)
+        for (changed in listOf(
+                source.replace("var selected", "Boolean selected"),
+                source.replace("selected, new Labels", "request.includeClient(), new Labels"),
+                source.replace("selected, new Labels", "true, new Labels"),
+                source.replace("selected, new Labels", "!selected, new Labels"))) {
+            assertTrue(changed != source)
+            inferredBlocked(changed)
+            inferredBlocked(inferredClient(changed))
+        }
+    }
+
+    @Test fun aSavedFlagDoesNotRelaxTheVirtualGeneratorContract() {
+        val source = capturedStateCall(false, false)
+        java("MeasuredEvent", measuredEvent
+            .replace("java.util.concurrent.CompletableFuture<net.minecraft.core.HolderLookup.Provider> getLookupProvider()",
+                "DataGenerator getGenerator()")
+            .replace("return super.getLookupProvider();", "return super.getGenerator();"))
+        inferredBlocked(source)
+        inferredBlocked(inferredClient(source))
+    }
+
+    @Test fun aRetainedOutputPreventsRetiringTheDeclarationForSavedFlags() {
+        val source = capturedStateCall(true, false).replace("producer.addProvider(selected, new Labels",
+            "Object retained = pack;\n        producer.addProvider(selected, new Labels")
+        assertTrue("Object retained" in source)
+        inferredBlocked(source)
+        inferredBlocked(inferredClient(source))
+    }
+
+    private val aliasRead = "Object witness = mirror.getPackOutput();"
+    private val aliasRef = "java.util.function.Supplier<?> saved = mirror::getPackOutput;"
+
+    @Test fun aCopiedGeneratorStillRequiresItsStockGetterForEveryTypedWriter() {
+        for (type in listOf("final var", "DataGenerator", "net.minecraft.data.DataGenerator")) {
+            checkTypedGetter(withReference(typedGroup, "$type mirror = producer; $aliasRead"), true)
+        }
+    }
+
+    @Test fun theAliasReferenceIsAReadRegardlessOfTheParserScopeKind() {
+        val (_, text) = nativeClientProvider(false)
+        for (source in listOf(text, inferredClient(text), inferInputs(inferredClient(text), true, true))) {
+            getterHeld(withReference(source, "final var mirror = producer; $aliasRef"))
+            getterHeld(withReference(source, "var mirror = (producer); " +
+                aliasRef.replace("mirror::", "(mirror)::")))
+        }
+    }
+
+    @Test fun receiverCopiesResolveInsideADeferredOrNestedRead() {
+        val prefix = "DataGenerator copy = (producer);"
+        checkTypedGetter(withReference(typedGroup,
+            "$prefix if (request.includeClient()) { var mirror = copy; $aliasRead }"), true)
+        checkTypedGetter(withReference(typedGroup,
+            "$prefix Runnable deferred = () -> { var mirror = copy; $aliasRead };"), true)
+        val reference = "if (request.includeClient()) { final var mirror = copy; $aliasRef }"
+        getterHeld(withReference(sharedLauncher(false, false), "$prefix $reference"))
+    }
+
+    @Test fun aSoundWriterAlsoOwnsTheOriginalGeneratorReferenceChain() {
+        chimes()
+        val extra = "var primary = producer; final var mirror = primary; $aliasRef"
+        getterHeld(withReference(soundLauncher, extra), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aProjectInstanceAndItsCopiedReceiverKeepBothReads() {
+        val text = typedGroup.replace("    static Object getPackOutput()", "    Object getPackOutput()")
+        checkTypedGetter(withReference(text,
+            "final var peer = new Register(); final var mirror = peer; $aliasRead $aliasRef"), false)
+    }
+
+    @Test fun aLaterAliasDoesNotOwnAnEarlierFieldRead() {
+        val text = typedGroup.replace("    static Object getPackOutput()",
+            "    static Register mirror = new Register();\n    Object getPackOutput()")
+        checkTypedGetter(withReference(text, "$aliasRead $aliasRef final var mirror = producer;"), false)
+    }
+
+    @Test fun anAnonymousFieldHidesAnOuterGeneratorCopy() {
+        val text = typedGroup.replace("    static Object getPackOutput()", "    Object getPackOutput()")
+        checkTypedGetter(withReference(text, "final var mirror = producer; Object nested = new Object() { " +
+            "Register mirror = new Register(); $aliasRead $aliasRef };"), false)
+    }
+
+    @Test fun generatorCopiesCanStillBeUsedForOtherMembers() {
+        checkTypedGetter(withReference(typedGroup, "final var mirror = producer; " +
+            "Object witness = mirror.toString(); java.util.function.Supplier<?> saved = mirror::toString;"), false)
+    }
+
+    @Test fun anotherGeneratorReadOnTheGatheringEventStillOwnsTheGetter() {
+        checkTypedGetter(withReference(typedGroup, "Object sample = request.getGenerator().getPackOutput();"), true)
+        checkTypedGetter(withReference(typedGroup,
+            "java.util.function.Supplier<?> sample = () -> ((request).getGenerator()).getPackOutput();"), true)
+    }
+
+    @Test fun aReacquisitionCanPrecedeTheLauncherLocal() {
+        val place = "        DataGenerator producer ="
+        val input = typedGroup.replace(place,
+            "        final var mirror = request.getGenerator(); $aliasRead\n$place")
+        checkTypedGetter(input, true)
+    }
+
+    @Test fun aFreshGeneratorAndItsNestedCopiesAreNotAnUnrelatedProjectReceiver() {
+        for (type in listOf("final var", "DataGenerator", "net.minecraft.data.DataGenerator")) {
+            checkTypedGetter(withReference(typedGroup,
+                "$type copy = (request.getGenerator()); if (request.includeClient()) { var mirror = copy; $aliasRead }"),
+                true)
+        }
+    }
+
+    @Test fun aSecondAcquisitionCanAlsoBeTheMethodReferenceReceiver() {
+        val (_, text) = nativeClientProvider(false)
+        for (source in listOf(text, inferredClient(text), inferInputs(inferredClient(text), true, true))) {
+            getterHeld(withReference(source, "final var mirror = request.getGenerator(); $aliasRef"))
+            getterHeld(withReference(source, aliasRef.replace("mirror::", "(request).getGenerator()::")))
+        }
+    }
+
+    @Test fun aSoundWriterAlsoHoldsAReacquiredReferenceFromTheGatheringParameter() {
+        chimes()
+        val extra = "var copy = request.getGenerator(); final var mirror = (copy); $aliasRef"
+        getterHeld(withReference(soundLauncher, extra), Forge1192SoundDefinitionsDatagen)
+    }
+
+    private val peerGeneratorGroup = typedGroup.replace("    static Object getPackOutput()",
+        "    Register getGenerator() { return this; }\n    Object getPackOutput()")
+
+    @Test fun aProjectFactoryCanExposeBothMethodsWithoutOwningTheSdkContract() {
+        checkTypedGetter(withReference(peerGeneratorGroup, "Register fallback = new Register(); " +
+            "Object result = fallback.getGenerator().getPackOutput(); var mirror = fallback.getGenerator(); " +
+            "$aliasRead $aliasRef"), false)
+    }
+
+    @Test fun anAnonymousFieldHidesTheGatheringParameter() {
+        checkTypedGetter(withReference(peerGeneratorGroup, "Object nested = new Object() { " +
+            "Register request = new Register(); Object result = request.getGenerator().getPackOutput(); " +
+            "java.util.function.Supplier<?> saved = request.getGenerator()::getPackOutput; };"), false)
+    }
+
+    @Test fun unrelatedMembersOnAReacquiredGeneratorStillRunAtTheirOriginalSites() {
+        checkTypedGetter(withReference(typedGroup, "Object witness = request.getGenerator().toString(); " +
+            "java.util.function.Supplier<?> saved = request.getGenerator()::toString;"), false)
+    }
+
+    private fun savedItemProject(order: List<String>, late: Boolean): String {
+        defaultBuild()
+        model()
+        if (stateCall in order) nativeClientProvider(false)
+        if (labelCall in order) nativeClientProvider(true)
+        val point = if (late) soundCall else "        DataGenerator producer ="
+        val type = if (late) "var" else "final boolean"
+        val capture = "        $type enabled = request.includeClient();"
+        val calls = order.joinToString("\n") { it.replace("request.includeClient(),", "enabled,") }
+        return soundLauncher.replace(point, "$capture\n$point").replace(soundCall, calls)
+    }
+
+    private fun exactSavedItemProject(order: List<String>, late: Boolean) {
+        for (inferred in listOf(false, true)) {
+            val declared = savedItemProject(order, late)
+            val source = if (inferred) inferredClient(declared) else declared
+            val file = java("Register", source)
+            val original = Forge1192DatagenSourcePass.readSources(root)
+            assertEquals(order.size + 1, original.size)
+            val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(2 * order.size, 0), dry.passResults.map { it.changeCount })
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(original, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            val expected = inferredClient(declared).replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+            assertEquals(original.mapValues { (path, code) ->
+                if (path == file) expected else code.replace("PackOutput", "DataGenerator")
+            }, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+        }
+    }
+
+    @Test fun theSavedClientGateMayPrecedeTheItemGenerator() =
+        exactSavedItemProject(listOf(itemCall), false)
+
+    @Test fun bothHelperWritersKeepTheirOrderAndOneLateClientRead() =
+        exactSavedItemProject(listOf(itemCall, stateCall), true)
+
+    @Test fun anItemWriterAndATranslatorCanOwnOneSavedBoolean() =
+        exactSavedItemProject(listOf(labelCall, itemCall), false)
+
+    @Test fun threeRolesCanShareOneGateAndOneExistingHelper() {
+        val order = listOf(labelCall, stateCall, itemCall)
+        exactSavedItemProject(order, false)
+        preservesEventInputs(inferInputs(inferredClient(savedItemProject(order, true)), true, true),
+            Forge1192ModelProvidersDatagen, 3)
+    }
+
+    @Test fun aThirdProviderCannotUseADifferentClientDecision() {
+        val source = savedItemProject(listOf(labelCall, stateCall, itemCall), false)
+        for (expression in listOf("request.includeClient()", "true", "!enabled")) {
+            val mixed = source.replace("enabled, new NativeModel", "$expression, new NativeModel")
+            assertTrue(mixed != source)
+            inferredBlocked(mixed)
+            inferredBlocked(inferredClient(mixed))
+        }
+    }
+
+    @Test fun aSharedFlagDoesNotOpenTheItemModelClassOrItsNamespace() {
+        val source = savedItemProject(listOf(itemCall, stateCall), true)
+        val item = root.resolve("src/main/java/sample/NativeModel.java")
+        val code = item.readText()
+        for (altered in listOf(code.replace("public final class", "public class"),
+                code.replace("\"sample\"", "String.valueOf(\"sample\")"),
+                code.replace("    @Override", "    public String getName() { return \"custom\"; }\n    @Override"))) {
+            assertTrue(altered != code)
+            item.writeText(altered)
+            inferredBlocked(source)
+            inferredBlocked(inferredClient(source))
+        }
+    }
+
+    @Test fun neitherASavedBooleanNorTheSharedOutputMayEscape() {
+        val source = savedItemProject(listOf(itemCall, stateCall, labelCall), true)
+        for (extra in listOf("boolean copy = enabled;", "enabled = false;", "Object saved = pack;",
+                "java.util.function.Supplier<?> saved = pack::toString;")) {
+            val observed = withReference(source, extra)
+            inferredBlocked(observed)
+            inferredBlocked(inferredClient(observed))
+        }
+    }
+
+    // Both single-provider projects intentionally stay eager. The branch
+    // condition is a local value read at its original declaration site.
+    private fun savedClientWriter(sound: Boolean, late: Boolean): String {
+        val source = if (sound) { chimes(); soundLauncher } else nativeClientProvider(true).second
+        val point = if (late) "        producer.addProvider" else "        DataGenerator producer ="
+        val capture = (if (late) "var" else "final boolean") + " register = request.includeClient();"
+        return source.replace(point, "        $capture\n$point")
+            .replace("addProvider(request.includeClient(),", "addProvider(register,")
+    }
+
+    @Test fun aSingleLanguageWriterKeepsItsCapturedGateAndDoesNotAcquireAHelper() {
+        for (late in listOf(false, true)) exactCapturedWriter(Forge1192ModelProvidersDatagen, 1) {
+            savedClientWriter(false, late)
+        }
+        preservesEventInputs(inferInputs(inferredClient(savedClientWriter(false, true)), true, false),
+            Forge1192ModelProvidersDatagen, 1)
+    }
+
+    @Test fun aSingleSoundWriterKeepsItsOriginalGeneratorHelperAndDecisionOrder() {
+        for (late in listOf(false, true)) exactCapturedWriter(Forge1192SoundDefinitionsDatagen, 1) {
+            savedClientWriter(true, late)
+        }
+        preservesEventInputs(inferInputs(inferredClient(savedClientWriter(true, false)), true, true),
+            Forge1192SoundDefinitionsDatagen, 1)
+    }
+
+    @Test fun boxedOrComputedLanguageGatesAreNotPrimitiveEventCaptures() {
+        val base = savedClientWriter(false, false)
+        for (other in listOf(base.replace("final boolean", "Boolean"),
+                base.replace("request.includeClient()", "request.includeClient() && request.includeServer()"))) {
+            assertTrue(other != base)
+            inferredBlocked(other)
+            inferredBlocked(inferredClient(other))
+        }
+    }
+
+    @Test fun anEscapeInEitherSingleSoundBindingHoldsTheCompleteResult() {
+        val base = savedClientWriter(true, true)
+        for (other in listOf("boolean backup = register;", "java.util.function.Supplier<?> saved = pack::toString;")) {
+            val escaped = withReference(base, other)
+            inferredBlocked(escaped, Forge1192SoundDefinitionsDatagen)
+            inferredBlocked(inferredClient(escaped), Forge1192SoundDefinitionsDatagen)
+        }
+    }
+
+    @Test fun aHelperIsNotEvidenceForAnUnprovedSoundNamespace() {
+        val source = savedClientWriter(true, false)
+        val path = root.resolve("src/main/java/sample/Chimes.java")
+        val original = path.readText()
+        val changed = original.replace("\"sample\"", "\"sample\".trim()")
+        assertTrue(changed != original)
+        path.writeText(changed)
+        inferredBlocked(source, Forge1192SoundDefinitionsDatagen)
+        inferredBlocked(inferredClient(source), Forge1192SoundDefinitionsDatagen)
+    }
+
+    private fun savedPair(soundFirst: Boolean): String {
+        val point = if (soundFirst) soundCall else "        DataGenerator producer ="
+        val type = if (soundFirst) "var" else "final boolean"
+        val calls = if (soundFirst) "$soundCall\n$labelCall" else "$labelCall\n$soundCall"
+        return soundLauncher.replace(point, "        $type enable = request.includeClient();\n$point")
+            .replace(soundCall, calls).replace("addProvider(request.includeClient(),", "addProvider(enable,")
+    }
+
+    @Test fun oneEarlyDecisionIsSharedAcrossTwoDistinctPasses() {
+        val source = savedPair(false)
+        assertEquals(pairedMove(source), pairedMove(inferredClient(source)))
+    }
+
+    @Test fun soundMayComeFirstWithAnAlreadyCapturedDecision() {
+        val source = savedPair(true)
+        assertEquals(pairedMove(source), pairedMove(inferredClient(source)))
+        pairedMove(inferInputs(inferredClient(source), true, true))
+    }
+
+    @Test fun aChangedSoundDecisionDoesNotAllowPublishingLanguageAlone() {
+        val source = savedPair(false).replace("enable, new Chimes", "!enable, new Chimes")
+        assertTrue("!enable" in source)
+        pairedHold(source)
+        pairedHold(inferredClient(source))
+    }
+
+    @Test fun anUncertifiedPartnerKeepsTheLanguageWriterAndWholeLaunchUntouched() {
+        for (source in listOf(savedPair(true), inferredClient(savedPair(false)))) {
+            pairedHold(source) { it.replace("\"sample\", helper", "\"sample\".trim(), helper") }
+            pairedHold(source) { it.replace("final class", "class") }
+        }
+    }
+
+    @Test fun aSavedDecisionStillRequiresBothExactOutputUses() {
+        for (source in listOf(savedPair(false), inferredClient(savedPair(true)))) {
+            pairedHold(withReference(source, "java.util.function.Supplier<?> escaped = pack::toString;"))
+            pairedHold(withReference(source, "boolean copy = enable;"))
+        }
+    }
+
+    private fun savedBranch(source: String, type: String = "final boolean"): String {
+        val head = "        if (request.includeClient()) {"
+        require(head in source)
+        return source.replaceFirst(head, "        $type enabled = request.includeClient();\n        if (enabled) {")
+    }
+
+    @Test fun aSavedPredicateKeepsTheTranslatorGettersInsideTheSelectedArm() =
+        exactCapturedWriter(Forge1192ModelProvidersDatagen, 1) {
+            savedBranch(scopedClient(nativeClientProvider(true).second))
+        }
+
+    @Test fun aSavedPredicateDoesNotConstructTheSoundWriterWhenFalse() =
+        exactCapturedWriter(Forge1192SoundDefinitionsDatagen, 1) {
+            chimes()
+            savedBranch(scopedClient(soundLauncher), "var")
+        }
+
+    @Test fun bothProjectedWritersKeepAClientOnlyDecision() {
+        for (first in listOf(false, true)) {
+            val source = savedBranch(scopedClientPair(first), "var")
+            assertEquals(pairedMove(source), pairedMove(inferredClient(source)))
+            pairedMove(inferInputs(inferredClient(source), true, true))
+        }
+    }
+
+    @Test fun allScopedModelRolesUseThePriorDecisionWithoutHoisting() {
+        for (first in listOf(false, true)) exactCapturedWriter(Forge1192ModelProvidersDatagen, 3) {
+            savedBranch(dualModels(true, true, first))
+        }
+    }
+
+    @Test fun theCapturedBlockOnlyAcceptsTheDirectClientPredicate() {
+        val text = savedBranch(scopedClient(nativeClientProvider(true).second))
+        for (gate in listOf("request.includeServer()", "!request.includeClient()", "true", "Boolean.TRUE")) {
+            val changed = text.replace("request.includeClient()", gate)
+            assertTrue(text != changed)
+            inferredBlocked(changed)
+            inferredBlocked(inferredClient(changed))
+        }
+    }
+
+    @Test fun anAlternateArmOrAnAdditionalFlagReadHoldsBothWriters() {
+        val source = savedBranch(scopedClientPair(true))
+        for (changed in listOf(source.replace("if (enabled)", "if (!enabled)"),
+                source.replace("if (enabled)", "boolean copy = enabled;\n        if (enabled)"),
+                source.replace("        }\n    }", "        } else { return; }\n    }"))) {
+            assertTrue(source != changed)
+            pairedHold(changed)
+            pairedHold(inferredClient(changed))
+        }
+    }
+
+    @Test fun aFlagCaptureDoesNotAuthorizeExtraReadsInsideTheSelectedBlock() {
+        val source = savedBranch(scopedClient(nativeClientProvider(true).second))
+        val changed = withReference(source, "java.util.function.Supplier<?> keep = pack::toString;")
+        inferredBlocked(changed)
+        inferredBlocked(inferredClient(changed))
+    }
+
+    @Test fun aBoxedDecisionCannotBeRecastAsAnExactNativeRead() {
+        val source = savedBranch(scopedClient(nativeClientProvider(true).second), "Boolean")
+        inferredBlocked(source)
+        inferredBlocked(inferredClient(source))
+    }
+    @Test fun aCaptureOfTheGatheringParameterStillOwnsTheGeneratorRead() {
+        for (type in listOf("final var", "GatherDataEvent", "net.minecraftforge.data.event.GatherDataEvent")) {
+            checkTypedGetter(withReference(typedGroup,
+                "$type eventCopy = (request); Object witness = eventCopy.getGenerator().getPackOutput();"), true)
+        }
+    }
+
+    @Test fun deferredAndNestedReadsFollowOnlyEarlierEventCopies() {
+        checkTypedGetter(withReference(typedGroup, "var first = request; Runnable job = () -> { " +
+            "var second = first; final var mirror = second.getGenerator(); $aliasRead };"), true)
+    }
+
+    @Test fun aBoundReferenceUsesTheEventAliasEvenWithoutAGeneratorLocal() {
+        val (_, text) = nativeClientProvider(false)
+        for (source in listOf(text, inferredClient(text), inferInputs(inferredClient(text), true, true))) {
+            getterHeld(withReference(source, "var entry = request; " +
+                aliasRef.replace("mirror::", "(entry).getGenerator()::")))
+        }
+    }
+
+    @Test fun soundTracksBothTheEventAndGeneratorThroughPlainLocals() {
+        chimes()
+        val copied = "var original = request; final var alias = (original); var mirror = alias.getGenerator();"
+        getterHeld(withReference(soundLauncher, "$copied $aliasRef"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aProjectEventCopyCanStillProvideAnUnrelatedGetter() {
+        checkTypedGetter(withReference(peerGeneratorGroup, "Register fallback = new Register(); " +
+            "var entry = fallback; final var mirror = entry.getGenerator(); $aliasRead $aliasRef"), false)
+    }
+
+    @Test fun aLaterEventAliasCannotRebindAnEarlierFieldRead() {
+        val text = peerGeneratorGroup.replace("    static void gather",
+            "    static Register entry = new Register();\n    static void gather")
+        checkTypedGetter(withReference(text, "var mirror = entry.getGenerator(); $aliasRead $aliasRef " +
+            "var entry = request;"), false)
+    }
+
+    @Test fun aFieldInAnAnonymousBodyIsNotTheOuterEventCopy() {
+        checkTypedGetter(withReference(peerGeneratorGroup, "final var entry = request; Object nested = new Object() { " +
+            "Register entry = new Register(); Object witness = entry.getGenerator().getPackOutput(); " +
+            "java.util.function.Supplier<?> saved = entry.getGenerator()::getPackOutput; };"), false)
+    }
+
+    @Test fun anEventCopyDoesNotDisqualifyAnotherGeneratorMember() {
+        checkTypedGetter(withReference(typedGroup, "var entry = request; var mirror = entry.getGenerator(); " +
+            "Object witness = mirror.toString(); java.util.function.Supplier<?> saved = mirror::toString;"), false)
+    }
+    private fun finalInputs(text: String): String = text
+        .replace("DataGenerator producer =", "final DataGenerator producer =")
+        .replace("ExistingFileHelper assets =", "final ExistingFileHelper assets =")
+        .replace("PackOutput pack =", "final PackOutput pack =")
+
+    private fun immutableBranch(changes: List<Int>, build: () -> String) {
+        for (variant in 0..2) {
+            val declared = finalInputs(build())
+            val source = when (variant) {
+                0 -> declared
+                1 -> inferredClient(declared)
+                else -> inferInputs(inferredClient(declared), true, true)
+            }
+            val file = java("Register", source)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val dry = Pipeline(pairedPasses, dryRun = true).run(root)
+            assertEquals(changes, dry.passResults.map { it.changeCount }, dry.toString())
+            assertEquals(0, dry.totalErrors)
+            assertEquals(0, dry.totalSkipped)
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(dry.passResults, Pipeline(pairedPasses).run(root).passResults)
+            val expected = inferredClient(source).replace("final var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+            assertTrue("getPackOutput" !in expected)
+            assertTrue("final var producer =" in expected || "final DataGenerator producer =" in expected)
+            if ("getExistingFileHelper()" in source)
+                assertTrue("final var assets =" in expected || "final ExistingFileHelper assets =" in expected)
+            assertEquals(before.mapValues { (path, content) ->
+                if (path == file) expected else content.replace("PackOutput", "DataGenerator")
+            }, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(0, Pipeline(pairedPasses, dryRun = true).run(root).totalChanges)
+        }
+    }
+
+    @Test fun aGuardedLocalePreservesTheFinalGeneratorLocal() =
+        immutableBranch(listOf(2, 0, 0)) { savedBranch(scopedClient(nativeClientProvider(true).second)) }
+
+    @Test fun aSoundWriterRetainsItsImmutableHelper() =
+        immutableBranch(listOf(0, 2, 0)) {
+            chimes()
+            scopedClient(soundLauncher)
+        }
+
+    @Test fun anImmutableHandoffWaitsForTheLastSoundReadInEitherOrder() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = savedBranch(scopedClientPair(first), "var")
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun allThreeWritersPreserveImmutableInputsInsideTheBlock() {
+        for (first in listOf(false, true)) immutableBranch(listOf(6, 0, 0)) {
+            savedBranch(dualModels(true, true, first))
+        }
+    }
+
+    @Test fun aLocalAnnotationIsNotPartOfTheFinalKeyword() {
+        val text = finalInputs(savedBranch(scopedClient(nativeClientProvider(true).second)))
+        for (input in listOf("DataGenerator producer", "PackOutput pack")) {
+            val annotated = text.replace("final $input", "@SuppressWarnings(\"unused\") final $input")
+            assertTrue(annotated != text)
+            inferredBlocked(annotated)
+            inferredBlocked(inferredClient(annotated))
+        }
+    }
+
+    @Test fun aFinalOutputStillHasToBelongOnlyToTheTwoWriters() {
+        val source = finalInputs(savedBranch(scopedClientPair(true)))
+        val retained = withReference(source, "java.util.function.Supplier<?> retained = pack::toString;")
+        pairedHold(retained)
+        pairedHold(inferredClient(retained))
+    }
+
+    @Test fun aCommentCannotBeSwallowedByTheNewInferredEdit() {
+        val input = inferredClient(finalInputs(scopedClient(nativeClientProvider(true).second)))
+        val commented = input.replace("var pack =", "var /* author */ pack =")
+        assertTrue(commented != input)
+        inferredBlocked(commented)
+    }
+
+    @Test fun unscopedFinalInferenceDoesNotBorrowTheWholeArmProof() {
+        val input = inferredClient(finalInputs(nativeClientProvider(true).second))
+        assertTrue("final var pack" in input)
+        inferredBlocked(input)
+    }
+
+    @Test fun aSavedLocaleDecisionStillConstructsItsWriterOnTheFalseEdge() {
+        for (late in listOf(false, true)) immutableBranch(listOf(2, 0, 0)) {
+            savedClientWriter(false, late)
+        }
+    }
+
+    @Test fun aSavedSoundDecisionPreservesTheOrderOfBothImmutableInputs() {
+        for (late in listOf(false, true)) immutableBranch(listOf(0, 2, 0)) {
+            savedClientWriter(true, late)
+        }
+    }
+
+    @Test fun anEagerImmutableHandoffStillWaitsForTheLastSoundRead() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = savedPair(first)
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun threeEagerWritersMayConsumeOneImmutableInferredRoot() {
+        for (late in listOf(false, true)) immutableBranch(listOf(6, 0, 0)) {
+            savedItemProject(listOf(labelCall, stateCall, itemCall), late)
+        }
+    }
+
+    @Test fun anAnnotatedOutputIsNotAnOrdinaryCapturedLocal() {
+        val source = inferredClient(finalInputs(savedClientWriter(false, false)))
+        val annotated = source.replace("final var pack", "@SuppressWarnings(\"unused\") final var pack")
+        assertTrue(annotated != source)
+        inferredBlocked(annotated)
+    }
+
+    @Test fun aCapturedFlagDoesNotPermitErasingTheAuthorsComment() {
+        val source = inferredClient(finalInputs(savedClientWriter(true, true)))
+        val marked = source.replace("var pack =", "var /* retain */ pack =")
+        assertTrue(marked != source)
+        inferredBlocked(marked, Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aFinalOutputRetainedByTheLauncherIsNotOwnedByTheWriters() {
+        val source = inferredClient(finalInputs(savedPair(true)))
+        pairedHold(withReference(source, "java.util.function.Supplier<?> later = pack::toString;"))
+    }
+
+    @Test fun aFinalDeclarationDoesNotAuthorizeAnUnrelatedBoolean() {
+        val source = inferredClient(finalInputs(savedPair(false)))
+        val other = source.replace("request.includeClient()", "request.includeServer()")
+        assertTrue(other != source)
+        pairedHold(other)
+    }
+
+    private fun outerClientChoice(code: String, late: Boolean): String {
+        val gate = "        if (request.includeClient()) {"
+        require(gate in code)
+        if (late) return savedBranch(code, "var")
+        val point = "        DataGenerator producer ="
+        require(point in code)
+        return code.replace(point, "        final boolean enabled = request.includeClient();\n$point")
+            .replace(gate, "        if (enabled) {")
+    }
+
+    @Test fun outerLocaleReadsRemainOnBothEdgesOfTheSavedDecision() {
+        for (late in listOf(false, true)) immutableBranch(listOf(2, 0, 0)) {
+            outerClientChoice(guardedClient(nativeClientProvider(true).second, true), late)
+        }
+    }
+
+    @Test fun onlyTheSoundConstructorAndRegistrationAreConditional() {
+        for (late in listOf(false, true)) immutableBranch(listOf(0, 2, 0)) {
+            chimes()
+            outerClientChoice(guardedClient(soundLauncher, true), late)
+        }
+    }
+
+    @Test fun bothWritersKeepTheirOrderAfterAnOuterClientSample() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = outerClientChoice(clientPairSource(first), first)
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun threeWritersMayShareTheOuterGettersButNotEscapeTheCondition() {
+        for (first in listOf(false, true)) immutableBranch(listOf(6, 0, 0)) {
+            outerClientChoice(dualModels(false, true, first), first)
+        }
+    }
+
+    @Test fun aSavedOuterFlagCannotBeNegatedOrReplacedByABoxedValue() {
+        val source = inferredClient(finalInputs(outerClientChoice(guardedClient(nativeClientProvider(true).second, true), false)))
+        for (bad in listOf(source.replace("if (enabled)", "if (!enabled)"),
+            source.replace("final boolean enabled", "final Boolean enabled"),
+            source.replace("request.includeClient()", "request.includeServer()"))) {
+            assertTrue(bad != source)
+            inferredBlocked(bad)
+        }
+    }
+
+    @Test fun anElseKeepsBothConditionalWritersOnTheOriginalOuterRoot() {
+        val source = inferredClient(finalInputs(outerClientChoice(clientPairSource(true), true)))
+        val other = source.replace("        }\n    }\n}", "        } else { producer.toString(); }\n    }\n}")
+        assertTrue(other != source)
+        pairedHold(other)
+    }
+
+    @Test fun sharingTheOuterPredicateWithAnotherReaderStopsBothPasses() {
+        val source = inferredClient(finalInputs(outerClientChoice(clientPairSource(false), false)))
+        val extra = source.replace("if (enabled)", "boolean also = enabled;\n        if (enabled)")
+        assertTrue(extra != source)
+        pairedHold(extra)
+    }
+
+    @Test fun anEscapedOuterOutputIsNotConsumedByTheConditionalPair() {
+        val source = inferredClient(finalInputs(outerClientChoice(clientPairSource(false), true)))
+        val extra = source.replace("if (enabled)", "java.util.function.Supplier<?> view = pack::toString;\n        if (enabled)")
+        assertTrue(extra != source)
+        pairedHold(extra)
+    }
+
+    private val checkedGenerator = "final DataGenerator mirror = java.util.Objects.requireNonNull(producer);"
+
+    @Test fun aDeclaredGeneratorOwnsTheRetainedGetterWithoutAnIdentityProof() {
+        checkTypedGetter(withReference(typedGroup, "$checkedGenerator $aliasRead"), true)
+    }
+
+    @Test fun theDeclaredReceiverTypeStillControlsAReferenceAfterAFactoryCall() {
+        val (_, original) = nativeClientProvider(false)
+        val source = original.replace("    static void gather",
+            "    static DataGenerator choose(DataGenerator value) { return value; }\n    static void gather")
+        for (text in listOf(source, inferredClient(source))) {
+            getterHeld(withReference(text, "DataGenerator mirror = choose(producer); $aliasRef"))
+        }
+    }
+
+    @Test fun aPlainCopyInALambdaKeepsTheExplicitReceiverTypeProof() {
+        val prefix = checkedGenerator.replace("mirror", "owner")
+        checkTypedGetter(withReference(typedGroup, "$prefix Runnable action = () -> { var mirror = owner; $aliasRead };"), true)
+    }
+
+    @Test fun aLaterAssignmentCannotChangeTheDeclaredSdkType() {
+        checkTypedGetter(withReference(typedGroup, "DataGenerator mirror; mirror = producer; $aliasRead"), true)
+    }
+
+    @Test fun aSoundWriterDoesNotRetireAReferenceOnAnotherDeclaredGenerator() {
+        chimes()
+        getterHeld(withReference(soundLauncher, "$checkedGenerator $aliasRef"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun theSameFactoryAndMemberNamesOnAProjectReceiverStayUntouched() {
+        val text = typedGroup.replace("static Object getPackOutput()", "Object getPackOutput()")
+        val other = "final Register mirror = java.util.Objects.requireNonNull(new Register());"
+        checkTypedGetter(withReference(text, "$other $aliasRead $aliasRef"), false)
+    }
+
+    @Test fun aFieldInsideAnAnonymousObjectDoesNotUseTheOuterDeclaredType() {
+        val text = typedGroup.replace("static Object getPackOutput()", "Object getPackOutput()")
+        checkTypedGetter(withReference(text, "$checkedGenerator Object nested = new Object() { " +
+            "Register mirror = new Register(); $aliasRead $aliasRef };"), false)
+    }
+
+    @Test fun aDifferentMethodOnAnExplicitGeneratorIsNotAReasonToRefuse() {
+        checkTypedGetter(withReference(typedGroup, "$checkedGenerator Object item = mirror.toString(); " +
+            "java.util.function.Supplier<?> saved = mirror::toString;"), false)
+    }
+
+    private fun singleClientChoice(code: String, late: Boolean): String {
+        val plain = guardedClient(code, false)
+        val gate = "        if (request.includeClient()) "
+        require(gate in plain)
+        if (late) return plain.replace(gate, "        var enabled = request.includeClient();\n        if (enabled) ")
+        val start = "        DataGenerator producer ="
+        require(start in plain)
+        return plain.replace(start, "        final boolean enabled = request.includeClient();\n$start")
+            .replace(gate, "        if (enabled) ")
+    }
+
+    @Test fun aSingleGuardedTranslationRetainsItsEarlyOrLateSample() {
+        for (late in listOf(false, true)) immutableBranch(listOf(2, 0, 0)) {
+            singleClientChoice(nativeClientProvider(true).second, late)
+        }
+    }
+
+    @Test fun aSingleGuardedSoundWriterRetainsItsOuterHelperAndShortCircuit() {
+        for (late in listOf(false, true)) immutableBranch(listOf(0, 2, 0)) {
+            chimes()
+            singleClientChoice(soundLauncher, late)
+        }
+    }
+
+    @Test fun aSingleSavedRegistrationCannotReverseTheClientDecision() {
+        val source = inferredClient(finalInputs(singleClientChoice(nativeClientProvider(true).second, false)))
+        for (bad in listOf(source.replace("if (enabled)", "if (!enabled)"),
+            source.replace("includeClient()", "includeServer()"),
+            source.replace("addProvider(true,", "addProvider(false,"))) {
+            assertTrue(source != bad)
+            inferredBlocked(bad)
+        }
+    }
+
+    @Test fun aBareSoundRegistrationMustHaveNoElse() {
+        chimes()
+        val source = inferredClient(finalInputs(singleClientChoice(soundLauncher, true)))
+        val call = "new Chimes(pack, assets));"
+        assertTrue(call in source)
+        inferredBlocked(source.replace(call, "$call else producer.toString();"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun anAdditionalReaderStillOwnsTheSameConditionalOutput() {
+        val source = inferredClient(finalInputs(singleClientChoice(nativeClientProvider(true).second, true)))
+        val anchor = "        if (enabled)"
+        assertTrue(anchor in source)
+        for (statement in listOf("Object retained = pack;", "boolean again = enabled;")) {
+            inferredBlocked(source.replace(anchor, "        $statement\n$anchor"))
+        }
+    }
+
+    @Test fun aNestedGuardIsNotTheImmediateClientArm() {
+        chimes()
+        val source = inferredClient(finalInputs(singleClientChoice(soundLauncher, false)))
+        val branch = "if (enabled)"
+        assertTrue(branch in source)
+        inferredBlocked(source.replace(branch, "$branch if (request.includeClient())"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aDirectTranslationGateKeepsItsImmutableOuterGenerator() {
+        for (block in listOf(false, true)) immutableBranch(listOf(2, 0, 0)) {
+            guardedClient(nativeClientProvider(true).second, block)
+        }
+    }
+
+    @Test fun onlyTheWriterExpressionIsGuardedAfterTheDirectSoundInputs() {
+        for (block in listOf(false, true)) immutableBranch(listOf(0, 2, 0)) {
+            chimes()
+            guardedClient(soundLauncher, block)
+        }
+    }
+
+    @Test fun aGuardedBlockStateModelCanStillUseItsOriginalOuterHelper() {
+        for (captured in listOf(false, true)) immutableBranch(listOf(2, 0, 0)) {
+            val code = nativeClientProvider(false).second
+            if (captured) singleClientChoice(code, false) else guardedClient(code, false)
+        }
+    }
+
+    @Test fun onlyTheApprovedItemModelReceivesItsOriginalGenerator() {
+        for (captured in listOf(false, true)) immutableBranch(listOf(2, 0, 0)) {
+            defaultBuild()
+            model()
+            if (captured) singleClientChoice(itemLauncher, true) else guardedClient(itemLauncher, true)
+        }
+    }
+
+    @Test fun anImmutableDeclarationMustStillBeTheExactDisposableStatement() {
+        val input = inferredClient(finalInputs(guardedClient(nativeClientProvider(true).second, false)))
+        for (bad in listOf(input.replace("final var pack", "final var /* keep */ pack"),
+            input.replace("final var pack", "@SuppressWarnings(\"unused\") final var pack"),
+            input.replace("includeClient()", "includeServer()"))) {
+            assertTrue(input != bad)
+            inferredBlocked(bad)
+        }
+    }
+
+    @Test fun aDirectConditionDoesNotAuthorizeAnUnrelatedReaderInAnotherPass() {
+        val source = inferredClient(finalInputs(clientPairSource(false)))
+        val gate = "        if (request.includeClient())"
+        assertTrue(gate in source)
+        pairedHold(source.replace(gate, "        Object view = pack;\n$gate"))
+    }
+
+    @Test fun aDirectEventTestCanGuardBothWritersOfOneImmutableRoot() {
+        for (soundFirst in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = clientPairSource(soundFirst)
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun bothModelOwnersKeepTheOuterFinalHelperAndTheDirectCondition() {
+        for (first in listOf(false, true)) immutableBranch(listOf(4, 0, 0)) {
+            dualModels(false, false, first)
+        }
+    }
+
+    @Test fun aDirectArmCanShareFinalInputsAcrossBothModelOwnersAndLanguage() {
+        for (first in listOf(false, true)) immutableBranch(listOf(6, 0, 0)) {
+            dualModels(false, true, first)
+        }
+    }
+
+    @Test fun anElseDoesNotBelongToTheImmutablePair() {
+        val source = inferredClient(finalInputs(clientPairSource(true)))
+        val other = source.replace("        }\n    }\n}", "        } else { producer.toString(); }\n    }\n}")
+        assertTrue(other != source)
+        pairedHold(other)
+    }
+
+    @Test fun aThirdReadBeforeTheDirectDecisionStillOwnsTheFinalRoot() {
+        val source = inferredClient(finalInputs(dualModels(false, true, false)))
+        val extra = source.replace("if (request.includeClient())",
+            "Object retained = pack;\n        if (request.includeClient())")
+        assertTrue(extra != source)
+        inferredBlocked(extra)
+    }
+
+    @Test fun aDelayedReaderIsNotASecondProviderOfTheImmutablePair() {
+        val source = inferredClient(finalInputs(clientPairSource()))
+        val extra = source.replace("if (request.includeClient())",
+            "java.util.function.Supplier<?> after = pack::toString;\n        if (request.includeClient())")
+        assertTrue(extra != source)
+        pairedHold(extra)
+    }
+
+    @Test fun theFinalKeywordCannotCertifyADifferentExistingHelper() {
+        val source = inferredClient(finalInputs(clientPairSource(true)))
+        val other = source.replace("Chimes(pack, assets)", "Chimes(pack, request.getExistingFileHelper())")
+        assertTrue(other != source)
+        pairedHold(other)
+    }
+
+    @Test fun anUnresolvedSecondWriterCannotConsumeAFinalOutput() {
+        pairedHold(inferredClient(finalInputs(clientPairSource()))) {
+            val dynamic = it.replace("super(output, \"sample\"", "super(output, \"sample\".trim()")
+            check(dynamic != it)
+            dynamic
+        }
+    }
+
+    private val castLocal = "final Object selected = producer; final var mirror = (DataGenerator) selected;"
+
+    @Test fun aCastInitializerSelectsTheApiOfAnInferredGeneratorRead() {
+        checkTypedGetter(withReference(typedGroup, "$castLocal $aliasRead"), true)
+    }
+
+    @Test fun aReferenceToANarrowedGeneratorKeepsBothInputs() {
+        val (_, source) = nativeClientProvider(false)
+        for (text in listOf(source, inferredClient(source)))
+            getterHeld(withReference(text, "$castLocal $aliasRef"))
+    }
+
+    @Test fun parenthesesAroundTheCastStillSelectTheImportedGenerator() {
+        val enclosed = castLocal.replace("(DataGenerator) selected", "((DataGenerator) selected)")
+        assertTrue(enclosed != castLocal)
+        checkTypedGetter(withReference(typedGroup, "$enclosed $aliasRead"), true)
+    }
+
+    @Test fun aSoundWriterRejectsTheReferenceAfterAnInferredGeneratorCast() {
+        chimes()
+        getterHeld(withReference(soundLauncher, "$castLocal $aliasRef"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun copyingTheNarrowedLocalIntoALambdaKeepsItsMemberOwner() {
+        val prefix = castLocal.replace("mirror", "origin")
+        checkTypedGetter(withReference(typedGroup, "$prefix Runnable action = () -> { var mirror = origin; $aliasRead };"), true)
+    }
+
+    @Test fun castingToAProjectTypeDoesNotChangeItsOwnGetter() {
+        val source = typedGroup.replace("static Object getPackOutput()", "Object getPackOutput()")
+        val peer = "Object selected = new Register(); final var mirror = (Register) selected;"
+        checkTypedGetter(withReference(source, "$peer $aliasRead $aliasRef"), false)
+    }
+
+    @Test fun anAnonymousFieldIsNotTheOuterVarWithTheGeneratorCast() {
+        val source = typedGroup.replace("static Object getPackOutput()", "Object getPackOutput()")
+        checkTypedGetter(withReference(source, "$castLocal Object nested = new Object() { " +
+            "Register mirror = new Register(); $aliasRead $aliasRef };"), false)
+    }
+
+    @Test fun anotherMemberOfTheCastReceiverRemainsUsable() {
+        checkTypedGetter(withReference(typedGroup, "$castLocal Object witness = mirror.toString(); " +
+            "java.util.function.Supplier<?> saved = mirror::toString;"), false)
+    }
+
+    private val checkedEvent = "final GatherDataEvent checked = java.util.Objects.requireNonNull(request);"
+    private val narrowedEvent = "Object selected = request; final var checked = (GatherDataEvent) selected;"
+    private val checkedRead = "Object witness = checked.getGenerator().getPackOutput();"
+    private val checkedReference = "java.util.function.Supplier<?> stored = checked.getGenerator()::getPackOutput;"
+
+    @Test fun aCheckedEventHasTheNativeGeneratorApiWithoutAnIdentityProof() {
+        checkTypedGetter(withReference(typedGroup, "$checkedEvent $checkedRead"), true)
+    }
+
+    @Test fun theStaticEventTypeControlsAReferenceToANewlyAcquiredGenerator() {
+        val (_, original) = nativeClientProvider(false)
+        for (source in listOf(original, inferredClient(original)))
+            getterHeld(withReference(source, "$checkedEvent $checkedReference"))
+    }
+
+    @Test fun anEventCastInAnInferredDeclarationAlsoSelectsTheNativeGeneratorApi() {
+        checkTypedGetter(withReference(typedGroup, "$narrowedEvent $checkedRead"), true)
+    }
+
+    @Test fun aSoundRegistrationCannotLeaveTheReferenceFromANarrowedEvent() {
+        chimes()
+        getterHeld(withReference(soundLauncher, "$narrowedEvent $checkedReference"), Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aLambdaCanReadAnAliasOfTheCheckedEvent() {
+        val prefix = checkedEvent.replace(" checked =", " outer =")
+        checkTypedGetter(withReference(typedGroup, "$prefix Runnable job = () -> { var checked = outer; $checkedRead };"), true)
+    }
+
+    @Test fun aProjectEventCanHaveBothNamesAfterAFactoryOrCast() {
+        for (declaration in listOf("Register checked = java.util.Objects.requireNonNull(new Register());",
+            "Object selected = new Register(); final var checked = (Register) selected;")) {
+            checkTypedGetter(withReference(peerGeneratorGroup, "$declaration $checkedRead $checkedReference"), false)
+        }
+    }
+
+    @Test fun aFieldOnANestedObjectIsNotTheCheckedEventWithTheSameName() {
+        checkTypedGetter(withReference(peerGeneratorGroup, "$checkedEvent Object holder = new Object() { " +
+            "Register checked = new Register(); $checkedRead $checkedReference };"), false)
+    }
+
+    @Test fun observingAnotherGeneratorMethodDoesNotClaimAnOutputRead() {
+        val reads = "$checkedRead $checkedReference".replace("getPackOutput", "toString")
+        checkTypedGetter(withReference(typedGroup, "$narrowedEvent $reads"), false)
+    }
+
+    private fun betweenClientReads(source: String, afterOutput: Boolean): String {
+        val flag = source.lines().single { it.endsWith(" enabled = request.includeClient();") }
+        val getter = if (afterOutput) " = producer.getPackOutput();" else " = request.getGenerator();"
+        val anchor = source.lines().single { it.endsWith(getter) }
+        val moved = source.replace("$flag\n", "").replace(anchor, "$anchor\n$flag")
+        require(moved != source)
+        return moved
+    }
+
+    @Test fun aTranslatorMayObserveTheFlagImmediatelyAfterAcquiringTheGenerator() {
+        for (block in listOf(true, false)) immutableBranch(listOf(2, 0, 0)) {
+            val original = nativeClientProvider(true).second
+            val saved = if (block) outerClientChoice(guardedClient(original, true), false)
+                else singleClientChoice(original, true)
+            betweenClientReads(saved, false)
+        }
+    }
+
+    @Test fun aSoundWriterPreservesTheDecisionRelativeToTheHelper() {
+        for (after in listOf(true, false)) immutableBranch(listOf(0, 2, 0)) {
+            chimes()
+            betweenClientReads(outerClientChoice(guardedClient(soundLauncher, true), after), after)
+        }
+    }
+
+    @Test fun thePairKeepsOneSampleBetweenTheSameGettersInBothPasses() {
+        for (first in listOf(false, true)) immutableBranch(listOf(2, 2, 0)) {
+            val source = betweenClientReads(outerClientChoice(clientPairSource(first), first), first)
+            pairedProject(source)
+            source
+        }
+    }
+
+    @Test fun threeModelWritersStayAfterTheIntermediateCondition() {
+        for (after in listOf(true, false)) immutableBranch(listOf(6, 0, 0)) {
+            betweenClientReads(outerClientChoice(dualModels(false, true, after), after), after)
+        }
+    }
+
+    @Test fun anIntermediateServerFlagDoesNotAuthorizeClientWriters() {
+        val code = betweenClientReads(outerClientChoice(clientPairSource(true), true), true)
+        val other = code.replace("request.includeClient()", "request.includeServer()")
+        assertTrue(other != code)
+        pairedHold(inferredClient(finalInputs(other)))
+    }
+
+    @Test fun aSecondReadOfTheIntermediateFlagStillBlocksTheGroup() {
+        val code = betweenClientReads(outerClientChoice(dualModels(false, true, false), false), false)
+        val extra = code.replace("if (enabled)", "boolean also = enabled;\n        if (enabled)")
+        assertTrue(extra != code)
+        inferredBlocked(inferredClient(finalInputs(extra)))
+    }
+
+    @Test fun theIntermediateFlagCannotBeBoxedOrRequireAnotherEvaluation() {
+        val original = outerClientChoice(guardedClient(nativeClientProvider(true).second, true), false)
+        val source = inferredClient(finalInputs(betweenClientReads(original, false)))
+        for (bad in listOf(source.replace("final boolean enabled", "final Boolean enabled"),
+            source.replace("request.includeClient()", "!request.includeClient()"))) {
+            assertTrue(bad != source)
+            inferredBlocked(bad)
+        }
+    }
+
+    @Test fun anIntermediateDecisionDoesNotPermitAnElseArmOrAnEscapedOutput() {
+        val source = inferredClient(finalInputs(betweenClientReads(outerClientChoice(clientPairSource(), true), true)))
+        for (bad in listOf(source.replace("        }\n    }\n}", "        } else { producer.toString(); }\n    }\n}"),
+            source.replace("if (enabled)", "Object witness = pack;\n        if (enabled)"))) {
+            assertTrue(bad != source)
+            pairedHold(bad)
+        }
+    }
+
+    private val inlineEvent = "((GatherDataEvent) selected).getGenerator()"
+    private val inlineCall = "Object witness = $inlineEvent.getPackOutput();"
+    private val inlineReference = "java.util.function.Supplier<?> stored = $inlineEvent::getPackOutput;"
+
+    @Test fun anInlineEventCastAlsoSelectsTheNativeGeneratorApi() {
+        checkTypedGetter(withReference(typedGroup, "Object selected = request; $inlineCall"), true)
+    }
+
+    @Test fun anInlineCastCanSelectTheReceiverOfABoundReference() {
+        val (_, source) = nativeClientProvider(false)
+        for (text in listOf(source, inferredClient(source)))
+            getterHeld(withReference(text, "Object selected = request; $inlineReference"))
+    }
+
+    @Test fun aSoundWriterCannotKeepTheMissingMemberAfterAnInlineEventCast() {
+        chimes()
+        getterHeld(withReference(soundLauncher, "Object selected = request; $inlineReference"),
+            Forge1192SoundDefinitionsDatagen)
+    }
+
+    @Test fun aLambdaDoesNotAcquireANewTypeForTheInlineCast() {
+        val task = "Object selected = request; Runnable task = () -> { $inlineCall };"
+        checkTypedGetter(withReference(typedGroup, task), true)
+    }
+
+    @Test fun theInlineCastCanChooseAnApiEvenWhenItsOperandIsACall() {
+        val text = inlineCall.replace("selected", "java.util.Objects.requireNonNull(selected)")
+        assertTrue(text != inlineCall)
+        checkTypedGetter(withReference(typedGroup, "Object selected = request; $text"), true)
+    }
+
+    @Test fun anInlineProjectCastPreservesItsOwnCallAndMethodReference() {
+        val peer = "$inlineCall $inlineReference".replace("(GatherDataEvent)", "(Register)")
+        assertTrue("GatherDataEvent" !in peer)
+        checkTypedGetter(withReference(peerGeneratorGroup, "Object selected = new Register(); $peer"), false)
+    }
+
+    @Test fun theExtraApiReadMustStillSelectTheSpecificMissingMember() {
+        val other = "$inlineCall $inlineReference".replace("getPackOutput", "toString")
+        assertTrue("getPackOutput" !in other)
+        checkTypedGetter(withReference(typedGroup, "Object selected = request; $other"), false)
+    }
+
+    @Test fun anInheritedMemberTypeMayHideTheEventImportInsideAnAnonymousBody() {
+        java("ClientNames", """
+            package sample;
+            public class ClientNames {
+                public static class GatherDataEvent {
+                    public Register getGenerator() { return new Register(); }
+                }
+            }
+        """.trimIndent())
+        val body = "Object client = new ClientNames() { Object selected = new ClientNames.GatherDataEvent(); " +
+            "$inlineCall $inlineReference };"
+        checkTypedGetter(withReference(peerGeneratorGroup, body), false)
+    }
 }

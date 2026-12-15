@@ -125,26 +125,460 @@ internal object Forge1192DatagenOutputBinding {
 
     // Preserve the original call and construction under the very same guard.
     // This must be the immediate then statement, not a nested or delayed use.
-    private fun serverGate(
-        method: MethodDeclaration, statement: ExpressionStmt, call: MethodCallExpr
+    private fun registrationArm(statement: ExpressionStmt): Node =
+        (statement.parentNode.orElse(null) as? BlockStmt)?.takeIf {
+            it.statements.singleOrNull() === statement
+        } ?: statement
+
+    // Keep the author's client decision in place, including between outer
+    // getters. Only the exact declaration is excluded from getter accounting;
+    // constructor and registration evaluation remains inside the true arm.
+    private data class ClientDecision(val line: ExpressionStmt, val gate: MethodCallExpr)
+
+    private fun savedClientCondition(body: BlockStmt, branch: IfStmt): ClientDecision? {
+        val use = branch.condition as? NameExpr ?: return null
+        if (body.statements.lastOrNull() !== branch ||
+            (branch.thenStmt !is BlockStmt && branch.thenStmt !is ExpressionStmt)) return null
+        val prefix = body.statements.dropLast(1)
+        if (prefix.size != 1 && prefix.size !in 3..4) return null
+        if (prefix.any { (it as? ExpressionStmt)?.expression !is VariableDeclarationExpr }) return null
+        val line = prefix.singleOrNull { stmt ->
+            val decl = (stmt as? ExpressionStmt)?.expression as? VariableDeclarationExpr
+            decl?.variables?.singleOrNull()?.nameAsString == use.nameAsString
+        } as? ExpressionStmt ?: return null
+        val declaration = line.expression as? VariableDeclarationExpr ?: return null
+        if (declaration.annotations.isNotEmpty() || declaration.modifiers.any {
+                it.keyword != com.github.javaparser.ast.Modifier.Keyword.FINAL
+            }) return null
+        val local = declaration.variables.singleOrNull() ?: return null
+        if ((!local.type.isVarType && local.typeAsString != "boolean") || local.nameAsString != use.nameAsString)
+            return null
+        val names = body.findAll(SimpleName::class.java).filter { it.identifier == local.nameAsString }
+        if (names.size != 2 || names.any { it !== local.name && it !== use.name }) return null
+        val gate = local.initializer.orElse(null) as? MethodCallExpr ?: return null
+        return ClientDecision(line, gate)
+    }
+
+    private fun exactIncludeArm(
+        method: MethodDeclaration, arm: Node, call: MethodCallExpr, selector: String
     ): Boolean {
         val body = method.body.orElse(null) ?: return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
-        val arm = (statement.parentNode.orElse(null) as? BlockStmt)?.takeIf {
-            it.statements.singleOrNull() === statement
-        } ?: statement
         val branch = arm.parentNode.orElse(null) as? IfStmt ?: return false
-        val gate = branch.condition as? MethodCallExpr ?: return false
+        val gate = branch.condition as? MethodCallExpr
+            ?: (if (selector == "includeClient") savedClientCondition(body, branch)?.gate else null)
+            ?: return false
         val flag = call.arguments.firstOrNull() ?: return false
         return branch.parentNode.orElse(null) === body && branch.thenStmt === arm && !branch.elseStmt.isPresent &&
-            gate.nameAsString == "includeServer" && gate.arguments.isEmpty() && !gate.typeArguments.isPresent &&
+            gate.nameAsString == selector && gate.arguments.isEmpty() && !gate.typeArguments.isPresent &&
             (gate.scope.orElse(null) as? NameExpr)?.nameAsString == event.nameAsString &&
             flag.isBooleanLiteralExpr && flag.asBooleanLiteralExpr().value
     }
 
+    // In this form none of the getters is evaluated on the false edge.
+    // Select the original declaration block, without flattening or hoisting it.
+    fun wholeClientArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? {
+        val body = method.body.orElse(null) ?: return null
+        val branch = body.statements.lastOrNull() as? IfStmt ?: return null
+        if (body.statements.size != 1 && (body.statements.size != 2 || branch.condition !is NameExpr))
+            return null
+        val arm = branch.thenStmt as? BlockStmt ?: return null
+        val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        val count = creation.arguments.size
+        if (count !in 1..2 || !exactIncludeArm(method, arm, call, "includeClient")) return null
+        val tail = when {
+            arm.statements.size == count + 2 -> 1
+            else -> scopedWriterCount(arm).takeIf { it > 0 } ?: return null
+        }
+        return arm.takeIf { block ->
+            block.statements.takeLast(tail).any { (it as? ExpressionStmt)?.expression === call }
+        }
+    }
+
+    // Shared scoped registrations follow exactly three local declarations.
+    // This is only a shape check: each writer still needs its own native proof.
+    private fun scopedWriterCount(arm: BlockStmt): Int =
+        (arm.statements.size - 3).takeIf { it in 2..3 } ?: 0
+
+    fun clientGroup(call: MethodCallExpr, clientBlock: BlockStmt?): Pair<BlockStmt, Int>? {
+        val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return null
+        val block = statement.parentNode.orElse(null) as? BlockStmt ?: return null
+        if (block.parentNode.orElse(null) !is IfStmt) return null
+        val count = if (clientBlock === block) scopedWriterCount(block) else block.statements.size
+        return if (count in 2..3) block to count else null
+    }
+
+    fun stableClientArm(
+        method: MethodDeclaration, creation: ObjectCreationExpr, generator: VariableDeclarator?,
+        output: VariableDeclarator?, helper: VariableDeclarator?, arm: BlockStmt
+    ): Boolean {
+        val companions: Array<VariableDeclarator?> = when (creation.arguments.size) {
+            1 -> emptyArray()
+            2 -> arrayOf(helper)
+            else -> return false
+        }
+        return arm === wholeClientArm(method, creation) &&
+            stableInputs(method, creation, generator, output, companions, arm)
+    }
+
+    // A helper argument is shared by two SDK families. Resolve the superclass
+    // selected by the dedicated writer, never the family by its arity alone.
+    private fun clientSdkOwner(owner: String): String? = when (owner) {
+        "LanguageProvider", "SoundDefinitionsProvider" -> "net.minecraftforge.common.data.$owner"
+        "ItemModelProvider", "BlockStateProvider" -> "net.minecraftforge.client.model.generators.$owner"
+        else -> null
+    }
+
+    // The typed and inferred variants authorize exactly the same local reads.
+    // Pass-specific constructor and getter checks are still required by each caller.
+    fun closedClientArm(
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
+        output: VariableDeclarator, arm: BlockStmt, projection: ((String) -> CompilationUnit?)? = null
+    ): Boolean {
+        val writer = provider.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val owner = writer.extendedTypes.singleOrNull()?.asString() ?: return false
+        val sdk = mutableSetOf("net.minecraft.data.DataGenerator", "net.minecraft.data.PackOutput",
+            "net.minecraftforge.data.event.GatherDataEvent", clientSdkOwner(owner) ?: return false)
+        val helper = owner != "LanguageProvider"
+        if (creation.arguments.size != (if (helper) 2 else 1)) return false
+        if (helper) sdk += "net.minecraftforge.common.data.ExistingFileHelper"
+        val argument = creation.arguments.first() as? NameExpr ?: return false
+        if (scopedWriterCount(arm) == 0 && !onlyTagOutputReads(launcher, output, listOf(argument))) return false
+        return closedInferredLauncher(root, provider, launcher, creation, sdk,
+            allowServerGate = false, typedArm = !output.type.isVarType,
+            projection = projection, clientBlock = arm)
+    }
+
+    // Keep the getter prefix on its original side of the client condition.
+    // Neither planner may hoist a call or construct a writer eagerly.
+    private fun guardedClientArm(
+        root: Path, sdk: Set<String>, writer: ClassOrInterfaceDeclaration, method: MethodDeclaration,
+        statement: ExpressionStmt, call: MethodCallExpr, projection: ((String) -> CompilationUnit?)?,
+        clientBlock: BlockStmt? = null
+    ): Boolean {
+        val owner = writer.extendedTypes.singleOrNull()?.asString() ?: return false
+        val group = clientGroup(call, clientBlock)
+        val count = when (owner) {
+            "LanguageProvider" -> if (group == null) 2 else 3
+            "SoundDefinitionsProvider" -> 3
+            "ItemModelProvider", "BlockStateProvider" -> {
+                // Model groups require all certified bindings in this same arm;
+                // a helper argument alone is not evidence for either API.
+                val host = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+                if (host.members.size != 1 || Forge1192ItemModelNames.defaultNamespace(writer) == null) return false
+                3
+            }
+            else -> return false
+        }
+        val native = clientSdkOwner(owner) ?: return false
+        if (native !in sdk || !writer.isFinal || writer.members.size != 2)
+            return false
+        val arm = clientBlock ?: group?.first ?: registrationArm(statement)
+        if (!exactIncludeArm(method, arm, call, "includeClient")) return false
+        val declarations = clientBlock ?: method.body.orElse(null) ?: return false
+        val last = if (clientBlock != null) statement else arm.parentNode.orElse(null)
+        // Count only the getter declarations. The saved flag is a separate
+        // statement whose identity, value, and sole read were proved above.
+        val decision = if (last is IfStmt && last.condition is NameExpr)
+            savedClientCondition(declarations, last) ?: return false
+        else null
+        val statements = declarations.statements.filterNot { it === decision?.line }
+        val tail = if (clientBlock != null && group != null) group.second else 1
+        if (statements.size != count + tail || statements.takeLast(tail).none { it === last }) return false
+        // A final local does not move the getter into the guarded arm.
+        // Each grouped call must still prove its own reader and SDK owner.
+        val locals = statements.take(count).map { line ->
+            val local = (line as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return false
+            if (local.annotations.isNotEmpty() ||
+                (local.modifiers.isNotEmpty() && !plainFinalInput(local))) return false
+            local.variables.singleOrNull() ?: return false
+        }
+        if (group != null && !clientCalls(root, owner, method, group, call, locals, projection)) return false
+        // The old getter could have a custom implementation on the true
+        // edge, and for outer declarations even on the false edge.
+        return nativeOutputGetters(root)
+    }
+
+    // Only a certified client branch or saved decision can opt in to final
+    // locals. No annotation, extra declaration or additional keyword is retired.
+    private fun plainFinalInput(local: VariableDeclarationExpr): Boolean =
+        local.modifiers.singleOrNull()?.keyword == com.github.javaparser.ast.Modifier.Keyword.FINAL &&
+            local.annotations.isEmpty() && local.variables.singleOrNull()?.type?.annotations?.isEmpty() == true
+
+    // Both writers edit a full statement and compare its source tokens. Do
+    // not infer the 'final' prefix for ordinary or unproven launcher shapes.
+    fun inferredClientDeclaration(
+        output: VariableDeclarator, generator: NameExpr, argument: NameExpr, captured: NameExpr?
+    ): String? {
+        val expected = "var ${output.nameAsString} = ${generator.nameAsString}.getPackOutput();"
+        val local = output.parentNode.orElse(null) as? VariableDeclarationExpr ?: return null
+        if (local.modifiers.isEmpty()) return expected
+        if (!plainFinalInput(local)) return null
+        val creation = argument.parentNode.orElse(null) as? ObjectCreationExpr ?: return null
+        val method = creation.findAncestor(MethodDeclaration::class.java).orElse(null) ?: return null
+        val arm = if (captured == null) {
+            wholeClientArm(method, creation) ?: run {
+                // For outer getters the selected constructor is conditional;
+                // the declaration belongs to the method, not the then arm.
+                val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
+                val line = call.parentNode.orElse(null) as? ExpressionStmt ?: return null
+                // Keep a multi-writer block intact. With no braces, only the
+                // registration expression itself may be the complete true arm.
+                val selected = line.parentNode.orElse(null) as? BlockStmt ?: line
+                if (selected.parentNode.orElse(null) !is IfStmt) return null
+                if (!exactIncludeArm(method, selected, call, "includeClient"))
+                    return null
+                method.body.orElse(null) ?: return null
+            }
+        } else {
+            // Both planners have already proved this value and all its readers.
+            // Keep the original eager constructor, even on the false edge.
+            val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
+            if (call.arguments.firstOrNull() !== captured || call.arguments.getOrNull(1) !== creation)
+                return null
+            val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return null
+            val body = method.body.orElse(null) ?: return null
+            if (statement.parentNode.orElse(null) !== body) return null
+            body
+        }
+        if (local.parentNode.orElse(null)?.parentNode?.orElse(null) !== arm) return null
+        return "final $expected"
+    }
+
+    private fun nativeOutputGetters(root: Path): Boolean {
+        return Forge1192NativeOwnerCensus.conflict(root, setOf("net.minecraft.data.DataGenerator"),
+            virtualRoots = setOf("DataGenerator"), virtualMembers = setOf("getPackOutput"),
+            closedJavaTree = true) == null &&
+            Forge1192NativeOwnerCensus.conflict(root, setOf("net.minecraftforge.data.event.GatherDataEvent"),
+                virtualRoots = setOf("GatherDataEvent"), virtualMembers = setOf("getGenerator"),
+                closedJavaTree = true) == null
+    }
+
+    // A client flag already saved by the author is a value, not an if arm.
+    // Keep the initializer exactly where it was and preserve eager constructor
+    // calls even when the value is false. Admit only direct, complete groups.
+    fun capturedClientFlag(
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
+        flag: NameExpr, writerNames: Set<String>, handoff: Boolean = false,
+        projection: ((String) -> CompilationUnit?)? = null
+    ): Boolean {
+        val writer = provider.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val host = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val method = host.members.singleOrNull() as? MethodDeclaration ?: return false
+        val body = method.body.orElse(null) ?: return false
+        val event = method.parameters.singleOrNull()?.nameAsString ?: return false
+        val owner = writer.extendedTypes.singleOrNull()?.asString() ?: return false
+        if (handoff && (writerNames.singleOrNull() != writer.nameAsString ||
+                owner !in setOf("LanguageProvider", "SoundDefinitionsProvider"))) return false
+        val size = if (handoff) 2 else writerNames.size
+        // The planner has established one distinct native role per writer.
+        // All registrations below must consume this very same captured value.
+        // A translator alone has no helper argument. Every other approved
+        // writer set must still prove the generator, output and helper.
+        val inputCount = if (size == 1 && owner == "LanguageProvider") 2 else 3
+        if (size !in 1..3 || body.statements.size != inputCount + 1 + size || writer.members.size != 2 ||
+            !writer.isFinal || Forge1192ItemModelNames.defaultNamespace(writer) == null) return false
+        val declarations = body.statements.take(inputCount + 1).map {
+            val expression = (it as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return false
+            if (expression.annotations.isNotEmpty() || expression.modifiers.any { m ->
+                    m.keyword != com.github.javaparser.ast.Modifier.Keyword.FINAL
+                }) return false
+            expression.variables.singleOrNull() ?: return false
+        }
+        val index = declarations.indexOfFirst { it.nameAsString == flag.nameAsString }
+        if (index != 0 && index != inputCount) return false
+        val capture = declarations[index]
+        val init = capture.initializer.orElse(null) as? MethodCallExpr ?: return false
+        if ((!capture.type.isVarType && capture.typeAsString != "boolean") ||
+            (init.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
+            init.nameAsString != "includeClient" || init.arguments.isNotEmpty() || init.typeArguments.isPresent)
+            return false
+        val inputs = declarations.filterNot { it === capture }
+        val (generator, output) = inputs
+        val helper = inputs.getOrNull(2)
+        if (generator.initializer.orElse(null)?.toString() != "$event.getGenerator()" ||
+            output.initializer.orElse(null)?.toString() != "${generator.nameAsString}.getPackOutput()" ||
+            (helper != null && helper.initializer.orElse(null)?.toString() != "$event.getExistingFileHelper()")) return false
+
+        val calls = body.statements.takeLast(size).map {
+            val call = (it as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+            if (call.typeArguments.isPresent || call.nameAsString != "addProvider" ||
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString != generator.nameAsString ||
+                call.arguments.size != 2) return false
+            val read = call.arguments[0] as? NameExpr ?: return false
+            val ctor = call.arguments[1] as? ObjectCreationExpr ?: return false
+            if (read.nameAsString != flag.nameAsString || ctor.arguments.size !in 1..2 ||
+                (ctor.arguments.size == 2 && (helper == null ||
+                    (ctor.arguments[1] as? NameExpr)?.nameAsString != helper.nameAsString)))
+                return false
+            if (handoff && (ctor.anonymousClassBody.isPresent || ctor.scope.isPresent || ctor.type.scope.isPresent ||
+                    ctor.typeArguments.isPresent || ctor.type.typeArguments.isPresent)) return false
+            call to ctor
+        }
+        val selected = calls.singleOrNull { (call, ctor) -> call.arguments[0] === flag && ctor === creation }?.first
+            ?: return false
+        val flags = listOf(capture.name) + calls.map { (it.first.arguments[0] as? NameExpr)?.name ?: return false }
+        val names = launcher.findAll(SimpleName::class.java).filter { it.identifier == capture.nameAsString }
+        if (names.size != flags.size || names.any { n -> flags.none { it === n } }) return false
+        if (handoff) {
+            if (helper == null || !clientPair(root, owner, method, selected, generator, output, helper,
+                    calls, closedReads = true, projection = projection)) return false
+        } else {
+            if (calls.map { it.second.type.nameWithScope }.toSet() != writerNames) return false
+            val reads = calls.map { it.second.arguments[0] as? NameExpr ?: return false }
+            if (!onlyTagOutputReads(launcher, output, reads)) return false
+        }
+        val sdk = setOf("net.minecraft.data.DataGenerator", "net.minecraft.data.PackOutput",
+            "net.minecraftforge.common.data.ExistingFileHelper", "net.minecraftforge.data.event.GatherDataEvent",
+            clientSdkOwner(owner) ?: return false)
+        return nativeOutputGetters(root) &&
+            closedInferredLauncher(root, provider, launcher, creation, sdk,
+                allowServerGate = false, typedArm = !output.type.isVarType, capturedBody = body)
+    }
+
+    // One-stage writers consume the same output. Only a sound pair can see
+    // a projected language writer through the existing cross-pass handoff.
+    private fun clientCalls(
+        root: Path, owner: String, method: MethodDeclaration, group: Pair<BlockStmt, Int>, selected: MethodCallExpr,
+        locals: List<VariableDeclarator>, projection: ((String) -> CompilationUnit?)?
+    ): Boolean {
+        val (generator, output, helper) = locals
+        val event = method.parameters.single().nameAsString
+        val (arm, count) = group
+        val scoped = arm.statements.size != count
+        if ((!scoped && !output.type.isVarType) ||
+            generator.initializer.orElse(null)?.toString() != "$event.getGenerator()" ||
+            output.initializer.orElse(null)?.toString() != "${generator.nameAsString}.getPackOutput()" ||
+            helper.initializer.orElse(null)?.toString() != "$event.getExistingFileHelper()") return false
+        val calls = arm.statements.takeLast(count).map { node ->
+            val call = (node as? ExpressionStmt)?.expression as? MethodCallExpr ?: return false
+            if (call.nameAsString != "addProvider" || call.typeArguments.isPresent || call.arguments.size != 2 ||
+                (call.scope.orElse(null) as? NameExpr)?.nameAsString != generator.nameAsString ||
+                !exactIncludeArm(method, arm, call, "includeClient")) return false
+            val ctor = call.arguments[1] as? ObjectCreationExpr ?: return false
+            if (ctor.anonymousClassBody.isPresent || ctor.scope.isPresent || ctor.type.scope.isPresent ||
+                ctor.typeArguments.isPresent || ctor.type.typeArguments.isPresent) return false
+            call to ctor
+        }
+        // Two helper users must be distinct, authenticated model writers.
+        // The model planner must bind every call here to a distinct SDK role.
+        if (count == 3 || calls.all { it.second.arguments.size == 2 }) {
+            if (owner == "SoundDefinitionsProvider" || calls.count { it.second.arguments.size == 2 } != 2 ||
+                calls.map { it.second.type.nameAsString }.toSet().size != count) return false
+            val reads = calls.map { (registration, ctor) ->
+                val args = ctor.arguments
+                if (args.size !in 1..2 || (args.size == 2 &&
+                        (args[1] as? NameExpr)?.nameAsString != helper.nameAsString)) return false
+                if ((registration === selected) && (args.size == 1) != (owner == "LanguageProvider")) return false
+                val read = args[0] as? NameExpr ?: return false
+                if (read.nameAsString != output.nameAsString) return false
+                read
+            }
+            val host = method.findCompilationUnit().orElse(null) ?: return false
+            return calls.any { it.first === selected } && onlyTagOutputReads(host, output, reads)
+        }
+        val saved = (arm.parentNode.orElse(null) as? IfStmt)?.condition is NameExpr
+        // For immutable inputs require the same complete read set on a
+        // direct event condition as on a saved one, including after handoff.
+        val immutable = locals.any { input ->
+            val declaration = input.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+            declaration.modifiers.isNotEmpty()
+        }
+        return clientPair(root, owner, method, selected, generator, output, helper, calls,
+            scoped || saved || immutable, projection)
+    }
+
+    // Share the same ownership proof for a gated block and a saved flag.
+    // Only the projected translator has switched to the original generator.
+    private fun clientPair(
+        root: Path, owner: String, method: MethodDeclaration, selected: MethodCallExpr,
+        generator: VariableDeclarator, output: VariableDeclarator, helper: VariableDeclarator,
+        calls: List<Pair<MethodCallExpr, ObjectCreationExpr>>, closedReads: Boolean,
+        projection: ((String) -> CompilationUnit?)?
+    ): Boolean {
+        val (translation, first) = calls.singleOrNull { it.second.arguments.size == 1 } ?: return false
+        val (partner, second) = calls.singleOrNull { it.second.arguments.size == 2 } ?: return false
+        val secondInput = second.arguments[0] as? NameExpr ?: return false
+        if (first.type.nameAsString == second.type.nameAsString || secondInput.nameAsString != output.nameAsString ||
+            (second.arguments[1] as? NameExpr)?.nameAsString != helper.nameAsString) return false
+        val input = first.arguments.single() as? NameExpr ?: return false
+        val unit = method.findCompilationUnit().orElse(null) ?: return false
+        val model = owner == "BlockStateProvider" || owner == "ItemModelProvider"
+        if (closedReads || model) {
+            val reads = if (owner == "SoundDefinitionsProvider") listOf(secondInput) else listOf(input, secondInput)
+            if (!onlyTagOutputReads(unit, output, reads)) return false
+        }
+        if (owner == "LanguageProvider") return selected === translation && input.nameAsString == output.nameAsString
+        if (selected !== partner) return false
+        if (model) return input.nameAsString == output.nameAsString
+        if (owner != "SoundDefinitionsProvider" || input.nameAsString != generator.nameAsString) return false
+        val name = first.type.nameAsString
+        if (unit.imports.any { it.name.identifier == name }) return false
+        val peer = projection?.invoke(name) ?: return false
+        return projectedLanguage(root, peer, name)
+    }
+
+    // The supplied parser has already checked the source's package and path
+    // in this very snapshot. Do not accept a same-named project type or trust
+    // that a stale/partial model plan was actually applied.
+    private fun projectedLanguage(root: Path, unit: CompilationUnit, name: String): Boolean {
+        val writer = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        val sdk = setOf("net.minecraft.data.DataGenerator", "net.minecraftforge.common.data.LanguageProvider")
+        if (writer.nameAsString != name || !writer.isFinal || writer.members.size != 2 ||
+            writer.implementedTypes.isNotEmpty() || writer.extendedTypes.singleOrNull()?.asString() != "LanguageProvider" ||
+            unit.findAll(TypeDeclaration::class.java).size != 1 || unit.findAll(TypeParameter::class.java).isNotEmpty() ||
+            unit.imports.any { it.isStatic || it.isAsterisk || it.name.identifier in setOf("DataGenerator", "LanguageProvider") &&
+                it.nameAsString !in sdk } || sdk.any { owner -> unit.imports.count { it.nameAsString == owner } != 1 })
+            return false
+        val ctor = writer.constructors.singleOrNull() ?: return false
+        val parameter = ctor.parameters.singleOrNull() ?: return false
+        val stmt = ctor.body.statements.singleOrNull() ?: return false
+        if (parameter.typeAsString != "DataGenerator" || parameter.isVarArgs ||
+            !stmt.isExplicitConstructorInvocationStmt) return false
+        val call = stmt.asExplicitConstructorInvocationStmt()
+        val callback = writer.methods.singleOrNull() ?: return false
+        return !call.isThis && !call.expression.isPresent && call.arguments.size == 3 &&
+            (call.arguments[0] as? NameExpr)?.nameAsString == parameter.nameAsString &&
+            call.arguments[1].isStringLiteralExpr && call.arguments[2].isStringLiteralExpr &&
+            callback.nameAsString == "addTranslations" && callback.type.isVoidType && callback.body.isPresent &&
+            !callback.isStatic && callback.parameters.isEmpty() && callback.annotations.any { it.nameAsString == "Override" } &&
+            Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+    }
+
+    fun closedInferredSoundLauncher(
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
+        sdk: Set<String>, projection: (String) -> CompilationUnit?
+    ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = false,
+        projection = projection)
+
+    // The whole transaction, including both surviving getters, may be inside
+    // the server arm. Select actual AST nodes; do not unwrap or hoist code.
+    fun wholeTagArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? {
+        val body = method.body.orElse(null) ?: return null
+        val branch = body.statements.singleOrNull() as? IfStmt ?: return null
+        val arm = branch.thenStmt as? BlockStmt ?: return null
+        val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        val statements = arm.statements
+        if (statements.size != 5 || (statements.last() as? ExpressionStmt)?.expression !== call ||
+            !exactIncludeArm(method, arm, call, "includeServer")) return null
+        for (statement in statements.take(4)) {
+            val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
+            if (declaration.variables.size != 1 || declaration.annotations.isNotEmpty() ||
+                declaration.modifiers.isNotEmpty()) return null
+        }
+        return arm
+    }
+
+    fun closedTypedTagArm(
+        root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr, sdk: Set<String>
+    ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk,
+        allowServerGate = true, typedArm = true)
+
     private fun closedInferredLauncher(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
-        sdk: Set<String>, allowServerGate: Boolean
+        sdk: Set<String>, allowServerGate: Boolean, typedArm: Boolean = false,
+        projection: ((String) -> CompilationUnit?)? = null, clientBlock: BlockStmt? = null,
+        capturedBody: BlockStmt? = null
     ): Boolean {
         val writer = provider.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
         val owner = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
@@ -156,9 +590,19 @@ internal object Forge1192DatagenOutputBinding {
         val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return false
         val statement = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
         val body = statement.parentNode.orElse(null) ?: return false
-        if (call.typeArguments.isPresent || owner.methods.none {
-                it.isStatic && it.parameters.singleOrNull()?.isVarArgs == false &&
-                    (it.body.orElse(null) === body || allowServerGate && serverGate(it, statement, call))
+        if (call.typeArguments.isPresent || owner.methods.none { method ->
+                when {
+                    !method.isStatic || method.parameters.singleOrNull()?.isVarArgs != false -> false
+                    capturedBody != null -> body === capturedBody && method.body.orElse(null) === capturedBody
+                    clientBlock != null -> body === clientBlock && owner.members.size == 1 &&
+                        wholeClientArm(method, creation) === body &&
+                        guardedClientArm(root, sdk, writer, method, statement, call, projection, clientBlock)
+                    method.body.orElse(null) === body -> !typedArm
+                    !allowServerGate -> !typedArm &&
+                        guardedClientArm(root, sdk, writer, method, statement, call, projection)
+                    wholeTagArm(method, creation) === body -> true
+                    else -> !typedArm && exactIncludeArm(method, registrationArm(statement), call, "includeServer")
+                }
             }) return false
         val reserved = sdk.map { it.substringAfterLast('.') }.toSet()
         if (writer.nameAsString in reserved || owner.nameAsString in reserved) return false
@@ -168,10 +612,114 @@ internal object Forge1192DatagenOutputBinding {
                 unit.imports.any { it.isAsterisk || it.isStatic || it.name.identifier == writer.nameAsString ||
                     it.name.identifier in reserved && it.nameAsString !in sdk }) return false
         }
-        if (launcher.imports.any { it.nameAsString == "net.minecraft.data.PackOutput" } ||
-            launcher.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == "PackOutput" }) return false
+        val declarations = if (typedArm) 1 else 0
+        if (launcher.imports.count { it.nameAsString == "net.minecraft.data.PackOutput" } != declarations ||
+            launcher.findAll(ClassOrInterfaceType::class.java).count { it.nameAsString == "PackOutput" } != declarations)
+            return false
         return defaultLauncher(root) &&
             Forge1192NativeOwnerCensus.conflict(root, sdk, closedJavaTree = true) == null
+    }
+
+    // Another call on the typed event returns a DataGenerator, not necessarily
+    // the same instance. Only use this fact to diagnose the missing member:
+    // never substitute the first generator or elide the second event read.
+    private fun eventGenerator(method: MethodDeclaration, receiver: Expression): Boolean {
+        val call = receiver as? MethodCallExpr ?: return false
+        if (call.nameAsString != "getGenerator" || call.arguments.isNotEmpty() || call.typeArguments.isPresent)
+            return false
+        var scope = call.scope.orElse(null) ?: return false
+        while (scope.isEnclosedExpr) scope = scope.asEnclosedExpr().inner
+        val event = method.parameters.singleOrNull() ?: return false
+        if (event.isVarArgs || event.typeAsString != "GatherDataEvent") return false
+        val sdk = "net.minecraftforge.data.event.GatherDataEvent"
+        if (scope is NameExpr) {
+            val unit = method.findCompilationUnit().orElse(null) ?: return false
+            if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == sdk }) return false
+            return usesReceiverApi(method, event.name, scope.nameAsString, call)
+        }
+        // An inline cast selects the event API, not the identity of the event.
+        // A nested owner may inherit its own type with the same simple name.
+        if (!receiverCast(method, scope, sdk)) return false
+        var child: Node = call
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return false
+            if (parent === method) return true
+            if (receiverBoundary(parent, child)) return false
+            child = parent
+        }
+    }
+
+    // The launcher census rules out local types and type parameters named
+    // DataGenerator or GatherDataEvent. Inherited types could hide the import.
+    private fun receiverHost(method: MethodDeclaration): CompilationUnit? {
+        val host = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+        if (host.extendedTypes.isNotEmpty() || host.implementedTypes.isNotEmpty()) return null
+        return host.parentNode.orElse(null) as? CompilationUnit
+    }
+
+    // With var the type of a cast initializer selects the receiver's API.
+    // Prove only the member owner; do not infer what object the cast returns.
+    private fun receiverCast(method: MethodDeclaration, value: Expression, sdk: String): Boolean {
+        val type = (value as? CastExpr)?.type as? ClassOrInterfaceType ?: return false
+        val simple = sdk.substringAfterLast('.')
+        if (type.nameWithScope != simple || type.typeArguments.isPresent) return false
+        val owner = receiverHost(method)?.imports?.singleOrNull {
+            !it.isAsterisk && it.name.identifier == simple
+        } ?: return false
+        return !owner.isStatic && owner.nameAsString == sdk
+    }
+
+    private fun receiverBoundary(parent: Node, child: Node): Boolean =
+        parent is MethodDeclaration || parent is TypeDeclaration<*> ||
+            (parent is ObjectCreationExpr && parent.anonymousClassBody.orElse(null)?.any { it === child } == true)
+
+    // Follow preceding copies by declaration identity. For an unconsumed
+    // getter it also suffices to prove the static API of an outer local.
+    // Do not assume two events or the generators they return are identical.
+    private fun usesReceiverApi(
+        method: MethodDeclaration, origin: SimpleName, name: String, site: Node
+    ): Boolean {
+        val event = method.parameters.singleOrNull()?.name === origin
+        val sdk = if (event) "net.minecraftforge.data.event.GatherDataEvent" else "net.minecraft.data.DataGenerator"
+        var sought = name
+        var child = site
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return false
+            if (parent === method) return event && sought == origin.identifier
+            if (receiverBoundary(parent, child)) return false
+            if (parent is BlockStmt) {
+                val at = parent.statements.indexOfFirst { it === child }
+                if (at < 0) return false
+                for (i in at - 1 downTo 0) {
+                    val statement = parent.statements[i] as? ExpressionStmt ?: continue
+                    val declaration = statement.expression as? VariableDeclarationExpr ?: continue
+                    for (variable in declaration.variables.asReversed()) {
+                        if (variable.name === origin && sought == origin.identifier) return true
+                        if (variable.nameAsString != sought) continue
+                        if (!variable.type.isVarType) {
+                            val owner = (variable.type as? ClassOrInterfaceType)?.nameWithScope ?: return false
+                            if (owner != sdk &&
+                                (owner != sdk.substringAfterLast('.') || variable.findCompilationUnit().orElse(null)?.imports?.any {
+                                    !it.isStatic && !it.isAsterisk && it.nameAsString == sdk
+                                } != true)) return false
+                            // stableInputs excluded local types and type parameters with
+                            // this name. A single SDK import and no inherited member type
+                            // prove the explicit receiver's API, not its value or origin.
+                            // This only holds a surviving getter; never replace the factory.
+                            if (owner == sdk.substringAfterLast('.') && (!event || parent === method.body.orElse(null)) &&
+                                receiverHost(method) != null) return true
+                        }
+                        var source = variable.initializer.orElse(null) ?: return false
+                        while (source.isEnclosedExpr) source = source.asEnclosedExpr().inner
+                        if (variable.type.isVarType && parent === method.body.orElse(null) &&
+                            receiverCast(method, source, sdk)) return true
+                        if (!event && eventGenerator(method, source)) return true
+                        sought = (source as? NameExpr)?.nameAsString ?: return false
+                    }
+                }
+            }
+            child = parent
+        }
     }
 
     // A method-reference identifier is not a SimpleName. It can survive
@@ -186,6 +734,7 @@ internal object Forge1192DatagenOutputBinding {
                 ref.findAncestor(MethodDeclaration::class.java).orElse(null) !== method) return@any false
             var receiver: Expression = ref.scope
             while (receiver.isEnclosedExpr) receiver = receiver.asEnclosedExpr().inner
+            if (eventGenerator(method, receiver)) return@any true
             // A cast selects the receiver type, even if its operand would
             // have a different member. Never peel a cast to an unrelated type.
             if (receiver.isCastExpr)
@@ -195,7 +744,10 @@ internal object Forge1192DatagenOutputBinding {
                 is TypeExpr -> (scope.type as? ClassOrInterfaceType)?.nameWithScope
                 else -> null
             }
-            name == generator.nameAsString || nativeOwner(name)
+            if (name == generator.nameAsString || nativeOwner(name)) return@any true
+            val declaration = method.findAll(VariableDeclarator::class.java)
+                .singleOrNull { it.nameAsString == generator.nameAsString } ?: return@any false
+            usesReceiverApi(method, declaration.name, name ?: return@any false, ref)
         }
     }
 
@@ -205,9 +757,14 @@ internal object Forge1192DatagenOutputBinding {
     // generator's single SDK import and its stable top-level declaration.
     fun extraOutputInvocation(
         method: MethodDeclaration, generator: VariableDeclarator, output: VariableDeclarator
+    ): Boolean = extraOutputInvocation(method, generator, output, method.body.orElse(null))
+
+    // A tag writer may supply the exact scoped declaration block proven by wholeTagArm.
+    fun extraOutputInvocation(
+        method: MethodDeclaration, generator: VariableDeclarator, output: VariableDeclarator, body: BlockStmt?
     ): Boolean {
         val init = output.initializer.orElse(null) ?: return true
-        val body = method.body.orElse(null) ?: return true
+        if (body == null) return true
         val declaration = generator.findAncestor(ExpressionStmt::class.java).orElse(null)
         val start = body.statements.indexOfFirst { it === declaration }
         if (start < 0) return true
@@ -215,9 +772,14 @@ internal object Forge1192DatagenOutputBinding {
             if (call === init || call.nameAsString != "getPackOutput" || call.arguments.isNotEmpty()) return@any false
             var receiver = call.scope.orElse(null) ?: return@any false
             while (receiver.isEnclosedExpr) receiver = receiver.asEnclosedExpr().inner
+            if (eventGenerator(method, receiver)) return@any true
             val cast = (receiver as? CastExpr)?.type as? ClassOrInterfaceType
             val sdkCast = cast?.nameWithScope == "DataGenerator" || cast?.nameWithScope == "net.minecraft.data.DataGenerator"
-            if (!sdkCast && (receiver !is NameExpr || receiver.nameAsString != generator.nameAsString)) return@any false
+            if (!sdkCast) {
+                if (receiver !is NameExpr) return@any false
+                if (receiver.nameAsString != generator.nameAsString)
+                    return@any usesReceiverApi(method, generator.name, receiver.nameAsString, call)
+            }
 
             var child: Node = call
             while (true) {
@@ -236,7 +798,11 @@ internal object Forge1192DatagenOutputBinding {
     // Count exact nodes, not spellings: a receiver in a method reference
     // is a read even when the parser represents it as a type.
     fun onlyInferredReads(unit: CompilationUnit, output: VariableDeclarator, arguments: List<NameExpr>): Boolean {
-        if (!output.type.isVarType || arguments.isEmpty()) return false
+        return output.type.isVarType && onlyTagOutputReads(unit, output, arguments)
+    }
+
+    fun onlyTagOutputReads(unit: CompilationUnit, output: VariableDeclarator, arguments: List<NameExpr>): Boolean {
+        if ((!output.type.isVarType && output.typeAsString != "PackOutput") || arguments.isEmpty()) return false
         val names = unit.findAll(SimpleName::class.java)
         val occurrences = names.filter { it.identifier == output.nameAsString }
         val allowed = listOf(output.name) + arguments.map { it.name }
@@ -266,11 +832,18 @@ internal object Forge1192DatagenOutputBinding {
     ): Boolean = use.arguments.size == 1 && output?.type?.isVarType == true &&
         stableInputs(method, use, generator, output, emptyArray())
 
+    // Keep declarations in their real arm. Never flatten a gated getter into the method body.
+    fun stableTagArm(
+        method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
+        output: VariableDeclarator?, lookup: VariableDeclarator?, helper: VariableDeclarator?
+    ): Boolean = use.arguments.size == 3 && (output?.typeAsString == "PackOutput" || output?.type?.isVarType == true) &&
+        stableInputs(method, use, generator, output, arrayOf(lookup, helper), wholeTagArm(method, use))
+
     private fun stableInputs(
         method: MethodDeclaration, use: Node, generator: VariableDeclarator?, output: VariableDeclarator?,
-        companions: Array<out VariableDeclarator?>
+        companions: Array<out VariableDeclarator?>, body: BlockStmt? = method.body.orElse(null)
     ): Boolean {
-        val body = method.body.orElse(null) ?: return false
+        if (body == null) return false
         val event = method.parameters.singleOrNull()?.takeIf { it.typeAsString == "GatherDataEvent" } ?: return false
         if (generator == null || output == null || companions.any { it == null }) return false
         val inferredGenerator = output.type.isVarType && generator.type.isVarType
@@ -284,7 +857,8 @@ internal object Forge1192DatagenOutputBinding {
             "\\u" in (method.tokenRange.orElse(null)?.toString() ?: return false)) return false
 
         // Compare node identity, not JavaParser structural equality (two equal statements
-        // need not be in the same scope). A branch may wrap the use, never a declaration.
+        // need not be in the same scope). Every declaration must be directly in
+        // the selected block; the registration may be inside a branch of it.
         fun declarationIndex(v: VariableDeclarator): Int {
             val expression = v.parentNode.orElse(null) as? VariableDeclarationExpr ?: return -1
             if (expression.variables.singleOrNull() !== v) return -1

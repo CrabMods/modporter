@@ -36,7 +36,10 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
         fun import(fqn: String) = ast.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == fqn }
     }
     private data class Edit(val first: Int, val last: Int, val after: String)
-    private data class Binding(val unit: Unit, val output: VariableDeclarator, val argument: NameExpr, val generator: NameExpr)
+    private data class Binding(
+        val unit: Unit, val output: VariableDeclarator, val argument: NameExpr,
+        val generator: NameExpr, val captured: NameExpr?
+    )
 
     // Model precedes Sound at the same priority. Replay a real prior plan
     // against the unchanged sources, never discount an argument by name.
@@ -146,18 +149,28 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
                         ?: return reject(file, "actual Forge event")
                     val register = creation.parentNode.orElse(null) as? MethodCallExpr ?: return reject(file, "registered directly")
                     val gen = register.scope.orElse(null) as? NameExpr ?: return reject(file, "actual DataGenerator receiver")
+                    // Always use the supplied projection, not the unmodified files on disk.
+                    val projection: (String) -> CompilationUnit? = { type ->
+                        val peer = u.path.resolveSibling("$type.java")
+                        content[peer]?.let { parse(peer, it)?.ast }
+                    }
                     val flag = register.arguments.firstOrNull()
                     val guard = flag is BooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                         it.scope.orElse(null)?.toString() == eventParameter.nameAsString && it.arguments.isEmpty() &&
                             it.nameAsString in setOf("includeClient", "includeServer")
-                    } == true
+                    } == true || (flag is NameExpr && providers.size == 1 &&
+                        (Forge1192DatagenOutputBinding.capturedClientFlag(
+                            root, p.ast, u.ast, creation, flag, setOf(p.name)) ||
+                            Forge1192DatagenOutputBinding.capturedClientFlag(
+                                root, p.ast, u.ast, creation, flag, setOf(p.name), handoff = true, projection = projection)))
                     if (!guard || register.nameAsString != "addProvider" || register.arguments.size != 2 ||
                         register.arguments[1] !== creation || (register.parentNode.orElse(null) !is ExpressionStmt))
                         return reject(file, "preserve native include gate")
                     if(creation.arguments.size!=2) return reject(file,"two native provider inputs")
                     val argUse = creation.arguments[0] as? NameExpr ?: return reject(file,"owned PackOutput variable")
                     val helperUse = creation.arguments[1] as? NameExpr ?: return reject(file,"owned ExistingFileHelper variable")
-                    val body = contained.body.orElse(null) ?: return reject(file, "event handler body")
+                    val arm = Forge1192DatagenOutputBinding.wholeClientArm(contained, creation)
+                    val body = arm ?: contained.body.orElse(null) ?: return reject(file, "event handler body")
                     val local = body.statements.filterIsInstance<ExpressionStmt>().map { it.expression }
                         .filter { it.isVariableDeclarationExpr }.flatMap { it.asVariableDeclarationExpr().variables }
                     val generatorDecl = Forge1192DatagenOutputBinding.launcherLocal(u.ast, local, gen, generator, inferred)
@@ -168,22 +181,34 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
                         output?.initializer?.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
                         helperDecl?.initializer?.orElse(null)?.toString()!="${eventParameter.nameAsString}.getExistingFileHelper()")
                         return reject(file, "owned Forge launcher locals")
-                    val stable = if (inferred)
-                        Forge1192DatagenOutputBinding.stableInferredModel(contained, creation, generatorDecl, output, helperDecl)
-                    else Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, helperDecl)
+                    val stable = when {
+                        arm != null -> Forge1192DatagenOutputBinding.stableClientArm(
+                            contained, creation, generatorDecl, output, helperDecl, arm)
+                        inferred -> Forge1192DatagenOutputBinding.stableInferredModel(
+                            contained, creation, generatorDecl, output, helperDecl)
+                        else -> Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, helperDecl)
+                    }
                     if (!stable) return Forge1192DatagenOutputBinding.refuse(name, "forge1192-sound-definitions-provider", file, creation)
                     if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, u.import(generator) != null))
                         return reject(file, "unmigrated getPackOutput method reference")
                     if (!inferred && Forge1192DatagenOutputBinding.extraOutputInvocation(
-                            contained, requireNotNull(generatorDecl), requireNotNull(output)))
+                            contained, requireNotNull(generatorDecl), requireNotNull(output), body))
                         return reject(file, "unmigrated getPackOutput invocation")
-                    if (inferred) {
+                    if (arm != null) {
+                        if (providers.size != 1 || !superCall.arguments[1].isStringLiteralExpr ||
+                            !Forge1192DatagenOutputBinding.closedClientArm(
+                                root, p.ast, u.ast, creation, requireNotNull(output), arm, projection))
+                            return reject(file, "closed client sound registration and local output")
+                    } else if (inferred) {
                         val sdk = setOf(generator, pack, event, helper, provider)
-                        if (!Forge1192DatagenOutputBinding.closedInferredLauncher(root, p.ast, u.ast, creation, sdk) ||
-                            !Forge1192DatagenOutputBinding.onlyInferredReads(u.ast, requireNotNull(output), listOf(argUse)))
+                        val closed = Forge1192DatagenOutputBinding.closedInferredSoundLauncher(
+                            root, p.ast, u.ast, creation, sdk, projection)
+                        if (!closed || !Forge1192DatagenOutputBinding.onlyInferredReads(
+                                u.ast, requireNotNull(output), listOf(argUse)))
                             return reject(file, "closed native owners and one direct inferred sound output")
                     }
-                    localBindings += Binding(u, requireNotNull(output), argUse, gen)
+                    // Only capturedClientFlag admits a named guard above.
+                    localBindings += Binding(u, requireNotNull(output), argUse, gen, flag as? NameExpr)
                 }
             }
             if (localBindings.size != 1) return reject(p.path, "unique incoming provider construction")
@@ -203,7 +228,9 @@ internal object Forge1192SoundDefinitionsDatagen : Forge1192DatagenSourcePass, P
             if (inferred != null) {
                 val declaration = inferred.output.parentNode.orElse(null)?.parentNode?.orElse(null) as? ExpressionStmt
                     ?: return reject(u.path, "standalone inferred sound output")
-                val expected = "var ${inferred.output.nameAsString} = ${inferred.generator.nameAsString}.getPackOutput();"
+                val expected = Forge1192DatagenOutputBinding.inferredClientDeclaration(
+                    inferred.output, inferred.generator, inferred.argument, inferred.captured)
+                    ?: return reject(u.path, "exact inferred sound output declaration")
                 if (!edit(u, declaration, "", expected, flexibleWhitespace = true))
                     return reject(u.path, "exact inferred sound output declaration")
                 continue
