@@ -95,6 +95,7 @@ internal class ForgeEventAccessors private constructor(
 
     // Normal client subscribers only. The explicit client binding profile keeps its own graph.
     private var inputKey: Api? = null
+    private var inputScroll: Api? = null
 
     @JvmSynthetic
     internal fun withInputKeyCallbacks() = also {
@@ -104,6 +105,17 @@ internal class ForgeEventAccessors private constructor(
             setOf("KeyInputEvent", "InputEvent.KeyInputEvent"),
             setOf("getKey", "getScanCode", "getAction", "getModifiers").associateWith { name -> name },
             directMemberImport = true)
+    }
+
+    @JvmSynthetic
+    internal fun withInputCallbacks() = withInputKeyCallbacks().also {
+        // Both scroll events are cancellable. Only bind the six direct payload
+        // observations; cancellation calls and other receivers remain untouched.
+        val input = "net.minecraftforge.client.event.InputEvent"
+        it.inputScroll = Api("$input.MouseScrollEvent", "$input.MouseScrollingEvent",
+            setOf("MouseScrollEvent", "InputEvent.MouseScrollEvent"),
+            setOf("getScrollDelta", "getMouseX", "getMouseY", "isLeftDown", "isMiddleDown", "isRightDown")
+                .associateWith { name -> name }, directMemberImport = true)
     }
 
     private val apis = listOf(
@@ -207,12 +219,13 @@ internal class ForgeEventAccessors private constructor(
         val ownerCensus by lazy {
             inspectSourceOwners(project, java, providerNames, receivers::collect)?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
+        val inputs = listOfNotNull(inputKey, inputScroll)
         Files.walk(java).use { files ->
             for (file in files.sorted().toList()) {
                 if (!file.fileName.toString().endsWith(".java") || !Files.isRegularFile(file, NOFOLLOW_LINKS)) continue
                 val text = Files.readString(file)
-                val input = inputKey?.takeIf { it.old in text && it.source.substringBeforeLast('.') in text }
-                if (input == null && apis.none { it.source in text }) continue
+                val callbacks = inputs.filter { it.old in text && it.source.substringBeforeLast('.') in text }
+                if (callbacks.isEmpty() && apis.none { it.source in text }) continue
                 val parsed = parser.parse(text)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(text)) {
                     skipped += "${project.relativize(file)}: invalid or unsupported Java"
@@ -238,9 +251,10 @@ internal class ForgeEventAccessors private constructor(
                 }
                 val stableEscapes by lazy { ForgeJavaLexicalLayout.stableEscapeLayout(text, unit) }
                 val fileEdits = mutableListOf<Edit>()
-                for (api in if (input == null) apis else apis + input) {
+                for (api in if (callbacks.isEmpty()) apis else apis + callbacks) {
+                    val input = api === inputKey || api === inputScroll
                     val direct = imports[api.old]?.singleOrNull()?.takeIf { it.nameAsString == api.source }
-                    val viaOuter = api === input && direct == null
+                    val viaOuter = input && direct == null
                     val imp = if (viaOuter) {
                         val outer = api.source.substringBeforeLast('.')
                         if (unit.findAll(ClassOrInterfaceType::class.java).none {
@@ -271,7 +285,7 @@ internal class ForgeEventAccessors private constructor(
                         })
                         // Never use an equivalent spelling to authorize or locate a rewrite.
                         ensure(allNames.none { it.identifier != api.old && it.identifier.javaLookupKey() == api.old })
-                        if (api === input) {
+                        if (input) {
                             ensure("InputEvent" !in typeNames && "SubscribeEvent" !in typeNames)
                             ensure(unit.imports.none { it.isAsterisk ||
                                 it !== imp && it.name.identifier.javaLookupKey() == "InputEvent" })
@@ -293,7 +307,7 @@ internal class ForgeEventAccessors private constructor(
                             for (param in method.parameters) {
                                 val type = param.type as? ClassOrInterfaceType ?: continue
                                 if (param.isVarArgs || type.nameWithScope !in api.parameterTypes || type.typeArguments.isPresent) continue
-                                if (api === input) {
+                                if (input) {
                                     ensure(type.scope.isPresent == viaOuter && method.parameters.size == 1 &&
                                         method.isPublic && method.isStatic && method.type.isVoidType &&
                                         method.typeParameters.isEmpty() && method.receiverParameter.isEmpty)
@@ -325,13 +339,13 @@ internal class ForgeEventAccessors private constructor(
                                         body.findAll(Parameter::class.java).none { it.nameAsString == receiver })
                                 }
                                 ensure(body.findAll(MethodReferenceExpr::class.java).none {
-                                    it.scope.toString() == receiver && it.identifier in api.accessors
+                                    it.scope.toString() == receiver && (api === inputScroll || it.identifier in api.accessors)
                                 })
                                 for (call in replacements) {
                                     ensure(call.arguments.isEmpty() && call.typeArguments.isEmpty &&
                                         sameReceiverScope(call, method))
                                     // Unchanged payload getters prove the allowed use; they are not edits.
-                                    if (api === input) continue
+                                    if (input) continue
                                     val next = api.accessors.getValue(call.nameAsString)
                                     boundEdits += change(call.name, next)
                                     boundChanges += Change(file, call.name.begin.orElseThrow().line, "Read the same native event payload",
@@ -353,7 +367,7 @@ internal class ForgeEventAccessors private constructor(
                                 knownTypeUses.any { pos in it.start until it.end }
                             })
                             if (!viaOuter) boundEdits += knownTypeUses.first()
-                            if (api === input && !viaOuter) boundChanges += Change(file, imp.begin.orElseThrow().line,
+                            if (input && !viaOuter) boundChanges += Change(file, imp.begin.orElseThrow().line,
                                 "Update the imported native event type", api.source, api.target,
                                 Confidence.MEDIUM, "forge-native-event-type")
                             if (api.old == api.next) boundChanges += Change(file, imp.begin.orElseThrow().line, "Use relocated native event",
@@ -374,14 +388,14 @@ internal class ForgeEventAccessors private constructor(
                             }
                             val owners = ownerCensus
                             if (owners == null || sourceOwnsQualifiedType(owners, api.source) || sourceOwnsQualifiedType(owners, api.target) ||
-                                api === input && sourceOwnsQualifiedType(owners, "net.minecraftforge.eventbus.api.SubscribeEvent")) {
+                                input && sourceOwnsQualifiedType(owners, "net.minecraftforge.eventbus.api.SubscribeEvent")) {
                                 val why = if (owners == null) "event source-owner census unavailable"
                                     else "authored source declares the historical or target Forge event owner"
                                 skipped += "${project.relativize(file)}: $why; no event edit"
                                 continue
                             }
                             if (api.accessors.isNotEmpty() && (receivers.mayDispatch(api.parameterTypes) ||
-                                api === input && receivers.mayDispatch(setOf(api.next)))) {
+                                input && receivers.mayDispatch(setOf(api.next)))) {
                                 skipped += "${project.relativize(file)}: possible authored ${api.old} subtype; no event edit"
                                 continue
                             }
