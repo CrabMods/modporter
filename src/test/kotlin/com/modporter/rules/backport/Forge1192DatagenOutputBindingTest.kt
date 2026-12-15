@@ -9337,4 +9337,100 @@ class Forge1192DatagenOutputBindingTest {
         val source = withFinalInputs(wholeLoot(inferredClient(lootLauncher)), lootInputs)
         clientSelectionHeld(source, Forge1192LootModifierDatagen)
     }
+
+    private fun checkedLookup(receiver: String, saved: Boolean, reference: Boolean): String {
+        val result = if (reference) "java.util.function.Supplier<?>" else "Object"
+        val getter = if (reference) "::getLookupProvider" else ".getLookupProvider()"
+        if (saved) return copiedLookup(
+            "final var mirror = java.util.Objects.requireNonNull($receiver, () -> \"provider\");",
+            "mirror$getter", result)
+        return returnLookup("Objects.requireNonNull($receiver, \"provider\")$getter", result)
+            .replace("package sample;", "package sample;\nimport java.util.Objects;")
+    }
+
+    @Test fun theCheckedEventKeepsItsLookupInvocation() {
+        observeOnWriter(checkedLookup("source", false, false), "retained lookup invocation")
+    }
+
+    @Test fun theCheckedEventKeepsItsBoundLookupReference() {
+        observeOnWriter(checkedLookup("source", false, true), "retained lookup method reference")
+    }
+
+    @Test fun aCheckedEventLocalRetainsTheLookupInvocation() {
+        observeOnWriter(checkedLookup("source", true, false), "retained lookup invocation")
+    }
+
+    @Test fun aCheckedEventLocalRetainsTheBoundReference() {
+        observeOnWriter(checkedLookup("source", true, true), "retained lookup method reference")
+    }
+
+    @Test fun nestedChecksRetainTheOriginalFutureDiagnostic() {
+        val local = "var future = java.util.Objects.requireNonNull(" +
+            "java.util.Objects.requireNonNull(source)).getLookupProvider();"
+        observeOnWriter(copiedLookup(local, "future"), "retained lookup future")
+    }
+
+    @Test fun aCheckedCopyChainCanReachALambda() {
+        val text = copiedLookup("var first = (source); var second = java.util.Objects.requireNonNull(first);",
+            "() -> java.util.Objects.requireNonNull(second).getLookupProvider()", "java.util.function.Supplier<?>")
+        observeOnWriter(text, "retained lookup invocation")
+    }
+
+    @Test fun anExplicitEventLocalProvesTheLookupApiNotTheInstance() {
+        val copy = "GatherDataEvent saved = java.util.Objects.requireNonNull(source);"
+        observeOnWriter(copiedLookup(copy, "saved::getLookupProvider", "java.util.function.Supplier<?>"),
+            "retained lookup method reference")
+    }
+
+    @Test fun aCheckedProjectObjectKeepsItsOwnGetterAndReference() {
+        observeOnWriter(checkedLookup("peer", false, false), null)
+        observeOnWriter(checkedLookup("peer", false, true), null)
+    }
+
+    @Test fun aCheckedProjectLocalKeepsItsOwnGetterAndReference() {
+        observeOnWriter(checkedLookup("peer", true, false), null)
+        observeOnWriter(checkedLookup("peer", true, true), null)
+    }
+
+    @Test fun aCheckedCastToTheProjectStillSelectsTheProject() {
+        val expression = "java.util.Objects.requireNonNull((LookupSource) holder).getLookupProvider()"
+        observeOnWriter(copiedLookup("Object holder = peer;", expression), null)
+    }
+
+    @Test fun aProjectValueMayLookLikeTheJdkChecker() {
+        defaultBuild()
+        lookupPeer()
+        java("Checks", """
+            package sample;
+            public class Checks {
+                public <T> LookupSource requireNonNull(T input) { return new LookupSource(); }
+            }
+        """)
+        val text = copiedLookup("Checks Objects = new Checks(); var result = Objects.requireNonNull(source);",
+            "result.getLookupProvider()").replace("package sample;", "package sample;\nimport java.util.Objects;")
+        observerWithoutStockClaim(text)
+    }
+
+    @Test fun aLaterCheckedDeclarationDoesNotHideAnEarlierFieldRead() {
+        val before = "var result = mirror.getLookupProvider(); var mirror = java.util.Objects.requireNonNull(source);"
+        val text = copiedLookup(before, "result").replace("static Object inspect",
+            "static LookupSource mirror = new LookupSource();\n    static Object inspect")
+        observeOnWriter(text, null)
+    }
+
+    @Test fun anAnonymousGetterDoesNotUseTheOuterCheckedLocal() {
+        val member = "new Object() { final LookupSource mirror = new LookupSource();" +
+            " Object read() { return java.util.Objects.requireNonNull(mirror).getLookupProvider(); } }"
+        observeOnWriter(copiedLookup("var mirror = java.util.Objects.requireNonNull(source);", member), null)
+    }
+
+    @Test fun theCheckedLookupProofStillRequiresTheActualForgeOwner() {
+        defaultBuild()
+        lookupPeer()
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(checkedLookup("source", true, true))
+    }
 }

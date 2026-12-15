@@ -847,13 +847,28 @@ internal object Forge1192DatagenOutputBinding {
             unit.findAll(TypeParameter::class.java).none { it.nameAsString == root }
     }
 
-    // The final lookup check needs a type, not the identity of a generator
-    // or the value of the expression. Never evaluate or remove the operand.
-    fun explicitEventReceiver(root: Path, method: MethodDeclaration, scope: Expression): Boolean {
-        var value = scope
-        while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
-        return sameReceiverOwner(method, value) &&
-            typedReceiver(root, method, value, "net.minecraftforge.data.event.GatherDataEvent")
+    // The final lookup check needs the receiver API, not the value or
+    // identity of the event. The caller has proved a unique event import
+    // and one static handler parameter. Keep lambdas in scope but not
+    // anonymous members, even when they have an event-shaped local.
+    fun retainedEventReceiver(
+        root: Path, method: MethodDeclaration, event: SimpleName, scope: Expression
+    ): Boolean {
+        if (method.parameters.singleOrNull()?.name !== event || !sameReceiverOwner(method, scope)) return false
+        // Reuse the same owner proof and preceding-declaration walk as
+        // getGenerator(). A checked value can be stored in an inferred
+        // local or used directly. No argument or message is evaluated.
+        val value = receiverSource(root, method, scope)
+        val name = when (value) {
+            is NameExpr -> value.nameAsString
+            // JavaParser may represent a bare reference receiver as a type.
+            is TypeExpr -> (value.type as? ClassOrInterfaceType)?.takeIf {
+                !it.scope.isPresent && !it.typeArguments.isPresent && it.annotations.isEmpty()
+            }?.nameAsString
+            else -> null
+        }
+        return if (name != null) usesReceiverApi(root, method, event, name, value)
+        else typedReceiver(root, method, value, "net.minecraftforge.data.event.GatherDataEvent")
     }
 
     // A cast or an explicit JDK requireNonNull<T> fixes the receiver API.
