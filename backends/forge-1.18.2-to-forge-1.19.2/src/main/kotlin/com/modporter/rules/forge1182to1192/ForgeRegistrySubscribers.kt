@@ -10,9 +10,11 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.Change
@@ -81,9 +83,14 @@ internal class ForgeRegistrySubscribers : Pass {
                 .sorted().toList()
         }
         val callbackUses = mutableSetOf<String>()
+        val nullCalls = mutableMapOf<String, MutableSet<String?>>()
         val observerOwners = lazy {
-            sourceOwnersWithCallbackUses(project, java, null, callbackUses)
-                ?.mapTo(mutableSetOf()) { it.javaLookupKey() }
+            sourceOwnersWithCallbackUses(project, java, null, callbackUses) { unit ->
+                for (call in unit.findAll(MethodCallExpr::class.java)) {
+                    if (call.arguments.singleOrNull()?.isNullLiteralExpr != true) continue
+                    nullCalls.getOrPut(call.nameAsString.javaLookupKey()) { mutableSetOf() }.add(plainThisOwner(call))
+                }
+            }?.mapTo(mutableSetOf()) { it.javaLookupKey() }
         }
         val authoredOwner by lazy {
             sourceFiles.any { file ->
@@ -99,7 +106,7 @@ internal class ForgeRegistrySubscribers : Pass {
             val text = Files.readString(file)
             if (old !in text || "RegistryEvent.Register" !in text) continue
             try {
-                val (edits, receipts) = plan(text, file, parser, observerOwners, callbackUses)
+                val (edits, receipts) = plan(text, file, parser, observerOwners, callbackUses, nullCalls)
                 if (edits.isNotEmpty() && (authoredOwner || observerOwners.value?.contains(old) == true))
                     throw Refusal("authored source declares the historical Forge registry event owner")
                 if (edits.isNotEmpty() && observerOwners.value?.contains(next) == true)
@@ -180,8 +187,19 @@ internal class ForgeRegistrySubscribers : Pass {
         })
     }
 
+    // Only an unqualified this in a class without inherited lookup lets us
+    // discard a call on a differently named receiver. Null means unknown.
+    private fun plainThisOwner(call: MethodCallExpr): String? {
+        val receiver = call.scope.orElse(null) as? ThisExpr ?: return null
+        if (receiver.typeName.isPresent || hasUnprovedInheritedQualifier(call)) return null
+        var node: Node? = call.parentNode.orElse(null)
+        while (node != null && node !is TypeDeclaration<*>) node = node.parentNode.orElse(null)
+        return (node as? TypeDeclaration<*>)?.nameAsString?.javaLookupKey()
+    }
+
     private fun plan(
-        text: String, file: Path, parser: JavaParser, observerOwners: Lazy<Set<String>?>, callbackUses: Set<String>
+        text: String, file: Path, parser: JavaParser, observerOwners: Lazy<Set<String>?>,
+        callbackUses: Set<String>, nullCalls: Map<String, Set<String?>>
     ): Pair<List<Edit>, List<Change>> {
         requireShape(!Regex("\\r(?!\\n)").containsMatchIn(text))
         val parsed = parser.parse(text)
@@ -258,6 +276,20 @@ internal class ForgeRegistrySubscribers : Pass {
             // The generated key test inside the method cannot repair its caller.
             if (method.nameAsString.javaLookupKey() in callbackUses)
                 throw Refusal("additional callback use is not proved safe for RegistryEvent.Register; subscribers unchanged")
+            // Register<T> used to be a GenericEvent<T>. The new event is
+            // not. A null argument may therefore lose its most specific
+            // overload before the guard inside the new method can even run.
+            val name = method.nameAsString.javaLookupKey()
+            val callers = nullCalls[name]
+            if (observer == null && callers != null) {
+                val owner = method.parentNode.orElse(null) as? TypeDeclaration<*> ?: throw Refusal()
+                if ((null in callers || owner.nameAsString.javaLookupKey() in callers) && methods.any { other ->
+                        other !== method && other.parentNode.orElse(null) === owner &&
+                            other.nameAsString.javaLookupKey() == name &&
+                            other.parameters.singleOrNull()?.let { it.isVarArgs || !it.type.isPrimitiveType } == true
+                    })
+                    throw Refusal("unproved overload selection for a direct null registry call; subscribers unchanged")
+            }
             val opening = body.begin.orElseThrow()
             val at = offset(opening) + 1
             requireShape(text.getOrNull(at - 1) == '{')
