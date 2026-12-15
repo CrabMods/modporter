@@ -163,6 +163,13 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 if (!closedGuardedOwner(root, cls, gen.nameAsString)) return reject("conditional metadata owners")
                 lines[to - 1].removePrefix(indent)
             }
+            // This may be the last reader after another provider projected its
+            // edits. Check the real event receiver before retiring the output.
+            val receiver = register.scope.orElse(null) as? NameExpr ?: return reject("one Forge registration")
+            if (Forge1192DatagenOutputBinding.referencesOutputGetter(method, receiver, importedGenerator = true))
+                return reject("unmigrated getPackOutput method reference")
+            if (Forge1192DatagenOutputBinding.extraOutputInvocation(method, gen, output))
+                return reject("unmigrated getPackOutput invocation")
             val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString()).prependIndent(indent)
             val removed = linkedSetOf(importLine)
             // A standalone launcher has no remaining PackOutput.  A mixed launcher retains

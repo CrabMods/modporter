@@ -208,6 +208,11 @@ internal object Forge1192BuiltinTagsDatagen : Forge1192DatagenSourcePass {
                         return reject(file,"exact Forge lookup and file helper provenance")
                     if (!Forge1192DatagenOutputBinding.stable(contained, creation, generatorDecl, output, lookup, helperVariable))
                         return Forge1192DatagenOutputBinding.refuse(name, "forge1192-builtin-tags", file, creation)
+                    if (Forge1192DatagenOutputBinding.referencesOutputGetter(contained, gen, importedGenerator = true))
+                        return reject(file, "unmigrated getPackOutput method reference")
+                    if (Forge1192DatagenOutputBinding.extraOutputInvocation(
+                            contained, requireNotNull(generatorDecl), requireNotNull(output)))
+                        return reject(file, "unmigrated getPackOutput invocation")
                     localBindings += Binding(u,requireNotNull(output),requireNotNull(lookup),argUse,lookupUse,gen)
                 }
             }

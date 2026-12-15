@@ -1785,4 +1785,103 @@ class Forge1192DatagenOutputBindingTest {
         checkTypedGetter(withReference(text,
             "Object peer = ((Register) new Register()).getPackOutput();\n        producer.toString();"), false)
     }
+
+    private fun tagsAndMetadata(reads: List<String>, rejectGetter: String? = null) {
+        val tags = java("WaterTags", """
+            package sample;
+            import net.minecraft.data.PackOutput;
+            import net.minecraft.data.tags.FluidTagsProvider;
+            import net.minecraft.core.HolderLookup;
+            import java.util.concurrent.CompletableFuture;
+            import net.minecraftforge.common.data.ExistingFileHelper;
+            import net.minecraft.tags.FluidTags;
+            import net.minecraft.world.level.material.Fluids;
+            public final class WaterTags extends FluidTagsProvider {
+                public WaterTags(PackOutput output, CompletableFuture<HolderLookup.Provider> lookup, ExistingFileHelper helper) {
+                    super(output, lookup, "sample", helper);
+                }
+                @Override protected void addTags(HolderLookup.Provider unused) {
+                    this.tag(FluidTags.WATER).add(Fluids.WATER);
+                }
+            }
+        """)
+        val handlers = guardAll(guarded())
+            .replace("import net.minecraft.data.DataGenerator;",
+                "import net.minecraft.data.DataGenerator;\nimport net.minecraft.core.HolderLookup;\n" +
+                    "import java.util.concurrent.CompletableFuture;")
+            .replace("    static void gather",
+                "    static Object getPackOutput() { return \"peer\"; }\n    static void gather")
+        val block = "        if (event.includeServer()) {"
+        val lookup = "        CompletableFuture<HolderLookup.Provider> lookup = event.getLookupProvider();\n"
+        val call = "        gen.addProvider(event.includeServer(), new WaterTags(output, lookup, files));\n"
+        val extra = reads.joinToString("") { "        $it\n" }
+        val file = java("Register", handlers.replace(block, lookup + extra + call + block))
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val passes = listOf(Forge1192BuiltinTagsDatagen, Forge1192PackMetadata, Forge1192DataProviders)
+        val dry = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+        assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+        if (rejectGetter != null) {
+            assertEquals(listOf(0, 0, 0), dry.passResults.map { it.changeCount })
+            for (owner in dry.passResults.take(2))
+                assertTrue(owner.errors.single().endsWith("(unmigrated getPackOutput $rejectGetter): $file"))
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            return
+        }
+        assertEquals(0, dry.totalErrors, dry.toString())
+        assertEquals(0, dry.totalSkipped)
+        assertEquals(listOf(2, 1, 0), dry.passResults.map { it.changeCount })
+        assertEquals(RuleOutcome("forge1192-native-pack-metadata", true, 1, 0, 0, 0),
+            dry.passResults[1].ruleOutcomes().single())
+        val result = file.readText()
+        val order = listOf("gen.addProvider(event.includeServer(), new WaterTags(gen, files));", block,
+            "new net.minecraft.data.DataProvider()", "gen.addProvider(true, meta);").map { result.indexOf(it) }
+        assertTrue(order.first() >= 0 && order.zipWithNext().all { (a, b) -> a < b }, result)
+        assertTrue("PackOutput output =" !in result && "HolderLookup" !in result)
+        for (statement in reads) assertTrue(statement in result)
+        assertTrue("this.tag(FluidTags.WATER).add(Fluids.WATER);" in tags.readText())
+    }
+
+    @Test fun tagsThenConditionalMetadataCanStillRetireOneOutput() {
+        tagsAndMetadata(emptyList())
+    }
+
+    @Test fun projectCallsAndReferencesSurviveBothNativePlanners() {
+        tagsAndMetadata(listOf("Object snapshot = Register.getPackOutput();",
+            "java.util.function.Supplier<?> later = Register::getPackOutput;"))
+    }
+
+    @Test fun tagAndMetadataPlannersHoldAdditionalSdkCallsBeforeWriting() {
+        for (scope in listOf("gen", "((gen))", "((DataGenerator) gen)", "(($nativeGenerator) gen)"))
+            tagsAndMetadata(listOf("Object snapshot = $scope.getPackOutput();"), "invocation")
+    }
+
+    @Test fun tagAndMetadataPlannersHoldBoundAndQualifiedReferences() {
+        tagsAndMetadata(listOf("java.util.function.Supplier<?> snapshot = gen::getPackOutput;"), "method reference")
+        tagsAndMetadata(listOf("java.util.function.Function<DataGenerator, ?> snapshot = $nativeGenerator::getPackOutput;"),
+            "method reference")
+    }
+
+    @Test fun unguardedMetadataAlsoChecksTheOriginalGenerator() {
+        val start = "        PackMetadataGenerator meta"
+        val source = guarded().replace(registration, "gen.addProvider(true, meta);")
+        val pass = Forge1192PackMetadata
+        val file = java("Register", source.replace(start, "        Object snapshot = gen.getPackOutput();\n$start"))
+        val before = file.readText()
+        val dry = pass.analyze(root)
+        assertTrue(dry.errors.single().endsWith("(unmigrated getPackOutput invocation): $file"))
+        assertEquals(dry, pass.apply(root))
+        assertEquals(before, file.readText())
+    }
+
+    @Test fun everyWriterInTheSiblingGraphRejectsAnUnmigratedReference() {
+        val file = extraReader("java.util.function.Supplier<?> later = gen::getPackOutput;")
+        val before = Forge1192DatagenSourcePass.readSources(root)
+        val dry = Pipeline(siblings, dryRun = true).run(root)
+        assertEquals(listOf(0, 0, 0, 0), dry.passResults.map { it.changeCount })
+        for (owner in dry.passResults.take(3))
+            assertTrue(owner.errors.single().endsWith("(unmigrated getPackOutput method reference): $file"))
+        assertEquals(dry.passResults, Pipeline(siblings).run(root).passResults)
+        assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+    }
 }
