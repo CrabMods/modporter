@@ -6127,4 +6127,307 @@ class Forge1192DatagenOutputBindingTest {
         verifyMetadataSelectorMove()
         assertEquals(overload, other.readText())
     }
+
+    private fun inferredMetadata(text: String) = text.replace("import net.minecraft.data.PackOutput;\n", "")
+        .replace("PackOutput output =", "var output =")
+
+    private fun verifyInferredMetadata(typed: String) {
+        val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        fun move(source: String): String {
+            val file = java("Register", source)
+            val plan = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(1, 0), plan.passResults.map { it.changeCount })
+            assertEquals(0, plan.totalErrors, plan.toString())
+            assertEquals(source, file.readText())
+            assertEquals(plan.passResults, Pipeline(passes).run(root).passResults)
+            val text = file.readText()
+            assertTrue("PackOutput" !in text && "new net.minecraft.data.DataProvider()" in text)
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return text
+        }
+        val inferred = inferredMetadata(typed)
+        assertTrue(inferred != typed && "var output =" in inferred)
+        assertEquals(move(typed), move(inferred))
+    }
+
+    @Test fun inferredMetadataKeepsConditionalRegistrationAfterConstruction() {
+        verifyInferredMetadata(guarded())
+    }
+
+    @Test fun inferredMetadataKeepsConditionalConstructionInsideTheServerBlock() {
+        verifyInferredMetadata(guardAll(guarded()).replace("Component.literal", "Component.translatable")
+            .replace(Regex("\\bgen\\b"), "producer"))
+    }
+
+    @Test fun aMetadataOutputReferenceOrValueReadStillOwnsTheRoot() {
+        val source = inferredMetadata(guarded())
+        for (read in listOf("Object seen = output;", "java.util.function.Supplier<String> memo = output::toString;",
+            "Object other = gen.getPackOutput();")) {
+            blocked(source.replace("        PackMetadataGenerator meta", "        $read\n        PackMetadataGenerator meta"))
+        }
+    }
+
+    @Test fun inferredMetadataStillNeedsAStableGenerator() {
+        val source = inferredMetadata(guarded())
+        for (write in listOf("gen = next;", "((gen)) = next;", "event = null;")) {
+            held(Forge1192PackMetadata, source.replace("        PackMetadataGenerator meta",
+                "        $write\n        PackMetadataGenerator meta"))
+        }
+    }
+
+    @Test fun inferredMetadataRejectsOtherGettersAndNoncanonicalDeclarations() {
+        val source = inferredMetadata(guarded())
+        blocked(source.replace("gen.getPackOutput()", "next.getPackOutput()"))
+        blocked(source.replace("var output =", "final var output ="))
+        blocked(source.replace("getPackOutput();", "getPackOutput(); // keep"))
+        blocked(source.replace("import net.minecraft.data.DataGenerator;", "import sample.DataGenerator;"))
+        held(Forge1192PackMetadata, source.replace("public final class Register", "public final class Register<PackOutput>"))
+    }
+
+    @Test fun inferredMetadataDoesNotConsumeAnUnrelatedExplicitOutputOwner() {
+        val source = inferredMetadata(guarded())
+        blocked(source.replace("import java.util.Map;", "import java.util.Map;\nimport net.minecraft.data.PackOutput;"))
+        blocked(source.replace("static DataGenerator next;", "static DataGenerator next;\n    net.minecraft.data.PackOutput other;"))
+    }
+
+    @Test fun inferredMetadataRejectsOtherInclusionContracts() {
+        val source = inferredMetadata(guarded())
+        blocked(inferredMetadata(argumentMetadata()))
+        blocked(source.replace(registration, "gen.addProvider(true, meta);"))
+        blocked(source.replace(registration, "$registration else return;"))
+        blocked(source.replace("event.includeServer()", "event.includeClient()"))
+    }
+
+    @Test fun inferredMetadataCannotExposeServerSelectionToVirtualGeneratorDispatch() {
+        java("MeasuredEvent", measuredLootEvent)
+        val source = inferredMetadata(guarded())
+        clientSelectionHeld(source, Forge1192PackMetadata)
+        clientSelectionHeld(guardAll(source), Forge1192PackMetadata)
+    }
+
+    @Test fun inferredMetadataDoesNotProveOtherSourceRootsByConvention() {
+        val source = inferredMetadata(guarded())
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'other/java'\n")
+        blocked(source)
+    }
+
+    private fun nativeMetadataFactory(text: String) = text.replace("    static DataGenerator next;\n", "")
+        .replace(Regex("\\bgen\\b"), "factory")
+
+    private fun inferMetadataFactory(text: String) = text.replace("import net.minecraft.data.DataGenerator;\n", "")
+        .replace("DataGenerator factory =", "var factory =")
+
+    private fun checkFactory(source: String) {
+        val baseline = nativeMetadataFactory(inferredMetadata(source))
+        val inferred = inferMetadataFactory(baseline)
+        assertTrue("DataGenerator" !in inferred && "var factory = event.getGenerator();" in inferred)
+        fun migrate(input: String): String {
+            val file = java("Register", input)
+            val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(input, file.readText())
+            assertEquals(listOf(1, 0), dry.passResults.map { it.changeCount })
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            val result = file.readText()
+            assertTrue("factory.getOutputFolder()" in result && "PackOutput" !in result)
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return result
+        }
+        assertEquals(inferMetadataFactory(migrate(baseline)), migrate(inferred))
+    }
+
+    @Test fun metadataUsesTheSameInferredGeneratorForConditionalRegistration() {
+        checkFactory(guarded())
+    }
+
+    @Test fun aServerBlockCanCaptureAnInferredGeneratorWithoutHoistingTheWriter() {
+        checkFactory(guardAll(guarded()).replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun inferredMetadataDoesNotConflateProjectGeneratorReferences() {
+        val peer = java("DataGenerator", """
+            package sample;
+            public class DataGenerator { public Object getPackOutput() { return null; } }
+        """)
+        val prior = peer.readText()
+        val source = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
+            .replace("var output =", "java.util.function.Function<DataGenerator, Object> project = DataGenerator::getPackOutput;\n        var output =")
+        val file = java("Register", source)
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        assertTrue("DataGenerator::getPackOutput;" in file.readText() && "var output =" !in file.readText())
+        assertEquals(prior, peer.readText())
+    }
+
+    @Test fun keepReferencesToTheInferredNativeGeneratorOrItsRealType() {
+        val source = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
+        for (read in listOf("java.util.function.Supplier<Object> left = factory::getPackOutput;",
+            "java.util.function.Supplier<Object> left = event.getGenerator()::getPackOutput;",
+            "java.util.function.Function<net.minecraft.data.DataGenerator, Object> left = net.minecraft.data.DataGenerator::getPackOutput;"))
+            blocked(source.replace("var output =", "$read\n        var output ="))
+    }
+
+    @Test fun aChangedFactoryOrEventCannotSupplyAnInferredMetadataWriter() {
+        val source = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
+        for (write in listOf("((factory)) = null;", "event = null;"))
+            held(Forge1192PackMetadata, source.replace("        PackMetadataGenerator meta",
+                "        $write\n        PackMetadataGenerator meta"))
+    }
+
+    @Test fun metadataDoesNotInferAFactoryFromAnotherValueOrAlias() {
+        val source = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
+        blocked(source.replace("event.getGenerator();", "((GatherDataEvent) event).getGenerator();"))
+        blocked(source.replace("var factory = event.getGenerator();", "var other = event.getGenerator();\n        var factory = other;"))
+        blocked(source.replace("var output =", "var other = event.getGenerator();\n        var output ="))
+    }
+
+    @Test fun anInferredMetadataFactoryDoesNotConsumePartialTypeImports() {
+        val source = nativeMetadataFactory(guarded())
+        blocked(inferMetadataFactory(source))
+        blocked(inferredMetadata(source).replace("DataGenerator factory =", "var factory ="))
+        blocked(inferMetadataFactory(inferredMetadata(source)).replace(
+            "import net.minecraftforge.data.event.GatherDataEvent;", "import sample.GatherDataEvent;"))
+    }
+
+    @Test fun anInferredMetadataFactoryMustRespectVirtualDispatch() {
+        java("MeasuredEvent", measuredLootEvent)
+        val source = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
+        clientSelectionHeld(source, Forge1192PackMetadata)
+        clientSelectionHeld(inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guardAll(guarded())))), Forge1192PackMetadata)
+    }
+
+    @Test fun conditionalMetadataRetainsOnlyProvenGeneratorLayouts() {
+        val source = inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded())))
+        blocked(source.replace(registration.replace("gen.", "factory."), "factory.addProvider(true, meta);"))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'additional'\n")
+        blocked(source)
+    }
+
+    private fun metadataDeclaration(source: String, statement: String) = source
+        .replace("public final class Register {",
+            "public final class Register {\n    static int batches;\n    static int nextLength() { return ++batches; }")
+        .replace("PackMetadataGenerator meta = new PackMetadataGenerator(output);", statement)
+
+    private fun holdProviderSiblings(source: String) {
+        val meta = "meta = new PackMetadataGenerator(output)"
+        val other = "snapshots[] = new PackMetadataGenerator[nextLength()]"
+        for (declarators in listOf("$meta, $other", "$other, $meta", "$meta, empty[][]")) {
+            val input = metadataDeclaration(source, "PackMetadataGenerator $declarators;")
+            assertTrue(declarators in input)
+            val file = java("Register", input)
+            val plan = Forge1192PackMetadata.analyze(root)
+            assertEquals(listOf("Unproved native pack metadata (single metadata provider declarator): $file"), plan.errors)
+            assertTrue(plan.changes.isEmpty() && plan.fallbacks.isEmpty())
+            assertEquals(plan, Forge1192PackMetadata.apply(root))
+            assertEquals(input, file.readText())
+        }
+    }
+
+    @Test fun directMetadataCannotConsumeAnArrayDeclarator() {
+        holdProviderSiblings(argumentMetadata())
+        holdProviderSiblings(guarded().replace(registration, "gen.addProvider(true, meta);"))
+    }
+
+    @Test fun serverRegistrationCannotConsumeAnArrayDeclarator() {
+        holdProviderSiblings(guarded())
+        holdProviderSiblings(inferredMetadata(guarded()))
+    }
+
+    @Test fun aLocalFactoryDoesNotPermitExtraMetadataDeclarators() {
+        holdProviderSiblings(inferMetadataFactory(nativeMetadataFactory(inferredMetadata(guarded()))))
+    }
+
+    @Test fun conditionalConstructionStillRequiresOneMetadataDeclarator() {
+        holdProviderSiblings(guardAll(guarded()))
+        holdProviderSiblings(inferredMetadata(guardAll(guarded())))
+    }
+
+    @Test fun aDistinctArrayInitializerIsNotPartOfTheMetadataDeclaration() {
+        for (source in listOf(argumentMetadata(), guarded(), guardAll(guarded()), inferredMetadata(guarded()))) {
+            val prefix = "int marker[] = new int[nextLength()];"
+            val single = "PackMetadataGenerator meta = new PackMetadataGenerator(output);"
+            val handler = "static void gather(GatherDataEvent event) {"
+            val input = metadataDeclaration(source, single).replace(handler, "$handler\n        $prefix")
+            assertTrue(prefix in input)
+            val file = java("Register", input)
+            val plan = Forge1192PackMetadata.analyze(root)
+            assertEquals(1, plan.changeCount, plan.toString())
+            assertEquals(0, plan.errorCount)
+            assertEquals(input, file.readText())
+            assertEquals(plan, Forge1192PackMetadata.apply(root))
+            val after = file.readText()
+            assertEquals(input.substringAfter(handler).substringBefore("DataGenerator gen ="),
+                after.substringAfter(handler).substringBefore("DataGenerator gen ="))
+            assertEquals(1, after.lines().count { prefix in it })
+            assertTrue("new net.minecraft.data.DataProvider()" in after)
+        }
+    }
+
+    private val captureText = "output dataFormat resourceFormat packDescription"
+
+    private fun namedGeneratorMetadata(name: String, conditional: Boolean = false): String {
+        val source = if (conditional) guarded() else argumentMetadata()
+        return source.replace("PackOutput output =", "PackOutput destination =")
+            .replace("new PackMetadataGenerator(output)", "new PackMetadataGenerator(destination)")
+            .replace(Regex("\\bgen\\b"), name)
+            .replace("Component.literal(\"test\")", "Component.literal(\"$captureText\")")
+    }
+
+    private fun verifyMetadataCapture(generator: String) {
+        val source = namedGeneratorMetadata(generator)
+        val file = java("Register", source)
+        val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+        val plan = Pipeline(passes, dryRun = true).run(root)
+        assertEquals(0, plan.totalErrors, plan.toString())
+        assertEquals(listOf(1, 0), plan.passResults.map { it.changeCount })
+        assertEquals(source, file.readText())
+        assertEquals(plan.passResults, Pipeline(passes).run(root).passResults)
+        val text = file.readText()
+        assertTrue("DataGenerator $generator = event.getGenerator();" in text)
+        assertTrue("$generator.addProvider(event.includeServer(), meta);" in text)
+        val anonymous = text.substringBefore("    private static void modporterWritePackMetadata1192(")
+        fun member(base: String) = if (base == generator) base + "1192" else base
+        val cache = member("output")
+        val data = member("dataFormat")
+        val description = member("packDescription")
+        val resource = member("resourceFormat")
+        assertTrue("private final int $data =" in anonymous)
+        assertTrue("private final int $resource =" in anonymous)
+        assertTrue("Component $description = Component.literal(\"$captureText\");" in anonymous)
+        assertTrue("run(net.minecraft.data.CachedOutput $cache)" in anonymous)
+        assertTrue("modporterWritePackMetadata1192($cache, () -> $generator.getOutputFolder().resolve(\"pack.mcmeta\"), " +
+            "$description, $resource, $data);" in anonymous)
+        assertTrue("private static void modporterWritePackMetadata1192(net.minecraft.data.CachedOutput output," in text)
+        assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+    }
+
+    @Test fun aCapturedOutputNameDoesNotResolveToTheRunParameter() = verifyMetadataCapture("output")
+    @Test fun aCapturedDataFormatNameDoesNotResolveToAnInt() = verifyMetadataCapture("dataFormat")
+    @Test fun aCapturedResourceFormatNameDoesNotResolveToAnInt() = verifyMetadataCapture("resourceFormat")
+    @Test fun aCapturedDescriptionNameDoesNotResolveToAComponent() = verifyMetadataCapture("packDescription")
+
+    @Test fun nonCollidingNamesNeedNoGeneratedSuffix() {
+        for (name in listOf("output1192", "dataFormat1192", "packDescription1192", "resourceFormat1192"))
+            verifyMetadataCapture(name)
+    }
+
+    @Test fun generatedCaptureNamesDoNotRelaxServerGuards() {
+        for (name in listOf("output", "dataFormat", "resourceFormat", "packDescription"))
+            blocked(namedGeneratorMetadata(name, conditional = true))
+    }
+
+    @Test fun freshNamesDoNotAuthorizeUnknownMetadataRoots() {
+        val source = namedGeneratorMetadata("output")
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'extra'\n")
+        blocked(source)
+    }
+
+    @Test fun freshNamesDoNotAuthorizeProjectGeneratorImports() {
+        val source = namedGeneratorMetadata("dataFormat")
+        java("Peer", "package net.minecraft.data; class DataGenerator {}")
+        blocked(source)
+    }
 }
