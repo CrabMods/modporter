@@ -141,7 +141,38 @@ class ForgeRegistryStaticReferencesTest {
     private val renamedPresence = presence.replace("BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES")
         .replace("ENTITIES", "ENTITY_TYPES")
 
-    private fun route(name: String, before: String, after: String, lines: List<Int>) {
+    private val identity = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.ENTITIES;
+        import static net.minecraftforge.registries.ForgeRegistries.BLOCK_ENTITIES;
+        import java.util.Optional;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class RegistryIdentity {
+            public static ResourceLocation entityName(EntityType<?> entity) {
+                return ENTITIES.getKey(entity);
+            }
+
+            public static boolean isKnown(BlockEntityType<?> block) {
+                return BLOCK_ENTITIES.containsValue(block);
+            }
+
+            public static Optional<ResourceKey<BlockEntityType<?>>> blockKey(BlockEntityType<?> type) {
+                return BLOCK_ENTITIES.getResourceKey(type);
+            }
+        }
+    """.trimIndent() + "\n"
+    private val renamedIdentity = identity.replace("BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES")
+        .replace("ENTITIES", "ENTITY_TYPES")
+
+    private fun route(
+        name: String, before: String, after: String, lines: List<Int>,
+        handlesBefore: List<String> = listOf("ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "BLOCK_ENTITIES"),
+    ) {
         val file = write(before, "orchard/$name")
         val plan = MigrationRoutes.planner.plan(
             PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.19.2")
@@ -154,12 +185,11 @@ class ForgeRegistryStaticReferencesTest {
         for (run in listOf(preview, applied)) {
             assertEquals(0, run.totalErrors)
             assertEquals(0, run.totalSkipped)
-            assertEquals(4, run.totalChanges)
+            assertEquals(handlesBefore.size, run.totalChanges)
             val handles = run.passResults.single { rule in it.registeredRuleIds }
-            assertEquals(List(4) { rule }, handles.acceptedMatches)
+            assertEquals(List(handlesBefore.size) { rule }, handles.acceptedMatches)
             assertEquals(lines, handles.changes.map { it.line })
-            assertEquals(listOf("ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "BLOCK_ENTITIES"),
-                handles.changes.map { it.before })
+            assertEquals(handlesBefore, handles.changes.map { it.before })
         }
         assertEquals(after, Files.readString(file))
         val done = MigrationEngine.run(project, context, options, dryRun = true)
@@ -173,6 +203,70 @@ class ForgeRegistryStaticReferencesTest {
 
     @Test fun directPresenceChecksKeepTheirOperationsAndArguments() =
         route("RegistryPresence", presence, renamedPresence, listOf(3, 4, 9, 13))
+
+    @Test fun reverseReadsPreserveOriginalOperationsAndReturnTypes() =
+        route("RegistryIdentity", identity, renamedIdentity, listOf(3, 4, 13, 17, 21),
+            listOf("ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "BLOCK_ENTITIES", "BLOCK_ENTITIES"))
+
+    @Test fun eitherRegistrySupportsEachValueOperation() {
+        fun reverse(entity: String, block: String) = """
+            package orchard;
+            import static $reg.$entity;
+            import static $reg.$block;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.level.block.entity.BlockEntityType;
+            final class RegistryIdentity {
+                static Object blockName(BlockEntityType<?> b) { return $block.getKey(b); }
+                static boolean hasEntity(EntityType<?> e) { return $entity.containsValue(e); }
+                static Object entityKey(EntityType<?> e) { return $entity.getResourceKey(e); }
+            }
+        """.trimIndent()
+        route("RegistryIdentity", reverse("ENTITIES", "BLOCK_ENTITIES"), reverse("ENTITY_TYPES", "BLOCK_ENTITY_TYPES"),
+            listOf(2, 3, 7, 8, 9), listOf("ENTITIES", "BLOCK_ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "ENTITIES"))
+    }
+
+    private fun holdIdentity(text: String) = hold(text, "orchard/RegistryIdentity")
+
+    @Test fun onlyStockWildcardValueTypesForThatHandleAreSelected() {
+        for (arg in listOf("EntityType", "EntityType<? extends net.minecraft.world.entity.Entity>",
+                "BlockEntityType<?>", "EntityType<?>...", "Object")) {
+            holdIdentity(identity.replace("EntityType<?> entity", "$arg entity"))
+        }
+        holdIdentity(identity.replace("boolean isKnown(BlockEntityType<?>", "boolean isKnown(EntityType<?>"))
+        holdIdentity(identity.replace("net.minecraft.world.entity.EntityType", "other.EntityType"))
+        holdIdentity(identity.replace("class RegistryIdentity {", "class RegistryIdentity<EntityType> {"))
+        holdIdentity(identity.replace("static boolean isKnown", "static <BlockEntityType> boolean isKnown"))
+    }
+
+    @Test fun reverseLookupsDoNotAuthorizeWrappingOrComputingAnyArgument() {
+        val expr = "BLOCK_ENTITIES.getResourceKey(type)"
+        for (other in listOf("BLOCK_ENTITIES.getResourceKey(java.util.Objects.requireNonNull(type))",
+                "BLOCK_ENTITIES.getResourceKey(null)",
+                "java.util.Objects.requireNonNull(BLOCK_ENTITIES.getResourceKey(type))")) {
+            holdIdentity(identity.replace(expr, other))
+        }
+        holdIdentity(identity.replace("return ENTITIES.getKey(entity);",
+            "ResourceLocation name = ENTITIES.getKey(entity); return name;"))
+        holdIdentity(identity.replace("return BLOCK_ENTITIES.containsValue(block);",
+            "return !BLOCK_ENTITIES.containsValue(block);"))
+    }
+
+    @Test fun generatedValueTypePreservesOtherReverseImportsToo() {
+        val owner = project.resolve("src/generated/java/claim/BlockEntityType.java")
+        Files.createDirectories(owner.parent)
+        val source = "package net.minecraft.world.level.block.entity; public class BlockEntityType<T> {}"
+        Files.writeString(owner, source)
+        holdIdentity(identity)
+        assertEquals(source, Files.readString(owner))
+    }
+
+    @Test fun onlyTheNamedReverseHandleMovesAcrossTrivia() {
+        fun decorated(text: String) = text.replace(".getKey(entity)", " /* owner */ .getKey(/* keep */ entity)")
+            .replace("public final class", "// ENTITIES.getKey(entity)\npublic final class")
+            .replace("\n", "\r\n")
+        route("RegistryIdentity", decorated(identity), decorated(renamedIdentity), listOf(3, 4, 14, 18, 22),
+            listOf("ENTITIES", "BLOCK_ENTITIES", "ENTITIES", "BLOCK_ENTITIES", "BLOCK_ENTITIES"))
+    }
 
     @Test fun membershipAndValueLookupsCanShareAReceiver() {
         fun plusPresence(text: String, handle: String) = text.substringBeforeLast("}") +
@@ -268,7 +362,8 @@ class ForgeRegistryStaticReferencesTest {
             ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")),
             ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)),
         )
-        for ((name, source) in listOf("RegistryLookup" to lookup, "RegistryPresence" to presence)) {
+        for ((name, source) in listOf("RegistryLookup" to lookup, "RegistryPresence" to presence,
+                "RegistryIdentity" to identity)) {
             val file = write(source, "orchard/$name")
             for (pass in profiles) {
                 val preview = pass.analyze(project)

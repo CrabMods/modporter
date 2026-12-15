@@ -25,6 +25,7 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
+import com.github.javaparser.ast.type.WildcardType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -228,17 +229,15 @@ internal class ForgeRegistryFieldRenames private constructor(
     }
 
     /**
-     * Retain the original IForgeRegistry operation: getValue may return null, while
-     * containsKey checks names and aliases. Never derive one operation from the other.
-     * Only rename the imported receiver of a direct lookup on the unchanged parameter.
+     * Rename only the original receiver. Presence, identifier and optional-key
+     * lookups have distinct default/override behavior; do not derive one from another.
      */
     private fun directRegistryLookup(
         unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
         call: MethodCallExpr, receiver: NameExpr,
     ): Boolean {
         if (call.scope.orElse(null) !== receiver || call.typeArguments.isPresent) return false
-        if (call.nameAsString != "getValue" && call.nameAsString != "containsKey") return false
-        val key = call.arguments.singleOrNull() as? NameExpr ?: return false
+        val argument = call.arguments.singleOrNull() as? NameExpr ?: return false
         val returned = call.parentNode.orElse(null) as? ReturnStmt ?: return false
         val body = returned.parentNode.orElse(null) as? BlockStmt ?: return false
         val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
@@ -247,15 +246,34 @@ internal class ForgeRegistryFieldRenames private constructor(
 
         val parameter = method.parameters.singleOrNull() ?: return false
         val type = parameter.type as? ClassOrInterfaceType ?: return false
-        if (parameter.isVarArgs || parameter.nameAsString != key.nameAsString ||
-            type.scope.isPresent || type.typeArguments.isPresent || type.nameAsString != "ResourceLocation") return false
-        val location = "net.minecraft.resources.ResourceLocation"
+        if (parameter.isVarArgs || parameter.nameAsString != argument.nameAsString || type.scope.isPresent) return false
+        val expected = when (call.nameAsString) {
+            "getValue", "containsKey" -> {
+                if (type.typeArguments.isPresent) return false
+                "net.minecraft.resources.ResourceLocation"
+            }
+            "containsValue", "getKey", "getResourceKey" -> {
+                // The registry's V bound changed. Require the stock value type of
+                // this handle, not a raw type or a caller-selected type parameter.
+                val wildcard = type.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
+                if (wildcard.extendedType.isPresent || wildcard.superType.isPresent ||
+                    wildcard.annotations.isNotEmpty() || type.annotations.isNotEmpty()) return false
+                when (receiver.nameAsString) {
+                    "ENTITIES" -> "net.minecraft.world.entity.EntityType"
+                    "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
+                    else -> return false
+                }
+            }
+            else -> return false
+        }
+        val simple = expected.substringAfterLast('.')
+        if (type.nameAsString != simple) return false
         val imported = unit.imports.singleOrNull {
-            !it.isAsterisk && it.name.identifier.javaLookupKey() == "ResourceLocation"
+            !it.isAsterisk && it.name.identifier.javaLookupKey() == simple
         } ?: return false
-        return !imported.isStatic && imported.nameAsString == location && !sourceOwnsQualifiedType(owners, location) &&
-            owner.nameAsString.javaLookupKey() != "ResourceLocation" &&
-            (owner.typeParameters + method.typeParameters).none { it.nameAsString.javaLookupKey() == "ResourceLocation" }
+        return !imported.isStatic && imported.nameAsString == expected && !sourceOwnsQualifiedType(owners, expected) &&
+            owner.nameAsString.javaLookupKey() != simple &&
+            (owner.typeParameters + method.typeParameters).none { it.nameAsString.javaLookupKey() == simple }
     }
 
     /**
