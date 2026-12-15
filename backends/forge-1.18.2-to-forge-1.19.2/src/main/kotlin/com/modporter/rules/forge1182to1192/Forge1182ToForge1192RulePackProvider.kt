@@ -367,7 +367,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                         // A selected private listener owns its entire graph even if its proof refuses.
                         if (entityLeave == null && levelLifetime == null && levelTick == null && chunkLifetime == null &&
                             playerClone == null && playerLogout == null && effectAdded == null && typed.isEmpty())
-                            it.withDepartureCallbacks()
+                            it.withDepartureCallbacks().withLevelNotifications()
                     }
                 }
             else ForgeEventAccessors.withVerifiedCallbackProfiles(entityJoin != null, blockPlace != null, placeDryReceipt, livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner),
