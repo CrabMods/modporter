@@ -763,6 +763,115 @@ class ForgeRegistryStaticReferencesTest {
         assertEquals(declaration, Files.readString(local))
     }
 
+    private val importedEntries = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.*;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class RegistryEntries {
+            public static EntityType<?> entity(ResourceLocation key) {
+                return ENTITIES.getValue(key);
+            }
+
+            public static BlockEntityType<?> block(ResourceLocation key) {
+                return BLOCK_ENTITIES.getValue(key);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun entriesRoute(text: String) {
+        val after = text.replace("BLOCK_ENTITIES.getValue", "BLOCK_ENTITY_TYPES.getValue")
+            .replace("ENTITIES.getValue", "ENTITY_TYPES.getValue")
+        route("RegistryEntries", text, after, listOf(10, 14), listOf("ENTITIES", "BLOCK_ENTITIES"))
+    }
+
+    private fun holdEntries(source: String) {
+        val file = write(source, "orchard/RegistryEntries")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val preview = pass.analyze(project)
+        assertEquals(preview, pass.apply(project))
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(listOf("src/main/java/orchard/RegistryEntries.java: unproved on-demand Forge registry receiver group"),
+            preview.skipped)
+        assertEquals(source, Files.readString(file))
+    }
+
+    @Test fun unambiguousOnDemandLookupPreservesTheStaticImport() = entriesRoute(importedEntries)
+
+    @Test fun aStaticStarIsNotAReplacementSite() {
+        val text = importedEntries.replace("ForgeRegistries.*;", "ForgeRegistries.*; // ENTITIES and BLOCK_ENTITIES")
+            .replace("ResourceLocation key)", "ResourceLocation id)")
+            .replace("getValue(key)", "getValue( /* preserve */ id)")
+        entriesRoute(text.replace("\n", "\r\n"))
+    }
+
+    @Test fun anExtraImportOrAnInheritedMemberNeedsSeparateBindingEvidence() {
+        for (extra in listOf("import static custom.Values.ENTITY_TYPES;", "import static other.Values.*;",
+            "import static custom.Values.ENTITIES;", "import java.util.*;", "import static $reg.Keys.*;")) {
+            holdEntries(importedEntries.replace("public final class", "$extra\npublic final class"))
+        }
+        holdEntries(importedEntries.replace("class RegistryEntries", "class RegistryEntries extends Base"))
+        holdEntries(importedEntries.replace("class RegistryEntries", "class RegistryEntries implements Contract"))
+        holdEntries(importedEntries.replace("class RegistryEntries", "class RegistryEntries<T>"))
+    }
+
+    @Test fun rejectCompetitionForAnyOldOrNewOnDemandName() {
+        for (id in listOf("ENTITIES", "BLOCK_ENTITIES", "ENTITY_TYPES", "BLOCK_ENTITY_TYPES")) {
+            holdEntries(importedEntries.replace("class RegistryEntries {", "class RegistryEntries { static Object $id;"))
+            holdEntries(importedEntries.replace("ResourceLocation key", "ResourceLocation $id")
+                .replace("getValue(key)", "getValue($id)"))
+        }
+    }
+
+    @Test fun everyMemberMustBeAStandaloneLookupOfTheExpectedType() {
+        holdEntries(importedEntries.replace("BLOCK_ENTITIES.getValue(key)",
+            "BLOCK_ENTITIES.getValue(java.util.Objects.requireNonNull(key))"))
+        holdEntries(importedEntries.replace("class RegistryEntries {", "class RegistryEntries { static int marker;"))
+        holdEntries(importedEntries.replace("class RegistryEntries {", "class RegistryEntries { static void setup() {}"))
+        holdEntries(importedEntries.replace("static EntityType<?> entity", "static Object entity"))
+        holdEntries(importedEntries.replace("static EntityType<?> entity", "EntityType<?> entity"))
+        holdEntries(importedEntries.replace("static BlockEntityType<?> block", "static EntityType<?> block"))
+        holdEntries(importedEntries.replace("net.minecraft.resources.ResourceLocation;", "custom.ResourceLocation;"))
+        holdEntries(importedEntries.replace("net.minecraft.world.entity.EntityType;", "custom.EntityType;"))
+    }
+
+    @Test fun generatedOwnersCannotAuthorizeAStar() {
+        val owner = project.resolve("src/generated/java/mapped/Owner.java")
+        Files.createDirectories(owner.parent)
+        for (declaration in listOf(
+            "package net.minecraftforge.registries; class ForgeRegistries {}",
+            "package net.minecraftforge.registries; interface IForgeRegistry<T> {}",
+            "package net.minecraft.world.entity; class EntityType<T> {}",
+            "package net.minecraft.resources; class ResourceLocation {}"
+        )) {
+            Files.writeString(owner, declaration)
+            holdEntries(importedEntries)
+            assertEquals(declaration, Files.readString(owner))
+        }
+    }
+
+    @Test fun unrelatedAndUnselectedStarsDoNotCreateAProposal() {
+        val source = importedEntries.replace("return ENTITIES.getValue(key);", "return null; // ENTITIES")
+            .replace("return BLOCK_ENTITIES.getValue(key);", "return null; // BLOCK_ENTITIES")
+        for ((pass, text) in listOf(
+            engine() to importedEntries,
+            ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()) to source,
+            ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()) to
+                importedEntries.replace("import static $reg.*;", "import static other.More.*;")
+        )) {
+            val file = write(text, "orchard/RegistryEntries")
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(text, Files.readString(file))
+        }
+    }
+
     @Test fun restrictedAndAttributedSelectionsDoNotAcquireDirectImports() {
         val profiles = listOf(
             ForgeRegistryFieldRenames(),
@@ -771,7 +880,8 @@ class ForgeRegistryStaticReferencesTest {
         )
         for ((name, source) in listOf("RegistryLookup" to lookup, "RegistryPresence" to presence,
                 "RegistryIdentity" to identity, "RegistryViews" to views,
-                "RegistryHolders" to holders, "RegistryInfo" to metadata, "RegistryCodecs" to codecFields)) {
+                "RegistryHolders" to holders, "RegistryInfo" to metadata, "RegistryCodecs" to codecFields,
+                "RegistryEntries" to importedEntries)) {
             val file = write(source, "orchard/$name")
             for (pass in profiles) {
                 val preview = pass.analyze(project)
