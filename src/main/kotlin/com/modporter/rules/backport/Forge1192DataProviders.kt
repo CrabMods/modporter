@@ -69,7 +69,7 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
         return receiver in names
     }
 
-    private fun retainedLookup(parser: JavaParser, source: String): String? {
+    private fun retainedLookup(root: Path, parser: JavaParser, source: String): String? {
         if ("getLookupProvider" !in source || "GatherDataEvent" !in source) return null
         val parsed = parser.parse(source)
         if (!parsed.isSuccessful) return null
@@ -91,7 +91,7 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
             // A lambda captures the same parameter or local. A method or field in an
             // anonymous body may bind an unrelated member with that spelling.
             // Constructor arguments still belong to the enclosing method.
-            fun eventReceiver(expression: Expression, receiver: String): Boolean {
+            fun eventReceiver(expression: Expression, scope: Expression): Boolean {
                 val path = mutableListOf<Pair<BlockStmt, Node>>()
                 var child: Node = expression
                 while (child !== body) {
@@ -102,28 +102,30 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
                     if (parent is BlockStmt) path.add(parent to child)
                     child = parent
                 }
-                return receiver == event.nameAsString || copiesEvent(path, event.nameAsString, receiver)
+                // JavaParser may represent a bare reference receiver as
+                // a TypeExpr. For expressions, only a proven explicit API is
+                // enough; a project helper could return an unrelated value.
+                val name = if (expression is MethodReferenceExpr && scope is TypeExpr)
+                    (scope.type as? ClassOrInterfaceType)?.takeIf {
+                        !it.scope.isPresent && !it.typeArguments.isPresent && it.annotations.isEmpty()
+                    }?.nameAsString else plainName(scope)
+                if (name != null) return name == event.nameAsString || copiesEvent(path, event.nameAsString, name)
+                return Forge1192DatagenOutputBinding.explicitEventReceiver(root, method, scope)
             }
             for (use in body.findAll(Expression::class.java)) {
-                val receiver = when (use) {
+                val scope = when (use) {
                     is MethodCallExpr -> {
                         if (use.nameAsString != "getLookupProvider" || use.arguments.isNotEmpty() ||
                             use.typeArguments.isPresent) continue
-                        plainName(use.scope.orElse(null))
+                        use.scope.orElse(null) ?: continue
                     }
                     is MethodReferenceExpr -> {
                         if (use.identifier != "getLookupProvider" || use.typeArguments.isPresent) continue
-                        // JavaParser may represent a bare receiver as a TypeExpr.
-                        when (val scope = use.scope) {
-                            is TypeExpr -> (scope.type as? ClassOrInterfaceType)?.takeIf {
-                                !it.scope.isPresent && !it.typeArguments.isPresent && it.annotations.isEmpty()
-                            }?.nameAsString
-                            else -> plainName(scope)
-                        }
+                        use.scope
                     }
                     else -> continue
                 }
-                if (receiver == null || !eventReceiver(use, receiver)) continue
+                if (!eventReceiver(use, scope)) continue
                 val local = use.parentNode.orElse(null) as? VariableDeclarator
                 val expr = local?.parentNode?.orElse(null) as? VariableDeclarationExpr
                 val statement = expr?.parentNode?.orElse(null) as? ExpressionStmt
@@ -158,7 +160,7 @@ internal object Forge1192DataProviders : PlannedChangesAwarePass {
             PassResult(name, emptyList(), errors = listOf("Unproved native datagen source ($why): $path"))
         fun noPackOutput(sources: Map<Path, String>): PassResult {
             val retained = sources.entries.firstNotNullOfOrNull { (path, source) ->
-                retainedLookup(parser, source)?.let { path to it }
+                retainedLookup(projectDir, parser, source)?.let { path to it }
             }
             if (retained != null && Forge1192DatagenOutputBinding.defaultLauncher(projectDir) &&
                 Forge1192NativeOwnerCensus.conflict(projectDir, lookupOwners, closedJavaTree = true) == null)

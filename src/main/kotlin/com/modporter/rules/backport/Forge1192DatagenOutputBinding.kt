@@ -837,6 +837,15 @@ internal object Forge1192DatagenOutputBinding {
             unit.findAll(TypeParameter::class.java).none { it.nameAsString == root }
     }
 
+    // The final lookup check needs a type, not the identity of a generator
+    // or the value of the expression. Never evaluate or remove the operand.
+    fun explicitEventReceiver(root: Path, method: MethodDeclaration, scope: Expression): Boolean {
+        var value = scope
+        while (value.isEnclosedExpr) value = value.asEnclosedExpr().inner
+        return sameReceiverOwner(method, value) &&
+            typedReceiver(root, method, value, "net.minecraftforge.data.event.GatherDataEvent")
+    }
+
     // A cast or an explicit JDK requireNonNull<T> fixes the receiver API.
     // Check the witness, not the operand: its own type may be narrower.
     // Do not remove a check or infer the result type of a project helper.

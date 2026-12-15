@@ -9018,4 +9018,124 @@ class Forge1192DatagenOutputBindingTest {
             .replace("return peer.getLookupProvider();", "{ var copy = peer; return copy.getLookupProvider(); }")
         observeOnWriter(observation, null)
     }
+
+    @Test fun theCastedEventDeclaresTheLookupApiEvenForAnErasedOperand() {
+        observeOnWriter(copiedLookup("Object holder = source;", "((GatherDataEvent) holder).getLookupProvider()"),
+            "retained lookup invocation")
+    }
+
+    @Test fun theCastedEventMethodReferenceIsNotAClaimThatItWasCalled() {
+        observeOnWriter(copiedLookup("Object holder = source;", "((GatherDataEvent) holder)::getLookupProvider",
+            "java.util.function.Supplier<?>"), "retained lookup method reference")
+    }
+
+    @Test fun theJdkExplicitEventWitnessSurvivesTheModelWriter() {
+        val checked = "java.util.Objects.<net.minecraftforge.data.event.GatherDataEvent>" +
+            "requireNonNull(source, \"provider\")"
+        observeOnWriter(returnLookup("$checked.getLookupProvider()"), "retained lookup invocation")
+    }
+
+    @Test fun theJdkExplicitEventReferenceSurvivesTheModelWriter() {
+        val checked = "java.util.Objects.<net.minecraftforge.data.event.GatherDataEvent>" +
+            "requireNonNull(source, \"provider\")"
+        observeOnWriter(returnLookup("$checked::getLookupProvider", "java.util.function.Supplier<?>"),
+            "retained lookup method reference")
+    }
+
+    @Test fun aCastToTheProjectClassPreservesItsOwnGetterAndReference() {
+        observeOnWriter(copiedLookup("Object holder = peer;", "((LookupSource) holder).getLookupProvider()"), null)
+        observeOnWriter(copiedLookup("Object holder = peer;", "((LookupSource) holder)::getLookupProvider",
+            "java.util.function.Supplier<?>"), null)
+    }
+
+    @Test fun aJdkWitnessForTheProjectKeepsTheProjectLookupApi() {
+        val checked = "java.util.Objects.<sample.LookupSource>requireNonNull(peer, \"provider\")"
+        observeOnWriter(returnLookup("$checked.getLookupProvider()"), null)
+        observeOnWriter(returnLookup("$checked::getLookupProvider", "java.util.function.Supplier<?>"), null)
+    }
+
+    @Test fun aQualifiedEventCastInALambdaIsTrackedWithoutEvaluatingTheLambda() {
+        val read = "() -> ((net.minecraftforge.data.event.GatherDataEvent) holder).getLookupProvider()"
+        observeOnWriter(copiedLookup("Object holder = source;", read, "java.util.function.Supplier<?>"),
+            "retained lookup invocation")
+    }
+
+    @Test fun aCheckedEventSavedIntoAnInferredLocalKeepsTheExistingFutureDiagnostic() {
+        val saved = "var future = Objects.<GatherDataEvent>requireNonNull(source).getLookupProvider();"
+        val text = copiedLookup(saved, "future").replace("package sample;", "package sample;\nimport java.util.Objects;")
+        observeOnWriter(text, "retained lookup future")
+    }
+
+    @Test fun aProjectHelperWithAnEventTypeArgumentCannotProveItsReturnType() {
+        defaultBuild()
+        lookupPeer()
+        java("Checks", """
+            package sample;
+            public class Checks {
+                public static <T> LookupSource requireNonNull(T input) { return new LookupSource(); }
+            }
+        """)
+        observerWithoutStockClaim(returnLookup("Checks.<GatherDataEvent>requireNonNull(source).getLookupProvider()"))
+    }
+
+    @Test fun anObjectsValueCanMaskTheJdkImportAtTheLookupSite() {
+        defaultBuild()
+        lookupPeer()
+        java("Checks", """
+            package sample;
+            public class Checks {
+                public <T> LookupSource requireNonNull(T input) { return new LookupSource(); }
+            }
+        """)
+        val text = copiedLookup("Checks Objects = new Checks();",
+            "Objects.<GatherDataEvent>requireNonNull(source)::getLookupProvider", "java.util.function.Supplier<?>")
+            .replace("package sample;", "package sample;\nimport java.util.Objects;")
+        observerWithoutStockClaim(text)
+    }
+
+    @Test fun aForeignEventWithTheSameSimpleNameIsNotTheForgeCastOwner() {
+        defaultBuild()
+        lookupPeer()
+        val local = root.resolve("src/main/java/local/GatherDataEvent.java")
+        local.parent.createDirectories()
+        local.writeText("package local; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(copiedLookup("Object holder = new local.GatherDataEvent();",
+            "((local.GatherDataEvent) holder).getLookupProvider()"))
+    }
+
+    @Test fun theProjectCanSupplyEvenTheExactEventClassNamedInTheWitness() {
+        defaultBuild()
+        lookupPeer()
+        val event = root.resolve("src/main/java/net/minecraftforge/data/event/GatherDataEvent.java")
+        event.parent.createDirectories()
+        event.writeText("package net.minecraftforge.data.event; public class GatherDataEvent {" +
+            " public Object getLookupProvider() { return this; } }")
+        observerWithoutStockClaim(returnLookup("java.util.Objects.<GatherDataEvent>requireNonNull(source)" +
+            "::getLookupProvider", "java.util.function.Supplier<?>"))
+    }
+
+    @Test fun aTypedObserverDoesNotCloseAnUnknownSourceRoot() {
+        defaultBuild()
+        lookupPeer()
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'build/generated'\n")
+        observerWithoutStockClaim(copiedLookup("Object holder = source;", "((GatherDataEvent) holder).getLookupProvider()"))
+    }
+
+    @Test fun explicitTypesDoNotCrossAnAnonymousMemberBoundary() {
+        defaultBuild()
+        lookupPeer()
+        java("Family", """
+            package sample;
+            public class Family {
+                static class GatherDataEvent {
+                    Object getLookupProvider() { return this; }
+                }
+            }
+        """)
+        val expression = "new Family() { Object extract() { Object item = new GatherDataEvent();" +
+            " return ((GatherDataEvent) item).getLookupProvider(); } }"
+        observerWithoutStockClaim(returnLookup(expression))
+    }
 }
