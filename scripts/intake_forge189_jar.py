@@ -26,7 +26,9 @@ import subprocess
 import tempfile
 from zipfile import ZipFile, ZipInfo
 
-DEFAULT_JAVA = Path(r"C:\Program Files\Java\jdk-21\bin\java.exe")
+_JAVA_HOME = os.getenv("MODPORTER_JAVA_21_HOME") or os.getenv("JAVA_HOME_21_X64") or os.getenv("JAVA_HOME")
+DEFAULT_JAVA = (Path(_JAVA_HOME) / "bin" / ("java.exe" if os.name == "nt" else "java")
+                if _JAVA_HOME else Path(shutil.which("java") or "java"))
 MANIFEST_ATTR_ALLOWLIST = (
     "FMLCorePlugin",
     "FMLCorePluginContainsFMLMod",

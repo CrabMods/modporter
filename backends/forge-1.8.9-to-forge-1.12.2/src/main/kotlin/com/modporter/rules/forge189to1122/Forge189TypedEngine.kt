@@ -1873,6 +1873,16 @@ internal class Forge189TypedEngine(
         return if (out.isNotEmpty()) out else modType.sdkAncestors
     }
 
+    private fun mappedImplementationTypes(types: Set<String>): Set<String> =
+        types.map { sourceType ->
+            val mapped = rawMappedType(sourceType)
+            // A generated interface is absent from the SDK index. Its inherited
+            // abstract methods still apply to concrete and anonymous models.
+            if (canonical(mapped) == "$compat.LegacyModels.SmartBlockModel") {
+                "net.minecraft.client.renderer.block.model.IBakedModel"
+            } else mapped
+        }.filter { target.has(it) }.flatMapTo(LinkedHashSet()) { target.ancestors(it) }
+
     private fun computeSdkMethodSets(mappedClasses: Set<String>): Pair<Set<String>, Set<String>> {
         val nonInterfaceClasses = mappedClasses.filter { target.classes[it]?.isInterface == false }
         val superOfAnother = nonInterfaceClasses.mapNotNull { target.classes[it]?.superName }.toSet()
@@ -1981,9 +1991,7 @@ internal class Forge189TypedEngine(
             val cls = modType.decl as? ClassOrInterfaceDeclaration ?: continue
             if (cls.isInterface) continue
             val directSdks = directSdkSupertypes(modType)
-            val mappedClasses = directSdks.map { rawMappedType(it) }
-                .filter { target.has(it) }
-                .flatMapTo(LinkedHashSet()) { target.ancestors(it) }
+            val mappedClasses = mappedImplementationTypes(directSdks)
             val modHierarchyDeclared = (modType.declared + modType.added +
                 modType.modAncestors.flatMap { anc -> modTypes[anc]?.let { it.declared + it.added } ?: emptySet() }).toMutableSet()
 
@@ -2128,9 +2136,7 @@ internal class Forge189TypedEngine(
                     sdkAncestors += baseMod.sdkAncestors
                     directSdks += directSdkSupertypes(baseMod)
                 }
-                val mappedClasses = directSdks.map { rawMappedType(it) }
-                    .filter { target.has(it) }
-                    .flatMapTo(LinkedHashSet()) { target.ancestors(it) }
+                val mappedClasses = mappedImplementationTypes(directSdks)
                 if (mappedClasses.isEmpty()) continue
                 val alreadyDeclared = LinkedHashSet<String>()
                 for (m in body.filterIsInstance<MethodDeclaration>()) {

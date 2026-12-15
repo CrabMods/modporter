@@ -14,15 +14,18 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class Forge189To1122TypedApiPassTest {
+    private fun sdkRoot(): Path? = System.getenv("MODPORTER_FORGE1122_SDK")
+        ?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+
     private fun realSdkPair(): Pair<Path, Path>? {
-        val root = Path.of("""S:\modporter-189-to-1122-work\sdk""")
+        val root = sdkRoot() ?: return null
         val src = root.resolve("source/forge-1.8.9-11.15.1.2318-named.jar")
         val tgt = root.resolve("target/forge-1.12.2-14.23.5.2860-named.jar")
         return if (Files.isRegularFile(src) && Files.isRegularFile(tgt)) src to tgt else null
     }
 
     private fun realSourceClasspath(): String {
-        val libsDir = Path.of("""S:\modporter-189-to-1122-work\sdk\source-libs""")
+        val libsDir = sdkRoot()?.resolve("source-libs") ?: return ""
         if (!Files.isDirectory(libsDir)) return ""
         return Files.list(libsDir).use { stream ->
             stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".jar") }
@@ -1249,6 +1252,9 @@ class Forge189To1122TypedApiPassTest {
             val unimportedPorted = Files.readString(pkg.resolve("UnimportedWildcardSample.java"))
             assertFalse("other.dep.modporter1122" in ported, ported)
             assertTrue("SmartBlockModel" in ported, ported)
+            assertTrue("ItemOverrideList getOverrides()" in ported, ported)
+            assertTrue("ItemOverrideList.NONE" in ported, ported)
+            assertTrue(Regex("""\bgetOverrides\s*\(""").findAll(ported).count() == 1, ported)
             assertTrue("LegacyEntities.BossStatus" in ported, ported)
             assertTrue("LegacyEntities.BossMarker" in ported, ported)
             assertTrue("Class<? extends IBakedModel>" in ported, ported)
@@ -2074,8 +2080,8 @@ class Forge189To1122TypedApiPassTest {
         val sdks = realSdkPair()
         assumeTrue(sdks != null, "Paired 1.8.9 and 1.12.2 SDK jars not staged")
         val (srcSdk, tgtSdk) = sdks!!
-        val jei189 = Path.of("""S:\modporter-189-to-1122-work\sdk\deps-source\jei_1.8.9-2.28.1.162.jar""")
-        val jei1122 = Path.of("""S:\modporter-189-to-1122-work\sdk\deps-target\jei_1.12.2-4.16.1.302-api.jar""")
+        val jei189 = srcSdk.parent.parent.resolve("deps-source/jei_1.8.9-2.28.1.162.jar")
+        val jei1122 = srcSdk.parent.parent.resolve("deps-target/jei_1.12.2-4.16.1.302-api.jar")
         val hasJei = Files.isRegularFile(jei189) && Files.isRegularFile(jei1122)
 
         val dir = createTempDirectory("fg189-stage7b-headers")

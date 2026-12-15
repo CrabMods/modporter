@@ -13,18 +13,20 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import intake_forge189_jar as intake  # noqa: E402
 
-JAVA_EXE = Path(r"C:\Program Files\Java\jdk-21\bin\java.exe")
-JAVAC_EXE = Path(r"C:\Program Files\Java\jdk-21\bin\javac.exe")
-WORK_ROOT = Path(r"S:\modporter-189-to-1122-work")
-MCP_ZIP = WORK_ROOT / "sdk" / "ws-189-run" / "maven" / "de" / "oceanlabs" / "mcp" / "mcp_stable" / "22-1.8.9" / "mcp_stable-22-1.8.9.zip"
-VINEFLOWER_JAR = WORK_ROOT / "sdk" / "tools" / "vineflower-1.10.1.jar"
-GRADLE_8_LIB = WORK_ROOT / "gradle-home" / "wrapper" / "dists" / "gradle-8.14.4-bin" / "92wwslzcyst3phie3o264zltu" / "gradle-8.14.4" / "lib"
+JAVA_EXE = intake.DEFAULT_JAVA
+JAVAC_EXE = JAVA_EXE.with_name("javac.exe" if os.name == "nt" else "javac")
+ROOT = SCRIPTS_DIR.parent
+SDK = Path(os.environ.get("MODPORTER_FORGE1122_SDK", ROOT / ".modporter/sdk"))
+GRADLE_HOME = Path(os.environ.get("GRADLE_USER_HOME", Path.home() / ".gradle"))
+MCP_ZIP = SDK / "ws-189-run" / "maven" / "de" / "oceanlabs" / "mcp" / "mcp_stable" / "22-1.8.9" / "mcp_stable-22-1.8.9.zip"
+VINEFLOWER_JAR = SDK / "tools" / "vineflower-1.10.1.jar"
+GRADLE_8_LIB = GRADLE_HOME / "wrapper" / "dists" / "gradle-8.14.4-bin" / "92wwslzcyst3phie3o264zltu" / "gradle-8.14.4" / "lib"
 ASM_JARS = [
     GRADLE_8_LIB / "asm-9.8.jar",
     GRADLE_8_LIB / "asm-commons-9.8.jar",
     GRADLE_8_LIB / "asm-tree-9.8.jar",
 ]
-MODPORTER_JAR = Path(__file__).resolve().parents[2] / "build" / "libs" / "modporter-0.5.5-all.jar"
+MODPORTER_JAR = Path(os.environ.get("MODPORTER_TEST_JAR", ROOT / "build/libs/modporter-test-all.jar"))
 
 
 class IntakeForge189JarTest(unittest.TestCase):
