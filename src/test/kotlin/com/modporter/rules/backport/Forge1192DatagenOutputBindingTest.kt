@@ -6796,4 +6796,78 @@ class Forge1192DatagenOutputBindingTest {
         java("MeasuredEvent", measuredLootEvent)
         clientSelectionHeld(mixedFactory("false"), Forge1192PackMetadata)
     }
+
+    private fun inferPackWriter(text: String) =
+        text.replace("PackMetadataGenerator meta =", "var meta =").also { assertTrue(it != text) }
+
+    private fun verifyPackWriter(text: String) {
+        val inferred = inferPackWriter(text)
+        verifyInferredMetadata(inferred)
+        val fromInferred = root.resolve("src/main/java/sample/Register.java").readText()
+        val file = java("Register", text)
+        assertEquals(1, Forge1192PackMetadata.apply(root).changeCount)
+        assertEquals(file.readText(), fromInferred)
+    }
+
+    @Test fun anInferredWriterKeepsTheFalseRegistrationWithTypedInputs() {
+        verifyPackWriter(directArgument("false"))
+    }
+
+    @Test fun anInferredWriterAcceptsTheNativeGeneratorInEitherForm() {
+        verifyPackWriter(mixedFactory("event.includeClient()").replace("Component.literal", "Component.translatable"))
+    }
+
+    @Test fun inferringTheWriterPreservesTheExactTrueAndServerExpressions() {
+        for (flag in listOf("true", "event.includeServer()")) verifyPackWriter(directArgument(flag))
+    }
+
+    @Test fun anInferredWriterIsNotAnAliasOrAFactoryResult() {
+        val input = inferPackWriter(directArgument("true"))
+        for (constructor in listOf("select(output)", "new PackMetadataGenerator(copy)",
+            "new PackMetadataGenerator(output) {}", "new PackMetadataGenerator(output, other)"))
+            blocked(input.replace("new PackMetadataGenerator(output)", constructor))
+    }
+
+    @Test fun inferringTheWriterDoesNotRetireOtherOutputUses() {
+        for (input in listOf(directArgument("true"), inferredMetadata(mixedFactory("false")))) {
+            val source = inferPackWriter(input)
+            for (read in listOf("Object saved = output;", "java.util.function.Supplier<String> keep = output::toString;"))
+                blocked(source.replace("        var meta =", "        $read\n        var meta ="))
+        }
+    }
+
+    @Test fun anInferredWriterStillNeedsAStableRootAndGenerator() {
+        val typed = inferPackWriter(directArgument("true"))
+        held(Forge1192PackMetadata, typed.replace("        var meta =", "        gen = next;\n        var meta ="))
+        val mixed = inferPackWriter(mixedFactory("true"))
+        held(Forge1192PackMetadata, mixed.replace("        var meta =", "        event = null;\n        var meta ="))
+    }
+
+    @Test fun providerInferenceDoesNotChangeTheConditionalRegistrationContract() {
+        for (input in listOf(guarded(), guardAll(guarded()))) {
+            blocked(inferPackWriter(input))
+            blocked(inferPackWriter(inferredMetadata(inferMetadataFactory(nativeMetadataFactory(input)))))
+        }
+    }
+
+    @Test fun providerInferenceRejectsComputedOrForeignSelectors() {
+        for (flag in listOf("event.includeServer() || event.includeClient()", "!event.includeClient()", "other.includeServer()"))
+            blocked(inferPackWriter(directArgument(flag)))
+    }
+
+    @Test fun anInferredProviderRequiresTheExactNativeOwnerAndAnIsolatedDeclaration() {
+        val input = inferPackWriter(directArgument("false"))
+        blocked(input.replace("import net.minecraft.data.metadata.PackMetadataGenerator;",
+            "import net.minecraft.data.metadata.PackMetadataGenerator;\nimport sample.*;"))
+        blocked(input.replace("class Register {", "class Register {\n    static class PackMetadataGenerator {}"))
+        blocked(input.replace("var meta =", "final var meta ="))
+        blocked(input.replace("var meta =", "touch(); var meta ="))
+    }
+
+    @Test fun anInferredProviderDoesNotAssumeUnexaminedSourceDirectoriesAreEmpty() {
+        val input = inferPackWriter(directArgument("true"))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "sourceSets.main.java.srcDir 'extra/java'\n")
+        blocked(input)
+    }
 }

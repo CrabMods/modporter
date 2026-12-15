@@ -18,7 +18,7 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.PlannedChangesAwarePass
 import java.nio.file.Path
 
-/** Retarget only a closed, typed native pack metadata registrar, not other PackOutput consumers. */
+/** Retarget only a closed, type-proven native pack metadata registrar, not other PackOutput consumers. */
 internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChangesAwarePass {
     override val name = "Forge 1.19.2 native pack metadata provider"
     override val order = 29
@@ -61,9 +61,6 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val inferred = unit.imports.none { it.nameAsString == "net.minecraft.data.PackOutput" }
             val generatorOwner = "net.minecraft.data.DataGenerator"
             val inferredGenerator = unit.imports.none { it.nameAsString == generatorOwner }
-            val inferredLauncher = inferred || inferredGenerator
-            if (inferredLauncher && ("\\u" in source || source.any(Character::isIdentifierIgnorable)))
-                return reject("literal Java identifiers for inferred metadata")
             val required = when {
                 inferred && inferredGenerator -> owners - "net.minecraft.data.PackOutput" - generatorOwner
                 inferredGenerator -> owners - generatorOwner
@@ -93,14 +90,24 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 if (inferred) it.type.isVarType && it.initializer.orElse(null)?.toString() == "${gen.nameAsString}.getPackOutput()"
                 else it.type.asString() == "PackOutput"
             } ?: return reject("owned PackOutput")
-            val meta = declarations.singleOrNull { it.type.asString() == "PackMetadataGenerator" } ?: return reject("one metadata provider")
+            // A var provider has the exact constructor type, not a factory
+            // return type. Its input still has to be the one bound output.
+            val constructor = "new PackMetadataGenerator(${output.nameAsString})"
+            val meta = declarations.singleOrNull {
+                it.type.asString() == "PackMetadataGenerator" ||
+                    it.type.isVarType && it.initializer.orElse(null)?.toString() == constructor
+            } ?: return reject("one metadata provider")
+            val inferredProvider = meta.type.isVarType
+            val inferredRegistration = inferred || inferredGenerator || inferredProvider
+            if (inferredRegistration && ("\\u" in source || source.any(Character::isIdentifierIgnorable)))
+                return reject("literal Java identifiers for inferred metadata")
             if (gen.initializer.orElse(null)?.toString() != "$event.getGenerator()" ||
                 output.initializer.orElse(null)?.toString() != "${gen.nameAsString}.getPackOutput()" ||
-                meta.initializer.orElse(null)?.toString() != "new PackMetadataGenerator(${output.nameAsString})")
+                meta.initializer.orElse(null)?.toString() != constructor)
                 return reject("exact handler sources")
             // Infer only from the bound native generator and a single-argument
             // constructor. A reference receiver may be a TypeExpr, not a NameExpr.
-            val stable = if (inferredLauncher) {
+            val stable = if (inferredRegistration) {
                 val creation = meta.initializer.orElse(null) as? ObjectCreationExpr ?: return reject("native constructor")
                 val use = creation.arguments.singleOrNull() as? NameExpr ?: return reject("direct output argument")
                 val soleRead = if (inferred) Forge1192DatagenOutputBinding.onlyInferredReads(unit, output, listOf(use))
@@ -108,7 +115,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 if (creation.scope.isPresent || creation.typeArguments.isPresent || creation.anonymousClassBody.isPresent || !soleRead)
                     return reject("single-use inferred metadata output")
                 if (inferred) Forge1192DatagenOutputBinding.stableInferredLanguage(method, creation, gen, output)
-                else Forge1192DatagenOutputBinding.stableMetadataFactory(method, creation, gen, output)
+                else if (inferredGenerator) Forge1192DatagenOutputBinding.stableMetadataFactory(method, creation, gen, output)
+                else Forge1192DatagenOutputBinding.stable(method, creation, gen, output)
             } else Forge1192DatagenOutputBinding.stable(method, meta, gen, output)
             if (!stable)
                 return Forge1192DatagenOutputBinding.refuse(name, ID, file, meta)
@@ -156,9 +164,11 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // when the selector is false, with the original invocation order.
             // A var generator with explicit PackOutput is a separate direct-call
             // proof. Do not relax the existing conditional registration contract.
+            if (inferredProvider && guard != null)
+                return reject("direct registration for inferred metadata provider")
             if (!inferred && inferredGenerator && guard != null)
                 return reject("direct registration for inferred metadata generator")
-            val inferredCall = inferredLauncher && guard == null
+            val inferredCall = inferredRegistration && guard == null
             val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                 val scope = it.scope.orElse(null)
                 val eventSelector = if (inferredCall)
@@ -176,12 +186,12 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             val importLine = unit.imports.single { it.nameAsString == modern }.range.orElseThrow().begin.line
             val lines = source.split('\n')
             if (lines[importLine - 1].trim() != "import $modern;" || from <= importLine ||
-                lines[from - 1].trimStart().substringBefore(' ').trim() != "PackMetadataGenerator" ||
+                lines[from - 1].trimStart().substringBefore(' ').trim() != (if (inferredProvider) "var" else "PackMetadataGenerator") ||
                 lines[to - 1].trimEnd().lastOrNull() != ';')
                 return reject("exact statement boundaries")
             val indent = lines[from - 1].takeWhile(Char::isWhitespace)
             val call = "${gen.nameAsString}.addProvider($flag, ${meta.nameAsString});"
-            val isolated = (guard == null && !inferredLauncher) ||
+            val isolated = (guard == null && !inferredRegistration) ||
                 stmt.drop(index).withIndex().all { (offset, part) ->
                     val span = part.range.orElseThrow()
                     span.begin.line == from + offset && span.end.line == span.begin.line &&
@@ -230,8 +240,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 return reject("unmigrated getPackOutput invocation")
             // Direct registrations can retain the author's name by moving only
             // the generated member. Require the same native owner proof first.
-            if (guard == null && (inferredLauncher || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
-                return reject(if (inferredLauncher) "direct inferred metadata owners" else "direct metadata capture owners")
+            if (guard == null && (inferredRegistration || gen.nameAsString in generatedBindings) && !closedOwner(root, cls))
+                return reject(if (inferredRegistration) "direct inferred metadata owners" else "direct metadata capture owners")
             // In an expression, a value can hide the imported section type.
             // Even for a static TYPE, Java evaluates and discards that receiver;
             // replacing the add would remove a possibly volatile field read.
@@ -245,7 +255,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                 method.findAll(TypeDeclaration::class.java).any { namesSection(it.nameAsString) } ||
                 method.findAll(com.github.javaparser.ast.expr.TypePatternExpr::class.java).any { namesSection(it.nameAsString) })
                 return reject("metadata section receiver binding")
-            val prefix = if (guard == null && !inferredLauncher && gen.nameAsString !in generatedBindings)
+            val prefix = if (guard == null && !inferredRegistration && gen.nameAsString !in generatedBindings)
                 directWriterPrefix(root, cls) ?: return reject("metadata writer type binding")
             else ""
             val replacement = writer(gen.nameAsString, meta.nameAsString, finalLine, desc.toString(), prefix).prependIndent(indent)
