@@ -996,4 +996,88 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun declaredSourceLanguageProviderIsNotAnSdkAncestor() {
         rejectReplacedProviderOwner(true)
     }
+
+    private val stateCall = "        producer.addProvider(request.includeClient(), new StateSheets(pack, assets));"
+    private val labelCall = "        producer.addProvider(request.includeClient(), new Labels(pack));"
+    private val itemCall = "        producer.addProvider(request.includeClient(), new NativeModel(pack, assets));"
+
+    private fun sharedLauncher(withItems: Boolean, infer: Boolean): String {
+        val (_, declared) = nativeClientProvider(false)
+        nativeClientProvider(true)
+        val calls = mutableListOf(stateCall, labelCall)
+        if (withItems) {
+            model()
+            calls += itemCall
+        }
+        val source = declared.replace(stateCall, calls.joinToString("\n"))
+        return if (infer) inferredClient(source) else source
+    }
+
+    private fun sameClientGroup(withItems: Boolean) {
+        fun move(infer: Boolean): Map<Path, String> {
+            val source = sharedLauncher(withItems, infer)
+            val file = java("Register", source)
+            val before = Forge1192DatagenSourcePass.readSources(root)
+            val count = if (withItems) 3 else 2
+            assertEquals(count + 1, before.size)
+            val passes = listOf(Forge1192ModelProvidersDatagen, Forge1192DataProviders)
+            val preview = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(listOf(2 * count, 0), preview.passResults.map { it.changeCount })
+            assertEquals(0, preview.totalErrors, preview.toString())
+            assertEquals(before, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(preview.passResults, Pipeline(passes).run(root).passResults)
+            val launch = inferredClient(source).replace("var pack = producer.getPackOutput();", "")
+                .replace("(pack, assets)", "(producer, assets)").replace("Labels(pack)", "Labels(producer)")
+            val expected = before.mapValues { (path, code) ->
+                if (path == file) launch else code.replace("PackOutput", "DataGenerator")
+            }
+            assertEquals(expected, Forge1192DatagenSourcePass.readSources(root))
+            assertEquals(0, Pipeline(passes, dryRun = true).run(root).totalChanges)
+            return expected
+        }
+        assertEquals(move(false), move(true))
+    }
+
+    @Test fun stateAndLanguageShareExactlyTheSameRootAndGates() {
+        sameClientGroup(false)
+    }
+
+    @Test fun threeDistinctWritersKeepRegistrationOrderAndUseOneDeclaration() {
+        sameClientGroup(true)
+    }
+
+    @Test fun aReferenceOrUnclaimedReaderHoldsEveryConstructor() {
+        val launch = sharedLauncher(true, true)
+        val extra = "        java.util.function.Supplier<String> retained = pack::toString;"
+        inferredBlocked(launch.replace(itemCall, "$extra\n$itemCall"))
+        inferredBlocked(launch.replace(itemCall, "        Object retained = pack;\n$itemCall"))
+        inferredBlocked(launch.replace(labelCall, "        java.util.Objects.requireNonNull(pack);\n$labelCall"))
+        inferredBlocked(launch.replace(labelCall, "        if (request.includeClient()) {\n    $labelCall\n        }"))
+    }
+
+    @Test fun distinctCapturesOrAnUnstableInputDoNotMoveAnyProvider() {
+        val launch = sharedLauncher(true, true)
+        val second = "        var otherPack = producer.getPackOutput();"
+        inferredBlocked(launch.replace(labelCall, "$second\n" + labelCall.replace("Labels(pack)", "Labels(otherPack)")))
+        inferredBlocked(launch.replace("Labels(pack)", "Labels(null)"))
+        for (change in listOf("assets = request.getExistingFileHelper();", "producer = request.getGenerator();")) {
+            held(Forge1192ModelProvidersDatagen, launch.replace(itemCall, "        $change\n$itemCall"))
+        }
+    }
+
+    @Test fun anotherWriterOfTheSameKindNeedsAnIndependentCacheProof() {
+        val launch = sharedLauncher(false, true)
+        val state = root.resolve("src/main/java/sample/StateSheets.java").readText()
+        java("SecondSheets", state.replace("StateSheets", "SecondSheets"))
+        val more = stateCall.replace("StateSheets", "SecondSheets")
+        inferredBlocked(launch.replace(stateCall, "$stateCall\n$more"))
+    }
+
+    @Test fun sameSpellingInAnotherLauncherCannotSatisfyTheSharedBinding() {
+        val launch = sharedLauncher(false, true)
+        val extra = "        java.util.function.Supplier<String> retained = pack::toString;"
+        val other = launch.replace("class Register", "class Other").replace(stateCall, extra)
+        java("Other", other)
+        inferredBlocked(launch.replace(labelCall, extra))
+    }
 }
