@@ -169,6 +169,8 @@ internal class BackportIdentifierPass : Pass {
                     val mayMoveKeys = "InputConstants" in before && ("isKeyDown" in before || "getKey" in before)
                     val mayMoveScreen = "keyPressed" in before && "net.minecraft.client.input.KeyEvent" in before &&
                         "net.minecraft.client.gui.screens.Screen" in before
+                    val mayBindAssembly = "assemble" in before && "Override" in before &&
+                        ("RecipeWrapper" in before || "CustomRecipe" in before)
                     val mayMoveLight = "GuiLight" in before && "UnbakedModel" in before
                     val mayMoveSpecial = NeoBackportSpecialRecipe.candidate(before)
                     val mayMoveCustomRecipe = "CustomRecipe" in before && "net.minecraft.world.item.crafting." in before
@@ -183,7 +185,7 @@ internal class BackportIdentifierPass : Pass {
                         ("CompoundTag" in before || "ListTag" in before || "net.minecraft.nbt." in before || "CustomData" in before ||
                             "net.minecraft.world.item.component.*" in before)
                     if (!mayMoveIdentifier && !mayMovePredicate && !mayMoveLookup && !mayMoveDirection && !mayMoveKeys &&
-                        !mayMoveLight && !mayVetoBreak && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
+                        !mayBindAssembly && !mayMoveLight && !mayVetoBreak && !maySendClient && !mayMoveOverlay && !mayMoveInventory && !mayMoveCompound && !mayMoveCompoundChild && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe && !mayMoveToolDurability && !mayMoveArgb) return@forEach
                     val result = parser.parse(before)
                     require(result.isSuccessful) { "Java parser could not certify the source shape: ${result.problems}" }
                     val unit = result.result.orElseThrow()
@@ -266,13 +268,16 @@ internal class BackportIdentifierPass : Pass {
                         screenUnits.values
                     } else emptyList()
                     val customRecipe = if (mayMoveCustomRecipe) NeoBackportCustomRecipeCategory.edits(before, unit) else emptyList()
+                    val assembly = if (mayBindAssembly && NeoBackportAssembly.candidate(unit)) {
+                        NeoBackportAssembly.edits(project, file, before, unit, lineStarts, screenUnits, customRecipe.isNotEmpty())
+                    } else emptyList()
                     val modelLight = if (mayMoveLight && NeoBackportModelLight.candidate(unit)) {
                         NeoBackportModelLight.edits(project, file, before, unit, lineStarts, screenUnits)
                     } else emptyList()
                     val toolDurability = if (mayMoveToolDurability) NeoBackportToolDurability.edits(before, unit) else emptyList()
                     val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
                     val tokens = offsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") } +
-                        predicates + special + customRecipe + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
+                        predicates + special + customRecipe + assembly + modelLight + toolDurability + veto + sent + overlay + argb + stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
                         screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) } +
@@ -305,10 +310,13 @@ internal class BackportIdentifierPass : Pass {
                             "Preserve the native 1.21.1 CompoundTag child read and existing CustomData ownership".takeIf { compoundChild.isNotEmpty() },
                             "Keep the captured special recipe and explicit category lazy until native save".takeIf { special.isNotEmpty() },
                             "Pass the same stored category to the native 1.21.1 CustomRecipe constructor".takeIf { customRecipe.isNotEmpty() },
+                            "Preserve both assemble overloads and bind Override to the native lookup callback".takeIf { assembly.isNotEmpty() },
                             "Keep the bound fluent model API and native GuiLight serialization".takeIf { modelLight.isNotEmpty() },
                             "Read the same native scalar durability from the 1.21.1 common stock tier".takeIf { toolDurability.isNotEmpty() },
                             "Pack native 26.1.2 float ARGB channels with equivalent Java 21 scalar arithmetic".takeIf { argb.isNotEmpty() }
                         ).joinToString("; ")
+                        if (assembly.isNotEmpty()) notes += ReportNote(NeoBackportAssembly.SECTION,
+                            project.relativize(file).toString() + ": " + NeoBackportAssembly.POLICY)
                         if (veto.isNotEmpty()) notes += ReportNote(NeoBackportManualBreak.SECTION,
                             project.relativize(file).toString() + ": " + NeoBackportManualBreak.POLICY)
                         if (sent.isNotEmpty()) notes += ReportNote(NeoBackportClientPayload.SECTION,
