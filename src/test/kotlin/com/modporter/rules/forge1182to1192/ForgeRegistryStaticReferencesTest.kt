@@ -679,6 +679,90 @@ class ForgeRegistryStaticReferencesTest {
         }
     }
 
+    private val codecFields = """
+        package orchard;
+
+        import static net.minecraftforge.registries.ForgeRegistries.ENTITIES;
+        import static net.minecraftforge.registries.ForgeRegistries.BLOCK_ENTITIES;
+        import com.mojang.serialization.Codec;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+
+        public final class RegistryCodecs {
+            public static final Codec<EntityType<?>> ENTITY_CODEC = ENTITIES.getCodec();
+            public static final Codec<BlockEntityType<?>> BLOCK_CODEC = BLOCK_ENTITIES.getCodec();
+        }
+    """.trimIndent() + "\n"
+
+    private fun codecRoute(text: String) {
+        val after = text.replace("BLOCK_ENTITIES", "BLOCK_ENTITY_TYPES").replace("ENTITIES", "ENTITY_TYPES")
+        route("RegistryCodecs", text, after, listOf(3, 4, 10, 11))
+    }
+
+    private fun holdCodec(text: String) = hold(text, "orchard/RegistryCodecs")
+
+    @Test fun staticFinalRegistryCodecsKeepTheirNativeInitializers() = codecRoute(codecFields)
+
+    @Test fun surroundingInitializersAndTriviaRemainInOrder() {
+        val ordered = codecFields
+            .replace("class RegistryCodecs {", "class RegistryCodecs { static int step; static { step++; }")
+            .replace("ENTITIES.getCodec();\n    public", "ENTITIES /* first */ .getCodec(); static { step++; }\n    public")
+            .replace("BLOCK_ENTITIES.getCodec();", "BLOCK_ENTITIES.getCodec(/* second */); static { step++; }")
+        codecRoute(ordered.replace("\n", "\r\n"))
+    }
+
+    @Test fun computedOrDecoratedCodecInitializersHoldAllImports() {
+        for (expression in listOf(
+            "java.util.Objects.requireNonNull(BLOCK_ENTITIES.getCodec())",
+            "BLOCK_ENTITIES.getCodec().stable()",
+            "BLOCK_ENTITIES.getCodec(0)", "BLOCK_ENTITIES.<Object>getCodec()",
+            "BLOCK_ENTITIES.getRegistryKey()", "BLOCK_ENTITIES.tags()"
+        )) holdCodec(codecFields.replace("BLOCK_ENTITIES.getCodec()", expression))
+    }
+
+    @Test fun codecStorageMustBeASingleStaticFinalField() {
+        val first = "public static final Codec<EntityType<?>> ENTITY_CODEC = ENTITIES.getCodec();"
+        for (replacement in listOf(
+            first.replace("static ", ""), first.replace("final ", ""), "@Deprecated $first",
+            first.replace(";", ", SECOND = ENTITY_CODEC;"),
+            "static Codec<EntityType<?>> lookup() { return ENTITIES.getCodec(); }",
+            "static void store() { final Codec<EntityType<?>> local = ENTITIES.getCodec(); }"
+        )) holdCodec(codecFields.replace(first, replacement))
+    }
+
+    @Test fun exactCodecAndPayloadTypeArgumentsMatter() {
+        for (type in listOf("Codec", "Codec<?>", "Codec<BlockEntityType<?>>", "Codec<EntityType>",
+            "Codec<EntityType<? extends Object>>", "Codec<? extends EntityType<?>>", "Object")) {
+            holdCodec(codecFields.replace("Codec<EntityType<?>> ENTITY_CODEC", "$type ENTITY_CODEC"))
+        }
+        holdCodec(codecFields.replace("class RegistryCodecs", "class RegistryCodecs<Codec>"))
+        for (type in listOf("com.mojang.serialization.Codec", "net.minecraft.world.entity.EntityType",
+            "net.minecraft.world.level.block.entity.BlockEntityType")) {
+            holdCodec(codecFields.replace("import $type;", "import local.${type.substringAfterLast('.')};"))
+        }
+    }
+
+    @Test fun generatedCodecOrRegistryDeclarationsAreNotPlatformTypes() {
+        val owner = project.resolve("src/generated/java/mapped/Owner.java")
+        Files.createDirectories(owner.parent)
+        for (declaration in listOf(
+            "package com.mojang.serialization; interface Codec<T> {}",
+            "package net.minecraftforge.registries; interface IForgeRegistry<T> {}",
+            "package net.minecraft.world.level.block.entity; class BlockEntityType<T> {}"
+        )) {
+            Files.writeString(owner, declaration)
+            holdCodec(codecFields)
+            assertEquals(declaration, Files.readString(owner))
+        }
+    }
+
+    @Test fun anUnrelatedCodecTypeDoesNotOwnTheExplicitImport() {
+        val declaration = "package orchard.local; interface Codec<T> {}"
+        val local = write(declaration, "orchard/local/Codec")
+        codecRoute(codecFields)
+        assertEquals(declaration, Files.readString(local))
+    }
+
     @Test fun restrictedAndAttributedSelectionsDoNotAcquireDirectImports() {
         val profiles = listOf(
             ForgeRegistryFieldRenames(),
@@ -687,7 +771,7 @@ class ForgeRegistryStaticReferencesTest {
         )
         for ((name, source) in listOf("RegistryLookup" to lookup, "RegistryPresence" to presence,
                 "RegistryIdentity" to identity, "RegistryViews" to views,
-                "RegistryHolders" to holders, "RegistryInfo" to metadata)) {
+                "RegistryHolders" to holders, "RegistryInfo" to metadata, "RegistryCodecs" to codecFields)) {
             val file = write(source, "orchard/$name")
             for (pass in profiles) {
                 val preview = pass.analyze(project)

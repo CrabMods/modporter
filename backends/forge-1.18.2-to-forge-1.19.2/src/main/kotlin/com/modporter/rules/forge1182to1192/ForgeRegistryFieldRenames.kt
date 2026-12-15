@@ -10,6 +10,7 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
 import com.github.javaparser.ast.body.EnumDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -25,6 +26,7 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
+import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
 import com.github.javaparser.ast.type.WildcardType
 import com.modporter.core.pipeline.Change
@@ -238,6 +240,15 @@ internal class ForgeRegistryFieldRenames private constructor(
         call: MethodCallExpr, receiver: NameExpr,
     ): Boolean {
         if (call.scope.orElse(null) !== receiver || call.typeArguments.isPresent) return false
+        if (call.nameAsString == "getCodec") {
+            // Retain the original static initializer, including its evaluation point.
+            val slot = call.parentNode.orElse(null) as? VariableDeclarator ?: return false
+            val field = slot.parentNode.orElse(null) as? FieldDeclaration ?: return false
+            if (call.arguments.isNotEmpty() || slot.initializer.orElse(null) !== call ||
+                field.variables.singleOrNull() !== slot || field.parentNode.orElse(null) !== owner ||
+                !field.isStatic || !field.isFinal || field.annotations.isNotEmpty()) return false
+            return registryResult(unit, owner, owners, slot.type, call.nameAsString, receiver.nameAsString, null)
+        }
         val returned = call.parentNode.orElse(null) as? ReturnStmt ?: return false
         val body = returned.parentNode.orElse(null) as? BlockStmt ?: return false
         val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
@@ -289,8 +300,15 @@ internal class ForgeRegistryFieldRenames private constructor(
         method: MethodDeclaration, operation: String, handle: String, input: ClassOrInterfaceType?,
     ): Boolean {
         if (input == null && method.parameters.isNotEmpty()) return false
-        if (method.receiverParameter.isPresent ||
-            method.typeParameters.isNotEmpty() || owner.typeParameters.isNotEmpty()) return false
+        if (method.receiverParameter.isPresent || method.typeParameters.isNotEmpty()) return false
+        return registryResult(unit, owner, owners, method.type, operation, handle, input)
+    }
+
+    private fun registryResult(
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
+        resultType: Type, operation: String, handle: String, input: ClassOrInterfaceType?,
+    ): Boolean {
+        if (owner.typeParameters.isNotEmpty()) return false
         val payload = when (handle) {
             "ENTITIES" -> "net.minecraft.world.entity.EntityType"
             "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
@@ -319,15 +337,16 @@ internal class ForgeRegistryFieldRenames private constructor(
         // Registry metadata belongs to IForgeRegistry itself, not to any value.
         // Keep the native nullable default and the emptiness query unchanged.
         if (operation == "isEmpty") {
-            val result = method.type as? PrimitiveType ?: return false
+            val result = resultType as? PrimitiveType ?: return false
             return result.annotations.isEmpty() && result.type == PrimitiveType.Primitive.BOOLEAN
         }
-        val result = method.type as? ClassOrInterfaceType ?: return false
+        val result = resultType as? ClassOrInterfaceType ?: return false
         if (operation == "getRegistryName" || operation == "getDefaultKey") {
             return result.typeArguments.isEmpty && stock(result, "net.minecraft.resources.ResourceLocation")
         }
         val item = result.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
         return when (operation) {
+            "getCodec" -> stock(result, "com.mojang.serialization.Codec") && value(item)
             "getRegistryKey" -> stock(result, "net.minecraft.resources.ResourceKey") &&
                 wrapsValue(item, "net.minecraft.core.Registry")
             // Name, typed key and value use different native lookup paths.
