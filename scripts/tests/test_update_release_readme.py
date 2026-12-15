@@ -68,6 +68,9 @@ def _copy_fixture_repo(dest: Path) -> Path:
         "skills/modporter/SKILL.md",
         "examples/github-workflows/modporter-port.yml",
         "settings.gradle.kts",
+        "docs/migrations.json",
+        "docs/profiles.json",
+        "docs/packs.json",
         "src/main/resources/routes/migrations.json",
         "src/main/resources/platforms/profiles.json",
         "src/main/resources/rules/packs.json",
@@ -225,6 +228,10 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertEqual(sync_main(["--root", str(root)]), 0)
             self.assertEqual(sync_main(["--root", str(root), "--check"]), 0)
 
+            exported = json.loads((root / "docs/migrations.json").read_bytes())
+            self.assertIn("forge@1.16.5", [r["to"] for r in exported])
+            self.assertEqual(json.loads((root / "docs/profiles.json").read_bytes()), profiles)
+            self.assertEqual(json.loads((root / "docs/packs.json").read_bytes()), packs)
             synced_readme = (root / "README.md").read_text(encoding="utf-8")
             synced_arch = (root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
             synced_bench = (root / "docs/BENCHMARKING.md").read_text(encoding="utf-8")
@@ -273,6 +280,14 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         rendered_skill = render_skill(skill_text, ctx)
         rendered_workflow = render_example_workflow(ctx)
 
+        rows = json.loads((REPO_ROOT / "docs/migrations.json").read_bytes())
+        self.assertEqual({r["id"] for r in rows}, {r["id"] for r in ctx.routes})
+        versions = [tuple(map(int, re.findall(r"\d+", r["from"]))) for r in rows]
+        self.assertEqual(versions, sorted(versions))
+        for section in ("routes", "quickstart"):
+            block = rendered_readme.split(f"<!-- modporter:auto:{section}:start -->")[1].split("<!--")[0]
+            starts = re.findall(r"(?:^\| \*\*|^# 3[a-z]\. )\w+ `?([0-9.]+)`? ->", block, re.M)
+            self.assertEqual(starts, [r["from"].split("@")[1] for r in rows])
         self.assertIn("Forge `1.7.10` -> Forge `1.8.9`", rendered_readme)
         self.assertIn("Forge `1.8.9` -> Forge `1.12.2`", rendered_readme)
         self.assertIn("--sdk-lock ./sdk.json", rendered_readme)

@@ -6,6 +6,8 @@ Single source of truth shared with https://crabmods.com/tools/modporter:
 - settings.gradle.kts
 - docs/tested-mods.json
 - docs/strict-*.json
+
+The generated docs/{migrations,profiles,packs}.json files supply the public website.
 """
 
 from __future__ import annotations
@@ -502,15 +504,24 @@ def render_header_links(ctx: SyncContext) -> str:
     ])
 
 
+def display_routes(ctx: SyncContext) -> list[dict]:
+    """Sort documentation by numeric Minecraft version without changing CLI defaults."""
+    def endpoint(value: str):
+        loader, _, version = parse_endpoint(value)
+        return tuple(map(int, re.findall(r"\d+", version))), loader, version
+
+    return sorted(ctx.routes, key=lambda edge: (endpoint(edge["from"]), endpoint(edge["to"])))
+
+
 def render_routes_section(ctx: SyncContext) -> str:
     lines = [
         "| Route | Status | Target Stack | CLI Flags | Strict Result |",
         "| --- | --- | --- | --- | --- |",
     ]
-    for route in ctx.routes:
+    for route in display_routes(ctx):
         _, src_loader, src_ver = parse_endpoint(route["from"])
         _, dst_loader, dst_ver = parse_endpoint(route["to"])
-        status = "Available" if str(route.get("status", "AVAILABLE")).upper() == "AVAILABLE" else "Experimental"
+        status = str(route.get("status", "AVAILABLE")).capitalize()
         target_stack = format_target_stack(ctx.profiles.get(route["to"]))
         flags = format_cli_flags(route, ctx.packs)
         coverage = format_route_coverage_cell(route, ctx)
@@ -547,7 +558,7 @@ def render_quickstart_section(ctx: SyncContext) -> str:
 
     sdk_routes: list[str] = []
     extra_java_homes: list[int] = []
-    for idx, route in enumerate(ctx.routes):
+    for idx, route in enumerate(display_routes(ctx)):
         letter = chr(ord("a") + idx)
         _, src_loader, src_ver = parse_endpoint(route["from"])
         _, dst_loader, dst_ver = parse_endpoint(route["to"])
@@ -1154,6 +1165,18 @@ def sync_repository_docs(
 
     ctx = load_context(root, effective_tag)
     changed: list[Path] = []
+
+    # Publish the component registry and the README in the same docs update.
+    # Keep these out of the runtime resources, which Gradle assembles itself.
+    for filename, rows in (
+        ("migrations.json", display_routes(ctx)),
+        ("profiles.json", ctx.profile_list),
+        ("packs.json", list(ctx.packs.values())),
+    ):
+        target = root / "docs" / filename
+        eol = _read_text_with_eol(target)[1] if target.exists() else "\n"
+        if _write_if_changed(target, json.dumps(rows, ensure_ascii=False, indent=2) + "\n", eol, check):
+            changed.append(target)
 
     updated_readme = render_readme(readme_text, ctx)
     if _write_if_changed(readme_file, updated_readme, readme_eol, check):

@@ -7,9 +7,8 @@ on:
     paths:
       - docs/tested-mods.json
       - docs/strict-*.json
-      - src/main/resources/routes/migrations.json
-      - src/main/resources/platforms/profiles.json
-      - src/main/resources/rules/packs.json
+      - backends/*/component.json
+      - scripts/components.py
       - src/test/resources/benchmarks/real-mods.tsv
       - settings.gradle.kts
       - scripts/update_release_readme.py
@@ -49,6 +48,9 @@ jobs:
           set -euo pipefail
           synced_files=(
             README.md
+            docs/migrations.json
+            docs/profiles.json
+            docs/packs.json
             docs/ARCHITECTURE.md
             docs/BENCHMARKING.md
             skills/modporter/SKILL.md

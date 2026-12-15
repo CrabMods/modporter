@@ -1,0 +1,48 @@
+[
+  {
+    "id": "forge-1.7.10-to-forge-1.8.9",
+    "from": "forge@1.7.10",
+    "to": "forge@1.8.9",
+    "rulePacks": [
+      "forge1710-forge189"
+    ],
+    "validationProfile": "forge-1.8.9-legacy-strict7",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named development SDKs and the source and target classpaths."
+  },
+  {
+    "id": "forge-1.8.9-to-forge-1.12.2",
+    "from": "forge@1.8.9",
+    "to": "forge@1.12.2",
+    "rulePacks": [
+      "forge189-forge1122"
+    ],
+    "validationProfile": "forge-1.12.2-strict10",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental and --sdk-lock with named 1.8.9 and 1.12.2 Forge development SDKs."
+  },
+  {
+    "id": "forge-1.20.1-to-neoforge-1.21.1",
+    "from": "forge@1.20.1",
+    "to": "neoforge@1.21.1",
+    "rulePacks": [
+      "forge1201-neoforge1211"
+    ],
+    "validationProfile": "neoforge-1.21.1-strict11",
+    "status": "AVAILABLE",
+    "aliases": [
+      "forge2neo"
+    ]
+  },
+  {
+    "id": "neoforge-1.21.1-to-neoforge-26.1.2",
+    "from": "neoforge@1.21.1",
+    "to": "neoforge@26.1.2",
+    "rulePacks": [
+      "neoforge1211-neoforge2612"
+    ],
+    "validationProfile": "neoforge-26.1.2",
+    "status": "EXPERIMENTAL",
+    "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
+  }
+]

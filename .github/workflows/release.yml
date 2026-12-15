@@ -506,6 +506,9 @@ jobs:
           author_email=$(git show -s --format=%ae "$RELEASE_COMMIT")
           synced_files=(
             README.md
+            docs/migrations.json
+            docs/profiles.json
+            docs/packs.json
             docs/ARCHITECTURE.md
             docs/BENCHMARKING.md
             skills/modporter/SKILL.md
