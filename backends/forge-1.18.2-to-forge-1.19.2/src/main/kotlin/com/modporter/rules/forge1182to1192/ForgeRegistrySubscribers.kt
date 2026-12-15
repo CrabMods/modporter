@@ -43,6 +43,13 @@ internal class ForgeRegistrySubscribers : Pass {
         "MenuType<?>" to ("net.minecraft.world.inventory.MenuType" to "MENU_TYPES"),
         "VillagerProfession" to ("net.minecraft.world.entity.npc.VillagerProfession" to "VILLAGER_PROFESSIONS"),
     )
+    // These are notifications, not registry consumers. Match the target's
+    // RegisterEvent key predicate without assuming reference identity.
+    private val valueKeyObservers = mapOf(
+        "Potion" to ("net.minecraft.world.item.alchemy.Potion" to "POTIONS"),
+        "Attribute" to ("net.minecraft.world.entity.ai.attributes.Attribute" to "ATTRIBUTES"),
+        "ParticleType<?>" to ("net.minecraft.core.particles.ParticleType" to "PARTICLE_TYPES"),
+    )
     private val nativeTypes = mapOf(
         "RecipeSerializer<?>" to ("net.minecraft.world.item.crafting.RecipeSerializer" to "RECIPE_SERIALIZERS"),
         "Item" to ("net.minecraft.world.item.Item" to "ITEMS"),
@@ -206,7 +213,8 @@ internal class ForgeRegistrySubscribers : Pass {
             val getRegistryType = type.typeArguments.orElse(null)?.singleOrNull()?.asString() ?: throw Refusal()
             // The separate atomic loot codec pass owns this removed registry shape.
             if (getRegistryType == "GlobalLootModifierSerializer<?>") continue
-            val observer = modBusObservers[getRegistryType]
+            val valueKeyObserver = valueKeyObservers[getRegistryType]
+            val observer = valueKeyObserver ?: modBusObservers[getRegistryType]
             val (qualified, key) = observer ?: nativeTypes[getRegistryType] ?: throw Refusal()
             requireShape(importsNative(qualified.substringAfterLast('.'), qualified))
             requireShape(method.isPublic && !method.isSynchronized && method.type.isVoidType && !param.isVarArgs)
@@ -228,7 +236,9 @@ internal class ForgeRegistrySubscribers : Pass {
             } else " "
             modifications += edit(type, next)
             // Forge supplies a real event; a direct Java null must still reach the event-unused old body.
-            modifications += Edit(at, at, "${separator}if ($event != null && $event.getRegistryKey() != $keys.$key) return;")
+            val otherRegistry = if (valueKeyObserver == null) "$event.getRegistryKey() != $keys.$key"
+                else "!$event.getRegistryKey().equals($keys.$key)"
+            modifications += Edit(at, at, "${separator}if ($event != null && $otherRegistry) return;")
             changes += Change(file, type.begin.orElseThrow().line, "Keep registry-specific dispatch before the old body",
                 type.asString(), "$next with $key filter", Confidence.MEDIUM, "forge-filtered-registry-subscriber")
         }
