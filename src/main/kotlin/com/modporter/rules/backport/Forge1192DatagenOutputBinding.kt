@@ -694,10 +694,10 @@ internal object Forge1192DatagenOutputBinding {
             (local.modifiers.isEmpty() || allowFinal && plainFinalInput(local) &&
                 local.findAll(AnnotationExpr::class.java).isEmpty())
 
-    // The generator and helper survive. A single writer can also retire
-    // a final declaration when both removed slots have explicit types.
-    // The provider still checks the imports, owners, reads and dispatch,
-    // then compares each whole declaration (including final) before editing.
+    // The generator and helper survive. A single writer can retire its
+    // two other locals under the same explicit or inferred slot contract
+    // as the provider. That pass still proves imports, reads and dispatch
+    // and compares the whole declaration (including final) before editing.
     private fun finalTagInput(
         registration: MethodCallExpr, creation: ObjectCreationExpr,
         declaration: VariableDeclarationExpr, locals: List<VariableDeclarationExpr>
@@ -708,8 +708,11 @@ internal object Forge1192DatagenOutputBinding {
         val (output, lookup, helper) = creation.arguments.map { (it as? NameExpr)?.nameAsString ?: return false }
         if (input != output && input != lookup) return input == generator.nameAsString || input == helper
         val slots = locals.map { it.variables.singleOrNull() ?: return false }
-        return slots.singleOrNull { it.nameAsString == output }?.type?.asString() == "PackOutput" &&
-            slots.singleOrNull { it.nameAsString == lookup }?.type?.asString() == "CompletableFuture<HolderLookup.Provider>"
+        val pack = slots.singleOrNull { it.nameAsString == output }?.type ?: return false
+        val future = slots.singleOrNull { it.nameAsString == lookup }?.type ?: return false
+        if (!pack.isVarType && pack.asString() != "PackOutput") return false
+        return future.asString() == "CompletableFuture<HolderLookup.Provider>" ||
+            (pack.isVarType && future.isVarType)
     }
 
     // Select actual AST nodes, never unwrap or hoist code. Tag writers

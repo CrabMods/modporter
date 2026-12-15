@@ -9237,7 +9237,9 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun aSingleTagWriterCannotBorrowThePairedFinalInputContract() {
         defaultBuild()
         fluidWriter()
-        inferredBlocked(finalTagInputs(wholeServerArm(inferredPair)), Forge1192BuiltinTagsDatagen)
+        val input = finalTagInputs(wholeServerArm(inferredPair))
+        val call = input.lines().single { "gen.addProvider(true," in it }
+        inferredBlocked(input.replace(call, "$call\n$call"), Forge1192BuiltinTagsDatagen)
     }
 
     private val lootInputs = setOf("producer", "pack")
@@ -9673,25 +9675,28 @@ class Forge1192DatagenOutputBindingTest {
         oneFinalTagArm(inferRemaining(inferredPair), false, setOf("gen"))
     }
 
-    // Explicit retirement is tested separately. A var output may not
-    // borrow that proof, even when the lookup still has an explicit type.
-    private fun rejectInferredRetirement(names: Set<String>) {
+    // The exact one-use originals have positive whole-file assertions
+    // below. A final local alone cannot authorize a second observer.
+    private fun rejectObservedRetirement(names: Set<String>) {
         defaultBuild()
         java("AmbientTags", ambientWriter)
         for (source in listOf(shortFluid, inferredPair, inferRemaining(inferredPair))) {
             val before = wholeServerArm(ambientLauncher(source))
             val marked = finalTagInputs(before, names)
-            assertTrue(marked != before)
-            inferredBlocked(marked, Forge1192BuiltinTagsDatagen)
+            val observer = if ("output" in names) "output::toString" else "lookup::join"
+            val extra = marked.replace("gen.addProvider(true,",
+                "java.util.function.Supplier<?> check = $observer;\n            gen.addProvider(true,")
+            assertTrue(marked != before && extra != marked)
+            inferredBlocked(extra, Forge1192BuiltinTagsDatagen)
         }
     }
 
     @Test fun finalSurvivorsDoNotAuthorizeAFinalPackOutput() {
-        rejectInferredRetirement(setOf("gen", "output"))
+        rejectObservedRetirement(setOf("gen", "output"))
     }
 
     @Test fun finalSurvivorsDoNotAuthorizeAFinalLookup() {
-        rejectInferredRetirement(setOf("files", "lookup"))
+        rejectObservedRetirement(setOf("files", "lookup"))
     }
 
     @Test fun aFinalReceiverDoesNotPermitAResidualLookupRead() {
@@ -9968,5 +9973,101 @@ class Forge1192DatagenOutputBindingTest {
     @Test fun selectingAStockEventDoesNotBanOtherGeneratorMembers() {
         val reads = "${checkedInvocation(acquireSelected)} ${checkedBoundReference(acquireSelected)}"
         checkSelectedAcquisition("$eventCopies $reads".replace("getPackOutput", "toString"))
+    }
+
+    @Test fun aSingleClosedFluidWriterCanRetireBothFinalInferences() {
+        assertEquals(oneFinalTagArm(inferredPair, false), oneFinalTagArm(inferredPair, false, tagInputs))
+    }
+
+    @Test fun anEntityWriterCanRetireAnInferredOutputBesideTheFinalGenerator() {
+        for (input in listOf(shortFluid, inferredPair, inferRemaining(inferredPair)))
+            oneFinalTagArm(input, true, setOf("gen", "output"))
+    }
+
+    @Test fun anEntityWriterCanRetireItsFinalFutureBesideTheFinalHelper() {
+        for (input in listOf(shortFluid, inferredPair, inferRemaining(inferredPair)))
+            oneFinalTagArm(input, true, setOf("files", "lookup"))
+    }
+
+    @Test fun inferredRetirementAgreesWithTheExplicitSingleEntityResult() {
+        assertEquals(oneFinalTagArm(typedFluid, true, tagInputs),
+            oneFinalTagArm(inferredPair, true, tagInputs))
+    }
+
+    @Test fun onlyTheInferredOutputCanBeFinalUnderAnExplicitFuture() {
+        oneFinalTagArm(shortFluid, false, setOf("output"))
+    }
+
+    @Test fun aSingleFluidWriterCanRetireOnlyAFinalInferredFuture() {
+        oneFinalTagArm(inferredPair, false, setOf("lookup"))
+    }
+
+    @Test fun allInferredFinalInputsStayBehindASingleStoredServerDecision() {
+        val input = inferRemaining(inferredPair)
+        assertEquals(oneFinalTagArm(input, false, saved = true),
+            oneFinalTagArm(input, false, tagInputs, saved = true))
+    }
+
+    @Test fun finalInferredTagsRequireTheSameUnambiguousImports() {
+        defaultBuild()
+        fluidWriter()
+        val input = finalTagInputs(wholeServerArm(inferredPair))
+        for (owner in listOf("java.util.concurrent.CompletableFuture", "net.minecraft.core.HolderLookup",
+            "net.minecraft.data.PackOutput")) {
+            inferredBlocked(input.replace("package sample;", "package sample;\nimport $owner;"),
+                Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun neitherInferredFinalDeclarationMayLoseAnAnnotation() {
+        defaultBuild()
+        fluidWriter()
+        val input = finalTagInputs(wholeServerArm(inferredPair))
+        for (name in listOf("lookup", "output")) {
+            val decorated = input.replace("final var $name", "@Deprecated final var $name")
+            assertTrue(decorated != input)
+            inferredBlocked(decorated, Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun retiringAnInferredFinalSlotCannotDiscardAComment() {
+        defaultBuild()
+        fluidWriter()
+        val input = finalTagInputs(wholeServerArm(inferredPair))
+        for (name in listOf("lookup", "output")) {
+            val decorated = input.replace("final var $name", "final /* retain */ var $name")
+            assertTrue(decorated != input)
+            inferredBlocked(decorated, Forge1192BuiltinTagsDatagen)
+        }
+    }
+
+    @Test fun aFinalLookupFromTheInferredArmStillChecksVirtualDispatch() {
+        observedLookup(finalTagInputs(wholeServerArm(inferredPair)), measuredEvent)
+    }
+
+    @Test fun finalInferredSlotsDoNotAllowAnotherDecisionOrAnElse() {
+        defaultBuild()
+        fluidWriter()
+        val input = finalTagInputs(wholeServerArm(inferredPair))
+        inferredBlocked(input.replace("gen.addProvider(true,", "gen.addProvider(event.includeServer(),"),
+            Forge1192BuiltinTagsDatagen)
+        inferredBlocked(input.replace("        }\n    }", "        } else { event.toString(); }\n    }"),
+            Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun aFinalInferredPairIsNotProofOfAGuardedRegistration() {
+        defaultBuild()
+        fluidWriter()
+        inferredBlocked(finalTagInputs(inferredPair), Forge1192BuiltinTagsDatagen)
+    }
+
+    @Test fun finalInferredDeclarationsStillRequireBothOriginalReceivers() {
+        defaultBuild()
+        fluidWriter()
+        val input = finalTagInputs(wholeServerArm(inferredPair))
+        inferredBlocked(input.replace("gen.getPackOutput()", "event.getGenerator().getPackOutput()"),
+            Forge1192BuiltinTagsDatagen)
+        inferredBlocked(input.replace("event.getLookupProvider()", "java.util.Objects.requireNonNull(event).getLookupProvider()"),
+            Forge1192BuiltinTagsDatagen)
     }
 }
