@@ -13,7 +13,7 @@ class QualifiedSoundSubscriberTest {
     @TempDir lateinit var root: Path
     private val file get() = root.resolve("src/main/java/observations").createDirectories().resolve("Notice.java")
     private val pass = ForgeRegistrySubscribers()
-    private val marker = "@net.minecraftforge.eventbus.api.SubscribeEvent"
+    private val marker = "@net.minecraftforge.eventbus.api.SubscribeEvent(receiveCanceled = true)"
     private val source = """
         package observations;
         import net.minecraft.sounds.SoundEvent;
@@ -41,7 +41,7 @@ class QualifiedSoundSubscriberTest {
         assertEquals(before, file.readText())
     }
 
-    @Test fun exactMarkerKeepsTheAnnotationAndDirectDispatch() {
+    @Test fun exactSubscriptionKeepsTheAnnotationAndDirectDispatch() {
         val before = source.replace("\n", "\r\n")
         val guard = "if (event != null && event.getRegistryKey() != net.minecraftforge.registries.ForgeRegistries.Keys.SOUND_EVENTS) return;"
         val after = before.replace("import net.minecraftforge.event.RegistryEvent;", "")
@@ -58,10 +58,11 @@ class QualifiedSoundSubscriberTest {
         assertEquals(after, file.readText())
     }
 
-    @Test fun namesakesAndAttributesDoNotSupplyTheMarker() {
+    @Test fun namesakesAndMarkersDoNotSupplyUnconditionalDelivery() {
         held(source.replace(marker, "@survey.SubscribeEvent"))
         held(source.replace(marker, "@SubscribeEvent"))
-        held(source.replace(marker, "$marker(receiveCanceled = true)"))
+        held(source.replace(marker, "@net.minecraftforge.eventbus.api.SubscribeEvent"))
+        held(source.replace(marker, marker.replace("true", "false")))
         held(source.replace(marker, "@Deprecated $marker"))
     }
 

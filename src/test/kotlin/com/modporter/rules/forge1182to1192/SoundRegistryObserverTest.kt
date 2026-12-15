@@ -30,7 +30,7 @@ class SoundRegistryObserverTest {
         @Mod.EventBusSubscriber(modid = "example", bus = Mod.EventBusSubscriber.Bus.MOD)
         public final class Observer {
             private static int reports;
-            @SubscribeEvent public static void sounds($old event) {
+            @SubscribeEvent(receiveCanceled = true) public static void sounds($old event) {
                 $body
             }
             static void direct() { sounds(null); }
@@ -100,7 +100,7 @@ class SoundRegistryObserverTest {
     }
 
     @Test fun oneUnprovedListenerKeepsTheWholeSourceUnchanged() {
-        val item = "@SubscribeEvent public static void items(RegistryEvent.Register<Item> item) { reports++; }"
+        val item = "@SubscribeEvent(receiveCanceled = true) public static void items(RegistryEvent.Register<Item> item) { reports++; }"
         val both = source("event.getRegistry().getValues();")
             .replace("import net.minecraft.sounds", "import net.minecraft.world.item.Item;\nimport net.minecraft.sounds")
             .replace("private static int reports;", "private static int reports;\n    $item")

@@ -22,7 +22,7 @@ class RegistrySubscriberDestinationTest {
         public final class Notice {
             private int count;
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public void received(RegistryEvent.Register<Item> event) {
                 count++;
             }

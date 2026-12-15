@@ -53,7 +53,7 @@ class ForgeRegistrySubscriberAuthoredOwnerTest {
                 import net.minecraftforge.eventbus.api.SubscribeEvent;
                 final class Observer {
                     private int count;
-                    @SubscribeEvent public void observe(RegistryEvent.Register<Item> event) { count++; }
+                    @SubscribeEvent(receiveCanceled = true) public void observe(RegistryEvent.Register<Item> event) { count++; }
                 }
             """.trimIndent())
         }

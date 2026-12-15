@@ -31,8 +31,8 @@ class MenuProfessionNotificationTest {
         @Mod.EventBusSubscriber(modid = "demo", bus = Mod.EventBusSubscriber.Bus.MOD)
         public final class Observer {
             private static int visits;
-            @SubscribeEvent public static void menus($menu open) { visits++; }
-            @SubscribeEvent public static void jobs($profession job) {
+            @SubscribeEvent(receiveCanceled = true) public static void menus($menu open) { visits++; }
+            @SubscribeEvent(receiveCanceled = true) public static void jobs($profession job) {
                 visits += 2;
             }
             static void direct() { menus(null); jobs(null); }

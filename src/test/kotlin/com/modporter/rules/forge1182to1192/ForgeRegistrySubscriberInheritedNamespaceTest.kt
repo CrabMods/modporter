@@ -38,7 +38,7 @@ class ForgeRegistrySubscriberInheritedNamespaceTest {
         import net.minecraftforge.event.RegistryEvent;
         import net.minecraftforge.eventbus.api.SubscribeEvent;
         final class Receiver$base {
-            @SubscribeEvent public void observe(RegistryEvent.Register<Item> event) {}
+            @SubscribeEvent(receiveCanceled = true) public void observe(RegistryEvent.Register<Item> event) {}
         }
     """.trimIndent()
 }

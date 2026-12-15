@@ -105,6 +105,13 @@ internal class ForgeRegistrySubscribers : Pass {
                 if (edits.isNotEmpty() &&
                     observerOwners.value?.contains("net.minecraftforge.registries.ForgeRegistries") == true)
                     throw Refusal("authored source declares the Forge registry key owner")
+                if (edits.isNotEmpty()) {
+                    val owners = observerOwners.value ?: throw Refusal("registry subscription owner census unavailable")
+                    if (listOf("net.minecraftforge.eventbus.api.SubscribeEvent", "net.minecraftforge.eventbus.api.Event",
+                            "net.minecraftforge.eventbus.api.GenericEvent", "net.minecraftforge.eventbus.api.IGenericEvent",
+                            "net.minecraftforge.fml.event.IModBusEvent").any { sourceOwnsQualifiedType(owners, it) })
+                        throw Refusal("unproved stock registry subscription owner")
+                }
                 if (apply && edits.isNotEmpty()) output.writeString(file, edits.sortedByDescending(Edit::start).fold(text) {
                     source, edit -> source.replaceRange(edit.start, edit.end, edit.value)
                 })
@@ -114,6 +121,18 @@ internal class ForgeRegistrySubscribers : Pass {
             }
         }
         return PassResult(name, changes, skipped = skipped)
+    }
+
+    // RegisterEvent can be cancelable under the target EventBus transformer.
+    // The key filter runs inside the method, after dispatch, so it cannot recover
+    // a missed notification. Keep only an existing unconditional subscription.
+    private fun requireDelivery(method: MethodDeclaration, name: String) {
+        val annotation = method.annotations.singleOrNull() ?: throw Refusal()
+        requireShape(annotation.nameAsString == name)
+        val flag = (annotation as? NormalAnnotationExpr)?.pairs?.singleOrNull()
+        if (flag == null || flag.nameAsString != "receiveCanceled" ||
+            !flag.value.isBooleanLiteralExpr || flag.value.toString() != "true")
+            throw Refusal("unverified canceled-event delivery for RegistryEvent.Register; subscribers unchanged")
     }
 
     // The notification-only pass must not claim registrations or rewrite registry fields.
@@ -176,13 +195,15 @@ internal class ForgeRegistrySubscribers : Pass {
         val methods = unit.findAll(MethodDeclaration::class.java)
         val subscribe = "net.minecraftforge.eventbus.api.SubscribeEvent"
         val importedListener = importsNative("SubscribeEvent", subscribe)
-        // The qualified form is only a single marker on a stock sound notification.
+        if (importedListener) requireShape(
+            unit.imports.count { it.name.identifier.javaLookupKey() == "SubscribeEvent" } == 1 &&
+                typeNames.none { it.javaLookupKey() == "SubscribeEvent" })
+        // The qualified form is only a single annotation on a stock sound notification.
         // It still goes through the MOD bus, namespace and source-owner checks.
         val qualifiedListener = if (importedListener) null else methods.singleOrNull { method ->
             method.annotations.any { it.name.identifier.javaLookupKey() == "SubscribeEvent" }
         }?.takeIf { method ->
-            val marker = method.annotations.singleOrNull()
-            marker != null && marker.isMarkerAnnotationExpr && marker.nameAsString == subscribe
+            method.annotations.singleOrNull()?.nameAsString == subscribe
         }
         requireShape("RegistryEvent" !in typeNames && "net" !in typeNames &&
             (importedListener || qualifiedListener != null) &&
@@ -222,9 +243,15 @@ internal class ForgeRegistrySubscribers : Pass {
             else requireShape(method === qualifiedListener && getRegistryType == "SoundEvent" && observer != null)
             if (hasUnprovedInheritedQualifier(method))
                 throw Refusal("unproved inherited namespace for generated Forge registry selector")
+            requireDelivery(method, if (importedListener) "SubscribeEvent" else subscribe)
             val body = method.body.orElse(null) ?: throw Refusal()
             requireShape(body.findAll(NameExpr::class.java).none { it.nameAsString == event })
             if (observer != null) checkModBusObserver(unit, text, method, qualified, observerOwners.value)
+            else {
+                val owners = observerOwners.value ?: throw Refusal("registry subscription owner census unavailable")
+                if (sourceOwnsQualifiedType(owners, qualified) || !unambiguousRoot(unit, text, owners, "net", true))
+                    throw Refusal("unproved registry subscription payload or generated selector")
+            }
             val opening = body.begin.orElseThrow()
             val at = offset(opening) + 1
             requireShape(text.getOrNull(at - 1) == '{')

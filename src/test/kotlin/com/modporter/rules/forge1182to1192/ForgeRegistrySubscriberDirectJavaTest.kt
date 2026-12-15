@@ -37,7 +37,7 @@ class ForgeRegistrySubscriberDirectJavaTest {
             import net.minecraftforge.eventbus.api.SubscribeEvent;
             final class Receiver {
                 private int touched;
-                @SubscribeEvent public void observe(RegistryEvent.Register<Item> event) { touched++; }
+                @SubscribeEvent(receiveCanceled = true) public void observe(RegistryEvent.Register<Item> event) { touched++; }
                 $extra
             }
         """.trimIndent())

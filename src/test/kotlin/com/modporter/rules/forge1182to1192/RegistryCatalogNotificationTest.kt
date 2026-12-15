@@ -28,17 +28,17 @@ class RegistryCatalogNotificationTest {
         public final class CatalogStatus {
             private static boolean potions, attributes, particles;
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void observePotions(RegistryEvent.Register<Potion> event) {
                 potions = true;
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void observeAttributes(RegistryEvent.Register<Attribute> event) {
                 attributes = true;
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void observeParticles(RegistryEvent.Register<ParticleType<?>> event) {
                 particles = true;
             }
@@ -61,19 +61,19 @@ class RegistryCatalogNotificationTest {
         public final class CatalogStatus {
             private static boolean potions, attributes, particles;
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void observePotions(net.minecraftforge.registries.RegisterEvent event) {
                 if (event != null && !event.getRegistryKey().equals(net.minecraftforge.registries.ForgeRegistries.Keys.POTIONS)) return;
                 potions = true;
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void observeAttributes(net.minecraftforge.registries.RegisterEvent event) {
                 if (event != null && !event.getRegistryKey().equals(net.minecraftforge.registries.ForgeRegistries.Keys.ATTRIBUTES)) return;
                 attributes = true;
             }
 
-            @SubscribeEvent
+            @SubscribeEvent(receiveCanceled = true)
             public static void observeParticles(net.minecraftforge.registries.RegisterEvent event) {
                 if (event != null && !event.getRegistryKey().equals(net.minecraftforge.registries.ForgeRegistries.Keys.PARTICLE_TYPES)) return;
                 particles = true;
@@ -98,6 +98,84 @@ class RegistryCatalogNotificationTest {
         assertEquals(1, preview.skipped.size)
         assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
         assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun oldMarkersAndNonliteralDeliveryNeverPromoteAnEntireBatch() {
+        val flag = "@SubscribeEvent(receiveCanceled = true)"
+        val marker = before.replace(flag, "@SubscribeEvent")
+        val file = write(marker)
+        val preview = pass.analyze(root)
+        assertEquals(0, preview.changeCount)
+        assertTrue(preview.skipped.single().endsWith(
+            "unverified canceled-event delivery for RegistryEvent.Register; subscribers unchanged"))
+        assertEquals(preview, pass.apply(root))
+        assertEquals(marker, Files.readString(file))
+        for (subscription in listOf("@SubscribeEvent", "@SubscribeEvent(receiveCanceled = false)",
+            "@SubscribeEvent(receiveCanceled = ALWAYS)",
+            "@SubscribeEvent(receiveCanceled = true, priority = net.minecraftforge.eventbus.api.EventPriority.HIGH)")) {
+            val mixed = before.replace("$flag\n    public static void observeParticles",
+                "$subscription\n    public static void observeParticles")
+                .replace("private static boolean", "static final boolean ALWAYS = true;\n    private static boolean")
+            retained(mixed)
+        }
+    }
+
+    @Test fun everyExistingSelectorRequiresItsOwnExplicitDeliveryFlag() {
+        val rows = listOf(
+            Triple("Potion", "net.minecraft.world.item.alchemy.Potion", "POTIONS"),
+            Triple("Attribute", "net.minecraft.world.entity.ai.attributes.Attribute", "ATTRIBUTES"),
+            Triple("ParticleType<?>", "net.minecraft.core.particles.ParticleType", "PARTICLE_TYPES"),
+            Triple("SoundEvent", "net.minecraft.sounds.SoundEvent", "SOUND_EVENTS"),
+            Triple("MenuType<?>", "net.minecraft.world.inventory.MenuType", "MENU_TYPES"),
+            Triple("VillagerProfession", "net.minecraft.world.entity.npc.VillagerProfession", "VILLAGER_PROFESSIONS"),
+            Triple("RecipeSerializer<?>", "net.minecraft.world.item.crafting.RecipeSerializer", "RECIPE_SERIALIZERS"),
+            Triple("Item", "net.minecraft.world.item.Item", "ITEMS"),
+            Triple("Block", "net.minecraft.world.level.block.Block", "BLOCKS"),
+            Triple("EntityType<?>", "net.minecraft.world.entity.EntityType", "ENTITY_TYPES"),
+            Triple("BlockEntityType<?>", "net.minecraft.world.level.block.entity.BlockEntityType", "BLOCK_ENTITY_TYPES"),
+            Triple("MobEffect", "net.minecraft.world.effect.MobEffect", "MOB_EFFECTS"),
+        )
+        val byValue = setOf("POTIONS", "ATTRIBUTES", "PARTICLE_TYPES")
+        for ((type, owner, key) in rows) {
+            val source = """
+                package orchard;
+                import $owner;
+                import net.minecraftforge.event.RegistryEvent;
+                import net.minecraftforge.eventbus.api.SubscribeEvent;
+                import net.minecraftforge.fml.common.Mod;
+                @Mod.EventBusSubscriber(bus = Mod.EventBusSubscriber.Bus.MOD)
+                public final class CatalogStatus {
+                    static int visits;
+                    @SubscribeEvent(receiveCanceled = true)
+                    public static void note(RegistryEvent.Register<$type> seen) { visits++; }
+                    static void direct() { note(null); }
+                }
+            """.trimIndent()
+            retained(source.replace("@SubscribeEvent(receiveCanceled = true)", "@SubscribeEvent"))
+            val file = write(source)
+            val preview = pass.analyze(root)
+            assertEquals(source, Files.readString(file))
+            assertTrue(preview.skipped.isEmpty())
+            assertEquals("forge-filtered-registry-subscriber", preview.changes.single().ruleId)
+            assertEquals(preview, pass.apply(root))
+            val field = "net.minecraftforge.registries.ForgeRegistries.Keys.$key"
+            val predicate = if (key in byValue) "!seen.getRegistryKey().equals($field)"
+                else "seen.getRegistryKey() != $field"
+            val expected = source.replace("import net.minecraftforge.event.RegistryEvent;", "")
+                .replace("RegistryEvent.Register<$type>", "net.minecraftforge.registries.RegisterEvent")
+                .replace("visits++;", "if (seen != null && $predicate) return; visits++;")
+            assertEquals(expected, Files.readString(file))
+        }
+    }
+
+    @Test fun aShadowedAnnotationOrIncompleteDeliveryOwnerCannotAttestTheFlag() {
+        val base = "class Parent { @interface SubscribeEvent { boolean receiveCanceled(); } }"
+        retained(before.replace("class CatalogStatus {", "class CatalogStatus extends Parent {") + "\n" + base)
+        for (type in listOf("Event", "GenericEvent", "IGenericEvent", "SubscribeEvent")) {
+            write("package net.minecraftforge.eventbus.api; class $type {}",
+                "src/generated/java/example/Owner.java")
+            retained(before)
+        }
     }
 
     @Test fun ordinaryRouteFiltersAllThreePayloadsAndPreservesBodies() {
@@ -202,7 +280,7 @@ class RegistryCatalogNotificationTest {
     }
 
     @Test fun fullyQualifiedSubscriptionPolicyIsNotExpanded() {
-        val one = before.substringBefore("    @SubscribeEvent\n    public static void observeAttributes") + "}"
+        val one = before.substringBefore("    @SubscribeEvent(receiveCanceled = true)\n    public static void observeAttributes") + "}"
         retained(one.replace("import net.minecraftforge.eventbus.api.SubscribeEvent;", "")
             .replace("@SubscribeEvent", "@net.minecraftforge.eventbus.api.SubscribeEvent"))
     }
