@@ -11,6 +11,7 @@ import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
@@ -107,7 +108,8 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
             // closed proof as for an inferred provider, even with an explicit type.
             val finalProvider = (meta.parentNode.orElse(null) as? VariableDeclarationExpr)?.isFinal == true
             val bindingKind = if (finalProvider) "final" else "inferred"
-            val strictRegistration = inferred || inferredGenerator || inferredProvider || finalProvider
+            val sampled = sampledArgument(method.body.orElseThrow(), gen, output, event, source)
+            val strictRegistration = inferred || inferredGenerator || inferredProvider || finalProvider || sampled != null
             if (strictRegistration && ("\\u" in source || source.any(Character::isIdentifierIgnorable)))
                 return reject("literal Java identifiers for $bindingKind metadata")
             if (gen.initializer.orElse(null)?.toString() != "$event.getGenerator()" ||
@@ -215,7 +217,7 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
                     add.typeArguments.isPresent || desc.typeArguments.isPresent))
                 return reject("plain guarded metadata writer")
             val strictCall = (strictRegistration || inferredOrInlineFormats) && guard == null
-            val condition = flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
+            val condition = flag === sampled || flag.isBooleanLiteralExpr || (flag as? MethodCallExpr)?.let {
                 val scope = it.scope.orElse(null)
                 val eventSelector = if (strictCall)
                     (scope as? NameExpr)?.nameAsString == event && !it.typeArguments.isPresent
@@ -400,6 +402,45 @@ internal object Forge1192PackMetadata : Forge1192DatagenSourcePass, PlannedChang
         }
         publish(outputs)
         return PassResult(name, changes)
+    }
+
+    // A primitive decision preceding the output read stays in its original
+    // slot on either side of getGenerator(). It is the actual argument, not
+    // a conditional registration: never resample it or skip the false call.
+    private fun sampledArgument(
+        body: BlockStmt, generator: VariableDeclarator, output: VariableDeclarator, event: String, source: String
+    ): NameExpr? {
+        val statements = body.statements
+        val register = (statements.lastOrNull() as? ExpressionStmt)?.expression as? MethodCallExpr ?: return null
+        if (register.nameAsString != "addProvider" || register.arguments.size != 2) return null
+        val use = register.arguments[0] as? NameExpr ?: return null
+        // Both inputs are subsequently checked by the normal stable binding
+        // and dispatch proofs. Do not admit a later or nested observation.
+        fun localStatement(local: VariableDeclarator) = local.parentNode.orElse(null)?.parentNode?.orElse(null)
+        if (statements.size < 4 || statements[2] !== localStatement(output)) return null
+        val initial = localStatement(generator) ?: return null
+        val at = when {
+            statements[0] === initial -> 1
+            statements[1] === initial -> 0
+            else -> return null
+        }
+        val statement = statements[at] as? ExpressionStmt ?: return null
+        val declaration = statement.expression as? VariableDeclarationExpr ?: return null
+        val sample = declaration.variables.singleOrNull() ?: return null
+        if ((!sample.type.isVarType && sample.typeAsString != "boolean") ||
+            sample.nameAsString != use.nameAsString || sample.nameAsString == event) return null
+        val names = body.findAll(SimpleName::class.java).filter { it.identifier == sample.nameAsString }
+        if (names.size != 2 || names.any { it !== sample.name && it !== use.name }) return null
+        val gate = sample.initializer.orElse(null) as? MethodCallExpr ?: return null
+        if ((gate.scope.orElse(null) as? NameExpr)?.nameAsString != event ||
+            gate.nameAsString !in setOf("includeClient", "includeServer") ||
+            gate.arguments.isNotEmpty() || gate.typeArguments.isPresent) return null
+        val modifier = if (declaration.isFinal) "final " else ""
+        val text = "$modifier${sample.typeAsString} ${sample.nameAsString} = $event.${gate.nameAsString}();"
+        val line = statement.range.orElseThrow().begin.line
+        if (statement.tokenRange.orElseThrow().toString() != text || source.lines()[line - 1].trim() != text)
+            return null
+        return use
     }
 
     private val generatedBindings = setOf("output", "dataFormat", "packDescription", "resourceFormat")

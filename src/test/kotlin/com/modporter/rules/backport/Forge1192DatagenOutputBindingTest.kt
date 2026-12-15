@@ -8372,4 +8372,238 @@ class Forge1192DatagenOutputBindingTest {
         assertEquals(dry, Forge1192PackMetadata.apply(root))
         assertEquals(source, file.readText())
     }
+
+    private fun sampledMetadata(
+        source: String = argumentMetadata(), type: String = "boolean", flag: String = "selected",
+        selector: String = "event.includeServer()", beforeGenerator: Boolean = true
+    ): String {
+        val generator = source.lines().single { " = event.getGenerator();" in it }.trim()
+        val declaration = "$type $flag = $selector;"
+        val ordered = if (beforeGenerator) "$declaration\n        $generator" else "$generator\n        $declaration"
+        val call = ".addProvider(event.includeServer(), meta);"
+        assertTrue(call in source)
+        return source.replace(generator, ordered).replace(call, ".addProvider($flag, meta);")
+    }
+
+    private fun checkSampledMetadata(
+        source: String, type: String, flag: String, selector: String, beforeGenerator: Boolean
+    ) {
+        fun move(code: String): String {
+            val file = java("Register", code)
+            val passes = listOf(Forge1192PackMetadata, Forge1192DataProviders)
+            val dry = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, dry.totalErrors, dry.toString())
+            assertEquals(0, dry.totalSkipped)
+            assertEquals(listOf(1, 0), dry.passResults.map { it.changeCount })
+            assertEquals(code, file.readText())
+            assertEquals(dry.passResults, Pipeline(passes).run(root).passResults)
+            val result = file.readText()
+            val idle = Pipeline(passes, dryRun = true).run(root)
+            assertEquals(0, idle.totalChanges)
+            assertEquals(0, idle.totalErrors)
+            assertEquals(result, file.readText())
+            return result
+        }
+        // Compare against the complete established writer. Only the retained
+        // local and the original argument may differ, never construction.
+        val direct = move(source)
+        val sampled = sampledMetadata(source, type, flag, selector, beforeGenerator)
+        val result = move(sampled)
+        assertEquals(sampledMetadata(direct, type, flag, selector, beforeGenerator), result)
+        assertTrue("PackOutput" !in result && "new net.minecraft.data.DataProvider()" in result)
+        assertTrue(result.indexOf(selector) >= 0 && result.indexOf(selector) == result.lastIndexOf(selector))
+        assertEquals(beforeGenerator, result.indexOf(selector) < result.indexOf("event.getGenerator()"))
+        assertTrue(result.indexOf("new net.minecraft.data.DataProvider()") < result.indexOf(".addProvider($flag, meta);"))
+    }
+
+    @Test fun aPrimitiveServerDecisionCanPrecedeTheGeneratorRead() {
+        checkSampledMetadata(finalMetadataOutput(withFinalWriter(argumentMetadata())),
+            "final boolean", "enabled", "event.includeServer()", true)
+    }
+
+    @Test fun aStoredClientFlagCanFollowTheGeneratorAndPrecedeItsOutput() {
+        checkSampledMetadata(inferredMetadata(finalMetadataOutput(withFinalWriter(argumentMetadata()))),
+            "var", "emit", "event.includeClient()", false)
+    }
+
+    @Test fun aNonFinalPrimitiveLocalDoesNotTurnTheCallIntoAnIf() {
+        checkSampledMetadata(argumentMetadata(), "boolean", "registerData", "event.includeServer()", false)
+    }
+
+    @Test fun aStoredArgumentDoesNotDependOnExplicitWriterTypesOrGeneratorNames() {
+        val source = inferredMetadata(finalMetadataOutput(withFinalWriter(inferPackWriter(argumentMetadata()))))
+        checkSampledMetadata(inferMetadataFactory(nativeMetadataFactory(source)),
+            "final var", "enabled", "event.includeClient()", true)
+    }
+
+    @Test fun aStoredSelectorMustHaveAnExactPrimitiveOrigin() {
+        blocked(sampledMetadata(type = "Boolean"))
+        for (value in listOf("event.includeServer() || event.includeClient()", "other.includeServer()",
+            "!event.includeServer()", "event.includeServer(true)", "(event.includeServer())"))
+            blocked(sampledMetadata(selector = value))
+    }
+
+    @Test fun aStoredSelectorMayNotAlsoControlAnotherOperation() {
+        val text = sampledMetadata()
+        for (use in listOf("boolean second = selected;", "selected = true;", "if (selected) return;",
+            "Runnable task = () -> observe(selected);"))
+            blocked(text.replace("DataGenerator gen =", "$use\n        DataGenerator gen ="))
+    }
+
+    @Test fun aLaterSampleCannotBeAdmittedAsAPreOutputDecision() {
+        val text = sampledMetadata(beforeGenerator = false)
+        val declaration = "boolean selected = event.includeServer();"
+        val output = "PackOutput output = gen.getPackOutput();"
+        val late = text.replace("$declaration\n        $output", "$output\n        $declaration")
+        assertTrue(late != text)
+        blocked(late)
+        blocked(inferredMetadata(late))
+    }
+
+    @Test fun theSelectorStatementCannotShareAnInitializerOrAnAdjacentStatement() {
+        val text = sampledMetadata()
+        val declaration = "boolean selected = event.includeServer();"
+        for (change in listOf("$declaration touch();", "/* keep */ $declaration", "@Deprecated $declaration",
+            "boolean selected = event.includeServer(), more = event.includeClient();"))
+            blocked(text.replace(declaration, change))
+    }
+
+    @Test fun aSampledArgumentIsNotAStoredBranchCondition() {
+        val call = "gen.addProvider(selected, meta);"
+        val text = sampledMetadata()
+        assertTrue(call in text)
+        blocked(text.replace(call, "if (selected) gen.addProvider(true, meta);"))
+        blocked(text.replace(call, "if (event.includeServer()) $call"))
+    }
+
+    @Test fun aSavedSelectorCannotHideAnotherGeneratorOrOutputRead() {
+        val code = sampledMetadata()
+        blocked(code.replace("DataGenerator gen =", "event = null;\n        DataGenerator gen ="))
+        blocked(code.replace("PackOutput output =", "gen = next;\n        PackOutput output ="))
+        blocked(code.replace("PackMetadataGenerator meta =", "Object keep = output;\n        PackMetadataGenerator meta ="))
+    }
+
+    @Test fun aStoredSelectorStillRequiresAClosedMetadataOwner() {
+        val source = sampledMetadata()
+        blocked(source.replace("import java.util.Map;", "import java.util.*;"))
+        blocked(source.replace("class Register {", "class Register {\n    static class GatherDataEvent {}"))
+        blocked(source.replace("class Register {", "class Register {\n    static class PackMetadataGenerator {}"))
+    }
+
+    @Test fun sampledMetadataStillChecksActualGetterDispatch() {
+        java("MeasuredEvent", measuredLootEvent)
+        val input = sampledMetadata()
+        clientSelectionHeld(input, Forge1192PackMetadata)
+        clientSelectionHeld(inferredMetadata(input), Forge1192PackMetadata)
+    }
+
+    private val twoGenerators = "final var left = gen; final var right = event.getGenerator();"
+    private val generatorChoice = "(event.includeClient() ? left : right)"
+    private val selectedGenerator = "final var mirror = $generatorChoice;"
+
+    @Test fun aSelectedGeneratorKeepsItsStockInvocation() {
+        heldQualifiedObservation("$twoGenerators ${checkedInvocation(generatorChoice)}", false)
+    }
+
+    @Test fun aSelectedGeneratorKeepsItsStockReference() {
+        heldQualifiedObservation("$twoGenerators ${checkedBoundReference(generatorChoice)}", true)
+    }
+
+    @Test fun aChoiceMayInitializeAnInferredGenerator() {
+        heldQualifiedObservation("$twoGenerators $selectedGenerator $aliasRead", false)
+    }
+
+    @Test fun aCopiedChoiceStillSelectsTheOriginalGeneratorApi() {
+        heldQualifiedObservation("$twoGenerators var pick = $generatorChoice; var mirror = pick; $aliasRef", true)
+    }
+
+    @Test fun aStockReacquisitionDoesNotHaveToReturnTheFirstInstance() {
+        val choice = "(event.includeServer() ? event.getGenerator() : (gen))"
+        heldQualifiedObservation(checkedInvocation(choice), false)
+        heldQualifiedObservation(checkedBoundReference(choice), true)
+    }
+
+    @Test fun aCheckedChoiceStillNamesTheSourceOnlyMethod() {
+        val wrapper = "java.util.Objects.requireNonNull($generatorChoice)"
+        heldQualifiedObservation("$twoGenerators ${checkedInvocation(wrapper)}", false)
+        heldQualifiedObservation("$twoGenerators ${checkedBoundReference(wrapper)}", true)
+    }
+
+    @Test fun aTypedChoiceCanProveBothArmsWithoutKnowingTheValue() {
+        val cast = "(net.minecraft.data.DataGenerator) item"
+        val choice = "(event.includeClient() ? $cast : (DataGenerator) item)"
+        heldQualifiedObservation("Object item = gen; ${checkedInvocation(choice)}", false)
+    }
+
+    @Test fun aConditionalReferenceInsideALambdaStillUsesTheGeneratorApi() {
+        val read = checkedBoundReference(generatorChoice)
+        heldQualifiedObservation("$twoGenerators Runnable later = () -> { $read };", true)
+    }
+
+    private fun savedMetadataObservation(observation: String): String {
+        val source = sampledMetadata(beforeGenerator = false)
+        val head = "PackMetadataGenerator meta ="
+        assertTrue(head in source)
+        return source.replace(head, "$observation\n        $head")
+    }
+
+    @Test fun aSavedDecisionCannotHideASelectedMethodReference() {
+        val input = savedMetadataObservation("$twoGenerators $selectedGenerator $aliasRef")
+        val file = java("Register", input)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (unmigrated getPackOutput method reference): $file"), dry.errors)
+        assertTrue(dry.changes.isEmpty())
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertEquals(input, file.readText())
+    }
+
+    @Test fun aSavedDecisionDoesNotRelaxTheSingleGetterProof() {
+        val input = savedMetadataObservation("$twoGenerators $selectedGenerator $aliasRead")
+        val file = java("Register", input)
+        val dry = Forge1192PackMetadata.analyze(root)
+        assertEquals(listOf("Unproved native pack metadata (single-use inferred metadata output): $file"), dry.errors)
+        assertEquals(dry, Forge1192PackMetadata.apply(root))
+        assertEquals(input, file.readText())
+    }
+
+    private fun projectGeneratorChoices(): String {
+        java("shadow/DataGenerator", """
+            package sample.shadow;
+            public final class DataGenerator {
+                private int calls;
+                public Object getPackOutput() { return ++calls; }
+            }
+        """)
+        return "var left = new sample.shadow.DataGenerator(); var right = new sample.shadow.DataGenerator();"
+    }
+
+    @Test fun aChoiceOfProjectGeneratorsKeepsBothObservers() {
+        val reads = "${checkedInvocation(generatorChoice)} ${checkedBoundReference(generatorChoice)}"
+        val observer = "${projectGeneratorChoices()} $reads"
+        val input = withQualifiedObservation(argumentMetadata(), observer)
+        checkInlineVersionMap(input)
+        assertTrue(observer in root.resolve("src/main/java/sample/Register.java").readText())
+    }
+
+    @Test fun aSavedDecisionKeepsAProjectRelayReference() {
+        val observer = "${projectGeneratorChoices()} $selectedGenerator $aliasRef"
+        val input = savedMetadataObservation(observer)
+        checkInlineVersionMap(input)
+        assertTrue(observer in root.resolve("src/main/java/sample/Register.java").readText())
+    }
+
+    @Test fun selectingAReceiverDoesNotBanOtherMethods() {
+        val reads = "${checkedInvocation(generatorChoice)} ${checkedBoundReference(generatorChoice)}"
+        val observer = "$twoGenerators $reads".replace("getPackOutput", "toString")
+        checkInlineVersionMap(withQualifiedObservation(argumentMetadata(), observer))
+    }
+
+    @Test fun aProjectMethodCanChooseItsOwnReceivers() {
+        val reads = "${checkedInvocation(generatorChoice)} ${checkedBoundReference(generatorChoice)}"
+        val body = "void inspect(boolean enabled) { ${projectGeneratorChoices()} $reads }"
+            .replace("event.includeClient()", "enabled")
+        val source = argumentMetadata().replace("static DataGenerator next;", "static DataGenerator next; $body")
+        checkInlineVersionMap(source)
+        assertTrue(body in root.resolve("src/main/java/sample/Register.java").readText())
+    }
 }

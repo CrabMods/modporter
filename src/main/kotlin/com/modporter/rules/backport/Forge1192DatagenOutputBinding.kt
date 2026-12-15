@@ -15,6 +15,7 @@ import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
@@ -846,17 +847,36 @@ internal object Forge1192DatagenOutputBinding {
         }
     }
 
+    // The condition selects a value, not an API. Both operands must
+    // independently prove the same stock receiver type. Never evaluate the
+    // condition, substitute a generator, or infer ownership from one arm.
+    private fun selectedGeneratorApi(
+        root: Path, method: MethodDeclaration, origin: SimpleName, choice: ConditionalExpr
+    ): Boolean {
+        if (receiverHost(method) == null || !sameReceiverOwner(method, choice)) return false
+        fun stock(arm: Expression): Boolean {
+            val input = receiverSource(root, method, arm)
+            if (input is NameExpr)
+                return usesReceiverApi(root, method, origin, input.nameAsString, input, allowChoice = false)
+            return typedReceiver(root, method, input, "net.minecraft.data.DataGenerator") ||
+                eventGenerator(root, method, input)
+        }
+        return stock(choice.thenExpr) && stock(choice.elseExpr)
+    }
+
     // A value passed to a check is never an unbound class reference.
     // Resolve a simple name at the check itself, including declaration order.
     private fun checkedGeneratorApi(
         root: Path, method: MethodDeclaration, origin: SimpleName, receiver: Expression
     ): Boolean {
+        if (receiver is ConditionalExpr) return selectedGeneratorApi(root, method, origin, receiver)
         if (receiver !is MethodCallExpr) return false
         val sdk = "net.minecraft.data.DataGenerator"
         val source = receiverSource(root, method, receiver)
         if (source === receiver) return typedReceiver(root, method, source, sdk)
         return when (source) {
             is NameExpr -> usesReceiverApi(root, method, origin, source.nameAsString, receiver)
+            is ConditionalExpr -> selectedGeneratorApi(root, method, origin, source)
             else -> typedReceiver(root, method, source, sdk) || eventGenerator(root, method, source)
         }
     }
@@ -869,7 +889,8 @@ internal object Forge1192DatagenOutputBinding {
     // getter it also suffices to prove the static API of an outer local.
     // Do not assume two events or the generators they return are identical.
     private fun usesReceiverApi(
-        root: Path, method: MethodDeclaration, origin: SimpleName, name: String, site: Node
+        root: Path, method: MethodDeclaration, origin: SimpleName, name: String, site: Node,
+        allowChoice: Boolean = true
     ): Boolean {
         val event = method.parameters.singleOrNull()?.name === origin
         val sdk = if (event) "net.minecraftforge.data.event.GatherDataEvent" else "net.minecraft.data.DataGenerator"
@@ -906,6 +927,10 @@ internal object Forge1192DatagenOutputBinding {
                         var source = variable.initializer.orElse(null) ?: return false
                         while (source.isEnclosedExpr) source = source.asEnclosedExpr().inner
                         if (variable.type.isVarType) source = receiverSource(root, method, source)
+                        // Follow copies through one inferred selection, not an
+                        // expanding graph of choices or an event-typed local.
+                        if (!event && allowChoice && variable.type.isVarType && source is ConditionalExpr)
+                            return selectedGeneratorApi(root, method, origin, source)
                         if (variable.type.isVarType && typedReceiver(root, method, source, sdk) &&
                             sameReceiverOwner(method, parent)) return true
                         if (!event && eventGenerator(root, method, source)) return true
