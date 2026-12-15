@@ -8704,4 +8704,100 @@ class Forge1192DatagenOutputBindingTest {
         root.resolve("build.gradle").writeText("sourceSets.main.java.srcDir 'build/generated'\n")
         inferredBlocked(sampledLoot(), pass)
     }
+
+    private fun wholeLoot(source: String = lootLauncher, storedType: String? = null): String {
+        val lines = source.lines()
+        val first = lines.indexOfFirst { it.endsWith("producer = request.getGenerator();") }
+        require(first > 0 && lines[first + 2] == serverCall)
+        val selector = storedType?.let { "include" } ?: "request.includeServer()"
+        val result = lines.take(first).toMutableList()
+        if (storedType != null) result += "        $storedType include = request.includeServer();"
+        result += "        if ($selector) {"
+        result += "    " + lines[first]
+        result += "    " + lines[first + 1]
+        result += "    " + serverCall.replace("request.includeServer()", "true")
+        result += "        }"
+        result += lines.drop(first + 3)
+        return result.joinToString("\n")
+    }
+
+    @Test fun aWholeLootGuardLeavesTheGeneratorOnTheTrueEdgeOnly() {
+        val text = moveLoot(wholeLoot()).getValue(root.resolve("src/main/java/sample/Register.java"))
+        assertTrue("if (request.includeServer()) {\n            DataGenerator producer = request.getGenerator();" in text)
+        assertTrue("producer.addProvider(true, new Ledger(producer));\n        }" in text)
+    }
+
+    @Test fun aWholeLootGuardGivesTheSameTreeForATypedAndInferredRoot() {
+        assertEquals(moveLoot(wholeLoot()), moveLoot(wholeLoot(inferredClient(lootLauncher))))
+    }
+
+    @Test fun aWholeLootGuardCanKeepTheGeneratorInferred() {
+        val launcher = inferInputs(inferredClient(lootLauncher), true, false)
+        moveLoot(wholeLoot(launcher))
+    }
+
+    @Test fun aStoredLootConditionUsesItsOwnOriginalSample() {
+        val text = moveLoot(wholeLoot(storedType = "boolean")).getValue(root.resolve("src/main/java/sample/Register.java"))
+        assertTrue("boolean include = request.includeServer();\n        if (include) {" in text)
+        assertEquals(1, Regex("request[.]includeServer").findAll(text).count())
+    }
+
+    @Test fun aStoredLootGuardPreservesAllThreeVarChoices() {
+        val launcher = inferInputs(inferredClient(lootLauncher), true, false)
+        moveLoot(wholeLoot(launcher, "final var"))
+    }
+
+    @Test fun aWholeLootGuardDoesNotAbsorbAnElseOrAnotherCondition() {
+        ledger()
+        val pass = Forge1192LootModifierDatagen
+        val text = wholeLoot()
+        inferredBlocked(text.replace("\n        }\n", "\n        } else { System.out.println(\"other\"); }\n"), pass)
+        inferredBlocked(text.replace("request.includeServer()", "request.includeServer() && request.includeClient()"), pass)
+        inferredBlocked(text.replace("request.includeServer()", "request.includeClient()"), pass)
+        inferredBlocked(text.replace("addProvider(true", "addProvider(false"), pass)
+    }
+
+    @Test fun aWholeLootGuardDoesNotConsumeAnAdditionalRead() {
+        ledger()
+        val source = wholeLoot(inferredClient(lootLauncher))
+        val other = "java.util.function.Supplier<String> retained = pack::toString;"
+        inferredBlocked(withReference(source, other), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aWholeLootGuardCannotReuseOrBoxItsDecision() {
+        ledger()
+        val pass = Forge1192LootModifierDatagen
+        inferredBlocked(wholeLoot(storedType = "Boolean"), pass)
+        val source = wholeLoot(storedType = "var")
+        inferredBlocked(source.replace("if (include)", "System.out.println(include);\n        if (include)"), pass)
+    }
+
+    @Test fun aWholeLootGuardDoesNotMoveAnOuterGeneratorAcrossTheBranch() {
+        ledger()
+        val generator = "DataGenerator producer = request.getGenerator();"
+        val split = wholeLoot().replace("if (request.includeServer()) {\n            $generator",
+            "$generator\n        if (request.includeServer()) {")
+        assertTrue(wholeLoot() != split)
+        inferredBlocked(split, Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aWholeLootGuardChecksVirtualGeneratorDispatchBeforeEdits() {
+        java("MeasuredEvent", measuredLootEvent)
+        ledger()
+        val pass = Forge1192LootModifierDatagen
+        clientSelectionHeld(wholeLoot(), pass)
+        clientSelectionHeld(wholeLoot(inferredClient(lootLauncher), "final var"), pass)
+    }
+
+    @Test fun aWholeLootGuardStillRequiresOneClosedWriter() {
+        val file = ledger()
+        file.writeText(file.readText().replace("final class Ledger", "class Ledger"))
+        inferredBlocked(wholeLoot(), Forge1192LootModifierDatagen)
+    }
+
+    @Test fun aWholeLootGuardKeepsTheOriginalSourceRootRestriction() {
+        ledger()
+        root.resolve("build.gradle").writeText("sourceSets.main.java.srcDir 'build/generated'\n")
+        inferredBlocked(wholeLoot(inferredClient(lootLauncher)), Forge1192LootModifierDatagen)
+    }
 }

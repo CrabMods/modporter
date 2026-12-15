@@ -169,18 +169,19 @@ internal object Forge1192DatagenOutputBinding {
         return use
     }
 
-    // An eager, direct single-output registration consists of the two
-    // leading observations, the output read and this final call. Prove the
-    // exact output consumer and owner even on the explicitly typed route.
-    fun closedSampledOutput(
+    // A stored argument stays in the outer block. With a real server
+    // branch both getters and the sole true registration stay inside it.
+    // Prove the exact output consumer even on the explicitly typed route.
+    fun closedSingleOutput(
         root: Path, provider: CompilationUnit, launcher: CompilationUnit, creation: ObjectCreationExpr,
         sdk: Set<String>, body: BlockStmt, output: VariableDeclarator, argument: NameExpr
     ): Boolean {
         val host = launcher.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
-        if (host.members.size != 1 || body.statements.size != 4 ||
+        val serverArm = body.parentNode.orElse(null) is IfStmt
+        if (host.members.size != 1 || body.statements.size != (if (serverArm) 3 else 4) ||
             !onlyTagOutputReads(launcher, output, listOf(argument))) return false
         return closedInferredLauncher(root, provider, launcher, creation, sdk,
-            allowServerGate = false, typedArm = !output.type.isVarType, capturedBody = body)
+            allowServerGate = serverArm, typedArm = !output.type.isVarType, capturedBody = body)
     }
 
     // Preserve the original call and construction under the very same guard.
@@ -675,9 +676,17 @@ internal object Forge1192DatagenOutputBinding {
     ): Boolean = closedInferredLauncher(root, provider, launcher, creation, sdk, allowServerGate = false,
         projection = projection, includeTests = true)
 
-    // The whole transaction, including both surviving getters, may be inside
-    // the server arm. Select actual AST nodes; do not unwrap or hoist code.
-    fun wholeTagArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? {
+    fun wholeTagArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? =
+        wholeServerArm(method, creation, 4)
+
+    fun wholeSingleOutputArm(method: MethodDeclaration, creation: ObjectCreationExpr): BlockStmt? =
+        wholeServerArm(method, creation, 2)
+
+    // Select actual AST nodes, never unwrap or hoist code. Tag writers
+    // still require both companion declarations in addition to the root.
+    private fun wholeServerArm(
+        method: MethodDeclaration, creation: ObjectCreationExpr, inputs: Int
+    ): BlockStmt? {
         val body = method.body.orElse(null) ?: return null
         val branch = body.statements.lastOrNull() as? IfStmt ?: return null
         // The only extra statement can be the condition's own primitive
@@ -687,9 +696,9 @@ internal object Forge1192DatagenOutputBinding {
         val arm = branch.thenStmt as? BlockStmt ?: return null
         val call = creation.parentNode.orElse(null) as? MethodCallExpr ?: return null
         val statements = arm.statements
-        if (statements.size != 5 || (statements.last() as? ExpressionStmt)?.expression !== call ||
+        if (statements.size != inputs + 1 || (statements.last() as? ExpressionStmt)?.expression !== call ||
             !exactIncludeArm(method, arm, call, "includeServer", allowSaved = saved)) return null
-        for (statement in statements.take(4)) {
+        for (statement in statements.take(inputs)) {
             val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: return null
             if (declaration.variables.size != 1 || declaration.annotations.isNotEmpty() ||
                 declaration.modifiers.isNotEmpty()) return null
@@ -721,7 +730,9 @@ internal object Forge1192DatagenOutputBinding {
         if (call.typeArguments.isPresent || owner.methods.none { method ->
                 when {
                     !method.isStatic || method.parameters.singleOrNull()?.isVarArgs != false -> false
-                    capturedBody != null -> body === capturedBody && method.body.orElse(null) === capturedBody
+                    capturedBody != null -> body === capturedBody &&
+                        (if (allowServerGate) wholeSingleOutputArm(method, creation) === capturedBody
+                        else method.body.orElse(null) === capturedBody)
                     clientBlock != null -> body === clientBlock && owner.members.size == 1 &&
                         wholeClientArm(method, creation) === body &&
                         guardedClientArm(root, sdk, writer, method, statement, call, projection, clientBlock)
@@ -1033,7 +1044,7 @@ internal object Forge1192DatagenOutputBinding {
     // generator's single SDK import and its stable top-level declaration.
     fun extraOutputInvocation(
         root: Path, method: MethodDeclaration, generator: VariableDeclarator, output: VariableDeclarator,
-        // A tag writer may supply the exact scoped declaration block proven by wholeTagArm.
+        // A server writer may supply the exact declaration block selected by its shape proof.
         body: BlockStmt? = method.body.orElse(null)
     ): Boolean {
         val init = output.initializer.orElse(null) ?: return true
@@ -1115,6 +1126,12 @@ internal object Forge1192DatagenOutputBinding {
         stableInputs(method, use, generator, output, emptyArray(), metadataFactory = true)
 
     // Keep declarations in their real arm. Never flatten a gated getter into the method body.
+    fun stableSingleOutputArm(
+        method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
+        output: VariableDeclarator?, arm: BlockStmt
+    ): Boolean = use.arguments.size == 1 && arm === wholeSingleOutputArm(method, use) &&
+        stableInputs(method, use, generator, output, emptyArray(), arm)
+
     fun stableTagArm(
         method: MethodDeclaration, use: ObjectCreationExpr, generator: VariableDeclarator?,
         output: VariableDeclarator?, lookup: VariableDeclarator?, helper: VariableDeclarator?
