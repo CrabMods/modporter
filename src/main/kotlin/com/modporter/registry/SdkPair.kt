@@ -31,7 +31,9 @@ class SdkPair private constructor(
                 require(file == null) { "Route $route does not consume --sdk-lock" }
                 return null
             }
-            requireNotNull(file) { "Route $route requires --sdk-lock. See docs/legacy-world-validation.md" }
+            requireNotNull(file) {
+                "Route $route requires --sdk-lock. See README.md for the route's SDK preparation guide."
+            }
             try {
                 val lock = Json.decodeFromString<Lock>(Files.readString(file))
                 require(lock.schema == "modporter.sdk-pair.v1" && lock.route == route) {

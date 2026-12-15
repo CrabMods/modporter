@@ -33,7 +33,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
 
         if (!Files.isRegularFile(buildFile)) {
             val synthesized = synthesizeFlatBuild(project)
-            changes += Change(buildRel, 1, "Generate ForgeGradle 3 build.gradle for gradle-less project", "", "ForgeGradle:3.+",
+            changes += Change(buildRel, 1, "Generate ForgeGradle 3 build.gradle for gradle-less project", "", "ForgeGradle:$TARGET_FORGE_GRADLE",
                 Confidence.HIGH, "forge189-1122-gradle-synthesize")
             val wrapperUpdated = ensureWrapper(project, apply, changes)
             val libsStaged = stageLibraries(project, apply, changes)
@@ -52,7 +52,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         var after = rewriteBuildGradle(before, project)
         if (after != before) {
             changes += Change(buildRel, 1, "Upgrade ForgeGradle 2.x build to ForgeGradle 3.0.197 / Forge 1.12.2-14.23.5.2860",
-                "ForgeGradle:2.x", "ForgeGradle:3.+", Confidence.HIGH, "forge189-1122-gradle-sdk")
+                "ForgeGradle:2.x", "ForgeGradle:$TARGET_FORGE_GRADLE", Confidence.HIGH, "forge189-1122-gradle-sdk")
         }
 
         // Update any root *.properties files (build.properties, gradle.properties, mod.properties, etc.)
@@ -87,7 +87,8 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
 
     internal fun rewriteBuildGradle(source: String, project: Path? = null): String {
         if ("net.minecraftforge.gradle:ForgeGradle:3." in source && "1.12.2-$TARGET_FORGE_VERSION" in source) {
-            return source
+            return source.replace("net.minecraftforge.gradle:ForgeGradle:3.+",
+                "net.minecraftforge.gradle:ForgeGradle:$TARGET_FORGE_GRADLE")
         }
         val nl = if ("\r\n" in source) "\r\n" else "\n"
         var text = source
@@ -95,7 +96,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         // 1. Update ForgeGradle classpath and maven repo URL
         text = text.replace(
             Regex("""classpath\s+['"]net\.minecraftforge\.gradle:ForgeGradle:[^'"]+['"]"""),
-            "classpath 'net.minecraftforge.gradle:ForgeGradle:3.+'"
+            "classpath 'net.minecraftforge.gradle:ForgeGradle:$TARGET_FORGE_GRADLE'"
         )
         text = text.replace(
             Regex("""url\s*=?\s*['"]https?://files\.minecraftforge\.net/maven/?['"]"""),
@@ -461,7 +462,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
             |        mavenCentral()
             |    }
             |    dependencies {
-            |        classpath 'net.minecraftforge.gradle:ForgeGradle:3.+'
+            |        classpath 'net.minecraftforge.gradle:ForgeGradle:$TARGET_FORGE_GRADLE'
             |    }
             |}
             |apply plugin: 'net.minecraftforge.gradle'
@@ -496,6 +497,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
         val wrapperRel = Path.of("gradle", "wrapper", "gradle-wrapper.properties")
         val wrapper = project.resolve(wrapperRel)
         val content = """
+            |distributionSha256Sum=e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28
             |distributionBase=GRADLE_USER_HOME
             |distributionPath=wrapper/dists
             |zipStoreBase=GRADLE_USER_HOME
@@ -528,6 +530,7 @@ internal class Forge189To1122GradleBuildPass(private val sdkPair: SdkPair? = nul
     }
 
     companion object {
+        const val TARGET_FORGE_GRADLE = "3.0.197"
         const val TARGET_FORGE_VERSION = "14.23.5.2860"
         const val TARGET_MAPPINGS = "20171003-1.12"
         const val TARGET_GRADLE_VERSION = "4.9"

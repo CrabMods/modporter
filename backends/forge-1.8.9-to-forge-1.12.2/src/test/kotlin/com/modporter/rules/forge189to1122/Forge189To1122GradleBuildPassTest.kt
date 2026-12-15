@@ -68,7 +68,7 @@ class Forge189To1122GradleBuildPassTest {
             assertTrue(result.errors.isEmpty(), result.errors.toString())
 
             val buildAfter = Files.readString(dir.resolve("build.gradle"))
-            assertTrue("net.minecraftforge.gradle:ForgeGradle:3.+" in buildAfter)
+            assertTrue("net.minecraftforge.gradle:ForgeGradle:3.0.197" in buildAfter)
             assertTrue("apply plugin: 'net.minecraftforge.gradle'" in buildAfter)
             assertTrue("mappings channel: 'snapshot', version: '20171003-1.12'" in buildAfter)
             assertTrue("minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860'" in buildAfter)
@@ -83,6 +83,10 @@ class Forge189To1122GradleBuildPassTest {
 
             val wrapperAfter = Files.readString(dir.resolve("gradle/wrapper/gradle-wrapper.properties"))
             assertTrue("gradle-4.9-bin.zip" in wrapperAfter)
+            assertTrue("distributionSha256Sum=e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28" in wrapperAfter)
+            Files.writeString(dir.resolve("build.gradle"), buildAfter.replace("ForgeGradle:3.0.197", "ForgeGradle:3.+"))
+            Forge189To1122GradleBuildPass().apply(dir)
+            assertTrue(buildAfter == Files.readString(dir.resolve("build.gradle")))
         } finally {
             dir.toFile().deleteRecursively()
         }
@@ -99,7 +103,7 @@ class Forge189To1122GradleBuildPassTest {
             val buildAfter = Files.readString(dir.resolve("build.gradle"))
             assertTrue("srcDirs = ['java']" in buildAfter)
             assertTrue("srcDirs = ['resources']" in buildAfter)
-            assertTrue("net.minecraftforge.gradle:ForgeGradle:3.+" in buildAfter)
+            assertTrue("net.minecraftforge.gradle:ForgeGradle:3.0.197" in buildAfter)
         } finally {
             dir.toFile().deleteRecursively()
         }
