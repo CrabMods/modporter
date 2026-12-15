@@ -33,9 +33,9 @@ import com.github.javaparser.ast.type.TypeParameter
 import com.github.javaparser.ast.type.WildcardType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import com.modporter.core.pipeline.ProjectCopy
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -69,15 +69,28 @@ internal class ForgeRegistryFieldRenames private constructor(
 
     // Only the ordinary route opts in. A narrowed route or a pass sharing
     // ownership with an attribution profile must not consume these imports.
-    private var importedOutput: ProjectCopy.PortOutput? = null
+    private var importedOutput: ForwardOutput? = null
     private var ordinaryImports = false
     private var qualifiedRegisters = false
     private val registerFields = mapOf("CONTAINERS" to "MENU_TYPES", "PROFESSIONS" to "VILLAGER_PROFESSIONS")
     private val registerKeys = mapOf("CONTAINER_TYPES" to "MENU_TYPES")
-    private enum class RegisterSource { STATIC_IMPORT, FIELD, KEY }
+    private val mixedFields = registerFields + renames
+    private val stablePayloads = mapOf(
+        "ITEMS" to "net.minecraft.world.item.Item",
+        "BLOCKS" to "net.minecraft.world.level.block.Block",
+    )
+    private enum class RegisterSource { STATIC_IMPORT, FIELD, MIXED_FIELDS, KEY, READER, MIXED_READERS }
 
     @JvmSynthetic
-    internal fun withExplicitImports(output: ProjectCopy.PortOutput) = also {
+    // Preserve source/binary entry points used by the older branch and its existing tests.
+    internal fun withExplicitImports(output: ProjectCopy.PortOutput) = withExplicitImports(ForwardOutput(output))
+    @JvmSynthetic
+    internal fun withOrdinaryImports(output: ProjectCopy.PortOutput) = withOrdinaryImports(ForwardOutput(output))
+    @JvmSynthetic
+    internal fun forCommonOutput(output: ProjectCopy.PortOutput) = forCommonOutput(ForwardOutput(output))
+
+    @JvmSynthetic
+    internal fun withExplicitImports(output: ForwardOutput) = also {
         check(supported == null && renames.size == 2)
         it.importedOutput = output
         it.ordinaryImports = false
@@ -85,7 +98,7 @@ internal class ForgeRegistryFieldRenames private constructor(
     }
 
     @JvmSynthetic
-    internal fun withOrdinaryImports(output: ProjectCopy.PortOutput) = withExplicitImports(output).also {
+    internal fun withOrdinaryImports(output: ForwardOutput) = withExplicitImports(output).also {
         it.ordinaryImports = true
     }
 
@@ -95,10 +108,10 @@ internal class ForgeRegistryFieldRenames private constructor(
     }
 
     // A copy writer is not permission to migrate static imports on the common route.
-    private var commonOutput: ProjectCopy.PortOutput? = null
+    private var commonOutput: ForwardOutput? = null
 
     @JvmSynthetic
-    internal fun forCommonOutput(output: ProjectCopy.PortOutput): ForgeRegistryFieldRenames {
+    internal fun forCommonOutput(output: ForwardOutput): ForgeRegistryFieldRenames {
         check(supported == setOf("BLOCK_ENTITIES") && importedOutput == null)
         commonOutput = output
         return this
@@ -130,8 +143,10 @@ internal class ForgeRegistryFieldRenames private constructor(
                     "net.minecraftforge.registries.DeferredRegister" in text &&
                     (registerFields.keys.any { it in text } || registerKeys.keys.any { it in text })
                 val keyedObjects = qualifiedRegisters && !handles && !registers && registry in text &&
-                    registryObject in text && "Keys" in text && "of" in text
-                if (!handles && !registers && !keyedObjects &&
+                    registryObject in text && "Keys" in text && ("of" in text || registerKeys.keys.any { it in text })
+                val readers = qualifiedRegisters && !handles && !registers && !keyedObjects &&
+                    registry in text && registryObject !in text && registerFields.keys.any { it in text }
+                if (!handles && !registers && !keyedObjects && !readers &&
                     !(ordinaryImports && registry !in text && registryObject in text && "of" in text)) continue
                 val parsed = parser.parse(text)
                 if (!parsed.isSuccessful || Regex("\\r(?!\\n)").containsMatchIn(text)) {
@@ -140,18 +155,28 @@ internal class ForgeRegistryFieldRenames private constructor(
                 }
                 val unit = parsed.result.orElseThrow()
                 val sink = importedOutput
-                if (registers) {
+                // A single declaration group may span both families. Claim it before
+                // the general entity path can leave the other active handles unchanged.
+                val both = qualifiedRegisters && handles && registerFields.keys.any { it in text }
+                val mixed = both && mixedRegisterDeclarations(unit)
+                val mixedReaders = both && mixedRegistryReaders(unit)
+                if (registers || readers || mixed || mixedReaders) {
                     if (unit.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == registry }) continue
                     val reads = unit.findAll(FieldAccessExpr::class.java)
                     val source = when {
-                        reads.any { it.nameAsString in registerKeys && nativeKeys(it) } -> RegisterSource.KEY
+                        mixed -> RegisterSource.MIXED_FIELDS
+                        mixedReaders -> RegisterSource.MIXED_READERS
+                        !readers && reads.any { it.nameAsString in registerKeys && nativeKeys(it) } -> RegisterSource.KEY
                         reads.any { it.nameAsString in registerFields &&
-                            (it.scope as? NameExpr)?.nameAsString == "ForgeRegistries" } -> RegisterSource.FIELD
+                            (it.scope as? NameExpr)?.nameAsString == "ForgeRegistries" } ->
+                            if (readers) RegisterSource.READER else RegisterSource.FIELD
                         else -> continue
                     }
                     val plan = qualifiedFields(unit, owners, file, text, source)
                     if (plan == null) {
-                        skipped += "${project.relativize(file)}: unproved qualified DeferredRegister field group"
+                        val reason = if (readers || mixedReaders) "unproved qualified Forge registry reader group"
+                            else "unproved qualified DeferredRegister field group"
+                        skipped += "${project.relativize(file)}: $reason"
                     } else {
                         if (apply) requireNotNull(sink).writeString(file, plan.first)
                         edits += plan.second
@@ -159,8 +184,15 @@ internal class ForgeRegistryFieldRenames private constructor(
                     continue
                 }
                 if (!handles) {
+                    // A menu may already use create, yet its registry key still
+                    // changed. Check every sibling before editing either token.
+                    val renamedKey = keyedObjects && unit.findAll(FieldAccessExpr::class.java).any {
+                        it.nameAsString in registerKeys && nativeKeys(it)
+                    }
                     val calls = unit.findAll(MethodCallExpr::class.java).filter {
-                        it.nameAsString == "of" && (it.scope.orElse(null) as? NameExpr)?.nameAsString == "RegistryObject"
+                        (it.scope.orElse(null) as? NameExpr)?.nameAsString == "RegistryObject" &&
+                            (it.nameAsString == "of" || renamedKey &&
+                                (it.nameAsString == "create" || it.nameAsString == "createOptional"))
                     }
                     if (calls.isEmpty() || unit.imports.none {
                         !it.isStatic && !it.isAsterisk && it.nameAsString == registryObject
@@ -290,7 +322,7 @@ internal class ForgeRegistryFieldRenames private constructor(
                 !unambiguousRoot(unit, text, owners, "ForgeRegistries", false) ||
                 !unambiguousRoot(unit, text, owners, "RegistryObject", false) ||
                 !keyedObjectFields(unit, owner, owners, calls)) return null
-            return renameFactories(calls, file, text)
+            return renameFactories(calls, file, text, keyed = true)
         }
 
         fun simple(type: Type, name: String): Boolean =
@@ -365,7 +397,8 @@ internal class ForgeRegistryFieldRenames private constructor(
             if (type.nameAsString != "RegistryObject") return false
             val typeArg = type.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
             val call = init as? MethodCallExpr ?: return false
-            if (calls.getOrNull(count) !== call || call.typeArguments.isPresent || call.arguments.size != 3) return false
+            if (calls.getOrNull(count) !== call || call.typeArguments.isPresent || call.arguments.size != 3 ||
+                (call.nameAsString != "of" && call.nameAsString != "create")) return false
             val name = call.arguments[0] as? ObjectCreationExpr ?: return false
             if (name.scope.isPresent || name.anonymousClassBody.isPresent || name.typeArguments.isPresent ||
                 name.type.scope.isPresent || name.type.nameAsString != "ResourceLocation" ||
@@ -382,12 +415,33 @@ internal class ForgeRegistryFieldRenames private constructor(
         unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
         key: String, type: ClassOrInterfaceType,
     ): Boolean {
-        val payload = when (key) {
+        // Only stock keys consumed by the required RegistryObject and
+        // DeferredRegister factories. Keep the exact native value type and
+        // one unbounded wildcard only for parameterized payloads.
+        val plain = when (key) {
             "ITEMS" -> "net.minecraft.world.item.Item"
             "BLOCKS" -> "net.minecraft.world.level.block.Block"
+            "VILLAGER_PROFESSIONS" -> "net.minecraft.world.entity.npc.VillagerProfession"
+            "FLUIDS" -> "net.minecraft.world.level.material.Fluid"
+            "MOB_EFFECTS" -> "net.minecraft.world.effect.MobEffect"
+            "POTIONS" -> "net.minecraft.world.item.alchemy.Potion"
+            "ATTRIBUTES" -> "net.minecraft.world.entity.ai.attributes.Attribute"
+            "SOUND_EVENTS" -> "net.minecraft.sounds.SoundEvent"
+            "ENCHANTMENTS" -> "net.minecraft.world.item.enchantment.Enchantment"
+            "POI_TYPES" -> "net.minecraft.world.entity.ai.village.poi.PoiType"
+            "SCHEDULES" -> "net.minecraft.world.entity.schedule.Schedule"
+            "ACTIVITIES" -> "net.minecraft.world.entity.schedule.Activity"
+            else -> null
+        }
+        val payload = plain ?: when (key) {
             "ENTITY_TYPES" -> "net.minecraft.world.entity.EntityType"
             "BLOCK_ENTITY_TYPES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
-            "VILLAGER_PROFESSIONS" -> "net.minecraft.world.entity.npc.VillagerProfession"
+            "CONTAINER_TYPES" -> "net.minecraft.world.inventory.MenuType"
+            "STAT_TYPES" -> "net.minecraft.stats.StatType"
+            "PARTICLE_TYPES" -> "net.minecraft.core.particles.ParticleType"
+            "RECIPE_SERIALIZERS" -> "net.minecraft.world.item.crafting.RecipeSerializer"
+            "MEMORY_MODULE_TYPES" -> "net.minecraft.world.entity.ai.memory.MemoryModuleType"
+            "SENSOR_TYPES" -> "net.minecraft.world.entity.ai.sensing.SensorType"
             else -> return false
         }
         val simple = payload.substringAfterLast('.')
@@ -395,27 +449,38 @@ internal class ForgeRegistryFieldRenames private constructor(
             owner.nameAsString.javaLookupKey() == simple ||
             unit.imports.singleOrNull { it.name.identifier.javaLookupKey() == simple }?.nameAsString != payload)
             return false
-        if (key != "ENTITY_TYPES" && key != "BLOCK_ENTITY_TYPES") return type.typeArguments.isEmpty
+        if (plain != null) return type.typeArguments.isEmpty
         val any = type.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
         return any.extendedType.isEmpty && any.superType.isEmpty
     }
 
     private fun renameFactories(
-        calls: List<MethodCallExpr>, file: Path, text: String,
+        calls: List<MethodCallExpr>, file: Path, text: String, keyed: Boolean = false,
     ): Pair<String, List<Change>>? {
         val lineStarts = mutableListOf(0)
         text.forEachIndexed { index, ch -> if (ch == '\n') lineStarts += index + 1 }
         val spans = mutableMapOf<Int, Change>()
-        for (call in calls) {
-            val start = call.name.begin.orElse(null) ?: return null
-            val lineStart = lineStarts.getOrNull(start.line - 1) ?: return null
+        fun record(token: SimpleName, to: String, summary: String, id: String): Boolean {
+            val start = token.begin.orElse(null) ?: return false
+            val lineStart = lineStarts.getOrNull(start.line - 1) ?: return false
             val at = lineStart + start.column - 1
-            if (at < lineStart || !text.startsWith("of", at) || at in spans) return null
-            spans[at] = Change(file, start.line, "Use the equivalent required RegistryObject factory",
-                "of", "create", Confidence.HIGH, factoryRule)
+            if (at < lineStart || !text.startsWith(token.identifier, at) || at in spans) return false
+            spans[at] = Change(file, start.line, summary, token.identifier, to, Confidence.HIGH, id)
+            return true
+        }
+        for (call in calls) {
+            if (call.nameAsString == "of" &&
+                !record(call.name, "create", "Use the equivalent required RegistryObject factory", factoryRule))
+                return null
+            if (keyed) {
+                val ref = call.arguments[1] as? FieldAccessExpr ?: return null
+                val replacement = registerKeys[ref.nameAsString] ?: continue
+                if (!record(ref.name, replacement, "Keep the required RegistryObject registry key", rule)) return null
+            }
         }
         val rewritten = StringBuilder(text)
-        for (at in spans.keys.sortedDescending()) rewritten.replace(at, at + 2, "create")
+        for ((at, change) in spans.toSortedMap(reverseOrder()))
+            rewritten.replace(at, at + change.before.length, change.after)
         return rewritten.toString() to spans.toSortedMap().values.toList()
     }
 
@@ -462,7 +527,7 @@ internal class ForgeRegistryFieldRenames private constructor(
                     if (deferred.none { it === token }) return null
                 } else {
                     val slot = value.parentNode.orElse(null) as? MethodCallExpr ?: return null
-                    if (!directRegistryLookup(unit, owner, owners, slot, value, onDemand = true)) return null
+                    if (!directRegistryLookup(unit, owner, owners, slot, value, standalone = true)) return null
                 }
                 uses += token
                 continue
@@ -498,6 +563,51 @@ internal class ForgeRegistryFieldRenames private constructor(
             read.typeArguments.isEmpty && keys.typeArguments.isEmpty
     }
 
+    /** Select only declaration tables. The complete signatures, owners and inputs
+     * are validated together below; an arbitrary class using both names is not a table. */
+    private fun mixedRegisterDeclarations(unit: CompilationUnit): Boolean {
+        if (unit.imports.any { it.isStatic }) return false
+        val imports = unit.imports.filterNot { it.isAsterisk }.map { it.nameAsString }
+        if (registry !in imports || "net.minecraftforge.registries.DeferredRegister" !in imports) return false
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        var entities = false
+        var catalogs = false
+        for (member in owner.members) {
+            val field = member as? FieldDeclaration ?: return false
+            for (slot in field.variables) {
+                val type = slot.type as? ClassOrInterfaceType ?: return false
+                if (type.nameAsString == "String") continue
+                if (type.nameAsString != "DeferredRegister") return false
+                val call = slot.initializer.orElse(null) as? MethodCallExpr ?: continue
+                if ((call.scope.orElse(null) as? NameExpr)?.nameAsString != "DeferredRegister") continue
+                val ref = call.arguments.firstOrNull() as? FieldAccessExpr ?: continue
+                if ((ref.scope as? NameExpr)?.nameAsString != "ForgeRegistries") continue
+                if (ref.nameAsString in renames) entities = true
+                if (ref.nameAsString in registerFields) catalogs = true
+            }
+        }
+        return entities && catalogs
+    }
+
+    /** An overloaded reverse index can use several distinct registry value types.
+     * Select only direct reader groups here. Validate every sibling below before
+     * allowing even the entity handles to move. */
+    private fun mixedRegistryReaders(unit: CompilationUnit): Boolean {
+        if (unit.imports.any { it.isStatic }) return false
+        val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+        var entities = false
+        var catalogs = false
+        if (owner.members.any { it !is MethodDeclaration }) return false
+        for (field in owner.findAll(FieldAccessExpr::class.java)) {
+            if ((field.scope as? NameExpr)?.nameAsString != "ForgeRegistries") continue
+            val call = field.parentNode.orElse(null) as? MethodCallExpr ?: continue
+            if (call.scope.orElse(null) !== field) continue
+            if (field.nameAsString in renames) entities = true
+            if (field.nameAsString in registerFields) catalogs = true
+        }
+        return entities && catalogs
+    }
+
     /** Prove a complete field group of one kind: active handles or nested registry keys, never both. */
     private fun qualifiedFields(
         unit: CompilationUnit, owners: Set<String>?, file: Path, text: String, source: RegisterSource,
@@ -513,9 +623,50 @@ internal class ForgeRegistryFieldRenames private constructor(
         if (source == RegisterSource.KEY && (sourceOwnsQualifiedType(owners, "net.minecraft.core.Registry") ||
                 sourceOwnsQualifiedType(owners, "net.minecraft.resources.ResourceKey") ||
                 sourceOwnsQualifiedType(owners, "net.minecraft.resources.ResourceLocation"))) return null
-        val handles = deferredHandles(unit, owner, owners, source) ?: return null
-        val moves = if (source == RegisterSource.KEY) registerKeys else registerFields
+        val handles = if (source == RegisterSource.READER || source == RegisterSource.MIXED_READERS)
+            catalogReaders(unit, owner, owners, source == RegisterSource.MIXED_READERS) ?: return null
+        else deferredHandles(unit, owner, owners, source) ?: return null
+        val moves = when (source) {
+            RegisterSource.KEY -> registerKeys
+            RegisterSource.MIXED_FIELDS, RegisterSource.MIXED_READERS -> mixedFields
+            else -> registerFields
+        }
         return renameTokens(handles.map { it to it.identifier }, moves, file, text)
+    }
+
+    /** The active names, default key and reverse owner map serve different reads.
+     * Keep the exact operation and argument. Only the stock registry field moves. */
+    private fun catalogReaders(
+        unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>, mixed: Boolean,
+    ): List<SimpleName>? {
+        if (sourceOwnsQualifiedType(owners, "net.minecraftforge.registries.RegistryManager") ||
+            sourceOwnsQualifiedType(owners, "net.minecraftforge.registries.ForgeRegistry") ||
+            sourceOwnsQualifiedType(owners, "net.minecraftforge.registries.IForgeRegistryEntry")) return null
+        val moves = if (mixed) mixedFields else registerFields
+        val signatures = mutableSetOf<Pair<String, String?>>()
+        val handles = mutableListOf<SimpleName>()
+        for (member in owner.members) {
+            val method = member as? MethodDeclaration ?: return null
+            val returned = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+            val call = returned.expression.orElse(null) as? MethodCallExpr ?: return null
+            val field = call.scope.orElse(null) as? FieldAccessExpr ?: return null
+            val handle = field.nameAsString
+            // An unchanged Item or Block reader needs the same proof whether or
+            // not another overload happens to look up an entity.
+            if (handle !in moves && handle !in stablePayloads) return null
+            if ((field.scope as? NameExpr)?.nameAsString != "ForgeRegistries" ||
+                field.typeArguments.isPresent || call.arguments.size > 1 ||
+                !directRegistryLookup(unit, owner, owners, call, field, standalone = true)) return null
+            // Each admitted parameter is now an explicitly imported, unshadowed
+            // SDK class. Different type arguments alone do not separate overloads.
+            val erased = if (method.parameters.isNotEmpty()) {
+                val type = method.parameters.single().type as? ClassOrInterfaceType ?: return null
+                type.nameAsString
+            } else null
+            if (!signatures.add(method.nameAsString.javaLookupKey() to erased)) return null
+            if (handle !in stablePayloads) handles += field.name
+        }
+        return handles.takeIf { it.isNotEmpty() }
     }
 
     private fun renameTokens(
@@ -545,40 +696,50 @@ internal class ForgeRegistryFieldRenames private constructor(
      */
     private fun directRegistryLookup(
         unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
-        call: MethodCallExpr, receiver: NameExpr, onDemand: Boolean = false,
+        call: MethodCallExpr, receiver: Expression, standalone: Boolean = false,
     ): Boolean {
         if (call.scope.orElse(null) !== receiver || call.typeArguments.isPresent) return false
+        val handle = when (receiver) {
+            is NameExpr -> receiver.nameAsString
+            is FieldAccessExpr -> receiver.nameAsString
+            else -> return false
+        }
         if (call.nameAsString == "getCodec") {
-            if (onDemand) return false
+            if (standalone) return false
             // Retain the original static initializer, including its evaluation point.
             val slot = call.parentNode.orElse(null) as? VariableDeclarator ?: return false
             val field = slot.parentNode.orElse(null) as? FieldDeclaration ?: return false
             if (call.arguments.isNotEmpty() || slot.initializer.orElse(null) !== call ||
                 field.variables.singleOrNull() !== slot || field.parentNode.orElse(null) !== owner ||
                 !field.isStatic || !field.isFinal || field.annotations.isNotEmpty()) return false
-            return registryResult(unit, owner, owners, slot.type, call.nameAsString, receiver.nameAsString, null)
+            return registryResult(unit, owner, owners, slot.type, call.nameAsString, handle, null)
         }
         val returned = call.parentNode.orElse(null) as? ReturnStmt ?: return false
         val body = returned.parentNode.orElse(null) as? BlockStmt ?: return false
         val method = body.parentNode.orElse(null) as? MethodDeclaration ?: return false
         if (returned.expression.orElse(null) !== call || body.statements.singleOrNull() !== returned ||
             method.parentNode.orElse(null) !== owner) return false
-        // A star supplies no individual import token. Prove every member as a
-        // standalone static reader, including the zero-argument live views.
-        if (onDemand && (!method.isStatic || method.receiverParameter.isPresent ||
+        // On-demand imports and active catalog fields require a complete group of static readers.
+        if (standalone && (!method.isStatic || method.receiverParameter.isPresent ||
             method.typeParameters.isNotEmpty() || method.thrownExceptions.isNotEmpty())) return false
 
         if (call.arguments.isEmpty()) {
-            return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString, null)
+            if (standalone && receiver is FieldAccessExpr) {
+                return method.parameters.isEmpty() && registryResult(unit, owner, owners, method.type,
+                    call.nameAsString, handle, null, activeRead = true)
+            }
+            return directRegistryView(unit, owner, owners, method, call.nameAsString, handle, null)
         }
         val argument = call.arguments.singleOrNull() as? NameExpr ?: return false
         val parameter = method.parameters.singleOrNull() ?: return false
         val type = parameter.type as? ClassOrInterfaceType ?: return false
         if (parameter.isVarArgs || parameter.nameAsString != argument.nameAsString || type.scope.isPresent) return false
-        if (onDemand && !registryResult(unit, owner, owners, method.type, call.nameAsString,
-                receiver.nameAsString, type)) return false
+        if (standalone && receiver is FieldAccessExpr) {
+            return registryResult(unit, owner, owners, method.type, call.nameAsString, handle, type, activeRead = true)
+        }
+        if (standalone && !registryResult(unit, owner, owners, method.type, call.nameAsString, handle, type)) return false
         if (call.nameAsString == "getHolder") {
-            return directRegistryView(unit, owner, owners, method, call.nameAsString, receiver.nameAsString, type)
+            return directRegistryView(unit, owner, owners, method, call.nameAsString, handle, type)
         }
         val expected = when (call.nameAsString) {
             "getValue", "containsKey" -> {
@@ -591,7 +752,7 @@ internal class ForgeRegistryFieldRenames private constructor(
                 val wildcard = type.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
                 if (wildcard.extendedType.isPresent || wildcard.superType.isPresent ||
                     wildcard.annotations.isNotEmpty() || type.annotations.isNotEmpty()) return false
-                when (receiver.nameAsString) {
+                when (handle) {
                     "ENTITIES" -> "net.minecraft.world.entity.EntityType"
                     "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
                     else -> return false
@@ -661,16 +822,17 @@ internal class ForgeRegistryFieldRenames private constructor(
             if (factory.nameAsString != "DeferredRegister" || call.nameAsString != "create" ||
                 call.typeArguments.isPresent || call.arguments.size != 2) return null
             val handle = if (source == RegisterSource.KEY) {
-                // Both releases accept the same ResourceKey<Registry<T>> here.
-                // Preserve the required key overload and already stable sibling.
+                // The overload is fixed by the stock key, including for every
+                // unchanged sibling. Check its full generic argument below.
                 val ref = call.arguments[0] as? FieldAccessExpr ?: return null
-                if (!nativeKeys(ref) ||
-                    (ref.nameAsString !in registerKeys && ref.nameAsString != "VILLAGER_PROFESSIONS")) return null
+                if (!nativeKeys(ref)) return null
                 ref.name
-            } else if (source == RegisterSource.FIELD) {
+            } else if (source == RegisterSource.FIELD || source == RegisterSource.MIXED_FIELDS) {
                 val ref = call.arguments[0] as? FieldAccessExpr ?: return null
-                if ((ref.scope as? NameExpr)?.nameAsString != "ForgeRegistries" ||
-                    ref.nameAsString !in registerFields) return null
+                if ((ref.scope as? NameExpr)?.nameAsString != "ForgeRegistries") return null
+                if (ref.typeArguments.isPresent) return null
+                val moves = if (source == RegisterSource.MIXED_FIELDS) mixedFields else registerFields
+                if (ref.nameAsString !in moves && ref.nameAsString !in stablePayloads) return null
                 ref.name
             } else {
                 val ref = call.arguments[0] as? NameExpr ?: return null
@@ -683,8 +845,12 @@ internal class ForgeRegistryFieldRenames private constructor(
                 referenced += modId.nameAsString
             } else if (modId !is StringLiteralExpr) return null
             if (!registryResult(unit, owner, owners, type, call.nameAsString,
-                    handle.identifier, null, deferredField = true)) return null
-            if (source != RegisterSource.KEY || handle.identifier in registerKeys) handles += handle
+                    handle.identifier, null, deferredSource = source)) return null
+            // Stable siblings participate in the proof but never receive an edit.
+            if (source == RegisterSource.KEY && handle.identifier !in registerKeys) continue
+            if ((source == RegisterSource.MIXED_FIELDS || source == RegisterSource.FIELD) &&
+                handle.identifier in stablePayloads) continue
+            handles += handle
         }
         return handles.takeIf { it.isNotEmpty() && referenced == constants }
     }
@@ -692,18 +858,11 @@ internal class ForgeRegistryFieldRenames private constructor(
     private fun registryResult(
         unit: CompilationUnit, owner: ClassOrInterfaceDeclaration, owners: Set<String>,
         resultType: Type, operation: String, handle: String, input: ClassOrInterfaceType?,
-        deferredField: Boolean = false,
+        deferredSource: RegisterSource? = null, activeRead: Boolean = false,
     ): Boolean {
         if (owner.typeParameters.isNotEmpty()) return false
-        val payload = when (handle) {
-            "CONTAINERS", "CONTAINER_TYPES" -> if (deferredField) "net.minecraft.world.inventory.MenuType" else return false
-            "PROFESSIONS", "VILLAGER_PROFESSIONS" -> if (deferredField) "net.minecraft.world.entity.npc.VillagerProfession" else return false
-            "ENTITIES" -> "net.minecraft.world.entity.EntityType"
-            "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
-            else -> return false
-        }
-        if (sourceOwnsQualifiedType(owners, payload) ||
-            sourceOwnsQualifiedType(owners, "net.minecraftforge.registries.IForgeRegistry")) return false
+        if (activeRead && handle !in mixedFields && handle !in stablePayloads) return false
+        if (sourceOwnsQualifiedType(owners, "net.minecraftforge.registries.IForgeRegistry")) return false
         fun stock(type: ClassOrInterfaceType, name: String): Boolean {
             val simple = name.substringAfterLast('.')
             if (type.scope.isPresent || type.annotations.isNotEmpty() || type.nameAsString != simple ||
@@ -713,8 +872,25 @@ internal class ForgeRegistryFieldRenames private constructor(
             } ?: return false
             return !imported.isStatic && imported.nameAsString == name
         }
+        if (deferredSource == RegisterSource.KEY) {
+            if (operation != "create" || activeRead || input != null) return false
+            val wrapper = resultType as? ClassOrInterfaceType ?: return false
+            val value = wrapper.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
+            return stock(wrapper, "net.minecraftforge.registries.DeferredRegister") &&
+                keyedPayload(unit, owner, owners, handle, value)
+        }
+        val deferredField = deferredSource != null
+        val payload = when (handle) {
+            "CONTAINERS" -> if (deferredField || activeRead) "net.minecraft.world.inventory.MenuType" else return false
+            "PROFESSIONS" -> if (deferredField || activeRead) "net.minecraft.world.entity.npc.VillagerProfession" else return false
+            "ENTITIES" -> "net.minecraft.world.entity.EntityType"
+            "BLOCK_ENTITIES" -> "net.minecraft.world.level.block.entity.BlockEntityType"
+            in stablePayloads -> if (deferredField || activeRead) stablePayloads.getValue(handle) else return false
+            else -> return false
+        }
+        if (sourceOwnsQualifiedType(owners, payload)) return false
         fun value(type: ClassOrInterfaceType): Boolean {
-            if (handle == "PROFESSIONS" || handle == "VILLAGER_PROFESSIONS")
+            if (handle == "PROFESSIONS" || handle in stablePayloads)
                 return type.typeArguments.isEmpty && stock(type, payload)
             val any = type.typeArguments.orElse(null)?.singleOrNull() as? WildcardType ?: return false
             return stock(type, payload) && any.annotations.isEmpty() &&
@@ -724,8 +900,22 @@ internal class ForgeRegistryFieldRenames private constructor(
             val wrapped = type.typeArguments.orElse(null)?.singleOrNull() as? ClassOrInterfaceType ?: return false
             return stock(type, wrapper) && value(wrapped)
         }
-        // Keep the presence queries distinct. For lookups the caller also
-        // proves the exact argument class (key and value are not interchangeable).
+        if (activeRead) {
+            // The registry's V bound changed. Fix both sides of the signature:
+            // the key direction takes a location; the reverse takes this exact V.
+            when (operation) {
+                "getValue", "containsKey" -> if (input == null || input.typeArguments.isPresent ||
+                    !stock(input, "net.minecraft.resources.ResourceLocation")) return false
+                "containsValue", "getKey", "getResourceKey" -> if (input == null || !value(input)) return false
+                // Each overload keeps its own argument and Optional; validate both below.
+                "getHolder" -> if (input == null) return false
+                // The caller must receive the native view, never a reconstructed snapshot.
+                "getRegistryName", "getRegistryKey", "getDefaultKey", "isEmpty",
+                "getKeys", "getValues", "getEntries" -> if (input != null) return false
+                else -> return false
+            }
+        }
+        // The other lookup paths prove their own input type at the call site.
         if (operation == "isEmpty" ||
             input != null && (operation == "containsKey" || operation == "containsValue")) {
             val result = resultType as? PrimitiveType ?: return false

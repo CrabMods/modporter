@@ -20,6 +20,18 @@ data class PipelineOptions(
     // Run-local I/O state is neither a pipeline option nor part of its public data contract.
     @get:JvmSynthetic
     internal val portOutput = com.modporter.core.pipeline.ProjectCopy.PortOutput()
+
+    @get:JvmSynthetic
+    val copiedOutput: com.modporter.core.pipeline.ProjectCopy.CopiedOutput?
+        get() = portOutput.active
+
+    /** Resolve only this invocation's lease, including passes built just before the copy. */
+    @JvmSynthetic
+    fun bindCopiedOutput(): () -> com.modporter.core.pipeline.ProjectCopy.CopiedOutput? = portOutput.bind()
+
+    @JvmSynthetic
+    fun copyForPort(source: Path, destination: Path): AutoCloseable =
+        portOutput.copyForPort(source, destination)
 }
 
 /**

@@ -1,5 +1,6 @@
 package com.modporter.core.pipeline
 
+import java.io.IOException
 import java.nio.file.*
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
@@ -9,7 +10,18 @@ import kotlin.io.path.*
 
 /** Copy project inputs, without carrying previous Gradle outputs or Minecraft worlds into a new port. */
 object ProjectCopy {
-    fun copy(source: Path, destination: Path) = copyFiles(source, destination, null)
+    fun copy(source: Path, destination: Path) {
+        copyFiles(source, destination, null, null)
+    }
+
+    /**
+     * A write lease for one copied project. Only an active copy exposes a lease.
+     * It cannot open a session and a later copy does not reactivate a stale lease.
+     */
+    interface CopiedOutput {
+        fun writeString(path: Path, text: String)
+        fun replaceCopiedGroup(sourceRoot: Path, edits: Map<Path, Pair<String, String>>, install: () -> Unit): Boolean
+    }
 
     /**
      * One Port invocation's read-only copies, not a project-wide permission change.
@@ -21,17 +33,132 @@ object ProjectCopy {
         private var eligible: MutableMap<Path, Any>? = null
         private var copyRoot: Path? = null
         private var blocked = false
+        private var originals: Set<Path> = emptySet()
+
+        private data class AliasDestination(val requested: Path, val canonical: Path, val directoryKey: Any?)
+
+        private fun realPath(path: Path): Path? = try {
+            path.toRealPath()
+        } catch (_: IOException) {
+            null
+        }
+
+        private fun directoryKey(path: Path): Any? = try {
+            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                .takeIf { it.isDirectory }?.fileKey()
+        } catch (_: IOException) {
+            null
+        }
+
+        private fun checkAliasDestination(alias: AliasDestination) {
+            if (alias.directoryKey == null || realPath(alias.requested) != alias.canonical ||
+                realPath(alias.canonical) != alias.canonical || directoryKey(alias.canonical) != alias.directoryKey
+            ) throw AccessDeniedException(alias.requested.toString(), null, "Copied output alias changed or is unverified")
+        }
+
+        private fun isSingleLink(path: Path): Boolean = try {
+            (Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Number)?.toLong() == 1L
+        } catch (_: IOException) {
+            false
+        } catch (_: UnsupportedOperationException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+
+        private fun resolveAliasFile(path: Path, alias: AliasDestination): Path {
+            checkAliasDestination(alias)
+            val requested = path.toAbsolutePath()
+            val file = requested.normalize()
+            val relative = when {
+                file.startsWith(alias.requested) -> alias.requested.relativize(file)
+                file.startsWith(alias.canonical) -> alias.canonical.relativize(file)
+                else -> throw AccessDeniedException(file.toString(), null, "Not an active copied project file")
+            }
+            var target = alias.canonical
+            for (part in relative) {
+                target = target.resolve(part)
+                if (Files.isSymbolicLink(target))
+                    throw AccessDeniedException(target.toString(), null, "Linked copied output child")
+            }
+            if (target !in originals || realPath(requested) != target || realPath(target) != target ||
+                !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) || !isSingleLink(target)
+            ) throw AccessDeniedException(file.toString(), null, "Not an active copied project file")
+            return target
+        }
+        // A pass may be constructed before copyForPort. Bind it to this one
+        // acquisition, not to whichever output happens to be active at write time.
+        private class Slot {
+            var lease: CopiedOutput? = null
+            var expired = false
+        }
+        private var slot = Slot()
+        internal val active: CopiedOutput? get() = slot.lease
+
+        @JvmSynthetic
+        internal fun bind(): () -> CopiedOutput? {
+            val captured = slot
+            return {
+                check(!captured.expired) { "Expired project copy" }
+                captured.lease
+            }
+        }
+
+        private fun retireSlot() {
+            slot.expired = true
+            slot.lease = null
+            slot = Slot()
+        }
 
         @JvmSynthetic
         internal fun copyForPort(source: Path, destination: Path): AutoCloseable {
             check(eligible == null) { "This output is already in use" }
             val made = mutableMapOf<Path, Any>()
-            copyFiles(source, destination, made)
-            copyRoot = destination.toAbsolutePath().normalize()
+            val originalFiles = mutableSetOf<Path>()
+            val (root, alias) = try {
+                val requested = destination.toAbsolutePath().normalize()
+                val canonical = copyFiles(source, destination, made, originalFiles)
+                val pin = if (requested == canonical) null else AliasDestination(requested, canonical, directoryKey(canonical))
+                requested to pin
+            } catch (failure: Throwable) {
+                retireSlot()
+                throw failure
+            }
+            originals = originalFiles
+            copyRoot = root
             eligible = made
+            slot.lease = object : CopiedOutput {
+                override fun writeString(path: Path, text: String) {
+                    check(eligible === made) { "Expired project copy" }
+                    if (alias == null) {
+                        this@PortOutput.writeString(path, text, leaseBound = true)
+                    } else {
+                        check(!blocked && made.isEmpty())
+                        val file = resolveAliasFile(path, alias)
+                        // The user-selected alias is only a locator, never a permission loan.
+                        // The ordinary write uses the pinned canonical file, not the alias.
+                        Files.writeString(file, text, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
+                            LinkOption.NOFOLLOW_LINKS)
+                    }
+                }
+
+                override fun replaceCopiedGroup(
+                    sourceRoot: Path, edits: Map<Path, Pair<String, String>>, install: () -> Unit
+                ): Boolean {
+                    check(eligible === made) { "Expired project copy" }
+                    if (alias != null) {
+                        checkAliasDestination(alias)
+                        check(!blocked && made.isEmpty())
+                        return false // This copy never allows an aliased group to borrow permissions.
+                    }
+                    return this@PortOutput.replaceCopiedGroup(sourceRoot, edits, install, leaseBound = true)
+                }
+            }
             return AutoCloseable {
                 if (eligible === made) {
                     eligible = null
+                    retireSlot()
+                    originals = emptySet()
                     copyRoot = null
                     blocked = false
                 }
@@ -40,12 +167,24 @@ object ProjectCopy {
 
         /** Only an opted-in direct UTF-8 write may briefly need OWNER_WRITE. */
         @JvmSynthetic
-        internal fun writeString(path: Path, text: String) {
+        internal fun writeString(path: Path, text: String) = writeString(path, text, leaseBound = false)
+
+        private fun writeString(path: Path, text: String, leaseBound: Boolean) {
             check(!blocked)
             val file = path.toAbsolutePath().normalize()
+            val root = copyRoot
+            if (leaseBound && (root == null || !file.startsWith(root) || file !in originals || file.toRealPath() != file)) {
+                throw AccessDeniedException(file.toString(), null, "Not an active copied project file")
+            }
             val key = eligible?.get(file)
             if (key == null) {
-                Files.writeString(path, text)
+                if (leaseBound) {
+                    check(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+                    Files.writeString(file, text, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
+                        LinkOption.NOFOLLOW_LINKS)
+                } else {
+                    Files.writeString(path, text) // Keep the original public-tip behavior for legacy callers.
+                }
                 return
             }
             // Only the original copy, under the output directory owned by this invocation.
@@ -91,6 +230,13 @@ object ProjectCopy {
             sourceRoot: Path,
             edits: Map<Path, Pair<String, String>>,
             install: () -> Unit,
+        ): Boolean = replaceCopiedGroup(sourceRoot, edits, install, leaseBound = false)
+
+        private fun replaceCopiedGroup(
+            sourceRoot: Path,
+            edits: Map<Path, Pair<String, String>>,
+            install: () -> Unit,
+            leaseBound: Boolean,
         ): Boolean {
             val keys = eligible ?: return false
             check(!blocked)
@@ -104,7 +250,7 @@ object ProjectCopy {
             require(root.startsWith(base) && edits.size > 1)
             val original = linkedMapOf<Path, PosixFileAttributes>()
             for ((file, texts) in edits) {
-                check(file.isAbsolute && file.normalize() == file && file.startsWith(root))
+                check(file.isAbsolute && file.normalize() == file && file.startsWith(root) && (!leaseBound || file in originals))
                 val before = verifiedCopy(file, texts.first)
                 check(OWNER_WRITE in before.permissions() || keys[file] == before.fileKey()) {
                     "Unregistered read-only project copy: $file"
@@ -150,7 +296,9 @@ object ProjectCopy {
     private fun posix(file: Path) =
         Files.getFileAttributeView(file, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
 
-    private fun copyFiles(source: Path, destination: Path, copied: MutableMap<Path, Any>?) {
+    private fun copyFiles(
+        source: Path, destination: Path, copied: MutableMap<Path, Any>?, originals: MutableSet<Path>?
+    ): Path {
         val root = source.toRealPath()
         val target = resolveDestination(destination)
         require(!target.startsWith(root)) { "Output must not be inside the source project" }
@@ -182,9 +330,11 @@ object ProjectCopy {
                 } else {
                     Files.copy(file, output, StandardCopyOption.REPLACE_EXISTING)
                 }
+                if (attrs.isRegularFile) originals?.add(output)
                 return FileVisitResult.CONTINUE
             }
         })
+        return target
     }
 
     private fun resolveDestination(destination: Path): Path {

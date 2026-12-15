@@ -7,19 +7,23 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
+import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
-import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.routes.MigrationContext
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -27,10 +31,14 @@ import java.nio.file.Path
 
 /** Preserve the original short-overload delegation, not the implementation of a condition. */
 internal class ForgeRecipeConditionCalls private constructor(
-    private val output: ProjectCopy.PortOutput,
+    private val output: ForwardOutput,
 ) : Pass {
     companion object {
-        fun select(context: MigrationContext, output: ProjectCopy.PortOutput, claimed: Boolean): ForgeRecipeConditionCalls? {
+        fun select(context: MigrationContext, output: ProjectCopy.PortOutput, claimed: Boolean): ForgeRecipeConditionCalls? =
+            select(context, ForwardOutput(output), claimed)
+
+        @JvmSynthetic
+        fun select(context: MigrationContext, output: ForwardOutput, claimed: Boolean): ForgeRecipeConditionCalls? {
             if (claimed || !context.allowExperimental || context.route.id != "forge-1.18.2-to-forge-1.19.2" ||
                 "forge1182-forge1192" !in context.route.rulePacks || context.source.platform != "forge@1.18.2" ||
                 context.target.platform != "forge@1.19.2") return null
@@ -148,7 +156,9 @@ internal class ForgeRecipeConditionCalls private constructor(
         }
         val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
         if (owner.isInterface || owner.typeParameters.isNotEmpty() || owner.nameAsString.javaLookupKey() in reserved ||
-            owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() || owner.members.size != legacy.size) return null
+            owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() || owner.members.size > legacy.size) return null
+        val pending = java.util.IdentityHashMap<MethodCallExpr, Boolean>()
+        for (site in legacy) if (pending.put(site, true) != null) return null
         val offsets = mutableListOf(0)
         text.forEachIndexed { i, c -> if (c == '\n') offsets += i + 1 }
         val edits = mutableMapOf<Int, Change>()
@@ -169,14 +179,40 @@ internal class ForgeRecipeConditionCalls private constructor(
                 if (simple != "String" && (simple !in imports || simple !in setOf("JsonArray", "JsonObject"))) return null
                 parameters[arg.nameAsString] = simple
             }
-            val stmt = method.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt ?: return null
+            val body = method.body.orElse(null)?.statements ?: return null
+            if (body.size == 2) {
+                // Every path after this exact early return completed the native EMPTY call.
+                val guard = body[0] as? IfStmt ?: return null
+                if (guard.elseStmt.isPresent) return null
+                val negated = guard.condition as? UnaryExpr ?: return null
+                if (negated.operator != UnaryExpr.Operator.LOGICAL_COMPLEMENT) return null
+                val first = negated.expression as? MethodCallExpr ?: return null
+                if (!matches(first, parameters, true)) return null
+                val branch = guard.thenStmt
+                val stop = (if (branch is BlockStmt) branch.statements.singleOrNull() else branch) as? ReturnStmt
+                    ?: return null
+                val stopped = stop.expression.orElse(null) as? BooleanLiteralExpr ?: return null
+                if (stopped.value) return null
+                val next = (body[1] as? ReturnStmt)?.expression?.orElse(null) as? MethodCallExpr ?: return null
+                if (!matches(next, parameters, false) || pending.remove(next) == null) return null
+                continue
+            }
+            val stmt = body.singleOrNull() as? ReturnStmt ?: return null
             val expression = stmt.expression.orElse(null) as? BinaryExpr ?: return null
             if (expression.operator != BinaryExpr.Operator.AND && expression.operator != BinaryExpr.Operator.OR) return null
-            val left = expression.left as? MethodCallExpr ?: return null
-            val right = expression.right as? MethodCallExpr ?: return null
-            // Every evaluation that reaches the right operand already read
-            // IContext.EMPTY and completed a call to the same stock helper.
-            if (legacy.none { it === right } || !matches(left, parameters, true) || !matches(right, parameters, false)) return null
+            // Read the left-associated chain, but never rebuild or reorder it.
+            // Reaching any short call implies the leading explicit EMPTY call ran.
+            var first: Expression = expression
+            while (first is BinaryExpr) {
+                if (first.operator != expression.operator) return null
+                val step = first.right as? MethodCallExpr ?: return null
+                if (!matches(step, parameters, false) || pending.remove(step) == null) return null
+                first = first.left
+            }
+            if (first !is MethodCallExpr || !matches(first, parameters, true)) return null
+        }
+        if (pending.isNotEmpty()) return null
+        for (right in legacy) {
             val start = right.begin.orElse(null) ?: return null
             val end = right.end.orElse(null) ?: return null
             val from = (offsets.getOrNull(start.line - 1) ?: return null) + start.column - 1

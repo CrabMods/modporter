@@ -357,10 +357,12 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
         val interactionOwner = playerInteractions != null || nativeProfile?.interactions == true
         val selectedProfiles: List<Pass> = listOfNotNull(localNames, holders, registryBatch, accessTransformer, privateRecipeCondition, legacyQuadCopies, clientColorReview) + selectedJeiOverrideAnnotationReview(context) + selectedJeiTransferClassKey(context) + selectedJeiRecipeSetup(context) + typed + selectedHudPostCallback(context) + selectedBlockPositionMenuOpen(context) + selectedOriginalDataProviderReview(context) + selectedOriginalCraftTweakerIDataReview(context) + selectedPackSurfaceReview(context) + selectedCommittedBlockRoundTrip(context) + selectedRegisteredVendorSoundPlay(context) + (if (registryBatch == null) selectedStockDeferredSoundRegister(context) else emptyList()) + selectedOriginalRegistryPass(context, registryBatch != null, entityRegistry, missingMappings, preparedSound, clientKeys, entityJoin, blockPlace, placeDryReceipt, livingDeath, livingTarget, strictNbt, registrateBlockContext, committedEnchantment, levelTick, levelLifetime, entityLeave, tracking, chunkLifetime, playerClone, playerLogout, effectAdded, fluidVolume, entitySerializer, craftResult, damageActor, anvilRepair, finalDamage, playerTransitions, playerInteractions, craftRemainder, blockPath, oreEntropy, itemMaximum, freshModelData, sharedLegacyTool, sharedPredicate, sharedDurability)
         // A historical profile owns its whole graph, even if its evidence is
-        // invalid or it reports no change. Only a plain route may claim these fields.
-        legacyRegistryAliases?.withQualifiedRegisters(
-            selectedProfiles.isEmpty() && workspace == null && mixedPack == null
-        )
+        // invalid or it reports no change. Only a plain route may claim these sites.
+        val ordinary = selectedProfiles.isEmpty() && workspace == null && mixedPack == null
+        legacyRegistryAliases?.withQualifiedRegisters(ordinary)
+        val stackReads = ForgeStackExtensionReads.select(context, options.forwardOutput(), claimed = !ordinary)
+        val bucketReads = ForgeBucketVolumeReads.select(context, options.forwardOutput(), claimed = !ordinary)
+        val capabilityQueries = ForgeCapabilityQueries.select(context, options.forwardOutput(), claimed = !ordinary)
         return selectedProfiles + listOfNotNull(workspace?.preflight, workspace, mixedPack?.preflight, mixedPack ?: PlainLanguagePackMetadata(
             requireNotNull(context.source.resourcePackFormat),
             requireNotNull(context.target.resourcePackFormat),
@@ -369,7 +371,7 @@ class Forge1182ToForge1192RulePackProvider : NativeBiomeProjectRulePackProvider,
                 context.source.resourcePackFormat == 8 && context.source.dataPackFormat == 9 &&
                 context.target.resourcePackFormat == 9 && context.target.dataPackFormat == 10
         ).forOutput(options.portOutput), chatFactories, BlockTickRandomSource().forOutput(options.portOutput), legacyMissingMappings, legacyRegistryAliases,
-            ordinaryRecipeCalls,
+            ordinaryRecipeCalls, stackReads, bucketReads, capabilityQueries,
             if (nativeSchedule) ForgeEventAccessors.withDataLifecycle(entityJoin != null, blockPlace != null, placeDryReceipt,
                 livingDeath != null, tracking != null, finalDamage != null, playerTransitions != null, interactionOwner)
             else if (entityJoin == null && blockPlace == null && livingDeath == null && tracking == null && finalDamage == null && playerTransitions == null && !interactionOwner)

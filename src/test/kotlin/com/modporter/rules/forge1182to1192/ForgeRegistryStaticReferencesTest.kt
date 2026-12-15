@@ -1,6 +1,5 @@
 package com.modporter.rules.forge1182to1192
 
-import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationEngine
@@ -15,7 +14,7 @@ class ForgeRegistryStaticReferencesTest {
     @TempDir lateinit var project: Path
     private val reg = "net.minecraftforge.registries.ForgeRegistries"
     private val rule = "forge-typed-registry-handle-rename"
-    private fun engine() = ForgeRegistryFieldRenames().withExplicitImports(ProjectCopy.PortOutput())
+    private fun engine() = ForgeRegistryFieldRenames().withExplicitImports(ForwardOutput())
     private fun write(source: String, name: String = "scene/Lookups"): Path {
         val file = project.resolve("src/main/java/$name.java")
         Files.createDirectories(file.parent)
@@ -790,7 +789,7 @@ class ForgeRegistryStaticReferencesTest {
 
     private fun holdEntries(source: String) {
         val file = write(source, "orchard/RegistryEntries")
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
         val preview = pass.analyze(project)
         assertEquals(preview, pass.apply(project))
         assertEquals(0, preview.errorCount)
@@ -859,8 +858,8 @@ class ForgeRegistryStaticReferencesTest {
             .replace("return BLOCK_ENTITIES.getValue(key);", "return null; // BLOCK_ENTITIES")
         for ((pass, text) in listOf(
             engine() to importedEntries,
-            ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()) to source,
-            ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()) to
+            ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()) to source,
+            ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()) to
                 importedEntries.replace("import static $reg.*;", "import static other.More.*;")
         )) {
             val file = write(text, "orchard/RegistryEntries")
@@ -897,7 +896,7 @@ class ForgeRegistryStaticReferencesTest {
 
     private fun holdDeferred(text: String) {
         val file = write(text, "orchard/DeferredTypes")
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
         val result = pass.analyze(project)
         assertEquals(result, pass.apply(project))
         assertEquals(0, result.errorCount)
@@ -1037,7 +1036,7 @@ class ForgeRegistryStaticReferencesTest {
 
     private fun holdFactories(source: String, keyed: Boolean = false) {
         val file = write(source, "orchard/RegistryHandles")
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
             .withQualifiedRegisters(keyed)
         val preview = pass.analyze(project)
         assertEquals(preview, pass.apply(project))
@@ -1113,7 +1112,7 @@ class ForgeRegistryStaticReferencesTest {
             factories.replace("RegistryObject.of(", "RegistryObject.create(")
         )) {
             val file = write(source, "orchard/RegistryHandles")
-            val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+            val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
             val preview = pass.analyze(project)
             assertEquals(preview, pass.apply(project))
             assertEquals(0, preview.errorCount)
@@ -1125,7 +1124,7 @@ class ForgeRegistryStaticReferencesTest {
     @Test fun namedCommonAndLegacyImportRoutesRetainTheirOriginalScope() {
         val file = write(factories, "orchard/RegistryHandles")
         val passes = listOf(engine(), ForgeRegistryFieldRenames(),
-            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(ProjectCopy.PortOutput()),
+            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(ForwardOutput()),
             ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)))
         for (pass in passes) {
             assertFalse(factoryRule in pass.registeredRuleIds)
@@ -1234,7 +1233,7 @@ class ForgeRegistryStaticReferencesTest {
 
     private fun holdQueries(source: String) {
         val file = write(source, "orchard/RegistryQueries")
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
         val preview = pass.analyze(project)
         assertEquals(0, preview.errorCount)
         assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
@@ -1348,7 +1347,7 @@ class ForgeRegistryStaticReferencesTest {
 
     private fun holdCatalog(text: String) {
         val file = write(text, "orchard/CatalogRegisters")
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(true)
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(true)
         val preview = pass.analyze(project)
         assertEquals(0, preview.errorCount)
         assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
@@ -1413,7 +1412,7 @@ class ForgeRegistryStaticReferencesTest {
     }
 
     @Test fun unqualifiedOrForeignCatalogExpressionsHaveNoQualifiedEdits() {
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(true)
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(true)
         for (text in listOf(
             qualifiedCatalog.replace("net.minecraftforge.registries.ForgeRegistries", "other.ForgeRegistries"),
             qualifiedCatalog.replace("import net.minecraftforge.registries.ForgeRegistries;",
@@ -1433,9 +1432,9 @@ class ForgeRegistryStaticReferencesTest {
     @Test fun selectedProfilesAndNarrowerPassesDoNotAcquireCatalogOwnership() {
         val file = write(qualifiedCatalog, "orchard/CatalogRegisters")
         for (pass in listOf(
-            ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(false),
+            ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(false),
             engine().withQualifiedRegisters(true),
-            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(ProjectCopy.PortOutput()).withQualifiedRegisters(true),
+            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(ForwardOutput()).withQualifiedRegisters(true),
             ForgeRegistryFieldRenames(ForgeNamedResourceContracts("", registeredEntityNames = true)).withQualifiedRegisters(true),
         )) {
             val check = pass.analyze(project)
@@ -1496,7 +1495,7 @@ class ForgeRegistryStaticReferencesTest {
     }
 
     @Test fun directKeysAndUnrelatedOwnersAreNotMenuKeyReceivers() {
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(true)
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(true)
         for (text in listOf(
             keyedCatalog.replace("ForgeRegistries.Keys.", "Foreign.Keys."),
             keyedCatalog.replace("ForgeRegistries.Keys.", "Keys.")
@@ -1515,7 +1514,7 @@ class ForgeRegistryStaticReferencesTest {
 
     @Test fun anAlreadySelectedRegistryProfileGetsNoAutomaticKeyMigration() {
         val file = write(keyedCatalog, "orchard/CatalogRegisters")
-        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput()).withQualifiedRegisters(false)
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(false)
         val preview = pass.analyze(project)
         assertEquals(preview, pass.apply(project))
         assertEquals(0, preview.errorCount)
@@ -1619,7 +1618,7 @@ class ForgeRegistryStaticReferencesTest {
             keyedObjects.replace("RegistryObject.of(", "RegistryObject.createOptional(") to true,
         )) {
             val file = write(source, "orchard/RegistryHandles")
-            val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ProjectCopy.PortOutput())
+            val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
                 .withQualifiedRegisters(ordinary)
             val preview = pass.analyze(project)
             assertEquals(preview, pass.apply(project))
@@ -1627,5 +1626,1137 @@ class ForgeRegistryStaticReferencesTest {
             assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
             assertEquals(source, Files.readString(file))
         }
+    }
+
+    private val menuHandles = """
+        package orchard;
+
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraft.world.item.Item;
+        import net.minecraftforge.registries.ForgeRegistries;
+        import net.minecraftforge.registries.RegistryObject;
+
+        public final class RegistryHandles {
+            private static final String OWNER = "orchard";
+            public static final RegistryObject<MenuType<?>> PRESS = RegistryObject.of(
+                new ResourceLocation(OWNER, "press"), ForgeRegistries.Keys.CONTAINER_TYPES, OWNER);
+            public static final RegistryObject<MenuType<?>> MILL = RegistryObject.create(
+                new ResourceLocation(OWNER, "mill"), ForgeRegistries.Keys.CONTAINER_TYPES, OWNER);
+            public static final RegistryObject<Item> FRUIT = RegistryObject.of(
+                new ResourceLocation(OWNER, "pear"), ForgeRegistries.Keys.ITEMS, OWNER);
+        }
+    """.trimIndent() + "\n"
+
+    private fun menuRoute(before: String, names: List<String>, lines: List<Int>) {
+        val file = write(before, "orchard/RegistryHandles")
+        val plan = MigrationRoutes.planner.plan(
+            PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.19.2")
+        )
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val expected = before.replace("RegistryObject.of(", "RegistryObject.create(")
+            .replace("CONTAINER_TYPES,", "MENU_TYPES,")
+        for (dry in listOf(true, false)) {
+            val result = MigrationEngine.run(project, context, options, dryRun = dry)
+            assertEquals(0, result.totalErrors)
+            assertEquals(0, result.totalSkipped)
+            assertEquals(names.size, result.totalChanges)
+            val stage = result.passResults.single { factoryRule in it.registeredRuleIds }
+            assertEquals(names, stage.acceptedMatches)
+            assertEquals(names, stage.changes.map { it.ruleId })
+            assertEquals(lines, stage.changes.map { it.line })
+            assertEquals(names.map { if (it == rule) "CONTAINER_TYPES" else "of" }, stage.changes.map { it.before })
+            assertEquals(names.map { if (it == rule) "MENU_TYPES" else "create" }, stage.changes.map { it.after })
+            assertEquals(if (dry) before else expected, Files.readString(file))
+        }
+        val again = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(0, again.totalErrors)
+        assertEquals(0, again.totalSkipped)
+        assertEquals(0, again.totalChanges)
+    }
+
+    @Test fun menuFactoryAndResourceKeyAreOneVerifiedGroup() {
+        menuRoute(menuHandles, listOf(factoryRule, rule, rule, factoryRule), listOf(11, 12, 14, 15))
+    }
+
+    @Test fun anAlreadyRequiredFactoryOnlyChangesItsRegistryKey() {
+        menuRoute(menuHandles.replace("RegistryObject.of(", "RegistryObject.create("),
+            listOf(rule, rule), listOf(12, 14))
+    }
+
+    @Test fun keyAndFactoryOnOneLineKeepTheirOriginalSpans() {
+        val text = menuHandles.replace("(\n        new", "(\tnew")
+            .replace(".CONTAINER_TYPES,", ". /* key */ CONTAINER_TYPES,").replace("\n", "\r\n")
+        menuRoute(text, listOf(factoryRule, rule, rule, factoryRule), listOf(11, 11, 12, 13))
+    }
+
+    @Test fun unresolvedMenuPayloadDoesNotPartiallyMigrateItsNeighbors() {
+        for ((from, to) in listOf(
+            "MenuType<?>" to "MenuType",
+            "MenuType<?>" to "MenuType<? extends Item>",
+            "MenuType<?>" to "MenuType<? super Item>",
+            "MenuType<?>" to "Item",
+            "net.minecraft.world.inventory.MenuType" to "other.MenuType",
+            "CONTAINER_TYPES, OWNER" to "ITEMS, OWNER",
+            "Keys.CONTAINER_TYPES" to "CONTAINERS",
+        )) {
+            assertTrue(from in menuHandles)
+            holdFactories(menuHandles.replaceFirst(from, to), keyed = true)
+        }
+    }
+
+    @Test fun optionalOrComputedMenuSitesRetainTheFullGroup() {
+        for ((from, to) in listOf(
+            "MILL = RegistryObject.create(" to "MILL = RegistryObject.createOptional(",
+            "CONTAINER_TYPES, OWNER" to "CONTAINER_TYPES, OWNER.trim()",
+            "MILL = RegistryObject.create(" to "MILL = Other.create(",
+            "CONTAINER_TYPES, OWNER" to "CONTAINER_TYPES, null",
+            "new ResourceLocation(OWNER, \"press\")" to "lookup()",
+            "Keys.CONTAINER_TYPES" to "Keys.MENU_TYPES",
+        )) {
+            assertTrue(from in menuHandles)
+            holdFactories(menuHandles.replaceFirst(from, to), keyed = true)
+        }
+    }
+
+    @Test fun twoArgumentRegistryLookupIsNotTheRequiredKeyContract() {
+        holdFactories(menuHandles.replace("ForgeRegistries.Keys.CONTAINER_TYPES, OWNER",
+            "ForgeRegistries.CONTAINERS"), keyed = true)
+    }
+
+    @Test fun generatedMenuPayloadHasToBeOwnedByTheSdk() {
+        val text = "package net.minecraft.world.inventory; class MenuType<T> {}"
+        val file = project.resolve("src/generated/java/net/minecraft/world/inventory/MenuType.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+        holdFactories(menuHandles, keyed = true)
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun keyedSourceMustNotEnterAnAttributionOnlyProfile() {
+        val file = write(menuHandles, "orchard/RegistryHandles")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
+            .withQualifiedRegisters(false)
+        val preview = pass.analyze(project)
+        assertEquals(preview, pass.apply(project))
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty() && preview.skipped.isEmpty())
+        assertEquals(menuHandles, Files.readString(file))
+    }
+
+    private val catalogLookup = """
+        package orchard;
+
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogLookup {
+            public static MenuType<?> lookupMenu(ResourceLocation id) {
+                return ForgeRegistries.CONTAINERS.getValue(id);
+            }
+            public static boolean hasMenu(ResourceLocation id) {
+                return ForgeRegistries.CONTAINERS.containsKey(id);
+            }
+            public static VillagerProfession lookupTrade(ResourceLocation id) {
+                return ForgeRegistries.PROFESSIONS.getValue(id);
+            }
+            public static boolean hasTrade(ResourceLocation id) {
+                return ForgeRegistries.PROFESSIONS.containsKey(id);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun catalogLookupRoute(text: String) {
+        val after = text.replace(".CONTAINERS.", ".MENU_TYPES.")
+            .replace(".PROFESSIONS.", ".VILLAGER_PROFESSIONS.")
+        route("CatalogLookup", text, after, listOf(10, 13, 16, 19),
+            listOf("CONTAINERS", "CONTAINERS", "PROFESSIONS", "PROFESSIONS"))
+    }
+
+    private fun holdCatalogLookup(text: String, name: String = "CatalogLookup") {
+        val file = write(text, "orchard/$name")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
+            .withQualifiedRegisters(true)
+        val preview = pass.analyze(project)
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(listOf("src/main/java/orchard/$name.java: unproved qualified Forge registry reader group"),
+            preview.skipped)
+        assertEquals(text, Files.readString(file))
+        assertEquals(preview, pass.apply(project))
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun catalogPresenceAndDefaultReadsRetainTheirOwnOperations() = catalogLookupRoute(catalogLookup)
+
+    @Test fun catalogReadsKeepIdentifierCommentsAndCrLfOffsets() {
+        val text = catalogLookup.replace("return ForgeRegistries.", "return\tForgeRegistries.")
+            .replace("(id);", "(/* key */ id); // CONTAINERS and PROFESSIONS")
+            .replace("\n", "\r\n")
+        catalogLookupRoute(text)
+    }
+
+    @Test fun catalogPayloadAndKeyTypesMustBeStock() {
+        for ((from, to) in listOf(
+            "MenuType<?>" to "MenuType",
+            "MenuType<?>" to "MenuType<? extends ResourceLocation>",
+            "net.minecraft.world.inventory.MenuType" to "other.MenuType",
+            "net.minecraft.world.entity.npc.VillagerProfession" to "other.VillagerProfession",
+            "net.minecraft.resources.ResourceLocation" to "other.ResourceLocation",
+            "boolean hasTrade" to "Boolean hasTrade",
+            "VillagerProfession lookupTrade" to "MenuType<?> lookupTrade",
+        )) {
+            assertTrue(from in catalogLookup)
+            holdCatalogLookup(catalogLookup.replaceFirst(from, to))
+        }
+    }
+
+    @Test fun transformedKeysAndOtherOperationsKeepAllCatalogReaders() {
+        for ((from, to) in listOf(
+            "containsKey(id)" to "containsKey(new ResourceLocation(id.toString()))",
+            "containsKey(id)" to "containsKey(null)",
+            "containsKey(id)" to "containsValue(id)",
+            "PROFESSIONS.getValue" to "OTHER.getValue",
+            "CONTAINERS.getValue(id)" to "CONTAINERS.getValue(id).copy()",
+            "getValue(id)" to "getValue(id, id)",
+            "getValue(id)" to "<Object>getValue(id)",
+        )) {
+            assertTrue(from in catalogLookup)
+            holdCatalogLookup(catalogLookup.replaceFirst(from, to))
+        }
+    }
+
+    @Test fun ambiguousCatalogOwnersAndMixedBodiesAreNotStaticReaders() {
+        for ((from, to) in listOf(
+            "CatalogLookup {" to "CatalogLookup extends CatalogBase {",
+            "CatalogLookup {" to "CatalogLookup { static Object ForgeRegistries;",
+            "CatalogLookup {" to "CatalogLookup { static void unrelated() {}",
+            "ResourceLocation id)" to "ResourceLocation ForgeRegistries)",
+            "static boolean hasTrade" to "boolean hasTrade",
+            "return ForgeRegistries" to "trace(id); return ForgeRegistries",
+        )) {
+            assertTrue(from in catalogLookup)
+            holdCatalogLookup(catalogLookup.replaceFirst(from, to))
+        }
+    }
+
+    @Test fun projectRegistryInterfaceKeepsTheCatalogGroup() {
+        val file = project.resolve("src/generated/java/net/minecraftforge/registries/IForgeRegistry.java")
+        val text = "package net.minecraftforge.registries; interface IForgeRegistry<T> {}"
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+        holdCatalogLookup(catalogLookup)
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun claimedSourcesDoNotAcquireCatalogReaderEdits() {
+        val file = write(catalogLookup, "orchard/CatalogLookup")
+        for (pass in listOf(
+            ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(false),
+            engine().withQualifiedRegisters(true),
+            ForgeRegistryFieldRenames(setOf("BLOCK_ENTITIES")).forCommonOutput(ForwardOutput())
+                .withQualifiedRegisters(true),
+        )) {
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty() && preview.skipped.isEmpty())
+            assertEquals(catalogLookup, Files.readString(file))
+        }
+    }
+
+    private val catalogIdentity = """
+        package orchard;
+
+        import java.util.Optional;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogIdentity {
+            public static boolean hasMenu(MenuType<?> menu) {
+                return ForgeRegistries.CONTAINERS.containsValue(menu);
+            }
+            public static ResourceLocation menuName(MenuType<?> menu) {
+                return ForgeRegistries.CONTAINERS.getKey(menu);
+            }
+            public static Optional<ResourceKey<MenuType<?>>> menuKey(MenuType<?> menu) {
+                return ForgeRegistries.CONTAINERS.getResourceKey(menu);
+            }
+            public static boolean hasProfession(VillagerProfession job) {
+                return ForgeRegistries.PROFESSIONS.containsValue(job);
+            }
+            public static ResourceLocation professionName(VillagerProfession job) {
+                return ForgeRegistries.PROFESSIONS.getKey(job);
+            }
+            public static Optional<ResourceKey<VillagerProfession>> professionKey(VillagerProfession job) {
+                return ForgeRegistries.PROFESSIONS.getResourceKey(job);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun identityRoute(text: String) {
+        val after = text.replace(".CONTAINERS.", ".MENU_TYPES.")
+            .replace(".PROFESSIONS.", ".VILLAGER_PROFESSIONS.")
+        route("CatalogIdentity", text, after, listOf(12, 15, 18, 21, 24, 27),
+            listOf("CONTAINERS", "CONTAINERS", "CONTAINERS", "PROFESSIONS", "PROFESSIONS", "PROFESSIONS"))
+    }
+
+    @Test fun activePresenceDefaultKeyAndInactiveOwnerLookupsStayDistinct() = identityRoute(catalogIdentity)
+
+    @Test fun qualifiedReaderGroupsCanKeepBothLookupDirections() {
+        val both = catalogIdentity.replace("hasProfession(VillagerProfession job)", "hasProfession(ResourceLocation id)")
+            .replace("containsValue(job)", "containsKey(id)")
+            .replace("ResourceLocation menuName(MenuType<?> menu)", "MenuType<?> menuByName(ResourceLocation id)")
+            .replace("getKey(menu)", "getValue(id)")
+        identityRoute(both)
+    }
+
+    @Test fun reverseArgumentsNeedTheActualStockValueOnEachReceiver() {
+        for ((old, new) in listOf(
+            "MenuType<?> menu" to "MenuType menu",
+            "MenuType<?> menu" to "MenuType<? super Object> menu",
+            "MenuType<?> menu" to "VillagerProfession menu",
+            "VillagerProfession job" to "VillagerProfession<?> job",
+            "VillagerProfession job" to "ResourceLocation job",
+            "VillagerProfession job" to "MenuType<?> job",
+            "net.minecraft.world.entity.npc.VillagerProfession" to "other.VillagerProfession",
+            "net.minecraft.world.inventory.MenuType" to "other.MenuType",
+            "CONTAINERS.getKey(menu)" to "PROFESSIONS.getKey(menu)",
+        )) {
+            assertTrue(old in catalogIdentity)
+            holdCatalogLookup(catalogIdentity.replaceFirst(old, new), "CatalogIdentity")
+        }
+    }
+
+    @Test fun optionalResourceKeyRequiresBothOwnerAndWrappedValue() {
+        for ((old, new) in listOf(
+            "java.util.Optional" to "other.Optional",
+            "net.minecraft.resources.ResourceKey" to "other.ResourceKey",
+            "net.minecraft.resources.ResourceLocation" to "other.ResourceLocation",
+            "Optional<ResourceKey<MenuType<?>>>" to "Optional<ResourceKey<VillagerProfession>>",
+            "Optional<ResourceKey<MenuType<?>>>" to "Optional<ResourceKey<MenuType>>",
+            "Optional<ResourceKey<VillagerProfession>>" to "Optional<VillagerProfession>",
+            "Optional<ResourceKey<VillagerProfession>>" to "ResourceKey<VillagerProfession>",
+            "boolean hasProfession" to "Boolean hasProfession",
+            "ResourceLocation menuName" to "Object menuName",
+        )) {
+            assertTrue(old in catalogIdentity)
+            holdCatalogLookup(catalogIdentity.replaceFirst(old, new), "CatalogIdentity")
+        }
+    }
+
+    @Test fun aComputedOrConvertedReverseQueryHoldsTheWholeReaderGroup() {
+        for ((old, new) in listOf(
+            "getResourceKey(job)" to "getResourceKey(java.util.Objects.requireNonNull(job))",
+            "getKey(menu)" to "getKey(null)",
+            "getKey(menu)" to "getKey((MenuType<?>) menu)",
+            "getKey(job)" to "getKey(job).withPrefix(\"other/\")",
+            "getResourceKey(menu)" to "getHolder(menu)",
+            "containsValue(job)" to "containsKey(job)",
+            "containsValue(menu)" to "containsValue()",
+            "containsValue(menu)" to "<MenuType<?>>containsValue(menu)",
+        )) {
+            assertTrue(old in catalogIdentity)
+            holdCatalogLookup(catalogIdentity.replaceFirst(old, new), "CatalogIdentity")
+        }
+    }
+
+    @Test fun generatedRegistryKeyDeclarationKeepsAllReverseReads() {
+        val file = project.resolve("src/generated/java/net/minecraft/resources/ResourceKey.java")
+        val text = "package net.minecraft.resources; public final class ResourceKey<T> {}"
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+        holdCatalogLookup(catalogIdentity, "CatalogIdentity")
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun reverseGroupRetainsCrLfAndSurroundingTrivia() {
+        identityRoute(catalogIdentity.replace("return ForgeRegistries.", "return\tForgeRegistries.")
+            .replace("(job);", "(/* value */ job); // CONTAINERS PROFESSIONS")
+            .replace("\n", "\r\n"))
+    }
+
+    private val catalogIndex = """
+        package orchard;
+
+        import java.util.Collection;
+        import java.util.Map;
+        import java.util.Optional;
+        import java.util.Set;
+        import net.minecraft.core.Holder;
+        import net.minecraft.core.Registry;
+        import net.minecraft.resources.ResourceKey;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogIndex {
+            public static ResourceLocation menuRegistryName() {
+                return ForgeRegistries.CONTAINERS.getRegistryName();
+            }
+            public static ResourceKey<Registry<MenuType<?>>> menuRegistryKey() {
+                return ForgeRegistries.CONTAINERS.getRegistryKey();
+            }
+            public static ResourceLocation defaultProfession() {
+                return ForgeRegistries.PROFESSIONS.getDefaultKey();
+            }
+            public static boolean noProfessions() {
+                return ForgeRegistries.PROFESSIONS.isEmpty();
+            }
+            public static Set<ResourceLocation> menuIds() {
+                return ForgeRegistries.CONTAINERS.getKeys();
+            }
+            public static Collection<VillagerProfession> professions() {
+                return ForgeRegistries.PROFESSIONS.getValues();
+            }
+            public static Set<Map.Entry<ResourceKey<MenuType<?>>, MenuType<?>>> menus() {
+                return ForgeRegistries.CONTAINERS.getEntries();
+            }
+            public static Optional<Holder<MenuType<?>>> holderByName(ResourceLocation id) {
+                return ForgeRegistries.CONTAINERS.getHolder(id);
+            }
+            public static Optional<Holder<VillagerProfession>> holderByKey(ResourceKey<VillagerProfession> key) {
+                return ForgeRegistries.PROFESSIONS.getHolder(key);
+            }
+            public static Optional<Holder<MenuType<?>>> holderByValue(MenuType<?> menu) {
+                return ForgeRegistries.CONTAINERS.getHolder(menu);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun indexRoute(text: String) {
+        val after = text.replace(".CONTAINERS.", ".MENU_TYPES.")
+            .replace(".PROFESSIONS.", ".VILLAGER_PROFESSIONS.")
+        route("CatalogIndex", text, after, listOf(17, 20, 23, 26, 29, 32, 35, 38, 41, 44),
+            listOf("CONTAINERS", "CONTAINERS", "PROFESSIONS", "PROFESSIONS", "CONTAINERS",
+                "PROFESSIONS", "CONTAINERS", "CONTAINERS", "PROFESSIONS", "CONTAINERS"))
+    }
+
+    @Test fun stockCatalogMetadataViewsAndHolderOverloadsMoveTogether() = indexRoute(catalogIndex)
+
+    @Test fun catalogEntriesCanUseAnExplicitEntryImport() {
+        indexRoute(catalogIndex.replace("java.util.Map;", "java.util.Map.Entry;")
+            .replace("Set<Map.Entry<", "Set<Entry<")
+            .replace("return ForgeRegistries.", "return\tForgeRegistries.")
+            .replace(".getEntries();", ".getEntries(); // No copy of CONTAINERS")
+            .replace("\n", "\r\n"))
+    }
+
+    @Test fun holderKeysAndValuesRetainTheirSeparateGenericRoles() {
+        indexRoute(catalogIndex
+            .replace("holderByValue(MenuType<?> menu)", "holderByValue(ResourceKey<MenuType<?>> menu)")
+            .replace("holderByKey(ResourceKey<VillagerProfession> key)", "holderByKey(VillagerProfession key)"))
+    }
+
+    private fun keepIndex(vararg replacements: Pair<String, String>) {
+        for ((old, new) in replacements) {
+            assertTrue(old in catalogIndex)
+            holdCatalogLookup(catalogIndex.replaceFirst(old, new), "CatalogIndex")
+        }
+    }
+
+    @Test fun catalogKeepsTheRegistryAndValueKeysDistinct() = keepIndex(
+        "Registry<MenuType<?>>" to "MenuType<?>",
+        "Registry<MenuType<?>>" to "Registry<VillagerProfession>",
+        "ResourceLocation defaultProfession" to "Optional<ResourceLocation> defaultProfession",
+        "ResourceLocation menuRegistryName" to "Object menuRegistryName",
+        "boolean noProfessions" to "Boolean noProfessions",
+        "getRegistryName()" to "getRegistryName(null)",
+        "noProfessions()" to "noProfessions(VillagerProfession ignored)",
+        "getDefaultKey()" to "getDefaultKey(id)",
+    )
+
+    @Test fun catalogViewsRequireLiveNativeShapesAndExactEntries() = keepIndex(
+        "ForgeRegistries.CONTAINERS.getKeys()" to "Set.copyOf(ForgeRegistries.CONTAINERS.getKeys())",
+        "getEntries()" to "getEntries().stream().toList()",
+        "java.util.Map" to "other.Map",
+        "java.util.Collection" to "other.Collection",
+        "Set<ResourceLocation>" to "Collection<ResourceLocation>",
+        "Collection<VillagerProfession>" to "Collection<MenuType<?>>",
+        "Map.Entry<ResourceKey<MenuType<?>>, MenuType<?>>" to "Map.Entry<ResourceLocation, MenuType<?>>",
+        "Map.Entry<ResourceKey<MenuType<?>>, MenuType<?>>" to "Map.Entry<ResourceKey<MenuType<?>>, VillagerProfession>",
+    )
+
+    @Test fun holderRequiresTheExactStockResultAndAnUntouchedParameter() = keepIndex(
+        "net.minecraft.core.Holder" to "other.Holder",
+        "java.util.Optional" to "other.Optional",
+        "Optional<Holder<MenuType<?>>>" to "Holder<MenuType<?>>",
+        "Optional<Holder<MenuType<?>>>" to "Optional<Holder<VillagerProfession>>",
+        "holderByKey(ResourceKey<VillagerProfession> key)" to "holderByKey(ResourceKey<MenuType<?>> key)",
+        "holderByValue(MenuType<?> menu)" to "holderByValue(MenuType menu)",
+        "holderByName(ResourceLocation id)" to "holderByName(VillagerProfession id)",
+        "getHolder(key)" to "getHolder(key.location())",
+        "getHolder(menu)" to "getHolder(null)",
+        "getHolder(id)" to "getHolder(id).orElseThrow()",
+        "getHolder(id)" to "getHolder()",
+    )
+
+    @Test fun catalogDoesNotAcquireRegistrationOrSerializerMethods() = keepIndex(
+        "getRegistryName()" to "getRegistrySuperType()",
+        "getEntries()" to "getCodec()",
+        "getValues()" to "getValuesCollection()",
+        "getKeys()" to "getSlaveMap()",
+        "getHolder(menu)" to "register(menu)",
+    )
+
+    @Test fun generatedHolderWithTheSameNamePreventsAnyCatalogChange() {
+        val file = project.resolve("src/generated/java/net/minecraft/core/Holder.java")
+        val text = "package net.minecraft.core; public interface Holder<T> {}"
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+        holdCatalogLookup(catalogIndex, "CatalogIndex")
+        assertEquals(text, Files.readString(file))
+    }
+
+    private val mixedTable = """
+        package orchard;
+
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraftforge.registries.DeferredRegister;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class RegistrationTables {
+            private static final String DOMAIN = "orchard";
+            public static final DeferredRegister<EntityType<?>> ACTORS =
+                DeferredRegister.create(ForgeRegistries.ENTITIES, DOMAIN);
+            public static final DeferredRegister<MenuType<?>> SCREENS =
+                DeferredRegister.create(ForgeRegistries.CONTAINERS, DOMAIN);
+            public static final DeferredRegister<BlockEntityType<?>> DECOR =
+                DeferredRegister.create(ForgeRegistries.BLOCK_ENTITIES, DOMAIN);
+            public static final DeferredRegister<VillagerProfession> JOBS =
+                DeferredRegister.create(ForgeRegistries.PROFESSIONS, DOMAIN);
+        }
+    """.trimIndent() + "\n"
+
+    private val withStableNeighbors = mixedTable
+        .replace("import net.minecraft.world.level.block.entity.BlockEntityType;",
+            "import net.minecraft.world.item.Item;\nimport net.minecraft.world.level.block.Block;\n" +
+                "import net.minecraft.world.level.block.entity.BlockEntityType;")
+        .replace("}\n",
+            "    public static final DeferredRegister<Item> FRUIT = DeferredRegister.create(ForgeRegistries.ITEMS, DOMAIN);\n" +
+                "    public static final DeferredRegister<Block> TREES = DeferredRegister.create(ForgeRegistries.BLOCKS, DOMAIN);\n}\n")
+
+    private fun mixedTableRoute(text: String, delta: Int = 0) {
+        val expected = text.replace(".ENTITIES,", ".ENTITY_TYPES,")
+            .replace(".BLOCK_ENTITIES,", ".BLOCK_ENTITY_TYPES,")
+            .replace(".CONTAINERS,", ".MENU_TYPES,")
+            .replace(".PROFESSIONS,", ".VILLAGER_PROFESSIONS,")
+        route("RegistrationTables", text, expected, listOf(13, 15, 17, 19).map { it + delta },
+            listOf("ENTITIES", "CONTAINERS", "BLOCK_ENTITIES", "PROFESSIONS"))
+    }
+
+    @Test fun allActiveHandlesInADeclarationTableMoveTogether() = mixedTableRoute(mixedTable)
+
+    @Test fun itemAndBlockNeighborsAreVerifiedButNotRenamed() = mixedTableRoute(withStableNeighbors, 2)
+
+    @Test fun declarationOrderAndLiteralDomainTriviaRemainUntouched() {
+        val input = mixedTable.replace("    private static final String DOMAIN = \"orchard\";\n", "")
+            .replace(", DOMAIN);", ", /* domain */ \"orchard\");")
+            .replace("ForgeRegistries.", "ForgeRegistries /* active */ .")
+            .replace("\n", "\r\n")
+        mixedTableRoute(input, -1)
+    }
+
+    private fun holdMixedTable(text: String) {
+        val file = write(text, "orchard/RegistrationTables")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(true)
+        val preview = pass.analyze(project)
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(listOf("src/main/java/orchard/RegistrationTables.java: unproved qualified DeferredRegister field group"),
+            preview.skipped)
+        assertEquals(text, Files.readString(file))
+        assertEquals(preview, pass.apply(project))
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun computedDomainsDoNotLeaveOnlyTheEntityHalfMigrated() {
+        holdMixedTable(mixedTable.replace("PROFESSIONS, DOMAIN", "PROFESSIONS, DOMAIN.trim()"))
+        holdMixedTable(mixedTable.replace("ENTITIES, DOMAIN", "ENTITIES, DOMAIN.toString()"))
+    }
+
+    @Test fun allFourPayloadsMustStillBelongToTheirOwnRegisters() {
+        holdMixedTable(mixedTable.replace("EntityType<?>> ACTORS", "EntityType> ACTORS"))
+        holdMixedTable(mixedTable.replace("BlockEntityType<?>>", "BlockEntityType<? extends Object>>"))
+        holdMixedTable(mixedTable.replace("MenuType<?>>", "EntityType<?>>"))
+        holdMixedTable(mixedTable.replace("<VillagerProfession>", "<MenuType<?>>"))
+        holdMixedTable(withStableNeighbors.replace(".ITEMS,", ".BLOCKS,"))
+        holdMixedTable(withStableNeighbors.replace("<Block> TREES", "<Item> TREES"))
+    }
+
+    @Test fun aKeyOrAlternateFactoryIsNotAnActiveTableEntry() {
+        holdMixedTable(mixedTable.replace("ForgeRegistries.ENTITIES,", "ForgeRegistries.Keys.ENTITY_TYPES,"))
+        holdMixedTable(mixedTable.replace("create(ForgeRegistries.CONTAINERS,",
+            "createOptional(ForgeRegistries.Keys.CONTAINER_TYPES,"))
+        holdMixedTable(mixedTable.replace("create(ForgeRegistries.PROFESSIONS,", "defer(ForgeRegistries.PROFESSIONS,"))
+    }
+
+    @Test fun locallyDefinedPayloadsHoldEveryEntryIncludingEarlierOnes() {
+        val file = project.resolve("src/generated/java/net/minecraft/world/level/block/Block.java")
+        val source = "package net.minecraft.world.level.block; public class Block {}"
+        Files.createDirectories(file.parent)
+        Files.writeString(file, source)
+        holdMixedTable(withStableNeighbors)
+        assertEquals(source, Files.readString(file))
+    }
+
+    @Test fun preselectedProfilesRetainOnlyTheirPreviousEntityEdits() {
+        val file = write(mixedTable, "orchard/RegistrationTables")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(false)
+        val preview = pass.analyze(project)
+        assertEquals(listOf("ENTITIES", "BLOCK_ENTITIES"), preview.changes.map { it.before })
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.skipped.isEmpty())
+        assertEquals(preview, pass.apply(project))
+        assertEquals(mixedTable.replace(".ENTITIES,", ".ENTITY_TYPES,")
+            .replace(".BLOCK_ENTITIES,", ".BLOCK_ENTITY_TYPES,"), Files.readString(file))
+    }
+
+    private val registryNames = """
+        package orchard;
+
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraft.world.level.block.entity.BlockEntityType;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class RegistryNames {
+            public static ResourceLocation id(EntityType<?> type) {
+                return ForgeRegistries.ENTITIES.getKey(type);
+            }
+            public static ResourceLocation id(MenuType<?> type) {
+                return ForgeRegistries.CONTAINERS.getKey(type);
+            }
+            public static ResourceLocation id(BlockEntityType<?> type) {
+                return ForgeRegistries.BLOCK_ENTITIES.getKey(type);
+            }
+            public static ResourceLocation id(VillagerProfession job) {
+                return ForgeRegistries.PROFESSIONS.getKey(job);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private val stableNames = registryNames
+        .replace("import net.minecraft.world.inventory.MenuType;\n", "import net.minecraft.world.inventory.MenuType;\n" +
+            "import net.minecraft.world.item.Item;\nimport net.minecraft.world.level.block.Block;\n")
+        .removeSuffix("}\n") + """
+            public static ResourceLocation id(Item item) {
+                return ForgeRegistries.ITEMS.getKey(item);
+            }
+            public static ResourceLocation id(Block block) {
+                return ForgeRegistries.BLOCKS.getKey(block);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun registryNamesRoute(text: String, delta: Int = 0) {
+        val expected = text.replace(".ENTITIES.", ".ENTITY_TYPES.")
+            .replace(".BLOCK_ENTITIES.", ".BLOCK_ENTITY_TYPES.")
+            .replace(".CONTAINERS.", ".MENU_TYPES.")
+            .replace(".PROFESSIONS.", ".VILLAGER_PROFESSIONS.")
+        route("RegistryNames", text, expected, listOf(12, 15, 18, 21).map { it + delta },
+            listOf("ENTITIES", "CONTAINERS", "BLOCK_ENTITIES", "PROFESSIONS"))
+    }
+
+    @Test fun reverseIndexMovesEveryOverloadAndPreservesTheNativeDefault() =
+        registryNamesRoute(registryNames)
+
+    @Test fun stableItemAndBlockNamesParticipateInOverloadChecksWithoutEdits() =
+        registryNamesRoute(stableNames, 2)
+
+    @Test fun optionalTypedKeysKeepTheirOwnOwnerLookup() {
+        var text = registryNames.replace("import net.minecraft.resources.ResourceLocation;",
+            "import java.util.Optional;\nimport net.minecraft.resources.ResourceKey;")
+            .replace(".getKey(", ".getResourceKey(")
+        for (type in listOf("EntityType<?>", "MenuType<?>", "BlockEntityType<?>", "VillagerProfession")) {
+            text = text.replace("ResourceLocation id($type ", "Optional<ResourceKey<$type>> key($type ")
+        }
+        registryNamesRoute(text, 1)
+    }
+
+    @Test fun oneConvertedParameterStopsTheEntireOverloadedIndex() {
+        holdCatalogLookup(registryNames.replace("CONTAINERS.getKey(type)",
+            "CONTAINERS.getKey(java.util.Objects.requireNonNull(type))"), "RegistryNames")
+    }
+
+    @Test fun erasureNotReturnTypeSeparatesNativeIndexOverloads() {
+        var text = registryNames.replace("import net.minecraft.resources.ResourceLocation;",
+            "import java.util.Optional;\nimport net.minecraft.core.Holder;\nimport net.minecraft.resources.ResourceKey;")
+            .replace(".getKey(", ".getHolder(")
+        for (type in listOf("EntityType<?>", "MenuType<?>", "BlockEntityType<?>", "VillagerProfession")) {
+            text = text.replace("ResourceLocation id($type ", "Optional<Holder<$type>> holder(ResourceKey<$type> ")
+        }
+        holdCatalogLookup(text, "RegistryNames")
+    }
+
+    @Test fun wrongStablePayloadOrOwnerCannotAuthorizeASubset() {
+        holdCatalogLookup(stableNames.replace("id(Item item)", "id(Object item)"), "RegistryNames")
+        holdCatalogLookup(stableNames.replace("import net.minecraft.world.item.Item;",
+            "import orchard.model.Item;"), "RegistryNames")
+    }
+
+    @Test fun generatedRegistryBindingsKeepEachReaderUnchanged() {
+        val leaf = project.resolve("src/generated/java/net/minecraft/world/inventory/MenuType.java")
+        val source = "package net.minecraft.world.inventory; public class MenuType<T> {}"
+        Files.createDirectories(leaf.parent)
+        Files.writeString(leaf, source)
+        holdCatalogLookup(registryNames, "RegistryNames")
+        assertEquals(source, Files.readString(leaf))
+    }
+
+    @Test fun claimedSourcesKeepTheIndependentEntityHandlePolicy() {
+        val file = write(registryNames, "orchard/RegistryNames")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(false)
+        val preview = pass.analyze(project)
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.skipped.isEmpty())
+        assertEquals(listOf("ENTITIES", "BLOCK_ENTITIES"), preview.changes.map { it.before })
+        assertEquals(registryNames, Files.readString(file))
+        assertEquals(preview, pass.apply(project))
+        assertEquals(registryNames.replace(".ENTITIES.", ".ENTITY_TYPES.")
+            .replace(".BLOCK_ENTITIES.", ".BLOCK_ENTITY_TYPES."), Files.readString(file))
+    }
+
+    private val linkHandles = """
+        package orchard;
+
+        import net.minecraft.core.particles.ParticleType;
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.sounds.SoundEvent;
+        import net.minecraft.stats.StatType;
+        import net.minecraft.world.effect.MobEffect;
+        import net.minecraft.world.entity.ai.attributes.Attribute;
+        import net.minecraft.world.entity.ai.memory.MemoryModuleType;
+        import net.minecraft.world.entity.ai.sensing.SensorType;
+        import net.minecraft.world.entity.ai.village.poi.PoiType;
+        import net.minecraft.world.entity.schedule.Activity;
+        import net.minecraft.world.entity.schedule.Schedule;
+        import net.minecraft.world.item.alchemy.Potion;
+        import net.minecraft.world.item.crafting.RecipeSerializer;
+        import net.minecraft.world.item.enchantment.Enchantment;
+        import net.minecraft.world.level.material.Fluid;
+        import net.minecraftforge.registries.ForgeRegistries;
+        import net.minecraftforge.registries.RegistryObject;
+
+        public final class RegistryHandles {
+            private static final String OWNER = "orchard";
+            public static final RegistryObject<Fluid> SAP =
+                RegistryObject.of(new ResourceLocation(OWNER, "sap"), ForgeRegistries.Keys.FLUIDS, OWNER);
+            public static final RegistryObject<MobEffect> CALM =
+                RegistryObject.of(new ResourceLocation(OWNER, "calm"), ForgeRegistries.Keys.MOB_EFFECTS, OWNER);
+            public static final RegistryObject<Potion> TEA =
+                RegistryObject.of(new ResourceLocation(OWNER, "tea"), ForgeRegistries.Keys.POTIONS, OWNER);
+            public static final RegistryObject<Attribute> LUCK =
+                RegistryObject.of(new ResourceLocation(OWNER, "luck"), ForgeRegistries.Keys.ATTRIBUTES, OWNER);
+            public static final RegistryObject<SoundEvent> CHIME =
+                RegistryObject.of(new ResourceLocation(OWNER, "chime"), ForgeRegistries.Keys.SOUND_EVENTS, OWNER);
+            public static final RegistryObject<Enchantment> HARVEST =
+                RegistryObject.of(new ResourceLocation(OWNER, "harvest"), ForgeRegistries.Keys.ENCHANTMENTS, OWNER);
+            public static final RegistryObject<PoiType> PRESS =
+                RegistryObject.of(new ResourceLocation(OWNER, "press"), ForgeRegistries.Keys.POI_TYPES, OWNER);
+            public static final RegistryObject<Schedule> MARKET =
+                RegistryObject.of(new ResourceLocation(OWNER, "market"), ForgeRegistries.Keys.SCHEDULES, OWNER);
+            public static final RegistryObject<Activity> PRUNE =
+                RegistryObject.of(new ResourceLocation(OWNER, "prune"), ForgeRegistries.Keys.ACTIVITIES, OWNER);
+            public static final RegistryObject<StatType<?>> YIELD =
+                RegistryObject.of(new ResourceLocation(OWNER, "yield"), ForgeRegistries.Keys.STAT_TYPES, OWNER);
+            public static final RegistryObject<ParticleType<?>> BLOSSOM =
+                RegistryObject.of(new ResourceLocation(OWNER, "blossom"), ForgeRegistries.Keys.PARTICLE_TYPES, OWNER);
+            public static final RegistryObject<RecipeSerializer<?>> JUICE =
+                RegistryObject.of(new ResourceLocation(OWNER, "juice"), ForgeRegistries.Keys.RECIPE_SERIALIZERS, OWNER);
+            public static final RegistryObject<MemoryModuleType<?>> ORCHARD =
+                RegistryObject.of(new ResourceLocation(OWNER, "orchard"), ForgeRegistries.Keys.MEMORY_MODULE_TYPES, OWNER);
+            public static final RegistryObject<SensorType<?>> GARDEN =
+                RegistryObject.of(new ResourceLocation(OWNER, "garden"), ForgeRegistries.Keys.SENSOR_TYPES, OWNER);
+        }
+    """.trimIndent() + "\n"
+
+    @Test fun requiredRegistryLinksKeepNativePayloadsAndCallerIds() =
+        factoryRoute(linkHandles, (24..50 step 2).toList())
+
+    @Test fun stableLinksAndAnExistingRequiredMenuMoveAsOneGroup() {
+        val before = """
+            package orchard;
+
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.sounds.SoundEvent;
+            import net.minecraft.world.inventory.MenuType;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+
+            public final class CatalogLinks {
+                private static final String OWNER = "orchard";
+                public static final RegistryObject<SoundEvent> CHIME =
+                    RegistryObject.of(new ResourceLocation(OWNER, "chime"), ForgeRegistries.Keys.SOUND_EVENTS, OWNER);
+                public static final RegistryObject<MenuType<?>> PRESS =
+                    RegistryObject.create(new ResourceLocation(OWNER, "press"), ForgeRegistries.Keys.CONTAINER_TYPES, OWNER);
+            }
+        """.trimIndent() + "\n"
+        val after = before.replace("RegistryObject.of(", "RegistryObject.create(")
+            .replace("Keys.CONTAINER_TYPES", "Keys.MENU_TYPES")
+        val file = write(before, "orchard/CatalogLinks")
+        val plan = MigrationRoutes.planner.plan(
+            PlatformCoordinate("forge", "1.18.2"), PlatformCoordinate("forge", "1.19.2")
+        )
+        val context = MigrationEngine.context(plan, allowExperimental = true)
+        val options = PipelineOptions(offline = true)
+        val preview = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(before, Files.readString(file))
+        val applied = MigrationEngine.run(project, context, options)
+        for (run in listOf(preview, applied)) {
+            assertEquals(0, run.totalSkipped)
+            assertEquals(0, run.totalErrors)
+            assertEquals(2, run.totalChanges)
+            val pass = run.passResults.single { factoryRule in it.registeredRuleIds }
+            assertEquals(listOf(factoryRule, rule), pass.acceptedMatches)
+            assertEquals(listOf(12, 14), pass.changes.map { it.line })
+        }
+        assertEquals(after, Files.readString(file))
+        val replay = MigrationEngine.run(project, context, options, dryRun = true)
+        assertEquals(0, replay.totalChanges + replay.totalSkipped + replay.totalErrors)
+    }
+
+    @Test fun oneComputedCallerHoldsEveryRequiredLink() =
+        holdFactories(linkHandles.replace("Keys.SOUND_EVENTS, OWNER", "Keys.SOUND_EVENTS, OWNER.trim()"), keyed = true)
+
+    @Test fun oneWrongKeyOrForeignPayloadHoldsSiblingLinks() {
+        holdFactories(linkHandles.replace("Keys.SOUND_EVENTS", "Keys.FLUIDS"), keyed = true)
+        holdFactories(linkHandles.replace("net.minecraft.sounds.SoundEvent", "other.SoundEvent"), keyed = true)
+    }
+
+    @Test fun theWildcardMustMatchTheDeclaredRegistryKey() {
+        for (argument in listOf("ParticleType", "ParticleType<? extends Object>", "ParticleType<Object>")) {
+            holdFactories(linkHandles.replace("ParticleType<?>", argument), keyed = true)
+        }
+        holdFactories(linkHandles.replace("RegistryObject<SoundEvent>", "RegistryObject<SoundEvent<?>>"), keyed = true)
+    }
+
+    @Test fun anOptionalLinkCannotAuthorizeItsRequiredNeighbors() =
+        holdFactories(linkHandles.replaceFirst("RegistryObject.of(", "RegistryObject.createOptional("), keyed = true)
+
+    @Test fun aGeneratedStockPayloadDeclarationHoldsItsWholeGroup() {
+        val text = "package net.minecraft.sounds; public class SoundEvent {}"
+        val file = project.resolve("src/generated/java/net/minecraft/sounds/SoundEvent.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, text)
+        holdFactories(linkHandles, keyed = true)
+        assertEquals(text, Files.readString(file))
+    }
+
+    @Test fun stableLinkFactoriesDoNotEnterARestrictedProfile() {
+        val file = write(linkHandles, "orchard/RegistryHandles")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
+            .withQualifiedRegisters(false)
+        val preview = pass.analyze(project)
+        assertEquals(preview, pass.apply(project))
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(linkHandles, Files.readString(file))
+    }
+
+    private val keyedCatalogWithNeighbors = """
+        package orchard;
+
+        import net.minecraft.core.particles.ParticleType;
+        import net.minecraft.sounds.SoundEvent;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraft.world.item.Item;
+        import net.minecraftforge.registries.DeferredRegister;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogRegisters {
+            private static final String DOMAIN = "orchard";
+            public static final DeferredRegister<Item> PRODUCE =
+                DeferredRegister.create(ForgeRegistries.Keys.ITEMS, DOMAIN);
+            public static final DeferredRegister<MenuType<?>> PRESS =
+                DeferredRegister.create(ForgeRegistries.Keys.CONTAINER_TYPES, DOMAIN);
+            public static final DeferredRegister<ParticleType<?>> BLOSSOM =
+                DeferredRegister.create(ForgeRegistries.Keys.PARTICLE_TYPES, DOMAIN);
+            public static final DeferredRegister<SoundEvent> CHIMES =
+                DeferredRegister.create(ForgeRegistries.Keys.SOUND_EVENTS, DOMAIN);
+            public static final DeferredRegister<EntityType<?>> POLLINATORS =
+                DeferredRegister.create(ForgeRegistries.Keys.ENTITY_TYPES, DOMAIN);
+        }
+    """.trimIndent() + "\n"
+
+    @Test fun requiredMenuStaysOnTheKeyOverloadWithUnchangedAdjacentKeys() {
+        val before = keyedCatalogWithNeighbors
+        route("CatalogRegisters", before, before.replace("Keys.CONTAINER_TYPES", "Keys.MENU_TYPES"),
+            listOf(16), listOf("CONTAINER_TYPES"))
+    }
+
+    @Test fun everyStockKeyKeepsItsExactPayloadAndOrder() {
+        val entries = listOf(
+            Triple("FLUIDS", "Fluid", "net.minecraft.world.level.material.Fluid"),
+            Triple("MOB_EFFECTS", "MobEffect", "net.minecraft.world.effect.MobEffect"),
+            Triple("POTIONS", "Potion", "net.minecraft.world.item.alchemy.Potion"),
+            Triple("ATTRIBUTES", "Attribute", "net.minecraft.world.entity.ai.attributes.Attribute"),
+            Triple("SOUND_EVENTS", "SoundEvent", "net.minecraft.sounds.SoundEvent"),
+            Triple("ENCHANTMENTS", "Enchantment", "net.minecraft.world.item.enchantment.Enchantment"),
+            Triple("POI_TYPES", "PoiType", "net.minecraft.world.entity.ai.village.poi.PoiType"),
+            Triple("SCHEDULES", "Schedule", "net.minecraft.world.entity.schedule.Schedule"),
+            Triple("ACTIVITIES", "Activity", "net.minecraft.world.entity.schedule.Activity"),
+            Triple("STAT_TYPES", "StatType<?>", "net.minecraft.stats.StatType"),
+            Triple("PARTICLE_TYPES", "ParticleType<?>", "net.minecraft.core.particles.ParticleType"),
+            Triple("RECIPE_SERIALIZERS", "RecipeSerializer<?>", "net.minecraft.world.item.crafting.RecipeSerializer"),
+            Triple("MEMORY_MODULE_TYPES", "MemoryModuleType<?>", "net.minecraft.world.entity.ai.memory.MemoryModuleType"),
+            Triple("SENSOR_TYPES", "SensorType<?>", "net.minecraft.world.entity.ai.sensing.SensorType"),
+            Triple("ITEMS", "Item", "net.minecraft.world.item.Item"),
+            Triple("BLOCKS", "Block", "net.minecraft.world.level.block.Block"),
+            Triple("ENTITY_TYPES", "EntityType<?>", "net.minecraft.world.entity.EntityType"),
+            Triple("BLOCK_ENTITY_TYPES", "BlockEntityType<?>", "net.minecraft.world.level.block.entity.BlockEntityType"),
+            Triple("VILLAGER_PROFESSIONS", "VillagerProfession", "net.minecraft.world.entity.npc.VillagerProfession"),
+            Triple("CONTAINER_TYPES", "MenuType<?>", "net.minecraft.world.inventory.MenuType"),
+        )
+        val before = buildString {
+            appendLine("package orchard;")
+            appendLine("import net.minecraftforge.registries.DeferredRegister;")
+            appendLine("import net.minecraftforge.registries.ForgeRegistries;")
+            for (entry in entries) appendLine("import ${entry.third};")
+            appendLine("public final class CatalogRegisters {")
+            for ((key, payload) in entries) {
+                appendLine("    static final DeferredRegister<$payload> TABLE_$key = " +
+                    "DeferredRegister.create(ForgeRegistries.Keys.$key, \"orchard\");")
+            }
+            appendLine("}")
+        }
+        val after = before.replace("Keys.CONTAINER_TYPES,", "Keys.MENU_TYPES,")
+        route("CatalogRegisters", before, after, listOf(44), listOf("CONTAINER_TYPES"))
+    }
+
+    @Test fun siblingPayloadMismatchRetainsTheMenuKey() {
+        for ((old, replacement) in listOf(
+            "Keys.ITEMS" to "Keys.SOUND_EVENTS",
+            "Keys.ENTITY_TYPES" to "Keys.BLOCK_ENTITY_TYPES",
+            "net.minecraft.sounds.SoundEvent" to "orchard.api.SoundEvent",
+            "ParticleType<?>" to "ParticleType",
+            "ParticleType<?>" to "ParticleType<? extends Object>",
+            "DeferredRegister<Item>" to "DeferredRegister<Item<?>>",
+        )) {
+            assertTrue(old in keyedCatalogWithNeighbors)
+            holdCatalog(keyedCatalogWithNeighbors.replace(old, replacement))
+        }
+    }
+
+    @Test fun aSiblingMustUseTheSameRequiredKeyOverload() {
+        for (replacement in listOf(
+            "createOptional(ForgeRegistries.Keys.PARTICLE_TYPES, DOMAIN)",
+            "create(ForgeRegistries.Keys.PARTICLE_TYPES.location(), DOMAIN)",
+            "create(ForgeRegistries.PARTICLE_TYPES, DOMAIN)",
+            "create(ForgeRegistries.Keys.PARTICLE_TYPES, DOMAIN.trim())",
+        )) holdCatalog(keyedCatalogWithNeighbors.replace(
+            "create(ForgeRegistries.Keys.PARTICLE_TYPES, DOMAIN)", replacement))
+    }
+
+    @Test fun aGeneratedSiblingTypeHoldsTheEntireKeyTable() {
+        val code = "package net.minecraft.world.entity; public class EntityType<T> {}"
+        val file = project.resolve("src/generated/java/net/minecraft/world/entity/EntityType.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, code)
+        holdCatalog(keyedCatalogWithNeighbors)
+        assertEquals(code, Files.readString(file))
+    }
+
+    @Test fun aRequiredKeyTableCannotEnterAnExplicitProfile() {
+        val file = write(keyedCatalogWithNeighbors, "orchard/CatalogRegisters")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
+            .withQualifiedRegisters(false)
+        val preview = pass.analyze(project)
+        assertEquals(preview, pass.apply(project))
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.skipped.isEmpty() && preview.changes.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(keyedCatalogWithNeighbors, Files.readString(file))
+    }
+
+    private val catalogWithParts = """
+        package orchard;
+
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraft.world.item.Item;
+        import net.minecraft.world.level.block.Block;
+        import net.minecraftforge.registries.DeferredRegister;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogRegisters {
+            private static final String DOMAIN = "orchard";
+            public static final DeferredRegister<Block> STANDS =
+                DeferredRegister.create(ForgeRegistries.BLOCKS, DOMAIN);
+            public static final DeferredRegister<MenuType<?>> SCREENS =
+                DeferredRegister.create(ForgeRegistries.CONTAINERS, DOMAIN);
+            public static final DeferredRegister<Item> GOODS =
+                DeferredRegister.create(ForgeRegistries.ITEMS, DOMAIN);
+            public static final DeferredRegister<VillagerProfession> TRADERS =
+                DeferredRegister.create(ForgeRegistries.PROFESSIONS, DOMAIN);
+        }
+    """.trimIndent() + "\n"
+
+    @Test fun activeItemAndBlockDeclarationsDoNotRequireAnEntityTable() =
+        catalogRoute(catalogWithParts, listOf(15, 19))
+
+    @Test fun aSingleMenuAmongStableHandlesPreservesLiteralIdsAndFormatting() {
+        val before = catalogWithParts.substringBefore("    public static final DeferredRegister<VillagerProfession>")
+            .replace("    private static final String DOMAIN = \"orchard\";\n", "")
+            .replace(", DOMAIN);", ", /* domain */ \"orchard\");")
+            .replace("Registries.", "Registries\t.")
+            .plus("}\n").replace("\n", "\r\n")
+        val after = before.replace(".CONTAINERS,", ".MENU_TYPES,")
+        route("CatalogRegisters", before, after, listOf(14), listOf("CONTAINERS"))
+    }
+
+    @Test fun anUnprovedActiveSiblingBlocksBothCatalogChanges() {
+        for ((from, to) in listOf(
+            "ForgeRegistries.ITEMS" to "ForgeRegistries.Keys.ITEMS",
+            "ForgeRegistries.BLOCKS" to "ForgeRegistries.ITEMS",
+            "net.minecraft.world.item.Item" to "other.Item",
+            "DeferredRegister<Block>" to "DeferredRegister<Block<?>>",
+            "ForgeRegistries.ITEMS, DOMAIN" to "ForgeRegistries.ITEMS, DOMAIN.trim()",
+            "create(ForgeRegistries.BLOCKS" to "createOptional(ForgeRegistries.BLOCKS",
+        )) {
+            assertTrue(from in catalogWithParts)
+            holdCatalog(catalogWithParts.replace(from, to))
+        }
+    }
+
+    @Test fun aGeneratedBlockMustNotAuthorizeAnActiveCatalog() {
+        val code = "package net.minecraft.world.level.block; public class Block {}"
+        val file = project.resolve("src/generated/java/net/minecraft/world/level/block/Block.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, code)
+        holdCatalog(catalogWithParts)
+        assertEquals(code, Files.readString(file))
+    }
+
+    @Test fun anActiveCatalogWithStablePartsKeepsExistingOwnershipRestrictions() {
+        val file = write(catalogWithParts, "orchard/CatalogRegisters")
+        for (pass in listOf(
+            ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput()).withQualifiedRegisters(false),
+            engine().withQualifiedRegisters(true),
+        )) {
+            val preview = pass.analyze(project)
+            assertEquals(preview, pass.apply(project))
+            assertEquals(0, preview.errorCount)
+            assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+            assertEquals(catalogWithParts, Files.readString(file))
+        }
+    }
+
+    private val catalogNames = """
+        package orchard;
+
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraft.world.item.Item;
+        import net.minecraft.world.level.block.Block;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogNames {
+            public static ResourceLocation id(Item product) {
+                return ForgeRegistries.ITEMS.getKey(product);
+            }
+            public static ResourceLocation id(MenuType<?> menu) {
+                return ForgeRegistries.CONTAINERS.getKey(menu);
+            }
+            public static ResourceLocation id(Block block) {
+                return ForgeRegistries.BLOCKS.getKey(block);
+            }
+            public static ResourceLocation id(VillagerProfession job) {
+                return ForgeRegistries.PROFESSIONS.getKey(job);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private val catalogPair = """
+        package orchard;
+
+        import net.minecraft.resources.ResourceLocation;
+        import net.minecraft.world.entity.npc.VillagerProfession;
+        import net.minecraft.world.inventory.MenuType;
+        import net.minecraftforge.registries.ForgeRegistries;
+
+        public final class CatalogNames {
+            public static ResourceLocation id(MenuType<?> menu) {
+                return ForgeRegistries.CONTAINERS.getKey(menu);
+            }
+            public static ResourceLocation id(VillagerProfession job) {
+                return ForgeRegistries.PROFESSIONS.getKey(job);
+            }
+        }
+    """.trimIndent() + "\n"
+
+    private fun catalogNamesRoute(text: String, lines: List<Int>) {
+        val expected = text.replace(".CONTAINERS.", ".MENU_TYPES.")
+            .replace(".PROFESSIONS.", ".VILLAGER_PROFESSIONS.")
+        route("CatalogNames", text, expected, lines, listOf("CONTAINERS", "PROFESSIONS"))
+    }
+
+    @Test fun reverseLookupsKeepStableBlocksAndItemsWithoutAnEntityReader() =
+        catalogNamesRoute(catalogNames, listOf(15, 21))
+
+    @Test fun twoDifferentNativeValueTypesCanShareAnAccessorName() =
+        catalogNamesRoute(catalogPair, listOf(10, 13))
+
+    @Test fun theOriginalKeyFallbackAndTriviaSurviveTogether() {
+        val before = catalogNames.replace("getKey(", "getKey( /* retain fallback */ ")
+            .replace("return ", "return\t").replace("\n", "\r\n")
+        catalogNamesRoute(before, listOf(15, 21))
+    }
+
+    @Test fun anErasedKeyParameterCannotDistinguishTwoHolderOverloads() {
+        var text = catalogPair.replace("import net.minecraft.resources.ResourceLocation;",
+            "import net.minecraft.resources.ResourceKey;\nimport net.minecraft.core.Holder;\nimport java.util.Optional;")
+            .replace(".getKey(", ".getHolder(")
+        for (type in listOf("MenuType<?>", "VillagerProfession")) {
+            text = text.replace("ResourceLocation id($type ",
+                "Optional<Holder<$type>> find(ResourceKey<$type> ")
+        }
+        holdCatalogLookup(text, "CatalogNames")
+    }
+
+    @Test fun anUnprovedStableSiblingKeepsBothOverloadedCatalogMethods() {
+        for ((from, to) in listOf(
+            "ITEMS.getKey(product)" to "ITEMS.getKey(java.util.Objects.requireNonNull(product))",
+            "ITEMS.getKey(product)" to "BLOCKS.getKey(product)",
+            "net.minecraft.world.item.Item" to "other.Item",
+            "Block block" to "Object block",
+            "id(Item product)" to "id(Item... product)",
+        )) {
+            assertTrue(from in catalogNames)
+            holdCatalogLookup(catalogNames.replace(from, to), "CatalogNames")
+        }
+    }
+
+    @Test fun aGeneratedItemDeclarationKeepsOtherCatalogLookups() {
+        val code = "package net.minecraft.world.item; public class Item {}"
+        val file = project.resolve("src/generated/java/net/minecraft/world/item/Item.java")
+        Files.createDirectories(file.parent)
+        Files.writeString(file, code)
+        holdCatalogLookup(catalogNames, "CatalogNames")
+        assertEquals(code, Files.readString(file))
+    }
+
+    @Test fun anOverloadedCatalogNeverActivatesARestrictedProfile() {
+        val file = write(catalogNames, "orchard/CatalogNames")
+        val pass = ForgeRegistryFieldRenames().withOrdinaryImports(ForwardOutput())
+            .withQualifiedRegisters(false)
+        val preview = pass.analyze(project)
+        assertEquals(preview, pass.apply(project))
+        assertEquals(0, preview.errorCount)
+        assertTrue(preview.changes.isEmpty() && preview.skipped.isEmpty() && preview.acceptedMatches.isEmpty())
+        assertEquals(catalogNames, Files.readString(file))
     }
 }

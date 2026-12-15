@@ -1,7 +1,6 @@
 package com.modporter.rules.forge1182to1192
 
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.ProjectCopy
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationEngine
@@ -35,7 +34,7 @@ class ForgeRecipeConditionCallsTest {
         allowExperimental = true
     )
 
-    private fun pass() = requireNotNull(ForgeRecipeConditionCalls.select(context(), ProjectCopy.PortOutput(), false))
+    private fun pass() = requireNotNull(ForgeRecipeConditionCalls.select(context(), ForwardOutput(), false))
     private fun group(first: String, second: String) = """
         public final class Rules {
             public static boolean all($signature) { return $first; }
@@ -191,8 +190,134 @@ class ForgeRecipeConditionCallsTest {
     }
 
     @Test fun privateAndOtherRoutesCannotOptInThroughTheOrdinarySelector() {
-        val out = ProjectCopy.PortOutput()
+        val out = ForwardOutput()
         assertNull(ForgeRecipeConditionCalls.select(context(), out, claimed = true))
         assertNull(ForgeRecipeConditionCalls.select(context("forge@1.18.1"), out, claimed = false))
+    }
+
+    @Test fun longerConjunctionsAndDisjunctionsKeepEveryCallInOrder() {
+        val before = group("$longObject && $array && $obj", "$longArray || $obj || $array || $obj")
+        val after = group("$longObject && $longArray && $longObject", "$longArray || $longObject || $longArray || $longObject")
+        val file = put(before)
+        for (preview in listOf(true, false)) {
+            val result = MigrationEngine.run(project, context(), PipelineOptions(offline = true), dryRun = preview)
+            assertEquals(5, result.totalChanges)
+            assertEquals(0, result.totalErrors)
+            assertEquals(0, result.totalSkipped)
+            val stage = result.passResults.single { rule in it.registeredRuleIds }
+            assertEquals(List(5) { rule }, stage.acceptedMatches)
+            assertEquals(listOf(7, 7, 8, 8, 8), stage.changes.map { it.line })
+            assertEquals(listOf(array, obj, obj, array, obj), stage.changes.map { it.before })
+            assertEquals(listOf(longArray, longObject, longObject, longArray, longObject), stage.changes.map { it.after })
+            assertEquals(if (preview) before else after, Files.readString(file))
+        }
+        val repeat = pass().analyze(project)
+        assertEquals(0, repeat.changeCount)
+        assertEquals(0, repeat.errorCount)
+        assertTrue(repeat.skipped.isEmpty())
+        assertEquals(after, Files.readString(file))
+    }
+
+    @Test fun preserveMultilineOperandsAndRepeatedKeysWithoutMergingCalls() {
+        val more = "CraftingHelper.processConditions(definition, /* tag */ \"extra\")"
+        val expanded = more.dropLast(1) + ", $empty)"
+        val before = group("$longObject &&\r\n\t$more && $more", "$longArray || $array")
+        val after = group("$longObject &&\r\n\t$expanded && $expanded", "$longArray || $longArray")
+        val file = put(before)
+        val stage = pass()
+        val result = stage.analyze(project)
+        assertEquals(listOf(more, more, array), result.changes.map { it.before })
+        assertEquals(before, Files.readString(file))
+        assertEquals(result, stage.apply(project))
+        assertEquals(after, Files.readString(file))
+    }
+
+    @Test fun aFailedKeyProofInTheMiddleHoldsTheWholeGroup() {
+        val computed = "CraftingHelper.processConditions(definition, key.trim())"
+        held(group("$longArray && $obj && $computed && $array", "$longObject || $array"))
+    }
+
+    @Test fun anExplicitReadLaterInTheChainIsNotAFirstCallWitness() {
+        held(group("$array && $longObject && $obj", "$longArray || $array || $obj"))
+    }
+
+    @Test fun aCompletedChainDoesNotProveTheInitialReadOfAnotherMethod() {
+        held(group("$longArray && $array && $obj", "$array || $obj"))
+    }
+
+    @Test fun noProofAcrossANonHelperOperand() {
+        held(group("$longArray && $array && entries != null && $obj", "$longArray || $obj"))
+    }
+
+    @Test fun mixedShortCircuitOperatorsAreNotAHomogeneousChain() {
+        held(group("$longObject && $array || $obj", "$longArray || $array"))
+    }
+
+    @Test fun parenthesizedBranchesRemainForReview() {
+        held(group("$longObject || ($array || $obj)", "$longArray && $array"))
+    }
+
+    @Test fun aSingleAmpersandIsNeverTreatedAsAShortCircuitOperator() {
+        held(group("$longObject & $array & $obj", "$longArray || $array"))
+    }
+
+    private fun gate(guard: String, next: String, braced: Boolean = true, branchReturn: String = "false") =
+        """
+            public final class Rules {
+                public static boolean allow($signature) {
+                    if (!$guard) ${if (braced) "{ return $branchReturn; }" else "return $branchReturn;"}
+                    return $next;
+                }
+            }
+        """.trimIndent().let { "$declarations\n$it\n" }
+
+    @Test fun anEarlyReturnWitnessKeepsTheBranchesAndArguments() {
+        val later = "CraftingHelper.processConditions(entries /* keep */)"
+        val longer = later.dropLast(1) + ", $empty)"
+        val before = gate(longObject, later).replace("\n", "\r\n")
+        val after = gate(longObject, longer).replace("\n", "\r\n")
+        val file = put(before)
+        for (preview in listOf(true, false)) {
+            val result = MigrationEngine.run(project, context(), PipelineOptions(offline = true), dryRun = preview)
+            assertEquals(1, result.totalChanges)
+            assertEquals(0, result.totalErrors)
+            assertEquals(0, result.totalSkipped)
+            val stage = result.passResults.single { rule in it.registeredRuleIds }
+            assertEquals(listOf(rule), stage.acceptedMatches)
+            assertEquals(9, stage.changes.single().line)
+            assertEquals(later, stage.changes.single().before)
+            assertEquals(longer, stage.changes.single().after)
+            assertEquals(if (preview) before else after, Files.readString(file))
+        }
+        val repeat = pass().analyze(project)
+        assertEquals(0, repeat.changeCount)
+        assertEquals(0, repeat.errorCount)
+        assertTrue(repeat.skipped.isEmpty())
+    }
+
+    @Test fun aSingleUnbracedExitStillCompletesItsNativeWitness() {
+        val before = gate(longArray, obj, braced = false)
+        val after = gate(longArray, longObject, braced = false)
+        val file = put(before)
+        val result = pass().analyze(project)
+        assertEquals(listOf(obj), result.changes.map { it.before })
+        assertEquals(listOf(longObject), result.changes.map { it.after })
+        assertTrue(result.skipped.isEmpty())
+        assertEquals(before, Files.readString(file))
+        assertEquals(result, pass().apply(project))
+        assertEquals(after, Files.readString(file))
+    }
+
+    @Test fun aLaterEmptyContextCannotWitnessTheGuard() {
+        held(gate(obj, longArray))
+    }
+
+    @Test fun anExplicitContextParameterDoesNotProveTheEmptyWitness() {
+        held(gate(longObject.replace(empty, "active"), array)
+            .replace("$signature)", "$signature, ICondition.IContext active)"))
+    }
+
+    @Test fun anOpaqueBranchDoesNotAuthorizeTheLaterShortCall() {
+        held(gate(longObject, array, branchReturn = "$obj && false"))
     }
 }
